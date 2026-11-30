@@ -8,7 +8,10 @@
     "README.md",
     "LICENSE"
   ],
-  "repository": "https://github.com/m1212e/rumble",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m1212e/rumble.git"
+  },
   "engines": {
     "node": "^22.15.0 || ^24.0.0 || >=26.0.0"
   },
