@@ -79,7 +79,7 @@
     "@urql/exchange-graphcache": "^9.0.2",
     "@urql/introspection": "^1.2.1",
     "dataloader": "^2.2.3",
-    "devalue": "^6.0.3",
+    "devalue": "^6.0.4",
     "es-toolkit": "^1.53.2",
     "graphql-scalars": "^2.0.1",
     "libphonenumber-js": "^1.13.16",
