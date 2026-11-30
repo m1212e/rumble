@@ -1,5 +1,6 @@
 import { or, sql } from "drizzle-orm";
-import { realWhere } from "../helpers/mergeFilters";
+import { once } from "es-toolkit";
+import { mergeFilters, realWhere } from "../helpers/mergeFilters";
 import { relationsFilterToSQL } from "../helpers/relationsFilterToSQL";
 import { sanitizeFilterValue } from "../helpers/sanitizeFilterValue";
 import type {
@@ -172,17 +173,17 @@ export function createColumnAccessResolver<
         ? undefined
         : Object.fromEntries([...selected].map((c) => [c, true]));
 
-    // A mask (and action flag) is needed even without conditional groups:
-    // rows loaded without the ability's columns (pothos reloads, custom
-    // resolvers) are reduced to the guaranteed columns, and the action flag
-    // records the action the row was loaded with, so that action's mask applies.
+    const actionIndex = sql.raw(String(actions.indexOf(action)));
+    // callbacks, so nested relation queries pass their aliased table.
+    // The action flag records the action the row was loaded with, so that
+    // action's mask applies. It also marks the row as loaded through an
+    // ability: rows without it (custom resolvers) are checked against one.
+    const extras: Record<string, (table: any) => any> = {
+      [ACTION_FLAG_KEY]: () => sql`${actionIndex}`,
+    };
+
     if (guaranteed.size === allColumnNames.length) {
-      return {
-        columns,
-        extras: undefined,
-        mask: undefined,
-        visibility: undefined,
-      };
+      return { columns, extras, mask: undefined, visibility: undefined };
     }
 
     // A column is exposed by the rows matching any rule that grants it. Rules
@@ -201,11 +202,6 @@ export function createColumnAccessResolver<
       conditional: groups.map((g) => g.columns),
       flags: groups.map((_, group) => columnFlagKey(group)),
       hiddenPerMatch: new Map(),
-    };
-    const actionIndex = sql.raw(String(actions.indexOf(action)));
-    // callbacks, so nested relation queries pass their aliased table
-    const extras: Record<string, (table: any) => any> = {
-      [ACTION_FLAG_KEY]: () => sql`${actionIndex}`,
     };
     // Relational conditions render as `exists` subqueries correlated to the
     // row through its (aliased) table, so each flag costs the rules of its
@@ -250,6 +246,36 @@ function maskRow(row: Row, mask: ColumnMask, hidden: HiddenColumns) {
   clearColumns(row, hidden.cleared);
 }
 
+type TableColumns = { columns: string[]; primaryKey: string[] };
+
+const primaryKeyOf = (row: Row, primaryKey: string[]) =>
+  primaryKey.map((column) => String(row[column])).join("\u0000");
+
+function primaryKeyWhere(primaryKey: string[], rows: Row[]) {
+  if (primaryKey.length === 1) {
+    const column = primaryKey[0]!;
+    return { [column]: { in: rows.map((row) => row[column]) } };
+  }
+  return {
+    OR: rows.map((row) =>
+      Object.fromEntries(primaryKey.map((c) => [c, row[c]])),
+    ),
+  };
+}
+
+// the flags the ability gave the row's copy loaded through it
+function copyFlags(row: Row, loaded: Row, primaryKey: string[]) {
+  for (const key of Object.keys(loaded)) {
+    if (!primaryKey.includes(key)) row[key] = loaded[key];
+  }
+}
+
+// the ability lets every row through and masks no column
+const isUnrestricted = (resolved: any) =>
+  !!resolved &&
+  !realWhere(resolved.query.many.where) &&
+  !resolved[columnMaskKey];
+
 export type MaskColumnsInput<
   DB extends DrizzleInstance,
   Action extends string,
@@ -268,11 +294,8 @@ export function createColumnMasker<
   DB extends DrizzleInstance,
   Action extends string,
 >(
-  { actions }: AbilitySettings<DB, Action>,
-  tables: Map<
-    TableRelationNames<DB>,
-    { columns: string[]; primaryKey: string[] }
-  >,
+  { actions, db }: AbilitySettings<DB, Action>,
+  tables: Map<TableRelationNames<DB>, TableColumns>,
 ) {
   const stateOf = (abilities: object) =>
     requestStateOf<Action>(abilities) as RequestState<Action>;
@@ -290,44 +313,163 @@ export function createColumnMasker<
     return used;
   };
 
+  const isMasked = (abilities: object, row: object) =>
+    stateOf(abilities).masked.has(row);
+
   const primaryKeyHidden = (abilities: object, row: object) =>
     stateOf(abilities).masked.get(row) === true;
 
+  // the row may not be read: every column is hidden, as if not found
+  const hideRow = (
+    state: RequestState<Action>,
+    row: Row,
+    { columns, primaryKey }: TableColumns,
+  ) => {
+    const hidden: HiddenColumns = {
+      cleared: columns.filter((c) => !primaryKey.includes(c)),
+      primaryKey: true,
+    };
+    clearColumns(row, hidden.cleared);
+    state.masked.set(row, true);
+    state.hidden.set(row, hidden);
+  };
+
+  // the flags the ability gives each of the rows it finds, by primary key
+  const loadFlags = async (
+    table: TableRelationNames<DB>,
+    filter: { where?: unknown; extras?: unknown },
+    primaryKey: string[],
+    rows: Row[],
+  ) => {
+    const { where, extras } = mergeFilters(
+      { where: primaryKeyWhere(primaryKey, rows) },
+      { where: filter.where, extras: filter.extras },
+    );
+    const loaded = (await (db.query as any)[table].findMany({
+      where,
+      extras,
+      columns: Object.fromEntries(primaryKey.map((c) => [c, true])),
+    })) as Row[];
+    return new Map(loaded.map((row) => [primaryKeyOf(row, primaryKey), row]));
+  };
+
+  // Rows not loaded through an ability (no action flag), e.g. returned by a
+  // custom resolver from `db.update(...).returning()`, are looked up by their
+  // primary key with the ability applied. Found rows get the flags of the
+  // ability and are masked by it, the others are hidden entirely.
+  const verifyRows = async (
+    { table, action, abilities }: MaskColumnsInput<DB, Action>,
+    rows: Row[],
+  ) => {
+    const tableColumns = tables.get(table)!;
+    const { primaryKey } = tableColumns;
+    const state = stateOf(abilities);
+    const ability = await abilities[table].filter(action);
+
+    if (isUnrestricted(ability)) {
+      maskedActions(abilities, table).add(action);
+      for (const row of rows) state.masked.set(row, false);
+      return;
+    }
+
+    const keyed = rows.filter((row) => primaryKey.every((c) => row[c] != null));
+    const found =
+      primaryKey.length > 0 && keyed.length > 0
+        ? await loadFlags(table, ability.query.many, primaryKey, keyed)
+        : new Map<string, Row>();
+
+    for (const row of rows) {
+      const match = keyed.includes(row)
+        ? found.get(primaryKeyOf(row, primaryKey))
+        : undefined;
+      if (match) copyFlags(row, match, primaryKey);
+      else hideRow(state, row, tableColumns);
+    }
+  };
+
+  // looks up the unflagged rows, awaiting rows already being looked up (e.g.
+  // by a sibling field), then masks them by the flags found
+  const verifyAndMask = (
+    input: MaskColumnsInput<DB, Action>,
+    unverified: Row[],
+  ) => {
+    const state = stateOf(input.abilities);
+    const pending = new Set<Promise<void>>();
+    const lookup = unverified.filter((row) => {
+      const running = state.verifying.get(row);
+      if (running) pending.add(running);
+      return !running;
+    });
+    if (lookup.length > 0) {
+      const verified = verifyRows(input, lookup).then(() =>
+        maskColumns({ ...input, entities: lookup }),
+      );
+      for (const row of lookup) state.verifying.set(row, verified);
+      pending.add(verified);
+    }
+    return Promise.all(pending).then(() => {});
+  };
+
+  const maskFlaggedRow = (
+    state: RequestState<Action>,
+    row: Row,
+    mask: ColumnMask | undefined,
+    { columns, primaryKey }: TableColumns,
+  ) => {
+    if (!mask) {
+      row[ACTION_FLAG_KEY] = undefined;
+      state.masked.set(row, false);
+      return;
+    }
+    const matched = matchedGroups(row, mask.flags);
+    const hidden = hiddenColumns(mask, matched, columns, primaryKey);
+    maskRow(row, mask, hidden);
+    state.masked.set(row, hidden.primaryKey);
+    state.hidden.set(row, hidden);
+  };
+
   const maskColumns = (
-    { table, action, abilities, entities }: MaskColumnsInput<DB, Action>,
+    input: MaskColumnsInput<DB, Action>,
     start = 0,
+    unverified: Row[] = [],
   ): void | Promise<void> => {
+    const { table, action, abilities, entities } = input;
     const tableAbilities = abilities[table];
-    const { columns: columnNames, primaryKey } = tables.get(table)!;
+    const tableColumns = tables.get(table)!;
     const state = stateOf(abilities);
     const used = maskedActions(abilities, table);
+    // an unrestricted ability adds no flags, its rows need no lookup
+    const unrestricted = once(() =>
+      isUnrestricted(tableAbilities[resolvedFilterKey](action)),
+    );
 
     for (let i = start; i < entities.length; i++) {
       const row = entities[i];
       if (!isRow(row) || state.masked.has(row)) continue;
 
-      const flagged = row[ACTION_FLAG_KEY] != null;
-      const rowAction = flagged
-        ? actions[Number(row[ACTION_FLAG_KEY])]!
-        : action;
+      if (row[ACTION_FLAG_KEY] == null) {
+        if (!unrestricted()) {
+          unverified.push(row);
+          continue;
+        }
+        used.add(action);
+        state.masked.set(row, false);
+        continue;
+      }
+
+      const rowAction = actions[Number(row[ACTION_FLAG_KEY])]!;
       used.add(rowAction);
 
       const resolved = tableAbilities[resolvedFilterKey](rowAction);
       if (!resolved) {
         return tableAbilities
           .filter(rowAction)
-          .then(() => maskColumns({ table, action, abilities, entities }, i));
+          .then(() => maskColumns(input, i, unverified));
       }
-
-      const mask: ColumnMask | undefined = resolved[columnMaskKey];
-      if (!mask) continue;
-
-      const matched = matchedGroups(row, mask.flags);
-      const hidden = hiddenColumns(mask, matched, columnNames, primaryKey);
-      maskRow(row, mask, hidden);
-      state.masked.set(row, hidden.primaryKey);
-      state.hidden.set(row, hidden);
+      maskFlaggedRow(state, row, resolved[columnMaskKey], tableColumns);
     }
+
+    if (unverified.length > 0) return verifyAndMask(input, unverified);
   };
 
   /**
@@ -351,5 +493,11 @@ export function createColumnMasker<
     );
   };
 
-  return { maskColumns, maskedActions, primaryKeyHidden, columnsHidden };
+  return {
+    maskColumns,
+    isMasked,
+    maskedActions,
+    primaryKeyHidden,
+    columnsHidden,
+  };
 }

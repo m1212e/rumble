@@ -613,6 +613,8 @@ export const createObjectImplementer = <
           ...userAdjustments,
         };
       },
+      isMasked: (context, row) =>
+        abilityBuilder._.isMasked((context as any).abilities, row),
     });
   };
 };

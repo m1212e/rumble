@@ -101,22 +101,27 @@ export const createAbilityBuilder = <
     >;
   };
 
-  const { maskColumns, maskedActions, primaryKeyHidden, columnsHidden } =
-    createColumnMasker(
-      settings,
-      new Map(
-        tableRelationNames.map((tableName) => {
-          const tableSchema = tableHelper({ db, table: tableName });
-          return [
-            tableName,
-            {
-              columns: Object.keys(tableSchema.columns),
-              primaryKey: Object.keys(tableSchema.primaryKey),
-            },
-          ];
-        }),
-      ),
-    );
+  const {
+    maskColumns,
+    isMasked,
+    maskedActions,
+    primaryKeyHidden,
+    columnsHidden,
+  } = createColumnMasker(
+    settings,
+    new Map(
+      tableRelationNames.map((tableName) => {
+        const tableSchema = tableHelper({ db, table: tableName });
+        return [
+          tableName,
+          {
+            columns: Object.keys(tableSchema.columns),
+            primaryKey: Object.keys(tableSchema.primaryKey),
+          },
+        ];
+      }),
+    ),
+  );
 
   const readActionPerTable = new Map<TableNames, Action>();
 
@@ -128,6 +133,8 @@ export const createAbilityBuilder = <
      */
     _: {
       maskColumns: (input: MaskColumnsInput<DB, Action>) => maskColumns(input),
+      /** Whether the row was masked in this request. */
+      isMasked: (abilities: object, row: object) => isMasked(abilities, row),
       /** The actions rows of the table were masked with in this request. */
       maskedActions: (abilities: object, table: TableNames) =>
         maskedActions(abilities, table),

@@ -9,7 +9,7 @@
         "@opentelemetry/api": "^1.10.0",
         "@opentelemetry/semantic-conventions": "^1.45.0",
         "@pothos/core": "^4.18.1",
-        "@pothos/plugin-drizzle": "0.20.3",
+        "@pothos/plugin-drizzle": "^0.20.6",
         "@pothos/plugin-smart-subscriptions": "^4.1.7",
         "@pothos/plugin-tracing": "^1.1.4",
         "@pothos/plugin-validation": "^4.3.6",
@@ -233,7 +233,7 @@
 
     "@pothos/core": ["@pothos/core@4.18.1", "", { "peerDependencies": { "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-BkrVQ9e50jL+hRiR7bF5LVhJ62uzgpMATM4wANsiLQXPCpBCOSw5OTT3cEJYob1j8YaZYJe/gm+2K9O0tPHOEw=="],
 
-    "@pothos/plugin-drizzle": ["@pothos/plugin-drizzle@0.20.3", "", { "dependencies": { "@pothos/selection-mapper": "0.2.0" }, "peerDependencies": { "@pothos/core": "*", "drizzle-orm": ">=1.0.0-rc.2", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-hdlVzMcYjXKHJZWFdwZR+OFZroMw8Q8iaVSkJZ6biAFe2xyPsVsZ+A7gITRp52UFeCjH0V/+fUlGyA0i5ICulg=="],
+    "@pothos/plugin-drizzle": ["@pothos/plugin-drizzle@0.20.6", "", { "dependencies": { "@pothos/selection-mapper": "0.3.1" }, "peerDependencies": { "@pothos/core": "*", "drizzle-orm": ">=1.0.0-rc.2", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-I9HUGW9HsF8l+FjRxd8FyDzcQsAMVG403u4BxTDEBYwcbPmN3a7uFEhAnIpyTZB3Zv+4ASydjQBnfjwKibfcFQ=="],
 
     "@pothos/plugin-smart-subscriptions": ["@pothos/plugin-smart-subscriptions@4.1.7", "", { "peerDependencies": { "@pothos/core": "*", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-gN+woNVIjtFS6IT5diLphMYbpoaSxuJWvg9k1KYRu6lWo4Aq5teTm6qns2L5BlJ23PjopdHHQ1RaSIw3ctTvTw=="],
 
@@ -241,7 +241,7 @@
 
     "@pothos/plugin-validation": ["@pothos/plugin-validation@4.3.6", "", { "peerDependencies": { "@pothos/core": "*", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-mbkms+Icy2d6rbcjdBN5tdcQ3Xl+1x7WebNmYuLKXtApuWr8N/dTpanT/bAz7MVCkPkrsrQiKonJDvnXHN6EBg=="],
 
-    "@pothos/selection-mapper": ["@pothos/selection-mapper@0.2.0", "", { "peerDependencies": { "@pothos/core": "*", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-R/MiHNomcQq0Z1oGlu25wJcES6gB2XqHWdyIQiSKJr57248Wlz+peX/I67yOWdEt1XUhm1OrwYHDsPn5NW6hGw=="],
+    "@pothos/selection-mapper": ["@pothos/selection-mapper@0.3.1", "", { "peerDependencies": { "@pothos/core": "*", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-M0bfitqeZSRNXLxDF51Nog24YQMQ0ERVfGH8ABWrVP8h+7rDBfaDX2Nf/kl6ajW3g6bxhLLfeoiEr091UObcsQ=="],
 
     "@pothos/tracing-opentelemetry": ["@pothos/tracing-opentelemetry@1.2.1", "", { "peerDependencies": { "@opentelemetry/api": "*", "@opentelemetry/semantic-conventions": "*", "@pothos/core": "*", "@pothos/plugin-tracing": "*", "graphql": "^16.10.0 || ^17.0.0" } }, "sha512-ilGE8OpcS1vRbjTNyCrKKnIByF7TUVVFXzPX9l59CmdP+47durPTHD2WHAPFJg/DdRpF7UVwQouexDFcZFjxAw=="],
 

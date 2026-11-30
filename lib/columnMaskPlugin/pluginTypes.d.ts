@@ -7,6 +7,8 @@ import type {
 import type { ColumnMaskPlugin } from "./columnMaskPlugin";
 import type {
   columnMaskPluginName,
+  IsMasked,
+  isMaskedKey,
   MaskColumns,
   MaskPrimaryKeys,
   MaskRelations,
@@ -24,6 +26,7 @@ declare global {
 
     export interface ObjectTypeOptions<Types extends SchemaTypes, Shape> {
       [maskColumnsKey]?: MaskColumns<Types["Context"]>;
+      [isMaskedKey]?: IsMasked<Types["Context"]>;
       [maskPrimaryKeysKey]?: MaskPrimaryKeys<Types["Context"]>;
       [maskRelationsKey]?: MaskRelations<Types["Context"]>;
     }

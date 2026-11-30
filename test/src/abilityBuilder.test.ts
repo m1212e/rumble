@@ -219,7 +219,8 @@ describe("ability builder", async () => {
       const f = await abilitiesFor().users.filter("read");
 
       expect(f.query.single).toEqual({
-        extras: undefined,
+        // flags the rows as loaded through the ability
+        extras: { __rumble_action: expect.any(Function) },
         where: { id: self().id },
       } as any);
       expect(f.query.many.where).toEqual({ id: self().id } as any);
@@ -227,7 +228,9 @@ describe("ability builder", async () => {
         sql: 'select "id" from "users_table" where "users_table"."id" = ?',
         params: [self().id],
       });
-      expect(await db.query.users.findMany(f.query.many)).toEqual([self()]);
+      expect(await db.query.users.findMany(f.query.many)).toEqual([
+        { ...self(), __rumble_action: 0 },
+      ] as any);
     });
 
     test("dynamic sync and async filters receive the context", async () => {
@@ -782,20 +785,42 @@ describe("ability builder", async () => {
       expect(other.email).toBeUndefined();
     });
 
-    test("rows without a flag are reduced to the guaranteed columns of the given action", async () => {
+    test("rows without a flag are looked up with the ability of the given action", async () => {
       r.abilityBuilder.users.allow("read").when({ columns: { id: true } });
       const abilities = abilitiesFor();
-      await abilities.users.filter("read");
-      const row: any = { id: "x", email: "e", firstName: "f" };
-      r.abilityBuilder._.maskColumns({
+      const row: any = { ...self() };
+      await r.abilityBuilder._.maskColumns({
         table: "users",
         action: "read",
         abilities,
         entities: [row],
       });
-      expect(row.id).toBe("x");
+      expect(row.id).toBe(self().id);
       expect(row.email).toBeUndefined();
       expect(row.firstName).toBeUndefined();
+      expect(r.abilityBuilder._.primaryKeyHidden(abilities, row)).toBeFalse();
+    });
+
+    test("rows without a flag the ability does not find are hidden entirely", async () => {
+      r.abilityBuilder.users.allow("read").when(() => ({
+        where: { id: self().id },
+      }));
+      const abilities = abilitiesFor();
+      const own: any = { ...self() };
+      const foreign: any = { ...data.users[1]! };
+      const missing: any = { id: "x", email: "e", firstName: "f" };
+      await r.abilityBuilder._.maskColumns({
+        table: "users",
+        action: "read",
+        abilities,
+        entities: [own, foreign, missing],
+      });
+      expect(own).toEqual({ ...self(), __rumble_action: undefined });
+      for (const row of [foreign, missing]) {
+        expect(row.email).toBeUndefined();
+        expect(row.firstName).toBeUndefined();
+        expect(r.abilityBuilder._.primaryKeyHidden(abilities, row)).toBeTrue();
+      }
     });
 
     test("full rows loaded through the ability aware client are masked", async () => {

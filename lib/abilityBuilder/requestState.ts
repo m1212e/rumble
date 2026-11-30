@@ -10,6 +10,8 @@ export type RequestState<Action extends string> = {
   masked: WeakMap<object, boolean>;
   /** the columns hidden on the rows masked in this request */
   hidden: WeakMap<object, { cleared: string[]; primaryKey: boolean }>;
+  /** rows loaded without an ability, being checked against one */
+  verifying: WeakMap<object, Promise<void>>;
   /** per table the actions rows were masked with, reloads apply them */
   actions: Map<string, Set<Action>>;
   /** per runtime filter the loader batching its calls */
@@ -23,6 +25,7 @@ export function createRequestState<
     // weak, a subscription's request lives as long as the subscription
     masked: new WeakMap(),
     hidden: new WeakMap(),
+    verifying: new WeakMap(),
     actions: new Map(),
     filterLoaders: new Map(),
   };

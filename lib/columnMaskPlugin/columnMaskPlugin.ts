@@ -9,6 +9,8 @@ import { objectTypeOptionsOfField } from "../helpers/objectTypeOptions";
 import { registerPluginOnce } from "../helpers/registerPlugin";
 import {
   columnMaskPluginName,
+  type IsMasked,
+  isMaskedKey,
   type MaskColumns,
   type MaskPrimaryKeys,
   type MaskRelations,
@@ -21,18 +23,51 @@ import {
 export class ColumnMaskPlugin<
   Types extends SchemaTypes,
 > extends BasePlugin<Types> {
-  // fallow-ignore-next-line unused-class-member
   override wrapResolve(
     resolver: GraphQLFieldResolver<unknown, Types["Context"], object>,
     fieldConfig: PothosOutputFieldConfig<Types>,
   ): GraphQLFieldResolver<unknown, Types["Context"], object> {
-    return this.maskResult(
-      this.maskRelation(
-        this.maskPrimaryKey(resolver, fieldConfig),
+    return this.maskParent(
+      this.maskResult(
+        this.maskRelation(
+          this.maskPrimaryKey(resolver, fieldConfig),
+          fieldConfig,
+        ),
         fieldConfig,
       ),
       fieldConfig,
     );
+  }
+
+  // Fields returning the type mask its rows (see `maskResult`), but rows can
+  // reach it without such a field, e.g. returned through a union or an
+  // interface. Pothos only reloads rows lacking a column, so a row with all
+  // its columns would be read unmasked: each field masks its parent first.
+  // Masking a row twice is a no-op.
+  private maskParent(
+    resolver: GraphQLFieldResolver<unknown, Types["Context"], object>,
+    fieldConfig: PothosOutputFieldConfig<Types>,
+  ): GraphQLFieldResolver<unknown, Types["Context"], object> {
+    const options = this.buildCache.getTypeConfig(fieldConfig.parentType)
+      .pothosOptions as {
+      [maskColumnsKey]?: MaskColumns<Types["Context"]>;
+      [isMaskedKey]?: IsMasked<Types["Context"]>;
+    };
+    const maskColumns = options[maskColumnsKey];
+    const isMasked = options[isMaskedKey];
+    if (!maskColumns || !isMasked) return resolver;
+
+    return (parent, args, context, info) => {
+      const pending =
+        parent != null &&
+        typeof parent === "object" &&
+        !isMasked(context, parent)
+          ? maskColumns({ context, entities: [parent] })
+          : undefined;
+      return pending
+        ? pending.then(() => resolver(parent, args, context, info))
+        : resolver(parent, args, context, info);
+    };
   }
 
   // The rows of a relation are loaded by the database joining on the row's

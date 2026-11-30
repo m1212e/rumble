@@ -3,7 +3,9 @@ import type { DrizzleInstance } from "../types/drizzleInstanceType";
 import { mergeFilters } from "./mergeFilters";
 
 // pothos reloads rows by primary key when a resolver returned them without
-// query(...). Those reloads are its only use of client.query, so the read
+// query(...) and they lack a column or relation a field needs (rows that have
+// it are checked by the column masker instead, see `verifyRows`). Those
+// reloads are its only use of client.query, so the read
 // abilities are applied there: the ones the request masked rows of the table
 // with (e.g. a list action), or the table's read action if there are none.
 export function createAbilityAwareClient<DB extends DrizzleInstance>({

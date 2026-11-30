@@ -6,6 +6,11 @@ export type MaskColumns<Context> = (p: {
 
 export const maskColumnsKey = "maskColumns";
 
+// whether the row was masked already, so fields skip masking their parent
+export type IsMasked<Context> = (context: Context, row: object) => boolean;
+
+export const isMaskedKey = "isMasked";
+
 export const maskColumnsActionKey = "maskColumnsAction";
 
 // masking keeps primary keys on the row, their fields return null instead
