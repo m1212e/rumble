@@ -4,7 +4,6 @@ import {
   getIntrospectedSchema,
   minifyIntrospectionQuery,
 } from "@urql/introspection";
-import { uneval } from "devalue";
 import type { GraphQLSchema } from "graphql";
 import { autoGenerationPreamble, generateClient } from "./client";
 import { makeTSRepresentation } from "./tsRepresentation";
@@ -18,6 +17,17 @@ async function writeFileIfChanged(path: string, content: string) {
   await writeFile(path, content);
 }
 
+// The introspection is always reduced to what the client needs. Minified, it is
+// written as one-line JSON; otherwise as indented JSON, one entry per line, so a
+// schema change shows up in git as a small, readable diff.
+function serializeSchema(schema: GraphQLSchema, minify: boolean) {
+  const introspection = minifyIntrospectionQuery(
+    getIntrospectedSchema(schema),
+    { includeEnums: true, includeScalars: true, includeInputs: true },
+  );
+  return JSON.stringify(introspection, null, minify ? undefined : 2);
+}
+
 export async function generateFromSchema({
   outputPath,
   schema,
@@ -27,6 +37,7 @@ export async function generateFromSchema({
   removeExisting = true,
   forceReactivity,
   autoIncludeIdField,
+  minifySchema = false,
 }: {
   schema: GraphQLSchema;
   outputPath: string;
@@ -36,6 +47,7 @@ export async function generateFromSchema({
   removeExisting?: boolean;
   forceReactivity?: boolean;
   autoIncludeIdField?: string | boolean;
+  minifySchema?: boolean;
 }) {
   if (removeExisting) {
     try {
@@ -97,7 +109,8 @@ export type ${key} = ${rep};
       join(outputPath, `${schemaFileName}.ts`),
       `${autoGenerationPreamble}
 import type { IntrospectionQuery } from "graphql";
-export const schema = ${uneval(minifyIntrospectionQuery(getIntrospectedSchema(schema), { includeEnums: true, includeScalars: true, includeInputs: true }))} as IntrospectionQuery`,
+export const schema = ${serializeSchema(schema, minifySchema)} as IntrospectionQuery;
+`,
     ),
   ]);
 }

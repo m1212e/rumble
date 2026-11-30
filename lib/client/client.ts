@@ -33,6 +33,7 @@ export const clientCreatorImplementer = <
     removeExisting,
     forceReactivity,
     autoIncludeIdField = false,
+    minifySchema = false,
   }: {
     /**
      * Path to the output directory where the client files will be generated.
@@ -70,6 +71,14 @@ export const clientCreatorImplementer = <
      * @default false
      */
     autoIncludeIdField?: boolean | string;
+    /**
+     * Whether to minify the generated schema file. When enabled, the schema is written
+     * on a single line. When disabled, it is written as formatted JSON, so schema changes
+     * show up as small, readable diffs in version control.
+     *
+     * @default false
+     */
+    minifySchema?: boolean;
   }) => {
     if (process.env.NODE_ENV !== "development") {
       console.warn(
@@ -94,6 +103,7 @@ export const clientCreatorImplementer = <
       removeExisting,
       forceReactivity,
       autoIncludeIdField,
+      minifySchema,
     });
   };
 
