@@ -179,7 +179,7 @@ export function createColumnAccessResolver<
     // action's mask applies. It also marks the row as loaded through an
     // ability: rows without it (custom resolvers) are checked against one.
     const extras: Record<string, (table: any) => any> = {
-      [ACTION_FLAG_KEY]: () => sql`${actionIndex}`,
+      [ACTION_FLAG_KEY]: () => sql<number>`${actionIndex}`.mapWith(Number),
     };
 
     if (guaranteed.size === allColumnNames.length) {
@@ -211,7 +211,9 @@ export function createColumnAccessResolver<
     // into multi-second ones.
     groups.forEach(({ wheres }, group) => {
       extras[mask.flags[group]!] = (table: any) =>
-        sql`case when ${toSQL(table, wheres)} then 1 else 0 end`;
+        sql<number>`case when ${toSQL(table, wheres)} then 1 else 0 end`.mapWith(
+          Number,
+        );
     });
 
     return { columns, extras, mask, visibility };

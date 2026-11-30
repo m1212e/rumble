@@ -7,6 +7,7 @@ import {
   PgEnumColumn,
   type PgEnumObject,
   PgEnumObjectColumn,
+  type PgEnumObjectColumnBuilder,
 } from "drizzle-orm/pg-core";
 import { capitalize } from "es-toolkit";
 import type { DrizzleInstance } from "./types/drizzleInstanceType";
@@ -56,10 +57,12 @@ type UnknownEnumValues = readonly [string, ...string[]];
  * Extracts the literal value tuple carried by a drizzle enum definition.
  */
 type EnumValuesOf<E> =
-  E extends PgEnum<infer V>
-    ? V
-    : E extends PgEnumObject<infer O>
-      ? ReadonlyArray<O[keyof O] & string>
+  // checked first and by the column it builds: an object enum is
+  // structurally a `PgEnum<[string, ...string[]]>` as well
+  E extends (name?: string) => PgEnumObjectColumnBuilder<infer O>
+    ? ReadonlyArray<O[keyof O] & string>
+    : E extends PgEnum<infer V>
+      ? V
       : UnknownEnumValues;
 
 /**
