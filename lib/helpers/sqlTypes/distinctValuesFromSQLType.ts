@@ -1,4 +1,5 @@
 import {
+  isBigIntLikeSQLTypeString,
   isBooleanSQLTypeString,
   isDateLikeSQLTypeString,
   isDateTimeLikeSQLTypeString,
@@ -7,15 +8,28 @@ import {
   isIntLikeSQLTypeString,
   isJSONLikeSQLTypeString,
   isStringLikeSQLTypeString,
+  normalizeSQLType,
   type PossibleSQLType,
   UnknownTypeRumbleError,
 } from "./types";
 
-export function createDistinctValuesFromSQLType(sqlType: PossibleSQLType): {
+export function createDistinctValuesFromSQLType(rawSQLType: PossibleSQLType): {
   value1: any;
   value2: any;
 } {
-  if (isIntLikeSQLTypeString(sqlType)) {
+  // MySQL raw enum columns expose their values in the SQL type string.
+  // Handle before normalization since normalization would strip the parens.
+  if (/^enum\(/.test(rawSQLType)) {
+    return {
+      value1: "a",
+      value2: "b",
+    };
+  }
+
+  const sqlType = normalizeSQLType(rawSQLType);
+
+  // plain numbers map to the driver for every bigint mode (number, bigint, string)
+  if (isIntLikeSQLTypeString(sqlType) || isBigIntLikeSQLTypeString(sqlType)) {
     return {
       value1: 1,
       value2: 2,
@@ -71,5 +85,5 @@ export function createDistinctValuesFromSQLType(sqlType: PossibleSQLType): {
     };
   }
 
-  throw UnknownTypeRumbleError(sqlType, "Distinct");
+  throw UnknownTypeRumbleError(rawSQLType, "Distinct");
 }
