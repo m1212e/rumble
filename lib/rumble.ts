@@ -16,7 +16,7 @@ import { createOrderArgImplementer } from "./args/orderArg";
 import { createSearchArgImplementer } from "./args/searchArg";
 import { createWhereArgImplementer } from "./args/whereArg";
 import { clientCreatorImplementer } from "./client/client";
-import { createContextFunction } from "./context";
+import { type ContextType, createContextFunction } from "./context";
 import { createCountQueryImplementer } from "./countQuery";
 import { createEnumImplementer, type EnumFieldKeys } from "./enum";
 import { errorsLogField } from "./helpers/errorLogging";
@@ -657,5 +657,30 @@ export const r = rumble({
      * After calling, you cannot adjust the schema via the schema builder
      */
     buildSchema: builtSchema,
+    /**
+     * The context your resolvers receive, abilities included. Use it to type
+     * helpers that take the context or its abilities. Only meant for
+     * `typeof`, the value is undefined at runtime.
+     *
+     * @example
+     *
+     * ```ts
+     * const r = rumble({ db, schema, context });
+     * type Context = typeof r.$inferContext;
+     *
+     * async function ownPosts(ctx: Context) {
+     *   return db.query.posts.findMany(
+     *     (await ctx.abilities.posts.filter("read")).query.many,
+     *   );
+     * }
+     * ```
+     */
+    $inferContext: undefined as unknown as ContextType<
+      UserContext,
+      DB,
+      RequestEvent,
+      Action,
+      PothosConfig
+    >,
   };
 };

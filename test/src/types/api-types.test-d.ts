@@ -283,11 +283,36 @@ r.schemaBuilder.queryFields((t) => ({
         db.query.users.findFirst(merged.query.single),
       ).resolves.toEqualTypeOf<UserRow | undefined>();
 
+      // $inferContext names exactly what resolvers receive
+      expectTypeOf(ctx).toEqualTypeOf<typeof r.$inferContext>();
+
       // unreachable at runtime
       throw new Error("type-only");
     },
   }),
 }));
+
+// ---------------------------------------------------------------------------
+// $inferContext types helpers outside of resolvers
+// ---------------------------------------------------------------------------
+
+expectTypeOf(r).toHaveProperty("$inferContext");
+
+async function ownUsers(ctx: typeof r.$inferContext) {
+  expectTypeOf(ctx.userId).toEqualTypeOf<string>();
+  const f = await ctx.abilities.users.filter("read");
+  return db.query.users.findMany(
+    f.merge({ where: { id: ctx.userId } }).query.many,
+  );
+}
+expectTypeOf(ownUsers).returns.resolves.items.toHaveProperty("email");
+
+function postsOf(abilities: (typeof r.$inferContext)["abilities"]) {
+  // @ts-expect-error unknown tables aren't on the abilities
+  abilities.notATable;
+  return abilities.posts.filter("read");
+}
+expectTypeOf(postsOf).returns.resolves.toHaveProperty("query");
 
 // ---------------------------------------------------------------------------
 // Custom Action union widens the allow() input
