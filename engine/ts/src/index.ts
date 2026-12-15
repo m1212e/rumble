@@ -214,18 +214,27 @@ export async function rumble<
     return { table: config.table, name };
   }
 
-  function query<T extends Tables>(config: { table: T; listName?: string; singleName?: string }) {
+  function query<T extends Tables>(config: {
+    table: T;
+    listName?: string;
+    singleName?: string;
+    /** The action the list query checks (default `read`). */
+    listAction?: Action;
+    /** The action the single query checks (default `read`). */
+    readAction?: Action;
+  }) {
     ensureNotBuilt("query()");
-    builder.query(config.table, config.listName, config.singleName);
+    builder.query(config.table, config.listName, config.singleName, config.listAction, config.readAction);
   }
 
   function countQuery<T extends Tables>(config: {
     table: T;
     name?: string;
     isAllowed?: (ctx: Ctx) => boolean | Promise<boolean>;
+    listAction?: Action;
   }) {
     ensureNotBuilt("countQuery()");
-    builder.count(config.table, config.name, config.isAllowed);
+    builder.count(config.table, config.name, config.isAllowed, config.listAction);
   }
 
   function queryField<const A extends Record<string, string>>(

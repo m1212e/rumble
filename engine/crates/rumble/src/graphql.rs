@@ -71,6 +71,22 @@ pub struct QueryConfig {
     pub model: ModelId,
     pub list_name: Option<String>,
     pub single_name: Option<String>,
+    /// The action the list query checks; `read` by default.
+    pub list_action: Option<String>,
+    /// The action the single query checks; `read` by default.
+    pub read_action: Option<String>,
+}
+
+impl QueryConfig {
+    pub fn new(model: ModelId) -> Self {
+        Self {
+            model,
+            list_name: None,
+            single_name: None,
+            list_action: None,
+            read_action: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -78,6 +94,7 @@ pub struct CountConfig {
     pub model: ModelId,
     pub name: Option<String>,
     pub is_allowed: Option<Guard>,
+    pub list_action: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -454,15 +471,18 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         }
 
         let meta_l = meta.clone();
+        let list_action = q.list_action.clone();
         let list = Field::new(list_name.clone(), TypeRef::named_nn_list_nn(type_name), move |ctx| {
             let meta = meta_l.clone();
+            let list_action = list_action.clone();
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
                 let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
                     .map_err(gql_err)?;
                 let field = ctx.field();
+                let action = list_action.unwrap_or_else(|| session.inner.read_action.clone());
                 let rows = session
-                    .read(model, args, false, Some(&field))
+                    .read_as(model, args, false, Some(&field), &action)
                     .await
                     .map_err(gql_err)?;
                 Ok(Some(rows_value(rows)))
@@ -480,10 +500,12 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         let meta_s = meta.clone();
         let pk_s = pk.clone();
         let not_found = format!("{single_name} not found");
+        let read_action = q.read_action.clone();
         let mut single = Field::new(single_name.clone(), TypeRef::named_nn(type_name), move |ctx| {
             let meta = meta_s.clone();
             let pk = pk_s.clone();
             let not_found = not_found.clone();
+            let read_action = read_action.clone();
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
                 let mut key = Vec::new();
@@ -495,8 +517,19 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
                     );
                 }
                 let field = ctx.field();
+                let pk_fields = session.meta().model(model).primary_key.clone();
+                let action = read_action.unwrap_or_else(|| session.inner.read_action.clone());
                 let rows = session
-                    .read_by_keys(model, vec![key], Some(&field))
+                    .read_as(
+                        model,
+                        ListArgs {
+                            filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])),
+                            ..Default::default()
+                        },
+                        true,
+                        Some(&field),
+                        &action,
+                    )
                     .await
                     .map_err(gql_err)?;
                 let row = rows.into_iter().next().ok_or_else(|| {
@@ -518,9 +551,11 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         let type_name = names.ty(model).map(|s| s.to_string()).unwrap_or_else(|| upper_first(&singular(&m.name)));
         let meta_c = meta.clone();
         let guard = c.is_allowed.clone();
+        let list_action = c.list_action.clone();
         let mut field = Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
             let meta = meta_c.clone();
             let guard = guard.clone();
+            let list_action = list_action.clone();
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
                 if let Some(g) = guard {
@@ -530,7 +565,10 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
                 }
                 let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
                     .map_err(gql_err)?;
-                let n = session.count(model, args.filter).await.map_err(gql_err)?;
+                let n = session
+                    .count(model, args.filter, list_action.as_deref())
+                    .await
+                    .map_err(gql_err)?;
                 Ok(Some(FieldValue::value(Gql::from(n as i64))))
             })
         });

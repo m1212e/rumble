@@ -23,8 +23,8 @@ export type ColumnFilter<T> = {
 };
 
 export type ManyFilter<F> = {
-  /** Some related row matches. */
-  some(filter: (fields: F) => Filter): Filter;
+  /** Some related row matches (any related row when called without a filter). */
+  some(filter?: (fields: F) => Filter): Filter;
   /** No related row matches. */
   none(filter: (fields: F) => Filter): Filter;
   /** Every related row matches. */
@@ -110,8 +110,10 @@ export function createFields(catalog: Catalog, path: PathFn) {
           }
           const next = [...segments, key];
           if (!rel.many) return fieldsOf(root, rel.target, next);
-          const many = (method: "some" | "none" | "every") => (fn: (f: any) => Filter) =>
-            (path(root, next) as any)[method](fn(fieldsOf(rel.target, rel.target, [])));
+          const many = (method: "some" | "none" | "every") => (fn?: (f: any) => Filter) =>
+            (path(root, next) as any)[method](
+              fn ? fn(fieldsOf(rel.target, rel.target, [])) : Filter.always(),
+            );
           return { some: many("some"), none: many("none"), every: many("every") };
         },
       },

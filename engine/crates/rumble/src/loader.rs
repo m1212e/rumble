@@ -53,17 +53,16 @@ impl Row {
         hkey(&self.key(fields))
     }
 
-    /// The row as a JSON object of its visible columns.
+    /// The row as a JSON object of its visible columns; hidden columns are
+    /// left out.
     pub fn to_json(&self, meta: &Meta) -> serde_json::Value {
         let m = meta.model(self.model);
         let mut out = serde_json::Map::new();
         for c in &m.columns {
-            let v = if self.is_hidden(c.index) {
-                serde_json::Value::Null
-            } else {
-                crate::value::to_json(&self.values[c.index])
-            };
-            out.insert(c.name.clone(), v);
+            if self.is_hidden(c.index) {
+                continue;
+            }
+            out.insert(c.name.clone(), crate::value::to_json(&self.values[c.index]));
         }
         serde_json::Value::Object(out)
     }
@@ -231,8 +230,9 @@ impl Session {
     }
 
     /// Counts the rows matching `filter` that the caller may read.
-    pub async fn count(&self, model: ModelId, filter: Option<Expr>) -> Result<u64, Error> {
-        let ability = self.ability(model, &self.inner.read_action).await?;
+    pub async fn count(&self, model: ModelId, filter: Option<Expr>, action: Option<&str>) -> Result<u64, Error> {
+        let action = action.unwrap_or(&self.inner.read_action).to_string();
+        let ability = self.ability(model, &action).await?;
         let filter = filter::and(vec![filter.unwrap_or_else(filter::always), ability.filter.clone()]);
         if matches!(filter, Expr::Value(Value::Bool(false))) {
             return Ok(0);
@@ -266,7 +266,20 @@ impl Session {
         single: bool,
         selection: Option<&SelectionField<'_>>,
     ) -> Result<Vec<Arc<Row>>, Error> {
-        let ability = self.ability(model, &self.inner.read_action).await?;
+        let action = self.inner.read_action.clone();
+        self.read_as(model, args, single, selection, &action).await
+    }
+
+    /// [`read`](Self::read) under another action, e.g. a list query's.
+    pub async fn read_as(
+        &self,
+        model: ModelId,
+        args: ListArgs,
+        single: bool,
+        selection: Option<&SelectionField<'_>>,
+        action: &str,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![
             args.filter.clone().unwrap_or_else(filter::always),
             ability.filter.clone(),
@@ -276,11 +289,11 @@ impl Session {
         } else {
             resolve_limit(ability.limit, args.limit, self.inner.default_limit)
         };
-        let mut rows = self
+        let rows = self
             .select(model, filter, &args.order, limit, args.offset)
             .await?;
+        let mut rows = self.app_filter(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
-        let mut rows = self.app_filter(model, &self.inner.read_action, rows).await?;
         if let Some(selection) = selection {
             Box::pin(self.attach(model, &mut rows, selection)).await?;
         }
@@ -392,7 +405,7 @@ impl Session {
         keys.retain(|k| seen.insert(hkey(k)));
 
         let ability = self.ability(relation.target, &self.inner.read_action).await?;
-        let mut children = if keys.is_empty() {
+        let children = if keys.is_empty() {
             vec![]
         } else {
             let filter = filter::and(vec![
@@ -403,10 +416,10 @@ impl Session {
             self.select(relation.target, filter, &args.order, None, None)
                 .await?
         };
-        self.mask(relation.target, &ability, &mut children).await?;
         let mut children = self
             .app_filter(relation.target, &self.inner.read_action, children)
             .await?;
+        self.mask(relation.target, &ability, &mut children).await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
 
         let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();

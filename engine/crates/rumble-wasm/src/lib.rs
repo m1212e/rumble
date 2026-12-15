@@ -408,16 +408,35 @@ impl EngineBuilder {
         Ok(())
     }
 
-    pub fn query(&self, model: &str, list_name: Option<String>, single_name: Option<String>) -> Result<(), JsValue> {
+    pub fn query(
+        &self,
+        model: &str,
+        list_name: Option<String>,
+        single_name: Option<String>,
+        list_action: Option<String>,
+        read_action: Option<String>,
+    ) -> Result<(), JsValue> {
         with(self, |b| {
             let id = b.model(model)?;
             b.schema.queries.retain(|q| q.model != id);
-            b.schema.queries.push(QueryConfig { model: id, list_name, single_name });
+            b.schema.queries.push(QueryConfig {
+                model: id,
+                list_name,
+                single_name,
+                list_action,
+                read_action,
+            });
             Ok(())
         })
     }
 
-    pub fn count(&self, model: &str, name: Option<String>, is_allowed: Option<Function>) -> Result<(), JsValue> {
+    pub fn count(
+        &self,
+        model: &str,
+        name: Option<String>,
+        is_allowed: Option<Function>,
+        list_action: Option<String>,
+    ) -> Result<(), JsValue> {
         let guard: Option<rumble::graphql::Guard> = is_allowed.map(|f| {
             let f = SendWrapper::new(f);
             let g: rumble::graphql::Guard = Arc::new(move |ctx: rumble::Ctx| {
@@ -433,7 +452,7 @@ impl EngineBuilder {
             let id = b.model(model)?;
             let name = name.clone();
             b.schema.counts.retain(|c| !(c.model == id && c.name == name));
-            b.schema.counts.push(CountConfig { model: id, name, is_allowed: guard });
+            b.schema.counts.push(CountConfig { model: id, name, is_allowed: guard, list_action });
             Ok(())
         })
     }
@@ -562,7 +581,7 @@ impl Session {
         let s = self.inner.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
-            let n = s.count(id, filter.map(|f| f.expr)).await.map_err(err)?;
+            let n = s.count(id, filter.map(|f| f.expr), None).await.map_err(err)?;
             Ok(JsValue::from_f64(n as f64))
         })
     }

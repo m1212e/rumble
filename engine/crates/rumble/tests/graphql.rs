@@ -51,9 +51,9 @@ fn expose(b: &mut Builder) {
     let posts = b.model("posts").unwrap();
     b.schema.objects.push(ObjectConfig { model: users, type_name: "User".into(), fields: vec![] });
     b.schema.objects.push(ObjectConfig { model: posts, type_name: "Post".into(), fields: vec![] });
-    b.schema.queries.push(QueryConfig { model: users, list_name: None, single_name: None });
-    b.schema.queries.push(QueryConfig { model: posts, list_name: None, single_name: None });
-    b.schema.counts.push(CountConfig { model: posts, name: None, is_allowed: None });
+    b.schema.queries.push(QueryConfig::new(users));
+    b.schema.queries.push(QueryConfig::new(posts));
+    b.schema.counts.push(CountConfig { model: posts, name: None, is_allowed: None, list_action: None });
 }
 
 #[tokio::test(flavor = "multi_thread")]
