@@ -407,6 +407,20 @@ impl Session {
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
+        if let Some(selection) = selection {
+            match self.read_planned(model, &args, single, selection, action).await {
+                Ok(rows) => return Ok(rows.into_iter().map(Arc::new).collect()),
+                Err(crate::plan::PlanError::Failed(e)) => return Err(e),
+                Err(crate::plan::PlanError::Unsupported(why)) => {
+                    crate::telemetry::Span::start(
+                        self.telemetry(),
+                        self.span(),
+                        "rumble.plan.fallback",
+                        crate::telemetry::attrs([("rumble.plan.reason", why.into())]),
+                    );
+                }
+            }
+        }
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![
             args.filter.clone().unwrap_or_else(filter::always),
@@ -431,8 +445,20 @@ impl Session {
     /// Runs the application level filters of `model` and `action`. Each gets
     /// every row; a row stays if any filter keeps it.
     pub(crate) async fn app_filter(&self, model: ModelId, action: &str, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
-        let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
+        let Some(keep) = self.app_filter_keep(model, action, &rows).await? else {
             return Ok(rows);
+        };
+        Ok(rows
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(r, k)| k.then_some(r))
+            .collect())
+    }
+
+    /// Which rows the application level filters keep; `None` without filters.
+    pub(crate) async fn app_filter_keep(&self, model: ModelId, action: &str, rows: &[Row]) -> Result<Option<Vec<bool>>, Error> {
+        let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
+            return Ok(None);
         };
         let mut span = crate::telemetry::Span::start(
             self.telemetry(),
@@ -459,11 +485,7 @@ impl Session {
             }
         }
         span.set(crate::telemetry::attrs([("rumble.filters.allowed", keep.iter().filter(|k| **k).count().into())]));
-        Ok(rows
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(r, k)| k.then_some(r))
-            .collect())
+        Ok(Some(keep))
     }
 
     /// Marks the columns each row may not show.

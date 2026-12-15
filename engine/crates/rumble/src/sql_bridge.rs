@@ -15,8 +15,8 @@ use toasty_core::schema::Schema;
 use toasty_core::stmt::{Expr, Path, Value};
 
 const MARK: char = '\u{1}';
-const MATCH: &str = "\u{1}trgm-match:";
-const DISTANCE: &str = "\u{1}trgm-distance:";
+pub(crate) const MATCH: &str = "\u{1}trgm-match:";
+pub(crate) const DISTANCE: &str = "\u{1}trgm-distance:";
 
 /// `column % term`: the column is similar to the term.
 pub fn trigram_match(column: Path, term: &str) -> Expr {

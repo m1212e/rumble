@@ -6,6 +6,15 @@ GraphQL schema, resolves abilities, runs every query and speaks HTTP, SSE,
 WebSockets and REST. Hosts supply the database driver, the request context
 and their own resolvers. Postgres only.
 
+Reads go out as **one SQL statement** per root field: the engine compiles
+the whole GraphQL selection, nested relations included, into a single
+Postgres query (correlated subqueries with `jsonb_agg`, like Drizzle's
+relational queries). Ability filters, column masks (`CASE WHEN`), limits
+and ordering all run inside that statement, and one JSON string crosses the
+wasm boundary. Toasty keeps the schema, the writes and your own queries.
+Should the planner meet an expression it can't compile, that read falls back
+to one query per relation level and records a `rumble.plan.fallback` span.
+
 | Path                 | What it is                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------ |
 | `crates/rumble`      | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
@@ -97,7 +106,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `createYoga()`                                   | `handle(request)`, a fetch handler                               |
 | `createSofa()`                                   | `rest: true`                                                     |
 | `pubsub({ table }).updated(id)` after writes     | nothing; `changed(table)` only after raw SQL                     |
-| `resolveRelationalRules`, statement size options | gone: relations load in one query per level                      |
+| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth            |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options              |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name |

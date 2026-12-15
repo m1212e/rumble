@@ -19,6 +19,7 @@ pub mod http;
 pub mod loader;
 pub mod meta;
 pub mod pubsub;
+mod plan;
 pub mod webhook;
 pub mod rest;
 mod session;
