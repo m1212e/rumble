@@ -22,12 +22,18 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 async-trait.workspace = true
 pluralizer = "0.6"
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
+futures-channel = { version = "0.3", optional = true }
 
 [features]
 opentelemetry = ["dep:opentelemetry"]
+axum = ["dep:axum", "dep:futures-channel", "futures-util/sink"]
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 futures-util = { version = "0.3", features = ["std"] }
 futures-channel = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tokio-tungstenite = "0.28"
+axum = { version = "0.8", features = ["ws"] }

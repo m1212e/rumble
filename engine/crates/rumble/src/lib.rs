@@ -7,6 +7,8 @@
 //! query through Toasty.
 
 pub mod abilities;
+#[cfg(feature = "axum")]
+pub mod axum;
 pub mod catalog;
 mod error;
 mod errors_ext;
@@ -21,6 +23,7 @@ mod session;
 pub mod types;
 pub mod sql_bridge;
 pub mod telemetry;
+pub mod typed;
 pub mod value;
 pub mod where_input;
 pub mod ws;
@@ -41,6 +44,7 @@ pub use graphql::{
 };
 pub use rest::RestConfig;
 pub use telemetry::{Telemetry, TelemetryConfig};
+pub use typed::{context, Action, Actions, RuleBuilder};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;
