@@ -14,6 +14,10 @@ pub(crate) struct Inner {
     pub abilities: Arc<Compiled>,
     pub default_limit: Option<i64>,
     pub read_action: String,
+    /// Searchable columns per model.
+    pub search: std::collections::HashMap<ModelId, Vec<usize>>,
+    pub search_threshold: Option<f64>,
+    pub search_ready: tokio::sync::OnceCell<()>,
 }
 
 /// One request against the engine. Host resolvers receive it to read and

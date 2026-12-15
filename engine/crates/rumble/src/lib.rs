@@ -16,6 +16,7 @@ pub mod http;
 pub mod loader;
 pub mod meta;
 mod session;
+pub mod sql_bridge;
 pub mod value;
 pub mod where_input;
 
@@ -29,7 +30,7 @@ pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, R
 pub use catalog::Catalog;
 pub use error::Error;
 pub use graphql::{
-    CountConfig, CustomField, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
+    CountConfig, CustomField, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
 pub use http::{Cors, HttpConfig, HttpRequest, HttpResponse};
@@ -75,7 +76,7 @@ impl Builder {
             .pool_wait_timeout(None)
             .pool_create_timeout(None)
             .max_pool_size(1);
-        let db = builder.build(driver).await?;
+        let db = builder.build(sql_bridge::Bridge(driver)).await?;
         Self::new(db, &names)
     }
 
@@ -89,6 +90,12 @@ impl Builder {
 
     pub fn build(self) -> Result<Rumble, Error> {
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
+        let search = graphql::search_columns(&self.meta, &self.schema)?;
+        if let Some(t) = self.schema.search.as_ref().and_then(|s| s.threshold) {
+            if !(0.0..=1.0).contains(&t) {
+                return Err(Error::new("the search threshold must be between 0 and 1"));
+            }
+        }
         let inner = Arc::new(Inner {
             db: self.db,
             meta: self.meta,
@@ -98,6 +105,9 @@ impl Builder {
             }),
             default_limit: self.default_limit,
             read_action: self.read_action,
+            search,
+            search_threshold: self.schema.search.as_ref().and_then(|s| s.threshold),
+            search_ready: Default::default(),
         });
         Ok(Rumble { inner, schema })
     }

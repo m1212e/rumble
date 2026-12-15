@@ -14,18 +14,6 @@ use crate::meta::Meta;
 use crate::value::from_gql;
 use crate::Error;
 
-fn extend(prefix: Option<&Path>, model: ModelId, index: usize) -> Path {
-    let step = Path::field(model, index);
-    match prefix {
-        None => step,
-        Some(p) => {
-            let mut p = p.clone();
-            p.chain(&step);
-            p
-        }
-    }
-}
-
 /// Restricts client filters to what the caller may read: masking hides
 /// values after a query ran, but a filter or sort runs on the real values.
 ///
@@ -142,57 +130,6 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                         Expr::in_subquery(path.into_stmt(), query)
                     };
                     operands.push(filter::and(vec![guard.visible_all(model, &r.source_fields), related]));
-                } else {
-                    return Err(Error::new(format!(
-                        "unknown field `{key}` in the where argument of `{}`",
-                        m.name
-                    )));
-                }
-            }
-        }
-    }
-    Ok(filter::and(operands))
-}
-
-/// Turns a model's where input into a filter on that model. `prefix` is the
-/// path from the queried model to `model` when filtering through belongs-to
-/// relations.
-pub fn to_expr(
-    meta: &Meta,
-    model: ModelId,
-    input: &Gql,
-    prefix: Option<&Path>,
-) -> Result<Expr, Error> {
-    let Gql::Object(fields) = input else {
-        return Ok(filter::always());
-    };
-    let m = meta.model(model);
-    let mut operands = Vec::new();
-    for (key, value) in fields {
-        if matches!(value, Gql::Null) {
-            continue;
-        }
-        let key = key.as_str();
-        match key {
-            "AND" => operands.push(filter::and(list(value, |v| {
-                to_expr(meta, model, v, prefix)
-            })?)),
-            "OR" => operands.push(filter::or(list(value, |v| {
-                to_expr(meta, model, v, prefix)
-            })?)),
-            "NOT" => operands.push(filter::not(to_expr(meta, model, value, prefix)?)),
-            _ => {
-                if let Some(column) = m.column(key) {
-                    let path = extend(prefix, model, column.index);
-                    operands.push(column_filter(&path, &column.ty, value)?);
-                } else if let Some(relation) = m.relation(key) {
-                    let path = extend(prefix, model, relation.index);
-                    if relation.many {
-                        let inner = to_expr(meta, relation.target, value, None)?;
-                        operands.push(filter::any(path, relation.target, inner));
-                    } else {
-                        operands.push(to_expr(meta, relation.target, value, Some(&path))?);
-                    }
                 } else {
                     return Err(Error::new(format!(
                         "unknown field `{key}` in the where argument of `{}`",

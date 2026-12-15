@@ -64,6 +64,101 @@ pub struct ObjectConfig {
     pub model: ModelId,
     pub type_name: String,
     pub fields: Vec<CustomField>,
+    /// The columns the `search` argument looks at.
+    pub search: SearchColumns,
+}
+
+impl ObjectConfig {
+    pub fn new(model: ModelId, type_name: impl Into<String>) -> Self {
+        Self {
+            model,
+            type_name: type_name.into(),
+            fields: vec![],
+            search: SearchColumns::default(),
+        }
+    }
+}
+
+/// Which columns of a model fuzzy search looks at.
+#[derive(Clone, Debug, Default)]
+pub enum SearchColumns {
+    /// Every text column.
+    #[default]
+    Text,
+    /// No search argument for this model.
+    Off,
+    /// Only these columns.
+    Only(Vec<String>),
+}
+
+/// Fuzzy search with pg_trgm on list queries and relations.
+#[derive(Clone, Debug, Default)]
+pub struct Search {
+    /// The similarity (0 to 1) a row needs to match; Postgres defaults to 0.3.
+    pub threshold: Option<f64>,
+}
+
+/// The searchable columns per model, for the models that have search.
+pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashMap<ModelId, Vec<usize>>, Error> {
+    let mut out = HashMap::new();
+    if config.search.is_none() {
+        return Ok(out);
+    }
+    for object in &config.objects {
+        let m = meta.model(object.model);
+        let searchable = |c: &crate::meta::ColumnMeta| c.kind == ScalarKind::String;
+        let columns: Vec<usize> = match &object.search {
+            SearchColumns::Off => continue,
+            SearchColumns::Text => m.columns.iter().filter(|c| searchable(c)).map(|c| c.index).collect(),
+            SearchColumns::Only(names) => {
+                if names.is_empty() {
+                    return Err(Error::new(format!(
+                        "search on `{}` names no columns; turn it off instead",
+                        m.name
+                    )));
+                }
+                names
+                    .iter()
+                    .map(|n| {
+                        let c = m.column(n).ok_or_else(|| {
+                            Error::new(format!("search on `{}` names `{n}`, which it does not have", m.name))
+                        })?;
+                        if !searchable(c) {
+                            return Err(Error::new(format!(
+                                "search on `{}` names `{n}`, which is not a text column",
+                                m.name
+                            )));
+                        }
+                        Ok(c.index)
+                    })
+                    .collect::<Result<_, _>>()?
+            }
+        };
+        if !columns.is_empty() {
+            out.insert(object.model, columns);
+        }
+    }
+    Ok(out)
+}
+
+fn search_name(type_name: &str) -> String {
+    format!("{type_name}SearchInputArgument")
+}
+
+fn search_types(m: &ModelMeta, type_name: &str, columns: &[usize]) -> (Enum, InputObject) {
+    let fields = format!("{type_name}SearchFieldEnum");
+    let mut e = Enum::new(&fields).description(format!("A column of {} the search can look at", m.name));
+    for c in columns {
+        e = e.item(m.columns[*c].name.clone());
+    }
+    let input = InputObject::new(search_name(type_name))
+        .description("Finds rows similar to `term`, closest first")
+        .field(InputValue::new("term", TypeRef::named_nn(TypeRef::STRING)))
+        .field(
+            InputValue::new("fields", TypeRef::named_nn_list(fields))
+                .description("Only these columns; all searchable columns without"),
+        );
+    (e, input)
 }
 
 #[derive(Clone)]
@@ -105,6 +200,8 @@ pub struct SchemaConfig {
     pub query_fields: Vec<CustomField>,
     pub mutation_fields: Vec<CustomField>,
     pub limits: Limits,
+    /// `None` turns search off.
+    pub search: Option<Search>,
 }
 
 /// Protects the API from expensive requests. The default suits production:
@@ -191,6 +288,7 @@ fn rows_value(rows: Vec<Arc<Row>>) -> FieldValue<'static> {
 
 struct Names {
     types: HashMap<ModelId, String>,
+    search: HashMap<ModelId, Vec<usize>>,
 }
 
 impl Names {
@@ -245,7 +343,7 @@ fn column_type(kind: ScalarKind, nullable: bool) -> TypeRef {
     }
 }
 
-fn relation_args(field: Field, target: &str, many: bool) -> Field {
+fn relation_args(field: Field, target: &str, many: bool, search: bool) -> Field {
     let mut field = field
         .argument(InputValue::new("where", TypeRef::named(where_name(target))))
         .argument(InputValue::new("orderBy", TypeRef::named(order_name(target))));
@@ -253,6 +351,9 @@ fn relation_args(field: Field, target: &str, many: bool) -> Field {
         field = field
             .argument(InputValue::new("limit", TypeRef::named(TypeRef::INT)))
             .argument(InputValue::new("offset", TypeRef::named(TypeRef::INT)));
+        if search {
+            field = field.argument(InputValue::new("search", TypeRef::named(search_name(target))));
+        }
     }
     field
 }
@@ -418,7 +519,7 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                 })
             })
         });
-        let field = relation_args(field, target, relation.many).description(format!(
+        let field = relation_args(field, target, relation.many, names.search.contains_key(&relation.target)).description(format!(
             "Get the {} related to this {}",
             relation.name,
             singular(&m.name)
@@ -464,6 +565,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             .iter()
             .map(|o| (o.model, o.type_name.clone()))
             .collect(),
+        search: search_columns(&meta, config)?,
     };
 
     let mut query = Object::new("Query");
@@ -492,6 +594,10 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             .register(object_type(&meta, m, object, &names)?)
             .register(where_input(&meta, m, &names, &object.type_name))
             .register(order_input(m, &object.type_name));
+        if let Some(columns) = names.search.get(&object.model) {
+            let (e, input) = search_types(m, &object.type_name, columns);
+            builder = builder.register(e).register(input);
+        }
     }
 
     for q in &config.queries {
@@ -531,7 +637,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             })
         });
         query = query.field(
-            relation_args(list, type_name, true).description(format!("List all {list_name}")),
+            relation_args(list, type_name, true, names.search.contains_key(&model)).description(format!("List all {list_name}")),
         );
 
         let pk: Vec<(String, usize)> = m

@@ -72,49 +72,10 @@ impl Row {
 #[derive(Debug, Clone, Default)]
 pub struct ListArgs {
     pub filter: Option<Expr>,
-    pub order: Vec<(usize, Direction)>,
+    /// Sort keys, first one first.
+    pub order: Vec<(Expr, Direction)>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl ListArgs {
-    /// Reads `where`, `orderBy`, `limit` and `offset` field arguments.
-    pub fn from_arguments(
-        meta: &Meta,
-        model: ModelId,
-        args: &[(async_graphql::Name, Gql)],
-    ) -> Result<Self, Error> {
-        let mut out = ListArgs::default();
-        let m = meta.model(model);
-        for (name, value) in args {
-            if matches!(value, Gql::Null) {
-                continue;
-            }
-            match name.as_str() {
-                "where" => out.filter = Some(where_input::to_expr(meta, model, value, None)?),
-                "orderBy" => {
-                    if let Gql::Object(fields) = value {
-                        for (col, dir) in fields {
-                            let Some(c) = m.column(col.as_str()) else {
-                                return Err(Error::new(format!("cannot order by `{col}`")));
-                            };
-                            let dir = match dir {
-                                Gql::Enum(e) if e.as_str() == "desc" => Direction::Desc,
-                                Gql::String(s) if s == "desc" => Direction::Desc,
-                                Gql::Null => continue,
-                                _ => Direction::Asc,
-                            };
-                            out.order.push((c.index, dir));
-                        }
-                    }
-                }
-                "limit" => out.limit = int(value),
-                "offset" => out.offset = int(value),
-                _ => {}
-            }
-        }
-        Ok(out)
-    }
 }
 
 impl Session {
@@ -127,7 +88,7 @@ impl Session {
         action: Option<&str>,
     ) -> Result<ListArgs, Error> {
         let meta = self.inner.meta.clone();
-        let mut out = ListArgs::from_arguments(&meta, model, &[])?;
+        let mut out = ListArgs::default();
         // client filters and sorting only see what the requester may read:
         // the listed model with the action it is read with, related models
         // with the read action
@@ -139,7 +100,7 @@ impl Session {
                     models.insert(model);
                     where_input::models_used(&meta, model, value, &mut models);
                 }
-                ("orderBy", _) => {
+                ("orderBy" | "search", _) => {
                     models.insert(model);
                 }
                 _ => {}
@@ -174,7 +135,9 @@ impl Session {
                                 _ => Direction::Asc,
                             };
                             match guard.visible(model, c.index) {
-                                Expr::Value(Value::Bool(true)) => out.order.push((c.index, dir)),
+                                Expr::Value(Value::Bool(true)) => {
+                                    out.order.push((Path::field(model, c.index).into_stmt(), dir))
+                                }
                                 // no row exposes it: sorting by it changes nothing
                                 Expr::Value(Value::Bool(false)) => {}
                                 _ => {
@@ -188,10 +151,92 @@ impl Session {
                 }
                 "limit" => out.limit = int(value),
                 "offset" => out.offset = int(value),
+                "search" => self.search(model, value, &guard, &mut out).await?,
                 _ => {}
             }
         }
         Ok(out)
+    }
+
+    /// Narrows to rows similar to the search term, closest last in the sort
+    /// order (after the client's `orderBy`). Searches only columns the caller
+    /// may read on every row: one only some rows expose would tell whether a
+    /// hidden value matches.
+    async fn search(
+        &self,
+        model: ModelId,
+        input: &Gql,
+        guard: &where_input::Guard,
+        out: &mut ListArgs,
+    ) -> Result<(), Error> {
+        let Some(server) = self.inner.search.get(&model) else {
+            return Ok(());
+        };
+        let Gql::Object(input) = input else { return Ok(()) };
+        let term = match input.get("term") {
+            Some(Gql::String(t)) if !t.is_empty() => t.clone(),
+            _ => return Ok(()),
+        };
+        let m = self.meta().model(model);
+        let requested: Option<Vec<String>> = match input.get("fields") {
+            Some(Gql::List(items)) => Some(
+                items
+                    .iter()
+                    .filter_map(|v| match v {
+                        Gql::Enum(e) => Some(e.to_string()),
+                        Gql::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let columns: Vec<usize> = server
+            .iter()
+            .copied()
+            .filter(|c| requested.as_ref().is_none_or(|r| r.contains(&m.columns[*c].name)))
+            .filter(|c| matches!(guard.visible(model, *c), Expr::Value(Value::Bool(true))))
+            .collect();
+        let matches = columns
+            .iter()
+            .map(|c| crate::sql_bridge::trigram_match(Path::field(model, *c), &term))
+            .collect();
+        // nothing the caller may search: no row matches, rather than every one
+        let matches = filter::or(matches);
+        out.filter = Some(match out.filter.take() {
+            Some(f) => filter::and(vec![f, matches]),
+            None => matches,
+        });
+        let paths = columns.iter().map(|c| Path::field(model, *c)).collect();
+        if let Some(distance) = crate::sql_bridge::trigram_distance(paths, &term) {
+            out.order.push((distance, Direction::Asc));
+        }
+        self.prepare_search().await;
+        Ok(())
+    }
+
+    /// Installs pg_trgm and sets the similarity threshold, once.
+    async fn prepare_search(&self) {
+        let inner = &self.inner;
+        inner
+            .search_ready
+            .get_or_init(|| async {
+                let mut db = inner.db.clone();
+                // may fail without the privilege; then it has to be installed already
+                let _ = toasty::sql::statement("CREATE EXTENSION IF NOT EXISTS pg_trgm").exec(&mut db).await;
+                if let Some(t) = inner.search_threshold {
+                    // new connections pick it up; the current one right away
+                    let _ = toasty::sql::statement(&format!(
+                        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trgm.similarity_threshold = {t}', current_database()); END $$"
+                    ))
+                    .exec(&mut db)
+                    .await;
+                    let _ = toasty::sql::statement(&format!("SET pg_trgm.similarity_threshold = {t}"))
+                        .exec(&mut db)
+                        .await;
+                }
+            })
+            .await;
     }
 }
 
@@ -250,7 +295,7 @@ impl Session {
         &self,
         model: ModelId,
         filter: Expr,
-        order: &[(usize, Direction)],
+        order: &[(Expr, Direction)],
         limit: Option<i64>,
         offset: Option<i64>,
     ) -> Result<Vec<Row>, Error> {
@@ -263,8 +308,8 @@ impl Session {
             query.order_by = Some(OrderBy {
                 exprs: order
                     .iter()
-                    .map(|(f, d)| OrderByExpr {
-                        expr: Path::field(model, *f).into_stmt(),
+                    .map(|(e, d)| OrderByExpr {
+                        expr: e.clone(),
                         order: Some(*d),
                     })
                     .collect(),

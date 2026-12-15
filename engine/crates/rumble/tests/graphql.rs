@@ -49,8 +49,8 @@ fn replace_db(url: &str, db: &str) -> String {
 fn expose(b: &mut Builder) {
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
-    b.schema.objects.push(ObjectConfig { model: users, type_name: "User".into(), fields: vec![] });
-    b.schema.objects.push(ObjectConfig { model: posts, type_name: "Post".into(), fields: vec![] });
+    b.schema.objects.push(ObjectConfig::new(users, "User"));
+    b.schema.objects.push(ObjectConfig::new(posts, "Post"));
     b.schema.queries.push(QueryConfig::new(users));
     b.schema.queries.push(QueryConfig::new(posts));
     b.schema.counts.push(CountConfig { model: posts, name: None, is_allowed: None, list_action: None });
@@ -110,4 +110,26 @@ async fn masks_columns_per_row() {
     assert_eq!(serde_json::to_value(&res.errors[0].path).unwrap(), serde_json::json!(["users", 1, "email"]));
     // email is non-null, so the error nulls the row, the list and the data
     assert_eq!(json["data"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_with_trigrams() {
+    let Some(mut b) = setup("search").await else { return };
+    expose(&mut b);
+    b.schema.search = Some(rumble::Search::default());
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    let rumble = b.build().unwrap();
+    rumble.raw("create extension if not exists pg_trgm").await.unwrap();
+    let res = rumble
+        .execute(
+            rumble.session(Arc::new(())),
+            r#"{ users(search: {term: "Ada"}) { id posts(search: {term: "A2", fields: [title]}) { id } } }"#,
+        )
+        .await;
+    let json = serde_json::to_value(&res).unwrap();
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_eq!(json["data"]["users"], serde_json::json!([{ "id": "u1", "posts": [{ "id": "p2" }] }]));
 }

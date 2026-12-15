@@ -37,6 +37,12 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
   /** The actions abilities can grant. */
   actions?: readonly Action[];
   /**
+   * Fuzzy search (Postgres pg_trgm): list queries and relations get a
+   * `search: { term, fields }` argument, results come closest first.
+   * `threshold` (0 to 1) is the similarity a row needs, Postgres uses 0.3.
+   */
+  search?: boolean | { enabled?: boolean; threshold?: number };
+  /**
    * Discloses the API's structure: answers introspection, serves GraphiQL to
    * browsers and lifts `limits`. Defaults to `NODE_ENV === "development"`.
    */
@@ -92,6 +98,8 @@ export async function rumble<
   const { catalog, columns } = catalogFromDrizzle(relations);
   const builder: EngineBuilder = await EngineBuilder.create(JSON.stringify(catalog), toDriver(options.db));
   builder.defaultLimit(options.defaultLimit ?? undefined);
+  const search = typeof options.search === "object" ? options.search : { enabled: options.search };
+  if (search.enabled ?? typeof options.search === "object") builder.search(search.threshold);
   const apiDocs = options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
   const limit = (value: number | null | undefined, fallback: number) =>
     apiDocs || value === null ? undefined : (value ?? fallback);
@@ -241,6 +249,8 @@ export async function rumble<
     table: T;
     refName?: string;
     fields?: Record<string, FieldConfig<RowOf<DB, T>, any, any, Ctx>>;
+    /** The columns `search` looks at: all text columns without, `false` for no search. */
+    search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
   }): ObjectRef<T> {
     ensureNotBuilt("object()");
     const name = config.refName ?? defaultTypeName(config.table);
@@ -248,6 +258,7 @@ export async function rumble<
       config.table,
       name,
       Object.entries(config.fields ?? {}).map(([n, f]) => fieldDef(n, f)),
+      config.search === false ? null : config.search ? [...config.search.columns] : undefined,
     );
     return { table: config.table, name };
   }

@@ -293,6 +293,7 @@ fn js_error(e: JsValue) -> rumble::Error {
 impl EngineBuilder {
     /// Connects to the models of `catalog` (JSON) through a JS driver.
     pub fn create(catalog: String, driver: JsValue) -> Promise {
+        console_error_panic_hook::set_once();
         runtime::spawn(async move {
             let catalog = Catalog::from_json(&catalog).map_err(err)?;
             let driver = driver::JsDriver::new(driver);
@@ -395,6 +396,14 @@ impl EngineBuilder {
         })
     }
 
+    /// Turns on fuzzy search (pg_trgm).
+    pub fn search(&self, threshold: Option<f64>) -> Result<(), JsValue> {
+        with(self, |b| {
+            b.schema.search = Some(rumble::Search { threshold });
+            Ok(())
+        })
+    }
+
     /// Request limits; `None` lifts one.
     pub fn limits(
         &self,
@@ -430,7 +439,8 @@ impl EngineBuilder {
     }
 
     /// Exposes a model as an object type with extra fields.
-    pub fn object(&self, model: &str, type_name: String, fields: Array) -> Result<(), JsValue> {
+    /// `search`: `undefined` searches every text column, `null` none, a list those columns.
+    pub fn object(&self, model: &str, type_name: String, fields: Array, search: JsValue) -> Result<(), JsValue> {
         let mut guard = self.inner.borrow_mut();
         let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
         let id = b.model(model).map_err(err)?;
@@ -439,7 +449,15 @@ impl EngineBuilder {
             .map(|f| custom_field(b, &f))
             .collect::<Result<Vec<_>, _>>()?;
         b.schema.objects.retain(|o| o.model != id);
-        b.schema.objects.push(ObjectConfig { model: id, type_name, fields });
+        let search = if search.is_undefined() {
+            rumble::SearchColumns::Text
+        } else if search.is_null() {
+            rumble::SearchColumns::Off
+        } else {
+            let columns: Array = search.dyn_into().map_err(|_| err("search: expected a list of columns"))?;
+            rumble::SearchColumns::Only(columns.iter().filter_map(|c| c.as_string()).collect())
+        };
+        b.schema.objects.push(ObjectConfig { search, fields, ..ObjectConfig::new(id, type_name) });
         Ok(())
     }
 
