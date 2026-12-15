@@ -1,0 +1,103 @@
+import type { ColumnFilter, Filter, ManyFilter } from "./filters";
+
+type Relations<DB> = DB extends { _: { relations: infer R } } ? R : never;
+
+export type TableKeys<DB> = Extract<keyof Relations<DB>, string>;
+
+type TableOf<DB, T extends string> = Relations<DB> extends Record<T, { table: infer Tab }> ? Tab : never;
+
+export type RowOf<DB, T extends string> = TableOf<DB, T> extends { $inferSelect: infer R } ? R : Record<string, unknown>;
+
+type RelationsOf<DB, T extends string> = Relations<DB> extends Record<T, { relations: infer R }> ? R : {};
+
+type RelationFields<DB, Rel> = Rel extends { targetTableName: infer Target extends string; relationType: "many" }
+  ? ManyFilter<FieldsOf<DB, Target>>
+  : Rel extends { targetTableName: infer Target extends string }
+    ? FieldsOf<DB, Target>
+    : any;
+
+/** The filter builders of a table: its columns and its relations. */
+export type FieldsOf<DB, T extends string> = {
+  [C in keyof RowOf<DB, T>]-?: ColumnFilter<NonNullable<RowOf<DB, T>[C]>>;
+} & {
+  [R in keyof RelationsOf<DB, T>]: RelationFields<DB, RelationsOf<DB, T>[R]>;
+};
+
+/** The columns a rule exposes: a list, or a map like drizzle's `columns`. */
+export type Columns<Row> = readonly (keyof Row & string)[] | Partial<Record<keyof Row & string, boolean>>;
+
+export type AbilityGrant<F, Row = Record<string, unknown>> = {
+  /** The rows the rule applies to; every row when left out. */
+  where?: Filter | ((fields: F) => Filter);
+  /** The columns the rule exposes; every column when left out. */
+  columns?: Columns<Row>;
+  /** The most rows one read may return under this rule. */
+  limit?: number;
+};
+
+/** What a dynamic rule answers: a grant, a filter, everything, or nothing. */
+export type AbilityAnswer<F, Row = Record<string, unknown>> =
+  | AbilityGrant<F, Row>
+  | Filter
+  | "allow"
+  | undefined
+  | null;
+
+export type AbilityCondition<F, Ctx, Row = Record<string, unknown>> =
+  | AbilityGrant<F, Row>
+  | Filter
+  | ((ctx: Ctx, fields: F) => AbilityAnswer<F, Row> | Promise<AbilityAnswer<F, Row>>);
+
+export type ObjectRef<T extends string> = { table: T; name: string };
+
+type Scalar<S extends string> = S extends "String" | "ID"
+  ? string
+  : S extends "Int" | "Float"
+    ? number
+    : S extends "Boolean"
+      ? boolean
+      : unknown;
+
+/** The TypeScript type of a GraphQL type string, e.g. `"[Int!]"` -> `number[] | null | undefined`. */
+export type ArgType<S extends string> = S extends `${infer Inner}!`
+  ? NonNullable<ArgType<Inner>>
+  : S extends `[${infer Inner}]`
+    ? ArgType<Inner>[] | null | undefined
+    : Scalar<S> | null | undefined;
+
+export type ArgsOf<A extends Record<string, string>> = { [K in keyof A]: ArgType<A[K]> };
+
+export type RequestTools<DB, Action extends string> = {
+  /** Reads and writes through the caller's abilities. */
+  db: {
+    [T in TableKeys<DB>]: {
+      findMany(opts?: {
+        where?: Filter | ((fields: FieldsOf<DB, T>) => Filter);
+        limit?: number;
+        offset?: number;
+        action?: Action;
+      }): Promise<RowOf<DB, T>[]>;
+      findFirst(opts?: {
+        where?: Filter | ((fields: FieldsOf<DB, T>) => Filter);
+        action?: Action;
+      }): Promise<RowOf<DB, T> | undefined>;
+      count(opts?: { where?: Filter | ((fields: FieldsOf<DB, T>) => Filter) }): Promise<number>;
+      update(opts: {
+        where: Filter | ((fields: FieldsOf<DB, T>) => Filter);
+        set: Partial<RowOf<DB, T>>;
+        action?: Action;
+      }): Promise<RowOf<DB, T>[]>;
+    };
+  };
+  abilities: { [T in TableKeys<DB>]: { filter(action: Action): Promise<Filter> } };
+};
+
+export type FieldConfig<Parent, A extends Record<string, string>, _Out, Ctx> = {
+  /** A GraphQL type like `"String!"`, an object ref, or `[ref]` for a list. */
+  type: string | ObjectRef<any> | [ObjectRef<any>];
+  /** For object types: whether the field may be null. */
+  nullable?: boolean;
+  args?: A;
+  description?: string;
+  resolve: (parent: Parent, args: ArgsOf<A>, ctx: Ctx, tools: RequestTools<any, any>) => unknown;
+};

@@ -1,0 +1,148 @@
+// Turns a drizzle schema and its relations into the catalog the engine
+// builds its Toasty models from.
+
+import { getColumns, getTableName } from "drizzle-orm";
+import { RumbleError } from "./error";
+
+export type CatalogField = {
+  name: string;
+  column?: string;
+  type?: string;
+  nullable?: boolean;
+  primaryKey?: boolean;
+  auto?: boolean;
+  belongsTo?: { target: string; key: string; references: string };
+  hasMany?: { target: string; pair: string };
+  hasOne?: { target: string; pair: string };
+};
+
+export type CatalogModel = { name: string; table: string; fields: CatalogField[] };
+export type Catalog = { models: CatalogModel[] };
+
+/** Column names, by table key, as the host sees them. */
+export type ColumnInfo = Record<string, { columns: string[]; primaryKey: string[] }>;
+
+function scalarType(column: any): string {
+  const ct: string = column.columnType ?? "";
+  const dt: string = column.dataType ?? "";
+  if (column.dimensions) {
+    throw new RumbleError(`array column "${column.name}" is not supported yet`);
+  }
+  if (ct === "PgBoolean") return "bool";
+  if (ct === "PgSmallInt" || ct === "PgSmallSerial") return "i16";
+  if (ct === "PgInteger" || ct === "PgSerial") return "i32";
+  if (ct.startsWith("PgBigInt") || ct === "PgBigSerial53" || ct === "PgBigSerial64") return "i64";
+  if (ct === "PgReal") return "f32";
+  if (ct === "PgDoublePrecision" || ct === "PgNumericNumber") return "f64";
+  if (dt.startsWith("string")) return "string";
+  if (dt.startsWith("number")) return "f64";
+  if (dt.startsWith("boolean")) return "bool";
+  throw new RumbleError(
+    `column "${column.name}" has type ${column.getSQLType?.() ?? ct}, which the engine does not support yet`,
+  );
+}
+
+const columnOf = (c: any) => c?._?.column ?? c;
+
+/** Builds the catalog from a drizzle instance created with `relations`. */
+export function catalogFromDrizzle(relations: Record<string, any>): {
+  catalog: Catalog;
+  columns: ColumnInfo;
+} {
+  const tables = Object.entries(relations) as [string, any][];
+  const keyOfTable = new Map<any, string>();
+  for (const [key, entry] of tables) keyOfTable.set(entry.table, key);
+
+  // ts key of a column object, per table
+  const columnKey = (tableKey: string, column: any) => {
+    const cols = getColumns(relations[tableKey].table) as Record<string, any>;
+    const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
+    if (!found) throw new RumbleError(`column ${columnOf(column).name} not found on ${tableKey}`);
+    return found[0];
+  };
+
+  const models = new Map<string, CatalogModel>();
+  const columns: ColumnInfo = {};
+
+  for (const [key, entry] of tables) {
+    const cols = getColumns(entry.table) as Record<string, any>;
+    const fields: CatalogField[] = [];
+    const primaryKey: string[] = [];
+    for (const [name, c] of Object.entries(cols)) {
+      if (c.primary) primaryKey.push(name);
+      fields.push({
+        name,
+        column: c.name !== name ? c.name : undefined,
+        type: scalarType(c),
+        nullable: !c.notNull,
+        primaryKey: !!c.primary,
+        auto: c.columnType?.includes("Serial") || undefined,
+      });
+    }
+    if (primaryKey.length === 0) {
+      throw new RumbleError(`table "${key}" has no primary key`);
+    }
+    columns[key] = { columns: Object.keys(cols), primaryKey };
+    models.set(key, { name: key, table: getTableName(entry.table), fields });
+  }
+
+  // belongs-to first, so has-many can name its pair
+  const belongsTo: { from: string; field: string; key: string[]; target: string; references: string[] }[] = [];
+  for (const [key, entry] of tables) {
+    for (const [name, rel] of Object.entries(entry.relations ?? {}) as [string, any][]) {
+      if (rel.relationType === "many" || rel.constructor?.name === "Many") continue;
+      const target = rel.targetTableName as string;
+      const src = rel.sourceColumns.map((c: any) => columnKey(key, c));
+      const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
+      const srcIsPk = src.every((c: string) => columns[key].primaryKey.includes(c));
+      const tgtIsPk = tgt.every((c: string) => columns[target].primaryKey.includes(c));
+      if (srcIsPk && !tgtIsPk) continue; // a has-one, handled below
+      if (src.length !== 1) throw new RumbleError(`relation ${key}.${name}: composite keys are not supported yet`);
+      belongsTo.push({ from: key, field: name, key: src, target, references: tgt });
+      models.get(key)!.fields.push({
+        name,
+        belongsTo: { target, key: src[0], references: tgt[0] },
+      });
+    }
+  }
+
+  const pairFor = (owner: string, target: string, ownerCols: string[], targetCols: string[], relName: string) => {
+    const existing = belongsTo.find(
+      (b) =>
+        b.from === target &&
+        b.target === owner &&
+        b.key.join() === targetCols.join() &&
+        b.references.join() === ownerCols.join(),
+    );
+    if (existing) return existing.field;
+    // the other side has no `one` relation back: add a hidden one
+    const field = `__${owner}_${relName}`;
+    belongsTo.push({ from: target, field, key: targetCols, target: owner, references: ownerCols });
+    models.get(target)!.fields.push({
+      name: field,
+      belongsTo: { target: owner, key: targetCols[0], references: ownerCols[0] },
+    });
+    return field;
+  };
+
+  for (const [key, entry] of tables) {
+    for (const [name, rel] of Object.entries(entry.relations ?? {}) as [string, any][]) {
+      const target = rel.targetTableName as string;
+      const src = rel.sourceColumns.map((c: any) => columnKey(key, c));
+      const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
+      const many = rel.relationType === "many" || rel.constructor?.name === "Many";
+      if (!many) {
+        const srcIsPk = src.every((c: string) => columns[key].primaryKey.includes(c));
+        const tgtIsPk = tgt.every((c: string) => columns[target].primaryKey.includes(c));
+        if (!(srcIsPk && !tgtIsPk)) continue;
+      }
+      if (src.length !== 1) throw new RumbleError(`relation ${key}.${name}: composite keys are not supported yet`);
+      const pair = pairFor(key, target, src, tgt, name);
+      models.get(key)!.fields.push(
+        many ? { name, hasMany: { target, pair } } : { name, hasOne: { target, pair } },
+      );
+    }
+  }
+
+  return { catalog: { models: [...models.values()] }, columns };
+}

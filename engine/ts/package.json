@@ -1,0 +1,28 @@
+{
+  "name": "@m1212e/rumble-next",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "rumble on the shared Rust engine (wasm)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build:wasm": "../build-wasm.sh",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "1.0.0-rc.6"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/pg": "^8.23.1",
+    "drizzle-orm": "1.0.0-rc.6",
+    "drizzle-seed": "1.0.0-rc.5",
+    "graphql": "^17.1.0",
+    "pg": "^8.23.1",
+    "typescript": "^5.9.0"
+  }
+}

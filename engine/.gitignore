@@ -2,3 +2,5 @@ target/
 spike/node_modules/
 spike/pkg-node/
 spike/pkg-web/
+ts/node_modules/
+ts/wasm/

@@ -84,13 +84,40 @@ fn param(value: &Value) -> JsValue {
     match value {
         Value::Null => JsValue::NULL,
         Value::Bool(b) => JsValue::from_bool(*b),
+        Value::I8(n) => JsValue::from_f64(*n as f64),
+        Value::I16(n) => JsValue::from_f64(*n as f64),
         Value::I32(n) => JsValue::from_f64(*n as f64),
+        Value::U8(n) => JsValue::from_f64(*n as f64),
+        Value::U16(n) => JsValue::from_f64(*n as f64),
+        Value::U32(n) => JsValue::from_f64(*n as f64),
+        Value::U64(n) => JsValue::from_str(&n.to_string()),
+        Value::F32(n) => JsValue::from_f64(*n as f64),
         // as a string so 64-bit ids keep their precision; Postgres casts it
         Value::I64(n) => JsValue::from_str(&n.to_string()),
         Value::F64(n) => JsValue::from_f64(*n),
         Value::String(s) => JsValue::from_str(s),
+        Value::List(items) => items.iter().map(param).collect::<Array>().into(),
         other => JsValue::from_str(&format!("{other:?}")),
     }
+}
+
+fn as_i64(value: &JsValue) -> Option<i64> {
+    if let Some(s) = value.as_string() {
+        return s.parse().ok();
+    }
+    if let Some(n) = value.as_f64() {
+        return Some(n as i64);
+    }
+    if value.is_bigint() {
+        return i64::try_from(js_sys::BigInt::from(value.clone())).ok();
+    }
+    None
+}
+
+fn as_f64(value: &JsValue) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_string().and_then(|s| s.parse().ok()))
 }
 
 fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
@@ -98,20 +125,22 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
         return Ok(Value::Null);
     }
     let bad = |what: &'static str| toasty_core::Error::type_conversion(Value::Null, what);
+    let int = || as_i64(&value).ok_or_else(|| bad("integer"));
     Ok(match ty {
-        Some(stmt::Type::I64) => match value.as_string() {
-            Some(s) => Value::I64(s.parse().map_err(|_| bad("i64"))?),
-            None => match value.as_f64() {
-                Some(n) => Value::I64(n as i64),
-                None => {
-                    Value::I64(i64::try_from(js_sys::BigInt::from(value)).map_err(|_| bad("i64"))?)
-                }
-            },
-        },
-        Some(stmt::Type::I32) => Value::I32(value.as_f64().ok_or_else(|| bad("i32"))? as i32),
-        Some(stmt::Type::F64) => Value::F64(value.as_f64().ok_or_else(|| bad("f64"))?),
+        Some(stmt::Type::I8) => Value::I8(int()? as i8),
+        Some(stmt::Type::I16) => Value::I16(int()? as i16),
+        Some(stmt::Type::I32) => Value::I32(int()? as i32),
+        Some(stmt::Type::I64) => Value::I64(int()?),
+        Some(stmt::Type::U8) => Value::U8(int()? as u8),
+        Some(stmt::Type::U16) => Value::U16(int()? as u16),
+        Some(stmt::Type::U32) => Value::U32(int()? as u32),
+        Some(stmt::Type::U64) => Value::U64(int()? as u64),
+        Some(stmt::Type::F32) => Value::F32(as_f64(&value).ok_or_else(|| bad("f32"))? as f32),
+        Some(stmt::Type::F64) => Value::F64(as_f64(&value).ok_or_else(|| bad("f64"))?),
         Some(stmt::Type::Bool) => Value::Bool(value.as_bool().ok_or_else(|| bad("bool"))?),
-        Some(stmt::Type::String) => Value::String(value.as_string().ok_or_else(|| bad("string"))?),
+        Some(stmt::Type::String) | Some(stmt::Type::Uuid) => {
+            Value::String(value.as_string().ok_or_else(|| bad("string"))?)
+        }
         Some(other) => {
             return Err(toasty_core::Error::unsupported_feature(format!(
                 "{other:?} in the JS driver"
@@ -135,7 +164,10 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
 /// `$1::int8`. JS clients send parameters untyped (unlike tokio-postgres,
 /// which prepares with explicit OIDs), and Postgres would otherwise guess
 /// `text` for them inside `VALUES` lists.
-fn pg_cast(ty: &db::Type) -> Option<&'static str> {
+fn pg_cast(ty: &db::Type) -> Option<String> {
+    if let db::Type::List(inner) = ty {
+        return pg_cast(inner).map(|t| format!("{t}[]"));
+    }
     Some(match ty {
         db::Type::Boolean => "bool",
         db::Type::Integer(2) => "int2",
@@ -145,8 +177,12 @@ fn pg_cast(ty: &db::Type) -> Option<&'static str> {
         db::Type::Float(8) => "float8",
         db::Type::Text | db::Type::VarChar(_) => "text",
         db::Type::Uuid => "uuid",
+        db::Type::Numeric(_) => "numeric",
+        db::Type::Document { binary: true } => "jsonb",
+        db::Type::Document { binary: false } => "json",
         _ => return None,
-    })
+    }
+    .to_string())
 }
 
 fn cast_params(sql: &str, params: &[TypedValue]) -> String {
@@ -169,7 +205,7 @@ fn cast_params(sql: &str, params: &[TypedValue]) -> String {
                     .and_then(|p| pg_cast(&p.ty))
                 {
                     out.push_str("::");
-                    out.push_str(cast);
+                    out.push_str(&cast);
                 }
                 last = end;
                 i = end;

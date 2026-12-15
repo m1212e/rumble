@@ -14,6 +14,7 @@ rumble = { package = "rumble-rs", path = "../rumble" }
 toasty-core.workspace = true
 toasty-sql.workspace = true
 serde_json.workspace = true
+async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
 tokio.workspace = true
 async-trait.workspace = true
 wasm-bindgen = "=0.2.130"

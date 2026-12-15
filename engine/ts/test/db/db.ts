@@ -1,0 +1,63 @@
+// A seeded Postgres schema per call, with the same seed as the SQLite
+// fixture of the TS package. Needs DATABASE_URL.
+import { drizzle } from "drizzle-orm/node-postgres";
+import { seed } from "drizzle-seed";
+import { Pool } from "pg";
+import { relations } from "./relations";
+import * as schema from "./schema";
+
+const url = process.env.DATABASE_URL ?? "postgresql://postgres:postgres@localhost:5432/postgres";
+let counter = 0;
+const admin = new Pool({ connectionString: url, max: 2 });
+const pools: Pool[] = [];
+
+export async function makeSeededDBInstanceForTest() {
+  const name = `rumble_test_${process.pid}_${counter++}`;
+  await admin.query(`drop schema if exists ${name} cascade; create schema ${name}`);
+  const pool = new Pool({ connectionString: url, max: 4, options: `-c search_path=${name}` });
+  pools.push(pool);
+  await pool.query(schema.ddl);
+  const db = drizzle({ client: pool, relations });
+
+  await seed(db, { users: schema.users }, { count: 200 }).refine((r) => ({
+    users: {
+      columns: {
+        id: r.uuid(),
+        firstName: r.firstName(),
+        lastName: r.lastName(),
+        email: r.email(),
+      },
+    },
+  }));
+  const users = await db.query.users.findMany();
+
+  await seed(db, { posts: schema.posts }, { count: 200 }).refine((r) => ({
+    posts: {
+      columns: {
+        id: r.uuid(),
+        title: r.jobTitle(),
+        text: r.loremIpsum(),
+        ownerId: r.valuesFromArray({ values: users.map((u) => u.id) }),
+      },
+    },
+  }));
+  const posts = await db.query.posts.findMany();
+
+  await seed(db, { comments: schema.comments }, { count: 200 }).refine((r) => ({
+    comments: {
+      columns: {
+        id: r.uuid(),
+        text: r.loremIpsum(),
+        published: r.boolean(),
+        someNumber: r.int(),
+        postId: r.valuesFromArray({ values: posts.map((u) => u.id) }),
+        ownerId: r.valuesFromArray({ values: users.map((u) => u.id) }),
+      },
+    },
+  }));
+  const comments = await db.query.comments.findMany();
+
+  return { db, data: { users, posts, comments }, schema };
+}
+
+export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];

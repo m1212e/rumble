@@ -81,6 +81,16 @@ pub enum Rule {
 #[derive(Debug, Clone, Copy)]
 pub struct RuleId(usize);
 
+impl RuleId {
+    pub fn index(self) -> usize {
+        self.0
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Registry {
     rules: Vec<(ModelId, Vec<String>, Rule)>,

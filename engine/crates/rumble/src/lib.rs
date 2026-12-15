@@ -131,7 +131,7 @@ impl Rumble {
         let trace = session.errors.clone();
         let mut response = self.schema.execute(request.into().data(session)).await;
         if !response.errors.is_empty() {
-            errors_ext::propagate(&trace, &mut response.data);
+            errors_ext::propagate(&trace, &mut response.data, &mut response.errors);
         }
         response
     }

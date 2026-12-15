@@ -115,23 +115,52 @@ fn set_null(data: &mut Value, path: &[PathSegment]) {
     }
 }
 
-/// Nulls failed fields and propagates through non-null parents.
-pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value) {
+fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b) {
+        let o = match (x, y) {
+            (PathSegment::Index(i), PathSegment::Index(j)) => i.cmp(j),
+            (PathSegment::Field(f), PathSegment::Field(g)) => f.cmp(g),
+            (PathSegment::Index(_), PathSegment::Field(_)) => std::cmp::Ordering::Less,
+            (PathSegment::Field(_), PathSegment::Index(_)) => std::cmp::Ordering::Greater,
+        };
+        if o != std::cmp::Ordering::Equal {
+            return o;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Nulls failed fields and propagates through non-null parents. Errors
+/// below a field another error already nulled are dropped, as graphql-js
+/// does, so each nulled subtree reports one error.
+pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<async_graphql::ServerError>) {
     let t = trace.lock().unwrap();
-    for failed in &t.failed {
+    errors.sort_by(|a, b| cmp_path(&a.path, &b.path));
+    let mut nulled: Vec<Vec<PathSegment>> = Vec::new();
+    errors.retain(|e| {
+        if e.path.is_empty() {
+            return true;
+        }
+        if nulled.iter().any(|n| e.path.starts_with(n)) {
+            return false;
+        }
+        let failed = &e.path;
         let mut len = failed.len();
         loop {
             let path = &failed[..len];
             let non_null = t.types.get(&key(path)).is_some_and(|ty| ty.ends_with('!'));
             set_null(data, path);
             if !non_null {
+                nulled.push(path.to_vec());
                 break;
             }
             len -= 1;
             if len == 0 {
                 *data = Value::Null;
+                nulled.push(vec![]);
                 break;
             }
         }
-    }
+        true
+    });
 }
