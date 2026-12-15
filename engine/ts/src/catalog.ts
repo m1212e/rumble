@@ -5,7 +5,7 @@ import { getColumns, getTableName, is, View } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { RumbleError } from "./error";
 
-export type CatalogField = {
+type CatalogField = {
   name: string;
   column?: string;
   type?: string;
@@ -18,11 +18,15 @@ export type CatalogField = {
   hasOne?: { target: string; pair: string };
 };
 
-export type CatalogModel = { name: string; table: string; fields: CatalogField[] };
+type CatalogModel = {
+  name: string;
+  table: string;
+  fields: CatalogField[];
+};
 export type Catalog = { models: CatalogModel[] };
 
 /** Column names, by table key, as the host sees them. */
-export type ColumnInfo = Record<string, { columns: string[]; primaryKey: string[] }>;
+type ColumnInfo = Record<string, { columns: string[]; primaryKey: string[] }>;
 
 const pascal = (s: string) =>
   s
@@ -51,15 +55,26 @@ const SQL_TYPES: Record<string, string> = {
 };
 
 /** The catalog type of a column: see `CatalogField.type` in the engine. */
-function columnType(column: any): { type: string; enum?: { name: string; values: string[] } } {
+function columnType(column: any): {
+  type: string;
+  enum?: { name: string; values: string[] };
+} {
   const array = column.dimensions ? "[]".repeat(column.dimensions) : "";
   if (column.dimensions > 1) {
-    throw new RumbleError(`column "${column.name}" has ${column.dimensions} dimensions; only one is supported`);
+    throw new RumbleError(
+      `column "${column.name}" has ${column.dimensions} dimensions; only one is supported`,
+    );
   }
   if (column.enum?.enumName) {
     const e = column.enum;
     const type = e.schema ? `${e.schema}.${e.enumName}` : e.enumName;
-    return { type: type + array, enum: { name: `${pascal(e.enumName)}Enum`, values: [...column.enumValues] } };
+    return {
+      type: type + array,
+      enum: {
+        name: `${pascal(e.enumName)}Enum`,
+        values: [...column.enumValues],
+      },
+    };
   }
   const sql = String(column.getSQLType())
     .replace(/\s*\([^)]*\)/, "")
@@ -70,110 +85,169 @@ function columnType(column: any): { type: string; enum?: { name: string; values:
 
 const columnOf = (c: any) => c?._?.column ?? c;
 
+type Tables = [string, any][];
+
+/** A drizzle relation, resolved to catalog field names. */
+type Edge = {
+  from: string;
+  name: string;
+  target: string;
+  src: string[];
+  tgt: string[];
+  kind: "belongsTo" | "hasOne" | "hasMany";
+};
+
+type BelongsTo = {
+  from: string;
+  field: string;
+  key: string[];
+  target: string;
+  references: string[];
+};
+
+/** The model of one table, and its column info. */
+function tableModel(key: string, entry: any) {
+  const cols = getColumns(entry.table) as Record<string, any>;
+  // column level `.primaryKey()` and table level `primaryKey({ columns })`
+  const composite = new Set(
+    getTableConfig(entry.table as PgTable).primaryKeys.flatMap((pk) =>
+      pk.columns.map((c) => c.name),
+    ),
+  );
+  const isKey = (c: any) => Boolean(c.primary || composite.has(c.name));
+  const fields: CatalogField[] = Object.entries(cols).map(([name, c]) => ({
+    name,
+    column: c.name !== name ? c.name : undefined,
+    ...columnType(c),
+    nullable: !c.notNull,
+    primaryKey: isKey(c),
+    auto: c.columnType?.includes("Serial") || undefined,
+  }));
+  const primaryKey = fields.filter((f) => f.primaryKey).map((f) => f.name);
+  if (primaryKey.length === 0) {
+    throw new RumbleError(`table "${key}" has no primary key`);
+  }
+  return {
+    model: { name: key, table: getTableName(entry.table), fields },
+    info: { columns: Object.keys(cols), primaryKey },
+  };
+}
+
+/** Every relation of every table, classified. */
+function edges(
+  relations: Record<string, any>,
+  tables: Tables,
+  columns: ColumnInfo,
+): Edge[] {
+  // ts key of a column object, per table
+  const columnKey = (tableKey: string, column: any) => {
+    const cols = getColumns(relations[tableKey]!.table) as Record<string, any>;
+    const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
+    if (!found)
+      throw new RumbleError(
+        `column ${columnOf(column).name} not found on ${tableKey}`,
+      );
+    return found[0];
+  };
+  const isPk = (table: string, cols: string[]) =>
+    cols.every((c) => columns[table].primaryKey.includes(c));
+  const edge = (from: string, name: string, rel: any): Edge => {
+    const target = rel.targetTableName as string;
+    const src = rel.sourceColumns.map((c: any) => columnKey(from, c));
+    const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
+    if (src.length !== 1)
+      throw new RumbleError(
+        `relation ${from}.${name}: composite keys are not supported yet`,
+      );
+    const e = { from, name, target, src, tgt };
+    return { ...e, kind: kindOf(rel, e) };
+  };
+  // a `one` from a primary key to a non key is a has-one
+  const kindOf = (rel: any, e: Omit<Edge, "kind">): Edge["kind"] => {
+    if (rel.relationType === "many" || rel.constructor?.name === "Many")
+      return "hasMany";
+    const hasOne = isPk(e.from, e.src) && !isPk(e.target, e.tgt);
+    return hasOne ? "hasOne" : "belongsTo";
+  };
+  const out: Edge[] = [];
+  for (const [from, entry] of tables) {
+    for (const [name, rel] of Object.entries(entry.relations ?? {}))
+      out.push(edge(from, name, rel));
+  }
+  return out;
+}
+
 /** Builds the catalog from a drizzle instance created with `relations`. */
 export function catalogFromDrizzle(relations: Record<string, any>): {
   catalog: Catalog;
   columns: ColumnInfo;
 } {
   // views have no primary key and are not exposed
-  const tables = (Object.entries(relations) as [string, any][]).filter(([, e]) => !is(e.table, View));
-  const keyOfTable = new Map<any, string>();
-  for (const [key, entry] of tables) keyOfTable.set(entry.table, key);
-
-  // ts key of a column object, per table
-  const columnKey = (tableKey: string, column: any) => {
-    const cols = getColumns(relations[tableKey]!.table) as Record<string, any>;
-    const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
-    if (!found) throw new RumbleError(`column ${columnOf(column).name} not found on ${tableKey}`);
-    return found[0];
-  };
-
+  const tables = (Object.entries(relations) as Tables).filter(
+    ([, e]) => !is(e.table, View),
+  );
   const models = new Map<string, CatalogModel>();
   const columns: ColumnInfo = {};
-
   for (const [key, entry] of tables) {
-    const cols = getColumns(entry.table) as Record<string, any>;
-    const fields: CatalogField[] = [];
-    // column level `.primaryKey()` and table level `primaryKey({ columns })`
-    const composite = new Set(
-      getTableConfig(entry.table as PgTable).primaryKeys.flatMap((pk) => pk.columns.map((c) => c.name)),
-    );
-    const isKey = (c: any) => c.primary || composite.has(c.name);
-    const primaryKey: string[] = [];
-    for (const [name, c] of Object.entries(cols)) {
-      if (isKey(c)) primaryKey.push(name);
-      fields.push({
-        name,
-        column: c.name !== name ? c.name : undefined,
-        ...columnType(c),
-        nullable: !c.notNull,
-        primaryKey: isKey(c),
-        auto: c.columnType?.includes("Serial") || undefined,
-      });
-    }
-    if (primaryKey.length === 0) {
-      throw new RumbleError(`table "${key}" has no primary key`);
-    }
-    columns[key] = { columns: Object.keys(cols), primaryKey };
-    models.set(key, { name: key, table: getTableName(entry.table), fields });
+    const { model, info } = tableModel(key, entry);
+    columns[key] = info;
+    models.set(key, model);
+  }
+  const all = edges(relations, tables, columns);
+
+  // belongs-to first, so has-many and has-one can name their pair
+  const belongsTo: BelongsTo[] = [];
+  const addBelongsTo = (b: BelongsTo) => {
+    belongsTo.push(b);
+    models.get(b.from)!.fields.push({
+      name: b.field,
+      belongsTo: {
+        target: b.target,
+        key: b.key[0],
+        references: b.references[0],
+      },
+    });
+  };
+  for (const e of all.filter((e) => e.kind === "belongsTo")) {
+    addBelongsTo({
+      from: e.from,
+      field: e.name,
+      key: e.src,
+      target: e.target,
+      references: e.tgt,
+    });
   }
 
-  // belongs-to first, so has-many can name its pair
-  const belongsTo: { from: string; field: string; key: string[]; target: string; references: string[] }[] = [];
-  for (const [key, entry] of tables) {
-    for (const [name, rel] of Object.entries(entry.relations ?? {}) as [string, any][]) {
-      if (rel.relationType === "many" || rel.constructor?.name === "Many") continue;
-      const target = rel.targetTableName as string;
-      const src = rel.sourceColumns.map((c: any) => columnKey(key, c));
-      const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
-      const srcIsPk = src.every((c: string) => columns[key].primaryKey.includes(c));
-      const tgtIsPk = tgt.every((c: string) => columns[target].primaryKey.includes(c));
-      if (srcIsPk && !tgtIsPk) continue; // a has-one, handled below
-      if (src.length !== 1) throw new RumbleError(`relation ${key}.${name}: composite keys are not supported yet`);
-      belongsTo.push({ from: key, field: name, key: src, target, references: tgt });
-      models.get(key)!.fields.push({
-        name,
-        belongsTo: { target, key: src[0], references: tgt[0] },
-      });
-    }
-  }
-
-  const pairFor = (owner: string, target: string, ownerCols: string[], targetCols: string[], relName: string) => {
+  const pairFor = (e: Edge) => {
     const existing = belongsTo.find(
       (b) =>
-        b.from === target &&
-        b.target === owner &&
-        b.key.join() === targetCols.join() &&
-        b.references.join() === ownerCols.join(),
+        b.from === e.target &&
+        b.target === e.from &&
+        b.key.join() === e.tgt.join() &&
+        b.references.join() === e.src.join(),
     );
     if (existing) return existing.field;
     // the other side has no `one` relation back: add a hidden one
-    const field = `__${owner}_${relName}`;
-    belongsTo.push({ from: target, field, key: targetCols, target: owner, references: ownerCols });
-    models.get(target)!.fields.push({
-      name: field,
-      belongsTo: { target: owner, key: targetCols[0], references: ownerCols[0] },
+    const field = `__${e.from}_${e.name}`;
+    addBelongsTo({
+      from: e.target,
+      field,
+      key: e.tgt,
+      target: e.from,
+      references: e.src,
     });
     return field;
   };
 
-  for (const [key, entry] of tables) {
-    for (const [name, rel] of Object.entries(entry.relations ?? {}) as [string, any][]) {
-      const target = rel.targetTableName as string;
-      const src = rel.sourceColumns.map((c: any) => columnKey(key, c));
-      const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
-      const many = rel.relationType === "many" || rel.constructor?.name === "Many";
-      if (!many) {
-        const srcIsPk = src.every((c: string) => columns[key].primaryKey.includes(c));
-        const tgtIsPk = tgt.every((c: string) => columns[target].primaryKey.includes(c));
-        if (!(srcIsPk && !tgtIsPk)) continue;
-      }
-      if (src.length !== 1) throw new RumbleError(`relation ${key}.${name}: composite keys are not supported yet`);
-      const pair = pairFor(key, target, src, tgt, name);
-      models.get(key)!.fields.push(
-        many ? { name, hasMany: { target, pair } } : { name, hasOne: { target, pair } },
+  for (const e of all.filter((e) => e.kind !== "belongsTo")) {
+    const link = { target: e.target, pair: pairFor(e) };
+    models
+      .get(e.from)!
+      .fields.push(
+        e.kind === "hasMany"
+          ? { name: e.name, hasMany: link }
+          : { name: e.name, hasOne: link },
       );
-    }
   }
 
   return { catalog: { models: [...models.values()] }, columns };

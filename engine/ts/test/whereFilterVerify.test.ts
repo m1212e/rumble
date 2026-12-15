@@ -5,7 +5,10 @@ import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
 describe("verify where filter alignment fixes", async () => {
   const { db, data } = await makeSeededDBInstanceForTest();
-  const { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id);
+  const { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+  );
 
   rumble.abilityBuilder.users.allow(["read"]);
   rumble.abilityBuilder.users.filter(["read"]).by(({ entities }) => entities);

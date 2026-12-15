@@ -8,7 +8,9 @@
  */
 export type PubSub = {
   publish(message: string): void | Promise<void>;
-  subscribe(onMessage: (message: string) => void): (() => void) | Promise<() => void> | void;
+  subscribe(
+    onMessage: (message: string) => void,
+  ): (() => void) | Promise<() => void> | void;
 };
 
 const DEFAULT_CHANNEL = "rumble_changes";
@@ -16,16 +18,25 @@ const DEFAULT_CHANNEL = "rumble_changes";
 /** Minimal node-postgres shapes, so `pg` stays optional. */
 type PgClient = {
   query(text: string, values?: unknown[]): Promise<unknown>;
-  on(event: "notification", listener: (msg: { channel: string; payload?: string }) => void): unknown;
+  on(
+    event: "notification",
+    listener: (msg: { channel: string; payload?: string }) => void,
+  ): unknown;
   release?: () => void;
 };
-type PgPool = { query(text: string, values?: unknown[]): Promise<unknown>; connect(): Promise<PgClient> };
+type PgPool = {
+  query(text: string, values?: unknown[]): Promise<unknown>;
+  connect(): Promise<PgClient>;
+};
 
 /**
  * Postgres `LISTEN`/`NOTIFY`. Takes a `pg` pool; one of its connections
  * stays reserved for listening.
  */
-export function postgresPubSub(pool: PgPool, options: { channel?: string } = {}): PubSub {
+export function postgresPubSub(
+  pool: PgPool,
+  options: { channel?: string } = {},
+): PubSub {
   const channel = options.channel ?? DEFAULT_CHANNEL;
   const ident = `"${channel.replaceAll('"', '""')}"`;
   return {
@@ -48,9 +59,15 @@ export function postgresPubSub(pool: PgPool, options: { channel?: string } = {})
 /** node-redis (v4+) or ioredis clients. */
 type RedisClient = {
   publish(channel: string, message: string): unknown;
-  subscribe(channel: string, listener?: (message: string, channel: string) => void): unknown;
+  subscribe(
+    channel: string,
+    listener?: (message: string, channel: string) => void,
+  ): unknown;
   unsubscribe(channel: string): unknown;
-  on?: (event: "message", listener: (channel: string, message: string) => void) => unknown;
+  on?: (
+    event: "message",
+    listener: (channel: string, message: string) => void,
+  ) => unknown;
 };
 
 /**

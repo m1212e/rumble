@@ -5,7 +5,11 @@ import pgTypes from "pg-types";
 
 export type Driver = {
   /** Runs `sql`; resolves to the rows as arrays, or the affected row count. */
-  query(sql: string, params: unknown[], returning: boolean): Promise<unknown[][] | number>;
+  query(
+    sql: string,
+    params: unknown[],
+    returning: boolean,
+  ): Promise<unknown[][] | number>;
 };
 
 // Values the engine reads as text: dates and times keep their meaning (no
@@ -28,7 +32,8 @@ const textParsers: Record<number, (v: string) => unknown> = {
 const arrayParser = pgTypes.arrayParser as unknown as {
   create(source: string, parse: (v: string) => unknown): { parse(): unknown[] };
 };
-const arrayOf = (parse: (v: string) => unknown) => (v: string) => arrayParser.create(v, parse).parse();
+const arrayOf = (parse: (v: string) => unknown) => (v: string) =>
+  arrayParser.create(v, parse).parse();
 const arrayParsers: Record<number, (v: string) => unknown> = {
   199: arrayOf(text), // json[]
   3807: arrayOf(text), // jsonb[]
@@ -40,12 +45,21 @@ const arrayParsers: Record<number, (v: string) => unknown> = {
 };
 const types = {
   getTypeParser(oid: number, format?: "text" | "binary") {
-    return textParsers[oid] ?? arrayParsers[oid] ?? pgTypes.getTypeParser(oid, format);
+    return (
+      textParsers[oid] ??
+      arrayParsers[oid] ??
+      pgTypes.getTypeParser(oid, format)
+    );
   },
 };
 
 type PgLike = {
-  query(q: { text: string; values: unknown[]; rowMode: "array"; types?: unknown }): Promise<{
+  query(q: {
+    text: string;
+    values: unknown[];
+    rowMode: "array";
+    types?: unknown;
+  }): Promise<{
     rows: unknown[][];
     rowCount: number | null;
   }>;
@@ -58,7 +72,12 @@ export function pgDriver(client: PgLike): Driver {
   return {
     async query(sql, params, returning) {
       if (logSql) console.error(sql, params);
-      const result = await client.query({ text: sql, values: params, rowMode: "array", types });
+      const result = await client.query({
+        text: sql,
+        values: params,
+        rowMode: "array",
+        types,
+      });
       return returning ? result.rows : (result.rowCount ?? 0);
     },
   };
@@ -66,8 +85,11 @@ export function pgDriver(client: PgLike): Driver {
 
 /** Picks a driver for a drizzle instance, a pg client or a driver. */
 export function toDriver(db: any): Driver {
-  if (db && typeof db.query === "function" && db.query.length >= 3) return db as Driver;
+  if (db && typeof db.query === "function" && db.query.length >= 3)
+    return db as Driver;
   const client = db?.$client ?? db;
   if (client && typeof client.query === "function") return pgDriver(client);
-  throw new Error("rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`");
+  throw new Error(
+    "rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`",
+  );
 }

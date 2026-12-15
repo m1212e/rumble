@@ -19,7 +19,13 @@ const book = pg.pgTable("book", {
   authorId: pg.text().notNull(),
 });
 const relations = defineRelations({ author, book }, (r) => ({
-  book: { author: r.one.author({ from: r.book.authorId, to: r.author.id, optional: false }) },
+  book: {
+    author: r.one.author({
+      from: r.book.authorId,
+      to: r.author.id,
+      optional: false,
+    }),
+  },
   author: { books: r.many.book({ from: r.author.id, to: r.book.authorId }) },
 }));
 
@@ -42,10 +48,15 @@ type Options = {
   authorColumns?: Columns[];
 };
 
-async function makeInstance({ authorSearch, bookSearch, authorColumns }: Options = {}) {
+async function makeInstance({
+  authorSearch,
+  bookSearch,
+  authorColumns,
+}: Options = {}) {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, search: { enabled: true } });
-  if (authorColumns) r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
+  if (authorColumns)
+    r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
   else r.abilityBuilder.author.allow("read");
   r.abilityBuilder.book.allow("read");
   r.object({ table: "author", search: authorSearch });
@@ -57,7 +68,8 @@ async function makeInstance({ authorSearch, bookSearch, authorColumns }: Options
 
 const runner = async (options: Options = {}) => {
   const r = await makeInstance(options);
-  return (query: string, variables: Record<string, unknown> = {}) => r.execute({ query, variables }, {}) as Promise<any>;
+  return (query: string, variables: Record<string, unknown> = {}) =>
+    r.execute({ query, variables }, {}) as Promise<any>;
 };
 
 const BOOKS = `query ($search: BookSearchInputArgument) { books(search: $search) { id } }`;
@@ -66,7 +78,9 @@ const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
 describe("search", () => {
   test("ranks the closest match first", async () => {
-    const result = await (await runner())(BOOKS, { search: { term: "The Dispossessed" } });
+    const result = await (await runner())(BOOKS, {
+      search: { term: "The Dispossessed" },
+    });
     expect(result.errors).toBeUndefined();
     expect(result.data.books[0].id).toBe("b1");
   });
@@ -95,7 +109,9 @@ describe("search", () => {
 
   describe("the columns an object names", () => {
     test("a term only an unnamed column holds finds nothing", async () => {
-      const result = await (await runner({ bookSearch: { columns: ["title"] } }))(BOOKS, {
+      const result = await (
+        await runner({ bookSearch: { columns: ["title"] } })
+      )(BOOKS, {
         search: { term: "A tortoise and a prophet" },
       });
       expect(result.errors).toBeUndefined();
@@ -103,14 +119,18 @@ describe("search", () => {
     });
 
     test("only the named columns count for the ranking", async () => {
-      const result = await (await runner({ bookSearch: { columns: ["title"] } }))(BOOKS, {
+      const result = await (
+        await runner({ bookSearch: { columns: ["title"] } })
+      )(BOOKS, {
         search: { term: "Small Gods" },
       });
       expect(ids(result.data.books)).toEqual(["b3"]);
     });
 
     test("apply to the relation fields leading to the table", async () => {
-      const result = await (await runner({ bookSearch: { columns: ["title"] } }))(
+      const result = await (
+        await runner({ bookSearch: { columns: ["title"] } })
+      )(
         `query ($search: BookSearchInputArgument) { authors { books(search: $search) { id } } }`,
         { search: { term: "An anarchist moon" } },
       );
@@ -120,19 +140,28 @@ describe("search", () => {
     });
 
     test("leave out a column the caller may not read", async () => {
-      const run = await runner({ authorSearch: { columns: ["name", "bio"] }, authorColumns: ["id", "name"] });
-      const byBio = await run(AUTHORS, { search: { term: "Wrote about a flat world" } });
+      const run = await runner({
+        authorSearch: { columns: ["name", "bio"] },
+        authorColumns: ["id", "name"],
+      });
+      const byBio = await run(AUTHORS, {
+        search: { term: "Wrote about a flat world" },
+      });
       expect(byBio.errors).toBeUndefined();
       expect(byBio.data.authors).toEqual([]);
-      const byName = await run(AUTHORS, { search: { term: "Terry Pratchett" } });
+      const byName = await run(AUTHORS, {
+        search: { term: "Terry Pratchett" },
+      });
       expect(ids(byName.data.authors)).toEqual(["a2"]);
     });
 
     test("none of which the caller may read find no rows, not every row", async () => {
-      const result = await (await runner({ authorSearch: { columns: ["bio"] }, authorColumns: ["id", "name"] }))(
-        AUTHORS,
-        { search: { term: "Wrote about a flat world" } },
-      );
+      const result = await (
+        await runner({
+          authorSearch: { columns: ["bio"] },
+          authorColumns: ["id", "name"],
+        })
+      )(AUTHORS, { search: { term: "Wrote about a flat world" } });
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toEqual([]);
     });
@@ -140,34 +169,48 @@ describe("search", () => {
 
   describe("the fields a client names", () => {
     test("narrow the search to them", async () => {
-      const result = await (await runner())(BOOKS, { search: { term: "Small Gods", fields: ["title"] } });
+      const result = await (await runner())(BOOKS, {
+        search: { term: "Small Gods", fields: ["title"] },
+      });
       expect(result.errors).toBeUndefined();
       expect(ids(result.data.books)).toEqual(["b3"]);
     });
 
     test("work as an inline literal too", async () => {
-      const result = await (await runner())(`{ books(search: { term: "Small Gods", fields: [blurb] }) { id } }`);
+      const result = await (await runner())(
+        `{ books(search: { term: "Small Gods", fields: [blurb] }) { id } }`,
+      );
       expect(result.errors).toBeUndefined();
       expect(ids(result.data.books)).toEqual(["b2"]);
     });
 
     test("cannot name a column the server does not search", async () => {
-      const result = await (await runner({ bookSearch: { columns: ["title"] } }))(BOOKS, {
-        search: { term: "A tortoise and a prophet", fields: ["title", "blurb"] },
+      const result = await (
+        await runner({ bookSearch: { columns: ["title"] } })
+      )(BOOKS, {
+        search: {
+          term: "A tortoise and a prophet",
+          fields: ["title", "blurb"],
+        },
       });
       expect(result.errors?.[0]?.message).toMatch(/blurb/);
     });
 
     test("cannot add a column the caller may not read", async () => {
-      const result = await (await runner({ authorColumns: ["id", "name"] }))(AUTHORS, {
-        search: { term: "Wrote about a flat world", fields: ["bio"] },
-      });
+      const result = await (await runner({ authorColumns: ["id", "name"] }))(
+        AUTHORS,
+        {
+          search: { term: "Wrote about a flat world", fields: ["bio"] },
+        },
+      );
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toEqual([]);
     });
 
     test("an empty list finds no rows, not every row", async () => {
-      const result = await (await runner())(BOOKS, { search: { term: "Small Gods", fields: [] } });
+      const result = await (await runner())(BOOKS, {
+        search: { term: "Small Gods", fields: [] },
+      });
       expect(result.errors).toBeUndefined();
       expect(result.data.books).toEqual([]);
     });
@@ -185,18 +228,30 @@ describe("search", () => {
 
   describe("schema", () => {
     const argsOf = (sdl: string, type: string, field: string) =>
-      sdl.match(new RegExp(`type ${type} \\{[^}]*\\n\\s*${field}(\\([^)]*\\))?`))?.[1] ?? "";
+      sdl.match(
+        new RegExp(`type ${type} \\{[^}]*\\n\\s*${field}(\\([^)]*\\))?`),
+      )?.[1] ?? "";
 
     test("a column the table does not have throws", async () => {
-      await expect(makeInstance({ bookSearch: { columns: ["nope" as any] } }).then((r) => r.sdl())).rejects.toThrow(/nope/);
+      await expect(
+        makeInstance({ bookSearch: { columns: ["nope" as any] } }).then((r) =>
+          r.sdl(),
+        ),
+      ).rejects.toThrow(/nope/);
     });
 
     test("a column that is not text throws", async () => {
-      await expect(makeInstance({ authorSearch: { columns: ["born"] } }).then((r) => r.sdl())).rejects.toThrow(/born/);
+      await expect(
+        makeInstance({ authorSearch: { columns: ["born"] } }).then((r) =>
+          r.sdl(),
+        ),
+      ).rejects.toThrow(/born/);
     });
 
     test("an empty column list throws", async () => {
-      await expect(makeInstance({ authorSearch: { columns: [] } }).then((r) => r.sdl())).rejects.toThrow(/no columns/);
+      await expect(
+        makeInstance({ authorSearch: { columns: [] } }).then((r) => r.sdl()),
+      ).rejects.toThrow(/no columns/);
     });
 
     test("`false` removes the argument from the list query and the relations", async () => {
@@ -209,8 +264,12 @@ describe("search", () => {
 
     test("offers every text column by default, only the named ones otherwise", async () => {
       const all = (await makeInstance()).sdl();
-      expect(all).toMatch(/enum AuthorSearchFieldEnum \{\s*id\s*name\s*bio\s*\}/);
-      const some = (await makeInstance({ authorSearch: { columns: ["name"] } })).sdl();
+      expect(all).toMatch(
+        /enum AuthorSearchFieldEnum \{\s*id\s*name\s*bio\s*\}/,
+      );
+      const some = (
+        await makeInstance({ authorSearch: { columns: ["name"] } })
+      ).sdl();
       expect(some).toMatch(/enum AuthorSearchFieldEnum \{\s*name\s*\}/);
     });
   });

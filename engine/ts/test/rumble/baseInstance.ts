@@ -1,8 +1,12 @@
-import { parse, print, type DocumentNode } from "graphql";
+import { type DocumentNode, parse, print } from "graphql";
 import { rumble } from "../../src";
 import type { DB } from "../db/db";
 
-export async function makeRumbleSeedInstance(db: DB, userId?: string, defaultLimit: number | null = null) {
+export async function makeRumbleSeedInstance(
+  db: DB,
+  userId?: string,
+  defaultLimit: number | null = null,
+) {
   const r = await rumble({
     db,
     context: () => ({ userId: userId ?? "123" }),
@@ -49,11 +53,14 @@ export async function makeRumbleSeedInstance(db: DB, userId?: string, defaultLim
     rumble: r,
     build: () => {
       const context = { userId: userId ?? "123" };
-      const executor = ({ document, variables }: { document: DocumentNode; variables?: Record<string, unknown> }) =>
-        r.execute({ query: print(document), variables }, context);
+      const executor = ({
+        document,
+        variables,
+      }: {
+        document: DocumentNode;
+        variables?: Record<string, unknown>;
+      }) => r.execute({ query: print(document), variables }, context);
       return { executor };
     },
   };
 }
-
-export { parse };

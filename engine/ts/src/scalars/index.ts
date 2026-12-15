@@ -15,8 +15,10 @@ const EMAIL =
  * scalar does. For values that do not arrive as GraphQL input, such as OIDC claims.
  */
 export function normalizeEmailAddress(value: unknown): string {
-  if (typeof value !== "string") throw new RumbleError(`Email address is not a string: ${value}`);
-  if (!EMAIL.test(value)) throw new RumbleError(`Invalid email address: ${value}`);
+  if (typeof value !== "string")
+    throw new RumbleError(`Email address is not a string: ${value}`);
+  if (!EMAIL.test(value))
+    throw new RumbleError(`Invalid email address: ${value}`);
   return value.toLowerCase();
 }
 
@@ -26,7 +28,8 @@ export function normalizeEmailAddress(value: unknown): string {
  * scalar does.
  */
 export function normalizePhoneNumber(value: unknown): string {
-  if (typeof value !== "string") throw new RumbleError(`Phone number value is not a string: ${value}`);
+  if (typeof value !== "string")
+    throw new RumbleError(`Phone number value is not a string: ${value}`);
   const phone = parsePhoneNumberFromString(value);
   if (!phone?.isValid()) {
     throw new RumbleError(
@@ -44,7 +47,8 @@ const HYPHEN_VARIANTS = /[‐-―−]/gu;
 
 /** Normalizes and validates a person's name, exactly as the `PersonName` scalar does. */
 export function normalizePersonName(value: unknown): string {
-  if (typeof value !== "string") throw new RumbleError(`Name value is not a string: ${value}`);
+  if (typeof value !== "string")
+    throw new RumbleError(`Name value is not a string: ${value}`);
   const normalized = value
     .normalize("NFC")
     .replace(/[\p{Cc}\p{Cf}]/gu, "")
@@ -58,7 +62,9 @@ export function normalizePersonName(value: unknown): string {
     .trim();
   if (normalized.length === 0) throw new RumbleError("Name must not be empty.");
   if (normalized.length > MAX_NAME_LENGTH) {
-    throw new RumbleError(`Name must not be longer than ${MAX_NAME_LENGTH} characters.`);
+    throw new RumbleError(
+      `Name must not be longer than ${MAX_NAME_LENGTH} characters.`,
+    );
   }
   if (!NAME.test(normalized)) {
     throw new RumbleError(
@@ -69,12 +75,32 @@ export function normalizePersonName(value: unknown): string {
 }
 
 type Builder = {
-  scalar(name: string, description: string | undefined, parse: unknown, serialize: unknown): void;
-  inputType(name: string, description: string | undefined, fields: string[][], validate: unknown): void;
-  objectType(name: string, description: string | undefined, fields: string[][]): void;
+  scalar(
+    name: string,
+    description: string | undefined,
+    parse: unknown,
+    serialize: unknown,
+  ): void;
+  inputType(
+    name: string,
+    description: string | undefined,
+    fields: string[][],
+    validate: unknown,
+  ): void;
+  objectType(
+    name: string,
+    description: string | undefined,
+    fields: string[][],
+  ): void;
 };
 
-const ADDRESS_FIELDS = ["streetAddress", "locality", "region", "postalCode", "countryCode"];
+const ADDRESS_FIELDS = [
+  "streetAddress",
+  "locality",
+  "region",
+  "postalCode",
+  "countryCode",
+];
 
 /** Registers the built-in scalars and types. */
 export function registerBuiltInTypes(builder: Builder) {
@@ -104,7 +130,10 @@ export function registerBuiltInTypes(builder: Builder) {
   builder.inputType(
     "AddressInput",
     "Input counterpart of Address, validated and normalized with Google's libaddressinput metadata (offline). countryCode and streetAddress are required, the other fields depend on the country.",
-    ADDRESS_FIELDS.map((f) => [f, f === "countryCode" || f === "streetAddress" ? "String!" : "String"]),
+    ADDRESS_FIELDS.map((f) => [
+      f,
+      f === "countryCode" || f === "streetAddress" ? "String!" : "String",
+    ]),
     parseAddressInput,
   );
 }

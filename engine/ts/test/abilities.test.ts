@@ -1,14 +1,18 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { parse } from "graphql";
-import { makeSeededDBInstanceForTest } from "./db/db";
 import { and } from "../src";
+import { makeSeededDBInstanceForTest } from "./db/db";
 import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
 // TODO: add test for relationally allowed write
 
 describe("test rumble abilities", async () => {
   let { db, data, schema: _schema } = await makeSeededDBInstanceForTest();
-  let { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id, 9);
+  let { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+    9,
+  );
 
   beforeEach(async () => {
     const s = await makeSeededDBInstanceForTest();

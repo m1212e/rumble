@@ -1,21 +1,34 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
-import { postgresPubSub, type PubSub, rumble } from "../src";
+import { type PubSub, postgresPubSub, rumble } from "../src";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
-const url = process.env.DATABASE_URL ?? "postgresql://postgres:postgres@localhost:5432/postgres";
+const url =
+  process.env.DATABASE_URL ??
+  "postgresql://postgres:postgres@localhost:5432/postgres";
 
-async function setup(options: { pubsub?: PubSub; db?: Awaited<ReturnType<typeof makeSeededDBInstanceForTest>> } = {}) {
+async function setup(
+  options: {
+    pubsub?: PubSub;
+    db?: Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>;
+  } = {},
+) {
   const seeded = options.db ?? (await makeSeededDBInstanceForTest());
   const { db, data } = seeded;
   const me = data.users[0]!;
-  const r = await rumble({ db, context: () => ({ userId: me.id }), pubsub: options.pubsub });
+  const r = await rumble({
+    db,
+    context: () => ({ userId: me.id }),
+    pubsub: options.pubsub,
+  });
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.comments.allow(["read", "update", "create", "delete"]);
   // posts of your own only
-  r.abilityBuilder.posts.allow("read").when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+  r.abilityBuilder.posts
+    .allow("read")
+    .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
   r.object({ table: "comments", refName: "Comment" });
   r.object({ table: "posts", refName: "Post" });
   r.object({ table: "users", refName: "User" });
@@ -26,15 +39,26 @@ async function setup(options: { pubsub?: PubSub; db?: Awaited<ReturnType<typeof 
     type: "Int!",
     args: { id: "String!", text: "String!" },
     resolve: async (_root, args, _ctx, { db: tools }) =>
-      (await tools.comments.update({ where: (c) => c.id.eq(args.id), set: { text: args.text } })).length,
+      (
+        await tools.comments.update({
+          where: (c) => c.id.eq(args.id),
+          set: { text: args.text },
+        })
+      ).length,
   });
   return { r, db, data, me, seeded };
 }
 
 /** Collects the next `n` results of a subscription, failing after `ms`. */
-async function take<T>(it: AsyncIterator<T>, n: number, ms = 3000): Promise<T[]> {
+async function take<T>(
+  it: AsyncIterator<T>,
+  n: number,
+  ms = 3000,
+): Promise<T[]> {
   const out: T[] = [];
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`got ${out.length} of ${n}`)), ms));
+  const timeout = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error(`got ${out.length} of ${n}`)), ms),
+  );
   while (out.length < n) {
     const next = await Promise.race([it.next(), timeout]);
     if (next.done) break;
@@ -45,7 +69,10 @@ async function take<T>(it: AsyncIterator<T>, n: number, ms = 3000): Promise<T[]>
 
 /** Resolves to true if the subscription yields within `ms`. */
 async function yields(it: AsyncIterator<unknown>, ms = 300) {
-  return Promise.race([it.next().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+  return Promise.race([
+    it.next().then(() => true),
+    new Promise<boolean>((r) => setTimeout(() => r(false), ms)),
+  ]);
 }
 
 describe("live queries", async () => {
@@ -57,11 +84,15 @@ describe("live queries", async () => {
       { userId: me.id },
     );
     const [first] = await take(sub, 1);
-    expect(first).toEqual({ data: { comment: { id: comment.id, text: comment.text } } });
+    expect(first).toEqual({
+      data: { comment: { id: comment.id, text: comment.text } },
+    });
 
     for (const text of ["one", "two"]) {
       const res: any = await r.execute(
-        { query: `mutation { setCommentText(id: "${comment.id}", text: "${text}") }` },
+        {
+          query: `mutation { setCommentText(id: "${comment.id}", text: "${text}") }`,
+        },
         { userId: me.id },
       );
       expect(res.errors).toBeUndefined();
@@ -97,7 +128,9 @@ describe("live queries", async () => {
     // writes outside rumble are announced with changed()
     const sub2 = r.subscribe({ query }, { userId: me.id });
     await take(sub2, 1);
-    await db.insert(schema.comments).values({ id: "zzz", text: "raw", postId: post.id, ownerId: me.id });
+    await db
+      .insert(schema.comments)
+      .values({ id: "zzz", text: "raw", postId: post.id, ownerId: me.id });
     r.changed("comments");
     const [after] = (await take(sub2, 1)) as any[];
     expect(after.data.comments.length).toBe(before + 1);
@@ -120,7 +153,10 @@ describe("live queries", async () => {
 
     // another user's post moves to me: now readable
     const other = data.posts.find((p) => p.ownerId !== me.id)!;
-    await db.update(schema.posts).set({ ownerId: me.id }).where(eq(schema.posts.id, other.id));
+    await db
+      .update(schema.posts)
+      .set({ ownerId: me.id })
+      .where(eq(schema.posts.id, other.id));
     r.changed("posts");
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.user.posts.length).toBe(own.length + 1);
@@ -130,7 +166,9 @@ describe("live queries", async () => {
   test("subscriptions over server-sent events", async () => {
     const { r, data } = await setup();
     const comment = data.comments[0]!;
-    const body = JSON.stringify({ query: `subscription { comment(id: "${comment.id}") { text } }` });
+    const body = JSON.stringify({
+      query: `subscription { comment(id: "${comment.id}") { text } }`,
+    });
     const request = (accept: string) =>
       new Request("http://localhost/graphql", {
         method: "POST",
@@ -145,8 +183,15 @@ describe("live queries", async () => {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     const read = async () => decoder.decode((await reader.read()).value);
-    expect(await read()).toBe(`event: next\ndata: ${JSON.stringify({ data: { comment: { text: comment.text } } })}\n\n`);
-    await r.execute({ query: `mutation { setCommentText(id: "${comment.id}", text: "sse") }` }, {} as any);
+    expect(await read()).toBe(
+      `event: next\ndata: ${JSON.stringify({ data: { comment: { text: comment.text } } })}\n\n`,
+    );
+    await r.execute(
+      {
+        query: `mutation { setCommentText(id: "${comment.id}", text: "sse") }`,
+      },
+      {} as any,
+    );
     expect(await read()).toContain(`"text":"sse"`);
     await reader.cancel();
   });
@@ -158,7 +203,8 @@ describe("live queries", async () => {
     const r = await rumble({
       db: seeded.db,
       context: (_request, { connectionParams }) => {
-        if (connectionParams?.token !== "secret") throw new Error("who are you?");
+        if (connectionParams?.token !== "secret")
+          throw new Error("who are you?");
         return { userId: me.id };
       },
     });
@@ -189,7 +235,9 @@ describe("live queries", async () => {
       }
     };
     const conn = r.websocket(socket);
-    conn.message(JSON.stringify({ type: "connection_init", payload: { token: "secret" } }));
+    conn.message(
+      JSON.stringify({ type: "connection_init", payload: { token: "secret" } }),
+    );
     await until(1);
     expect(sent[0]).toEqual({ type: "connection_ack" });
 
@@ -198,16 +246,29 @@ describe("live queries", async () => {
       JSON.stringify({
         type: "subscribe",
         id: "a",
-        payload: { query: `subscription { comment(id: "${comment.id}") { text } }` },
+        payload: {
+          query: `subscription { comment(id: "${comment.id}") { text } }`,
+        },
       }),
     );
     await until(2);
-    expect(sent[1]).toEqual({ type: "next", id: "a", payload: { data: { comment: { text: comment.text } } } });
+    expect(sent[1]).toEqual({
+      type: "next",
+      id: "a",
+      payload: { data: { comment: { text: comment.text } } },
+    });
 
-    await seeded.db.update(schema.comments).set({ text: "ws" }).where(eq(schema.comments.id, comment.id));
+    await seeded.db
+      .update(schema.comments)
+      .set({ text: "ws" })
+      .where(eq(schema.comments.id, comment.id));
     r.changed("comments");
     await until(3);
-    expect(sent[2]).toEqual({ type: "next", id: "a", payload: { data: { comment: { text: "ws" } } } });
+    expect(sent[2]).toEqual({
+      type: "next",
+      id: "a",
+      payload: { data: { comment: { text: "ws" } } },
+    });
 
     conn.message(JSON.stringify({ type: "complete", id: "a" }));
     conn.message(JSON.stringify({ type: "ping" }));
@@ -217,7 +278,9 @@ describe("live queries", async () => {
 
     // a refused connection is closed with 4403
     const refused = r.websocket(socket);
-    refused.message(JSON.stringify({ type: "connection_init", payload: { token: "nope" } }));
+    refused.message(
+      JSON.stringify({ type: "connection_init", payload: { token: "nope" } }),
+    );
     await until(99);
     expect(closed).toEqual([4403, "Forbidden"]);
   });
@@ -226,7 +289,9 @@ describe("live queries", async () => {
     // an in-memory broker standing in for Redis
     const listeners = new Set<(m: string) => void>();
     const memory: PubSub = {
-      publish: (m) => listeners.forEach((l) => l(m)),
+      publish: (m) => {
+        for (const l of listeners) l(m);
+      },
       subscribe: (l) => {
         listeners.add(l);
         return () => listeners.delete(l);
@@ -235,9 +300,17 @@ describe("live queries", async () => {
     const a = await setup({ pubsub: memory });
     const b = await setup({ pubsub: memory, db: a.seeded });
     const comment = a.data.comments[0]!;
-    const sub = b.r.subscribe({ query: `subscription { comment(id: "${comment.id}") { text } }` }, { userId: a.me.id });
+    const sub = b.r.subscribe(
+      { query: `subscription { comment(id: "${comment.id}") { text } }` },
+      { userId: a.me.id },
+    );
     await take(sub, 1);
-    await a.r.execute({ query: `mutation { setCommentText(id: "${comment.id}", text: "from a") }` }, {} as any);
+    await a.r.execute(
+      {
+        query: `mutation { setCommentText(id: "${comment.id}", text: "from a") }`,
+      },
+      {} as any,
+    );
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("from a");
     await sub.return!();
@@ -247,13 +320,24 @@ describe("live queries", async () => {
     const pool = new Pool({ connectionString: url, max: 4 });
     const channel = `rumble_test_${process.pid}_${Date.now()}`;
     const a = await setup({ pubsub: postgresPubSub(pool, { channel }) });
-    const b = await setup({ pubsub: postgresPubSub(pool, { channel }), db: a.seeded });
+    const b = await setup({
+      pubsub: postgresPubSub(pool, { channel }),
+      db: a.seeded,
+    });
     b.r.build();
     await new Promise((r) => setTimeout(r, 100)); // LISTEN is set up
     const comment = a.data.comments[0]!;
-    const sub = b.r.subscribe({ query: `subscription { comment(id: "${comment.id}") { text } }` }, { userId: a.me.id });
+    const sub = b.r.subscribe(
+      { query: `subscription { comment(id: "${comment.id}") { text } }` },
+      { userId: a.me.id },
+    );
     await take(sub, 1);
-    await a.r.execute({ query: `mutation { setCommentText(id: "${comment.id}", text: "via pg") }` }, {} as any);
+    await a.r.execute(
+      {
+        query: `mutation { setCommentText(id: "${comment.id}", text: "via pg") }`,
+      },
+      {} as any,
+    );
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("via pg");
     await sub.return!();
@@ -262,4 +346,3 @@ describe("live queries", async () => {
     await pool.end();
   });
 });
-

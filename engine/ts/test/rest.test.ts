@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
-import { rumble, RumbleError } from "../src";
+import { RumbleError, rumble } from "../src";
 import { makeDBForTest } from "./db/db";
 
 // REST routes derived from the schema (what createSofa did before).
@@ -18,7 +18,13 @@ const book = pg.pgTable("book", {
   authorId: pg.text().notNull(),
 });
 const relations = defineRelations({ author, book }, (r) => ({
-  book: { author: r.one.author({ from: r.book.authorId, to: r.author.id, optional: false }) },
+  book: {
+    author: r.one.author({
+      from: r.book.authorId,
+      to: r.author.id,
+      optional: false,
+    }),
+  },
   author: { books: r.many.book({ from: r.author.id, to: r.book.authorId }) },
 }));
 
@@ -34,10 +40,17 @@ const DDL = `
 
 async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
   const db = await makeDBForTest(DDL, relations);
-  const r = await rumble({ db, rest, search: true, context: (req) => ({ admin: req.headers.get("x-admin") === "1" }) });
+  const r = await rumble({
+    db,
+    rest,
+    search: true,
+    context: (req) => ({ admin: req.headers.get("x-admin") === "1" }),
+  });
   r.abilityBuilder.author.allow("read").when({ columns: ["id", "name"] });
   r.abilityBuilder.book.allow("read");
-  r.abilityBuilder.book.allow("update").when((ctx) => (ctx.admin ? "allow" : undefined));
+  r.abilityBuilder.book
+    .allow("update")
+    .when((ctx) => (ctx.admin ? "allow" : undefined));
   r.object({ table: "author" });
   r.object({ table: "book" });
   r.query({ table: "author" });
@@ -47,13 +60,23 @@ async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
     type: "Int!",
     args: { id: "String!", title: "String!" },
     resolve: async (_root, args, _ctx, { db: tools }) =>
-      (await tools.book.update({ where: (b) => b.id.eq(args.id), set: { title: args.title } })).length,
+      (
+        await tools.book.update({
+          where: (b) => b.id.eq(args.id),
+          set: { title: args.title },
+        })
+      ).length,
   });
   r.mutationField("deleteBook", {
     type: "Int!",
     args: { id: "ID!" },
     resolve: async (_root, args, _ctx, { db: tools }) =>
-      (await tools.book.update({ where: (b) => b.id.eq(args.id), set: { title: "deleted" } })).length,
+      (
+        await tools.book.update({
+          where: (b) => b.id.eq(args.id),
+          set: { title: "deleted" },
+        })
+      ).length,
   });
   r.queryField("fail", {
     type: "String",
@@ -64,17 +87,33 @@ async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
   return r;
 }
 
-const get = (r: Awaited<ReturnType<typeof makeInstance>>, path: string, init?: RequestInit) =>
-  r.handle(new Request(`http://localhost${path}`, init));
+const get = (
+  r: Awaited<ReturnType<typeof makeInstance>>,
+  path: string,
+  init?: RequestInit,
+) => r.handle(new Request(`http://localhost${path}`, init));
 
 describe("REST", () => {
   test("lists with where, orderBy and limit from the query string", async () => {
     const r = await makeInstance();
-    const where = encodeURIComponent(JSON.stringify({ authorId: { eq: "a1" } }));
+    const where = encodeURIComponent(
+      JSON.stringify({ authorId: { eq: "a1" } }),
+    );
     const orderBy = encodeURIComponent(JSON.stringify({ pages: "asc" }));
-    const res = await get(r, `/api/books?where=${where}&orderBy=${orderBy}&limit=1`);
+    const res = await get(
+      r,
+      `/api/books?where=${where}&orderBy=${orderBy}&limit=1`,
+    );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([{ id: "b2", title: "The Left Hand of Darkness", pages: 304, authorId: "a1", author: { id: "a1" } }]);
+    expect(await res.json()).toEqual([
+      {
+        id: "b2",
+        title: "The Left Hand of Darkness",
+        pages: 304,
+        authorId: "a1",
+        author: { id: "a1" },
+      },
+    ]);
   });
 
   test("works with search, with the argument as JSON", async () => {
@@ -82,13 +121,21 @@ describe("REST", () => {
     const search = JSON.stringify({ term: "Small Gods", fields: ["title"] });
     const res = await get(r, `/api/books?search=${encodeURIComponent(search)}`);
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { id: string }[]).map((b) => b.id)).toEqual(["b3"]);
+    expect(((await res.json()) as { id: string }[]).map((b) => b.id)).toEqual([
+      "b3",
+    ]);
   });
 
   test("gets one row by its id in the path, 404 if there is none", async () => {
     const r = await makeInstance();
     const res = await get(r, "/api/book/b3");
-    expect(await res.json()).toEqual({ id: "b3", title: "Small Gods", pages: 284, authorId: "a2", author: { id: "a2" } });
+    expect(await res.json()).toEqual({
+      id: "b3",
+      title: "Small Gods",
+      pages: 284,
+      authorId: "a2",
+      author: { id: "a2" },
+    });
     expect((await get(r, "/api/book/nope")).status).toBe(404);
   });
 
@@ -105,7 +152,12 @@ describe("REST", () => {
   test("relationDepth returns that many levels of relations in full", async () => {
     const r = await makeInstance({ relationDepth: 1 });
     const book = (await (await get(r, "/api/book/b3")).json()) as any;
-    expect(book.author).toEqual({ id: "a2", name: "Terry Pratchett", secret: null, books: [{ id: "b3" }] });
+    expect(book.author).toEqual({
+      id: "a2",
+      name: "Terry Pratchett",
+      secret: null,
+      books: [{ id: "b3" }],
+    });
   });
 
   test("queries answer QUERY with the arguments as a JSON body", async () => {
@@ -113,11 +165,17 @@ describe("REST", () => {
     const res = await get(r, "/api/books", {
       method: "QUERY",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ where: { authorId: { eq: "a1" } }, orderBy: { pages: "asc" }, limit: 1 }),
+      body: JSON.stringify({
+        where: { authorId: { eq: "a1" } },
+        orderBy: { pages: "asc" },
+        limit: 1,
+      }),
     });
     expect(res.status).toBe(200);
     expect(((await res.json()) as any[]).map((b) => b.id)).toEqual(["b2"]);
-    expect((await get(r, "/api/book/b3", { method: "QUERY" })).status).toBe(200);
+    expect((await get(r, "/api/book/b3", { method: "QUERY" })).status).toBe(
+      200,
+    );
     const wrong = await get(r, "/api/books", { method: "POST", body: "{}" });
     expect(wrong.status).toBe(405);
     expect(wrong.headers.get("allow")).toBe("QUERY, GET");
@@ -126,8 +184,13 @@ describe("REST", () => {
   test("mutations named after an HTTP verb use it, with ids in the path", async () => {
     const r = await makeInstance();
     const del = (admin: boolean) =>
-      get(r, "/api/deleteBook/b2", { method: "DELETE", headers: admin ? { "x-admin": "1" } : {} });
-    expect((await get(r, "/api/deleteBook/b2", { method: "POST" })).status).toBe(405);
+      get(r, "/api/deleteBook/b2", {
+        method: "DELETE",
+        headers: admin ? { "x-admin": "1" } : {},
+      });
+    expect(
+      (await get(r, "/api/deleteBook/b2", { method: "POST" })).status,
+    ).toBe(405);
     expect(await (await del(false)).json()).toBe(0);
     expect(await (await del(true)).json()).toBe(1);
   });
@@ -142,13 +205,18 @@ describe("REST", () => {
     const post = (admin: boolean) =>
       get(r, "/api/renameBook", {
         method: "POST",
-        headers: { "content-type": "application/json", ...(admin ? { "x-admin": "1" } : {}) },
+        headers: {
+          "content-type": "application/json",
+          ...(admin ? { "x-admin": "1" } : {}),
+        },
         body: JSON.stringify({ id: "b1", title: "Renamed" }),
       });
     expect((await get(r, "/api/renameBook")).status).toBe(405);
     expect(await (await post(false)).json()).toBe(0);
     expect(await (await post(true)).json()).toBe(1);
-    expect(((await (await get(r, "/api/book/b1")).json()) as any).title).toBe("Renamed");
+    expect(((await (await get(r, "/api/book/b1")).json()) as any).title).toBe(
+      "Renamed",
+    );
   });
 
   test("errors keep the GraphQL shape with a fitting status", async () => {
@@ -178,20 +246,40 @@ describe("REST", () => {
     const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
     expect(doc.openapi).toBe("3.2.0");
     expect(Object.keys(doc.paths)).toEqual(
-      expect.arrayContaining(["/api/books", "/api/book/{id}", "/api/booksCount", "/api/renameBook", "/api/fail"]),
+      expect.arrayContaining([
+        "/api/books",
+        "/api/book/{id}",
+        "/api/booksCount",
+        "/api/renameBook",
+        "/api/fail",
+      ]),
     );
-    expect(doc.paths["/api/books"].query.requestBody.content["application/json"].schema.properties.limit).toEqual({
+    expect(
+      doc.paths["/api/books"].query.requestBody.content["application/json"]
+        .schema.properties.limit,
+    ).toEqual({
       type: "integer",
     });
-    expect(doc.paths["/api/deleteBook/{id}"].delete.operationId).toBe("deleteBook");
-    expect(doc.paths["/api/book/{id}"].get.parameters[0]).toMatchObject({ name: "id", in: "path", required: true });
-    expect(doc.paths["/api/renameBook"].post.requestBody.content["application/json"].schema.required).toEqual([
-      "id",
-      "title",
-    ]);
-    const item = doc.paths["/api/books"].get.responses["200"].content["application/json"].schema.items;
+    expect(doc.paths["/api/deleteBook/{id}"].delete.operationId).toBe(
+      "deleteBook",
+    );
+    expect(doc.paths["/api/book/{id}"].get.parameters[0]).toMatchObject({
+      name: "id",
+      in: "path",
+      required: true,
+    });
+    expect(
+      doc.paths["/api/renameBook"].post.requestBody.content["application/json"]
+        .schema.required,
+    ).toEqual(["id", "title"]);
+    const item =
+      doc.paths["/api/books"].get.responses["200"].content["application/json"]
+        .schema.items;
     expect(item.properties.pages).toEqual({ type: "integer" });
-    expect(item.properties.author).toEqual({ type: "object", properties: { id: { type: "string" } } });
+    expect(item.properties.author).toEqual({
+      type: "object",
+      properties: { id: { type: "string" } },
+    });
     expect(doc.components.schemas.BookWhereInputArgument.type).toBe("object");
     expect(r.openapi()).toEqual(doc);
   });
@@ -237,7 +325,12 @@ describe("webhooks", () => {
       stop: () => server.stop(true),
     };
   }
-  const json = (r: Awaited<ReturnType<typeof makeInstance>>, method: string, path: string, body?: unknown) =>
+  const json = (
+    r: Awaited<ReturnType<typeof makeInstance>>,
+    method: string,
+    path: string,
+    body?: unknown,
+  ) =>
     get(r, path, {
       method,
       headers: { "content-type": "application/json" },
@@ -256,7 +349,11 @@ describe("webhooks", () => {
     const { id } = (await start.json()) as { id: string };
     const first = await hook.next();
     expect(first.path).toBe("/a");
-    expect(first.body.data.book).toMatchObject({ id: "b1", title: "The Dispossessed", author: { id: "a1" } });
+    expect(first.body.data.book).toMatchObject({
+      id: "b1",
+      title: "The Dispossessed",
+      author: { id: "a1" },
+    });
 
     await get(r, "/api/renameBook", {
       method: "POST",
@@ -265,13 +362,17 @@ describe("webhooks", () => {
     });
     expect((await hook.next()).body.data.book.title).toBe("Changed");
 
-    const update = await json(r, "POST", `/api/webhook/${id}`, { variables: { id: "b3" } });
+    const update = await json(r, "POST", `/api/webhook/${id}`, {
+      variables: { id: "b3" },
+    });
     expect(await update.json()).toEqual({ id });
     expect((await hook.next()).body.data.book.id).toBe("b3");
 
     expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(200);
     expect((await hook.next()).body).toEqual({
-      extensions: { webhook: { termination: { reason: "Subscription terminated" } } },
+      extensions: {
+        webhook: { termination: { reason: "Subscription terminated" } },
+      },
     });
     expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(404);
     hook.stop();
@@ -281,16 +382,26 @@ describe("webhooks", () => {
   test("stops on a delivery error and after the max lifetime", async () => {
     const hook = await receiver();
     const r = await makeInstance({
-      webhooks: { terminationMessage: (reason) => ({ why: reason }), maxSubscriptionWebhookLifetimeSeconds: 0.3 },
+      webhooks: {
+        terminationMessage: (reason) => ({ why: reason }),
+        maxSubscriptionWebhookLifetimeSeconds: 0.3,
+      },
     });
-    await json(r, "POST", "/api/webhook", { subscription: "books", variables: { limit: 1 }, url: hook.url("/life") });
+    await json(r, "POST", "/api/webhook", {
+      subscription: "books",
+      variables: { limit: 1 },
+      url: hook.url("/life"),
+    });
     expect((await hook.next()).body.data.books).toHaveLength(1);
     expect((await hook.next()).body.extensions.webhook.termination).toEqual({
       why: "Max subscription lifetime reached",
     });
 
     hook.fail();
-    await json(r, "POST", "/api/webhook", { subscription: "books", url: hook.url("/fail") });
+    await json(r, "POST", "/api/webhook", {
+      subscription: "books",
+      url: hook.url("/fail"),
+    });
     expect((await hook.next()).body.data.books).toHaveLength(3);
     expect((await hook.next()).body.extensions.webhook.termination).toEqual({
       why: "Subscription stopped due to delivery error",
@@ -303,7 +414,16 @@ describe("webhooks", () => {
     const r = await makeInstance({ webhooks: true });
     const doc = r.openapi() as any;
     expect(doc.paths["/api/webhook"].post.operationId).toBe("webhook_create");
-    expect(doc.components.schemas.WebhookCreateBody.properties.subscription.enum).toContain("books");
-    expect((await json(r, "POST", "/api/webhook", { subscription: "nope", url: "http://x" })).status).toBe(404);
+    expect(
+      doc.components.schemas.WebhookCreateBody.properties.subscription.enum,
+    ).toContain("books");
+    expect(
+      (
+        await json(r, "POST", "/api/webhook", {
+          subscription: "nope",
+          url: "http://x",
+        })
+      ).status,
+    ).toBe(404);
   });
 });

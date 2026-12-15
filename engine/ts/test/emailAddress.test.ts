@@ -24,9 +24,7 @@ describe("normalizeEmailAddress", () => {
 
   describe("rejects", () => {
     test("a value that is not a string", () => {
-      expect(() => normalizeEmailAddress(123)).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizeEmailAddress(123)).toThrow(RumbleError);
     });
 
     test("a value missing an @", () => {
@@ -36,9 +34,7 @@ describe("normalizeEmailAddress", () => {
     });
 
     test("a value missing a domain", () => {
-      expect(() => normalizeEmailAddress("jane@")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizeEmailAddress("jane@")).toThrow(RumbleError);
     });
   });
 
@@ -50,10 +46,7 @@ describe("normalizeEmailAddress", () => {
     });
 
     test("rejects invalid values", () => {
-      expect(() => normalizeEmailAddress("not-an-email")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizeEmailAddress("not-an-email")).toThrow(RumbleError);
     });
   });
-
 });

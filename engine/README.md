@@ -6,11 +6,11 @@ GraphQL schema, resolves abilities, runs every query and speaks HTTP, SSE,
 WebSockets and REST. Hosts supply the database driver, the request context
 and their own resolvers. Postgres only.
 
-| Path | What it is |
-| --- | --- |
-| `crates/rumble` | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
-| `crates/rumble-wasm` | wasm bindings, a Toasty driver backed by a JS database client |
-| `ts` | The TypeScript package on top of the wasm build |
+| Path                 | What it is                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
+| `crates/rumble`      | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
+| `crates/rumble-wasm` | wasm bindings, a Toasty driver backed by a JS database client                                    |
+| `ts`                 | The TypeScript package on top of the wasm build                                                  |
 
 ## TypeScript
 
@@ -36,7 +36,10 @@ r.abilityBuilder.posts.filter("read").by(({ entities }) => entities); // app lev
 const User = r.object({
   table: "users",
   fields: {
-    fullName: { type: "String", resolve: (u) => `${u.firstName} ${u.lastName}` },
+    fullName: {
+      type: "String",
+      resolve: (u) => `${u.firstName} ${u.lastName}`,
+    },
   },
 });
 r.object({ table: "posts" });
@@ -47,7 +50,12 @@ r.mutationField("rename", {
   args: { id: "String!", name: "String!" },
   // reads and writes through the caller's abilities
   resolve: async (_root, args, _ctx, { db }) =>
-    (await db.users.update({ where: (u) => u.id.eq(args.id), set: { firstName: args.name } }))[0],
+    (
+      await db.users.update({
+        where: (u) => u.id.eq(args.id),
+        set: { firstName: args.name },
+      })
+    )[0],
 });
 
 Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
@@ -81,19 +89,19 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 
 ### Coming from `@m1212e/rumble`
 
-| Before (Pothos and Yoga) | Now |
-| --- | --- |
-| `rumble({ db })` | `await rumble({ db })` (the engine loads first) |
-| `where` objects in abilities | filter builders: `(p) => p.ownerId.eq(id)` |
-| `schemaBuilder.queryFields(...)` with Pothos | `queryField(name, { type, args, resolve })` |
-| `createYoga()` | `handle(request)`, a fetch handler |
-| `createSofa()` | `rest: true` |
-| `pubsub({ table }).updated(id)` after writes | nothing; `changed(table)` only after raw SQL |
-| `resolveRelationalRules`, statement size options | gone: relations load in one query per level |
-| `otel: { enabled: true }` | `otel: { tracer }` (or the global tracer) |
-| SOFA webhooks | `rest: { webhooks: true }`, same routes and options |
-| REST: `GET` queries, `POST` mutations | `QUERY` (or `GET`) queries; mutations use the verb in their name |
-| client generation | not ported yet |
+| Before (Pothos and Yoga)                         | Now                                                              |
+| ------------------------------------------------ | ---------------------------------------------------------------- |
+| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                  |
+| `where` objects in abilities                     | filter builders: `(p) => p.ownerId.eq(id)`                       |
+| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve })`                      |
+| `createYoga()`                                   | `handle(request)`, a fetch handler                               |
+| `createSofa()`                                   | `rest: true`                                                     |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `changed(table)` only after raw SQL                     |
+| `resolveRelationalRules`, statement size options | gone: relations load in one query per level                      |
+| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
+| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options              |
+| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name |
+| client generation                                | not ported yet                                                   |
 
 ## Rust
 

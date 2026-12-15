@@ -8,13 +8,17 @@ describe("writes through abilities", async () => {
     const me = data.users[0]!;
     const r = await rumble({ db, context: () => ({ userId: me.id }) });
     r.abilityBuilder.users.allow("read");
-    r.abilityBuilder.posts.allow("read").when({ columns: ["id", "title", "ownerId"] });
+    r.abilityBuilder.posts
+      .allow("read")
+      .when({ columns: ["id", "title", "ownerId"] });
     // only posts of your own, and not their text
     r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
-    r.abilityBuilder.posts.allow("delete").when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+    r.abilityBuilder.posts
+      .allow("delete")
+      .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
     r.object({ table: "posts", refName: "Post" });
     r.object({ table: "users", refName: "User" });
     r.query({ table: "posts" });
@@ -22,7 +26,11 @@ describe("writes through abilities", async () => {
       type: "String",
       args: { owner: "String!", text: "String" },
       resolve: async (_root, args, _ctx, { db: tools }) => {
-        const values: Record<string, unknown> = { id: crypto.randomUUID(), title: "new", ownerId: args.owner };
+        const values: Record<string, unknown> = {
+          id: crypto.randomUUID(),
+          title: "new",
+          ownerId: args.owner,
+        };
         if (args.text) values.text = args.text;
         const post = await tools.posts.insert(values as any);
         return JSON.stringify(post);
@@ -32,9 +40,11 @@ describe("writes through abilities", async () => {
       type: "Int!",
       args: { owner: "String!" },
       resolve: async (_root, args, _ctx, { db: tools }) =>
-        (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) })).length,
+        (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) }))
+          .length,
     });
-    const run = (query: string) => r.execute({ query }, { userId: me.id }) as Promise<any>;
+    const run = (query: string) =>
+      r.execute({ query }, { userId: me.id }) as Promise<any>;
     return { run, me, data, db };
   };
 
@@ -58,15 +68,25 @@ describe("writes through abilities", async () => {
 
   test("rejects a column the action does not grant", async () => {
     const { run, me } = await setup();
-    const res = await run(`mutation { createPost(owner: "${me.id}", text: "hi") }`);
+    const res = await run(
+      `mutation { createPost(owner: "${me.id}", text: "hi") }`,
+    );
     expect(res.errors[0].message).toMatch(/Not allowed to set `text`/);
   });
 
   test("deletes only rows the caller may delete", async () => {
     const { run, me, data } = await setup();
     const mine = data.posts.filter((p) => p.ownerId === me.id).length;
-    const other = data.users.find((u) => data.posts.some((p) => p.ownerId === u.id && u.id !== me.id))!;
-    expect((await run(`mutation { deletePosts(owner: "${other.id}") }`)).data.deletePosts).toBe(0);
-    expect((await run(`mutation { deletePosts(owner: "${me.id}") }`)).data.deletePosts).toBe(mine);
+    const other = data.users.find((u) =>
+      data.posts.some((p) => p.ownerId === u.id && u.id !== me.id),
+    )!;
+    expect(
+      (await run(`mutation { deletePosts(owner: "${other.id}") }`)).data
+        .deletePosts,
+    ).toBe(0);
+    expect(
+      (await run(`mutation { deletePosts(owner: "${me.id}") }`)).data
+        .deletePosts,
+    ).toBe(mine);
   });
 });

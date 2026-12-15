@@ -8,7 +8,10 @@ import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
 describe("per row column abilities", async () => {
   let { db, data } = await makeSeededDBInstanceForTest();
-  let { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id);
+  let { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+  );
 
   beforeEach(async () => {
     const s = await makeSeededDBInstanceForTest();

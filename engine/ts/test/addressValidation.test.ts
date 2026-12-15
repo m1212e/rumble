@@ -60,6 +60,8 @@ describe("address validation exports", () => {
 
   test("parseAddressInput normalizes and reports issues per field", () => {
     expect(parseAddressInput(californiaAddress).region).toBe("CA");
-    expect(() => parseAddressInput({ ...californiaAddress, postalCode: "X" })).toThrow(/^postalCode: /);
+    expect(() =>
+      parseAddressInput({ ...californiaAddress, postalCode: "X" }),
+    ).toThrow(/^postalCode: /);
   });
 });

@@ -3,8 +3,6 @@ import { parse } from "graphql";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
-const EmptyFilter = Symbol.for("drizzle:EmptyFilter");
-
 /**
  * Abilities whose `when()` callback is async. Unlike the post-fetch
  * `filter().prefetch().by()` runtime filters, an async `when()` still returns
@@ -12,7 +10,11 @@ const EmptyFilter = Symbol.for("drizzle:EmptyFilter");
  */
 describe("async abilities", async () => {
   let { db, data } = await makeSeededDBInstanceForTest();
-  let { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id, 50);
+  let { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+    50,
+  );
 
   beforeEach(async () => {
     const s = await makeSeededDBInstanceForTest();
@@ -64,7 +66,7 @@ describe("async abilities", async () => {
     });
 
     test("an async when() resolving to 'allow' is unrestricted", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         return "allow" as const;
       });
@@ -76,7 +78,7 @@ describe("async abilities", async () => {
     });
 
     test("an async when() resolving to undefined allows nothing", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         return undefined;
       });
@@ -124,7 +126,7 @@ describe("async abilities", async () => {
     });
 
     test("a rejecting async when() surfaces as a graphql error", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         throw new Error("permission service down");
       });
@@ -227,7 +229,7 @@ describe("async abilities", async () => {
   describe("per-request memoization", () => {
     test("an async when() runs once per request even if used by several fields", async () => {
       let calls = 0;
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
         calls++;
         await later(null);
         return "allow" as const;
@@ -241,7 +243,7 @@ describe("async abilities", async () => {
 
     test("separate requests don't share the memoized result", async () => {
       let calls = 0;
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
         calls++;
         await later(null);
         return "allow" as const;

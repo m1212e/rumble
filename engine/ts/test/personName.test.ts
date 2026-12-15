@@ -12,22 +12,16 @@ describe("normalizePersonName", () => {
     });
 
     test("a name with a hyphen", () => {
-      expect(normalizePersonName("Marie-Claire")).toBe(
-        "Marie-Claire",
-      );
+      expect(normalizePersonName("Marie-Claire")).toBe("Marie-Claire");
     });
 
     test("a name with a period (initials)", () => {
-      expect(normalizePersonName("J.R.R. Tolkien")).toBe(
-        "J.R.R. Tolkien",
-      );
+      expect(normalizePersonName("J.R.R. Tolkien")).toBe("J.R.R. Tolkien");
     });
 
     test("names in non-Latin scripts", () => {
       expect(normalizePersonName("李小龙")).toBe("李小龙");
-      expect(normalizePersonName("Владимир Путин")).toBe(
-        "Владимир Путин",
-      );
+      expect(normalizePersonName("Владимир Путин")).toBe("Владимир Путин");
       expect(normalizePersonName("محمد")).toBe("محمد");
     });
 
@@ -52,9 +46,7 @@ describe("normalizePersonName", () => {
 
     test("collapses a doubled separator from a stuck key or bad paste", () => {
       expect(normalizePersonName("O''Donnell")).toBe("O'Donnell");
-      expect(normalizePersonName("Marie--Claire")).toBe(
-        "Marie-Claire",
-      );
+      expect(normalizePersonName("Marie--Claire")).toBe("Marie-Claire");
     });
 
     test("trims a stray leading or trailing separator", () => {
@@ -73,23 +65,15 @@ describe("normalizePersonName", () => {
     });
 
     test("maps dash variants to a plain hyphen", () => {
-      expect(normalizePersonName("Marie\u2013Claire")).toBe(
-        "Marie-Claire",
-      );
-      expect(normalizePersonName("Marie\u2014Claire")).toBe(
-        "Marie-Claire",
-      );
-      expect(normalizePersonName("Marie\u2212Claire")).toBe(
-        "Marie-Claire",
-      );
+      expect(normalizePersonName("Marie\u2013Claire")).toBe("Marie-Claire");
+      expect(normalizePersonName("Marie\u2014Claire")).toBe("Marie-Claire");
+      expect(normalizePersonName("Marie\u2212Claire")).toBe("Marie-Claire");
     });
 
     test("removes spaces around a hyphen", () => {
       expect(normalizePersonName("Ana - Maria")).toBe("Ana-Maria");
       expect(normalizePersonName("Mara- Sofie")).toBe("Mara-Sofie");
-      expect(normalizePersonName("Fellner -Oepp")).toBe(
-        "Fellner-Oepp",
-      );
+      expect(normalizePersonName("Fellner -Oepp")).toBe("Fellner-Oepp");
       expect(normalizePersonName("Schulte  \u2013  von Drach")).toBe(
         "Schulte-von Drach",
       );
@@ -106,51 +90,35 @@ describe("normalizePersonName", () => {
     });
 
     test("a string that is only whitespace", () => {
-      expect(() => normalizePersonName("   ")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("   ")).toThrow(RumbleError);
     });
 
     test("a slash", () => {
-      expect(() => normalizePersonName("Jane/Doe")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("Jane/Doe")).toThrow(RumbleError);
     });
 
     test("an exclamation mark", () => {
-      expect(() => normalizePersonName("Jane!")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("Jane!")).toThrow(RumbleError);
     });
 
     test("digits", () => {
-      expect(() => normalizePersonName("Jane123")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("Jane123")).toThrow(RumbleError);
     });
 
     test("a comma", () => {
-      expect(() => normalizePersonName("Doe, Jane")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("Doe, Jane")).toThrow(RumbleError);
     });
 
     test("a name that is nothing but separators once trimmed", () => {
-      expect(() => normalizePersonName("---")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("---")).toThrow(RumbleError);
     });
 
     test("a leading/trailing period, since it's ambiguous rather than an unambiguous typo", () => {
-      expect(() => normalizePersonName(".Jane")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName(".Jane")).toThrow(RumbleError);
     });
 
     test("a value longer than 200 characters", () => {
-      expect(() => normalizePersonName("a".repeat(201))).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("a".repeat(201))).toThrow(RumbleError);
     });
   });
 
@@ -160,10 +128,7 @@ describe("normalizePersonName", () => {
     });
 
     test("rejects invalid values", () => {
-      expect(() => normalizePersonName("Jane/Doe")).toThrow(
-        RumbleError,
-      );
+      expect(() => normalizePersonName("Jane/Doe")).toThrow(RumbleError);
     });
   });
-
 });

@@ -5,7 +5,11 @@ import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
 describe("test rumble basics", async () => {
   let { db, data, schema: _schema } = await makeSeededDBInstanceForTest();
-  let { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id, 9);
+  let { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+    9,
+  );
 
   beforeEach(async () => {
     const s = await makeSeededDBInstanceForTest();

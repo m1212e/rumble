@@ -2,8 +2,8 @@
 // them a typed, chainable surface: `users.firstName.eq("Ada")`,
 // `posts.author.email.ilike("%@x")`, `users.posts.some((p) => p.published.eq(true))`.
 
+import { type FieldPath, Filter } from "#wasm";
 import type { Catalog } from "./catalog";
-import { Filter, type FieldPath } from "#wasm";
 
 export { Filter };
 
@@ -33,12 +33,16 @@ export type ManyFilter<F> = {
 
 /** Every filter must match. */
 export function and(...filters: (Filter | undefined)[]): Filter {
-  return Filter.andAll(filters.filter((f): f is Filter => !!f).map((f) => f.clone()));
+  return Filter.andAll(
+    filters.filter((f): f is Filter => !!f).map((f) => f.clone()),
+  );
 }
 
 /** Some filter must match. */
 export function or(...filters: (Filter | undefined)[]): Filter {
-  return Filter.orAll(filters.filter((f): f is Filter => !!f).map((f) => f.clone()));
+  return Filter.orAll(
+    filters.filter((f): f is Filter => !!f).map((f) => f.clone()),
+  );
 }
 
 export function not(filter: Filter): Filter {
@@ -65,7 +69,7 @@ type Model = {
   relations: Map<string, { target: string; many: boolean }>;
 };
 
-export type PathFn = (model: string, segments: string[]) => FieldPath;
+type PathFn = (model: string, segments: string[]) => FieldPath;
 
 /** Builds the fields objects of every model, resolving paths lazily. */
 export function createFields(catalog: Catalog, path: PathFn) {
@@ -75,9 +79,15 @@ export function createFields(catalog: Catalog, path: PathFn) {
     for (const f of m.fields) {
       if (f.name.startsWith("__")) continue;
       if (f.type) model.columns.add(f.name);
-      else if (f.belongsTo) model.relations.set(f.name, { target: f.belongsTo.target, many: false });
-      else if (f.hasMany) model.relations.set(f.name, { target: f.hasMany.target, many: true });
-      else if (f.hasOne) model.relations.set(f.name, { target: f.hasOne.target, many: false });
+      else if (f.belongsTo)
+        model.relations.set(f.name, {
+          target: f.belongsTo.target,
+          many: false,
+        });
+      else if (f.hasMany)
+        model.relations.set(f.name, { target: f.hasMany.target, many: true });
+      else if (f.hasOne)
+        model.relations.set(f.name, { target: f.hasOne.target, many: false });
     }
     models.set(m.name, model);
   }
@@ -110,11 +120,16 @@ export function createFields(catalog: Catalog, path: PathFn) {
           }
           const next = [...segments, key];
           if (!rel.many) return fieldsOf(root, rel.target, next);
-          const many = (method: "some" | "none" | "every") => (fn?: (f: any) => Filter) =>
-            (path(root, next) as any)[method](
-              fn ? fn(fieldsOf(rel.target, rel.target, [])) : Filter.always(),
-            );
-          return { some: many("some"), none: many("none"), every: many("every") };
+          const many =
+            (method: "some" | "none" | "every") => (fn?: (f: any) => Filter) =>
+              (path(root, next) as any)[method](
+                fn ? fn(fieldsOf(rel.target, rel.target, [])) : Filter.always(),
+              );
+          return {
+            some: many("some"),
+            none: many("none"),
+            every: many("every"),
+          };
         },
       },
     );

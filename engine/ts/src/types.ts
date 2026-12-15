@@ -4,16 +4,29 @@ type Relations<DB> = DB extends { _: { relations: infer R } } ? R : never;
 
 export type TableKeys<DB> = Extract<keyof Relations<DB>, string>;
 
-type TableOf<DB, T extends string> = Relations<DB> extends Record<T, { table: infer Tab }> ? Tab : never;
+type TableOf<DB, T extends string> =
+  Relations<DB> extends Record<T, { table: infer Tab }> ? Tab : never;
 
-export type RowOf<DB, T extends string> = TableOf<DB, T> extends { $inferSelect: infer R } ? R : Record<string, unknown>;
+export type RowOf<DB, T extends string> =
+  TableOf<DB, T> extends { $inferSelect: infer R }
+    ? R
+    : Record<string, unknown>;
 
 /** The values to insert into table `T`: columns with defaults may be left out. */
-export type InsertOf<DB, T extends string> = TableOf<DB, T> extends { $inferInsert: infer R } ? R : Record<string, unknown>;
+export type InsertOf<DB, T extends string> =
+  TableOf<DB, T> extends { $inferInsert: infer R }
+    ? R
+    : Record<string, unknown>;
 
-type RelationsOf<DB, T extends string> = Relations<DB> extends Record<T, { relations: infer R }> ? R : {};
+type RelationsOf<DB, T extends string> =
+  Relations<DB> extends Record<T, { relations: infer R }>
+    ? R
+    : Record<string, never>;
 
-type RelationFields<DB, Rel> = Rel extends { targetTableName: infer Target extends string; relationType: "many" }
+type RelationFields<DB, Rel> = Rel extends {
+  targetTableName: infer Target extends string;
+  relationType: "many";
+}
   ? ManyFilter<FieldsOf<DB, Target>>
   : Rel extends { targetTableName: infer Target extends string }
     ? FieldsOf<DB, Target>
@@ -27,7 +40,9 @@ export type FieldsOf<DB, T extends string> = {
 };
 
 /** The columns a rule exposes: a list, or a map like drizzle's `columns`. */
-export type Columns<Row> = readonly (keyof Row & string)[] | Partial<Record<keyof Row & string, boolean>>;
+export type Columns<Row> =
+  | readonly (keyof Row & string)[]
+  | Partial<Record<keyof Row & string, boolean>>;
 
 export type AbilityGrant<F, Row = Record<string, unknown>> = {
   /** The rows the rule applies to; every row when left out. */
@@ -49,7 +64,10 @@ export type AbilityAnswer<F, Row = Record<string, unknown>> =
 export type AbilityCondition<F, Ctx, Row = Record<string, unknown>> =
   | AbilityGrant<F, Row>
   | Filter
-  | ((ctx: Ctx, fields: F) => AbilityAnswer<F, Row> | Promise<AbilityAnswer<F, Row>>);
+  | ((
+      ctx: Ctx,
+      fields: F,
+    ) => AbilityAnswer<F, Row> | Promise<AbilityAnswer<F, Row>>);
 
 export type ObjectRef<T extends string> = { table: T; name: string };
 
@@ -78,7 +96,9 @@ export type ArgType<S extends string> = S extends `${infer Inner}!`
     ? ArgType<Inner>[] | null | undefined
     : Scalar<S> | null | undefined;
 
-export type ArgsOf<A extends Record<string, string>> = { [K in keyof A]: ArgType<A[K]> };
+export type ArgsOf<A extends Record<string, string>> = {
+  [K in keyof A]: ArgType<A[K]>;
+};
 
 export type RequestTools<DB, Action extends string> = {
   /** Reads and writes through the caller's abilities. */
@@ -94,7 +114,9 @@ export type RequestTools<DB, Action extends string> = {
         where?: Filter | ((fields: FieldsOf<DB, T>) => Filter);
         action?: Action;
       }): Promise<RowOf<DB, T> | undefined>;
-      count(opts?: { where?: Filter | ((fields: FieldsOf<DB, T>) => Filter) }): Promise<number>;
+      count(opts?: {
+        where?: Filter | ((fields: FieldsOf<DB, T>) => Filter);
+      }): Promise<number>;
       update(opts: {
         where: Filter | ((fields: FieldsOf<DB, T>) => Filter);
         set: Partial<RowOf<DB, T>>;
@@ -108,7 +130,9 @@ export type RequestTools<DB, Action extends string> = {
       insert<V extends InsertOf<DB, T> | InsertOf<DB, T>[]>(
         values: V,
         opts?: { action?: Action },
-      ): Promise<V extends unknown[] ? RowOf<DB, T>[] : RowOf<DB, T> | undefined>;
+      ): Promise<
+        V extends unknown[] ? RowOf<DB, T>[] : RowOf<DB, T> | undefined
+      >;
       /** Deletes the matching rows the caller may `delete`; resolves to them as they were. */
       delete(opts: {
         where: Filter | ((fields: FieldsOf<DB, T>) => Filter);
@@ -116,17 +140,31 @@ export type RequestTools<DB, Action extends string> = {
       }): Promise<RowOf<DB, T>[]>;
     };
   };
-  abilities: { [T in TableKeys<DB>]: { filter(action: Action): Promise<Filter> } };
+  abilities: {
+    [T in TableKeys<DB>]: { filter(action: Action): Promise<Filter> };
+  };
 };
 
-export type FieldConfig<Parent, A extends Record<string, string>, _Out, Ctx, DB = any, Action extends string = string> = {
+export type FieldConfig<
+  Parent,
+  A extends Record<string, string>,
+  _Out,
+  Ctx,
+  DB = any,
+  Action extends string = string,
+> = {
   /** A GraphQL type like `"String!"`, an object ref, or `[ref]` for a list. */
   type: string | ObjectRef<any> | [ObjectRef<any>];
   /** For object types: whether the field may be null. */
   nullable?: boolean;
   args?: A;
   description?: string;
-  resolve: (parent: Parent, args: ArgsOf<A>, ctx: Ctx, tools: RequestTools<DB, Action>) => unknown;
+  resolve: (
+    parent: Parent,
+    args: ArgsOf<A>,
+    ctx: Ctx,
+    tools: RequestTools<DB, Action>,
+  ) => unknown;
 };
 
 export type AppFilterFn<Ctx, Row, Prefetched> = (p: {

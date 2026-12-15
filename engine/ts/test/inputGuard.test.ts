@@ -7,7 +7,10 @@ import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 // applied on the real values, so it must only see what the caller may read.
 describe("filter arguments respect column masks", async () => {
   let { db, data } = await makeSeededDBInstanceForTest();
-  let { rumble, build } = await makeRumbleSeedInstance(db, data.users.at(0)?.id);
+  let { rumble, build } = await makeRumbleSeedInstance(
+    db,
+    data.users.at(0)?.id,
+  );
 
   beforeEach(async () => {
     const s = await makeSeededDBInstanceForTest();

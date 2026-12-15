@@ -8,7 +8,11 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 // formatter is gone: messages name the field, e.g. "postalCode: ...".
 
 async function makeAddressTestInstance(db: any, userId: string) {
-  const r = await rumble({ db, defaultLimit: null, context: () => ({ userId }) });
+  const r = await rumble({
+    db,
+    defaultLimit: null,
+    context: () => ({ userId }),
+  });
   r.queryField("ping", { type: "String", resolve: () => "pong" });
   r.mutationField("submitAddress", {
     type: "Address",
@@ -16,8 +20,13 @@ async function makeAddressTestInstance(db: any, userId: string) {
     resolve: (_root, args) => args.address,
   });
   return {
-    executor: ({ document, variables }: { document: DocumentNode; variables?: Record<string, unknown> }) =>
-      r.execute({ query: print(document), variables }, { userId }),
+    executor: ({
+      document,
+      variables,
+    }: {
+      document: DocumentNode;
+      variables?: Record<string, unknown>;
+    }) => r.execute({ query: print(document), variables }, { userId }),
   };
 }
 

@@ -11,7 +11,12 @@ const DEEP_QUERY = `{ users { posts { comments { author { posts { comments { aut
 
 async function instance(options: Partial<Parameters<typeof rumble>[0]> = {}) {
   const { db, data } = await makeSeededDBInstanceForTest();
-  const r = await rumble({ db, defaultLimit: 9, context: () => ({ userId: data.users[0]!.id }), ...options });
+  const r = await rumble({
+    db,
+    defaultLimit: 9,
+    context: () => ({ userId: data.users[0]!.id }),
+    ...options,
+  });
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.posts.allow("read");
   r.abilityBuilder.comments.allow("read");
@@ -50,11 +55,17 @@ describe("cors", () => {
   });
 
   test("honours an explicit cors option", async () => {
-    const { r } = await instance({ cors: { origin: [ORIGIN], credentials: true } });
+    const { r } = await instance({
+      cors: { origin: [ORIGIN], credentials: true },
+    });
     const response = await preflight(r);
     expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
-    expect(response.headers.get("access-control-allow-credentials")).toBe("true");
-    expect(response.headers.get("access-control-allow-headers")).toBe("content-type");
+    expect(response.headers.get("access-control-allow-credentials")).toBe(
+      "true",
+    );
+    expect(response.headers.get("access-control-allow-headers")).toBe(
+      "content-type",
+    );
   });
 
   test("other origins get no CORS headers", async () => {
@@ -84,9 +95,15 @@ describe("limits", () => {
   });
 
   test("introspection only with api docs", async () => {
-    const off = await (await instance({ apiDocs: false })).r.execute({ query: "{ __schema { queryType { name } } }" }, {});
+    const off = await (await instance({ apiDocs: false })).r.execute(
+      { query: "{ __schema { queryType { name } } }" },
+      {},
+    );
     expect(off.errors?.length).toBeGreaterThan(0);
-    const on = await (await instance({ apiDocs: true })).r.execute({ query: "{ __schema { queryType { name } } }" }, {});
+    const on = await (await instance({ apiDocs: true })).r.execute(
+      { query: "{ __schema { queryType { name } } }" },
+      {},
+    );
     expect(on.data).toEqual({ __schema: { queryType: { name: "Query" } } });
   });
 });
@@ -97,7 +114,9 @@ describe("graphql over http", () => {
     const response = await r.handle(post(`{ users(limit: 1) { id } }`));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ data: { users: [{ id: data.users[0]!.id }] } });
+    expect(await response.json()).toEqual({
+      data: { users: [{ id: data.users[0]!.id }] },
+    });
   });
 
   test("GET runs queries but no mutations", async () => {
@@ -107,19 +126,25 @@ describe("graphql over http", () => {
     const ok = await r.handle(new Request(`http://api/graphql?query=${q}`));
     expect((await ok.json()).data.users).toHaveLength(2);
     const m = encodeURIComponent("mutation { touch }");
-    const blocked = await r.handle(new Request(`http://api/graphql?query=${m}`));
+    const blocked = await r.handle(
+      new Request(`http://api/graphql?query=${m}`),
+    );
     expect(blocked.status).toBe(405);
   });
 
   test("graphql-response+json answers invalid queries with 400", async () => {
     const { r } = await instance();
-    const response = await r.handle(post(`{ nope }`, { accept: "application/graphql-response+json" }));
+    const response = await r.handle(
+      post(`{ nope }`, { accept: "application/graphql-response+json" }),
+    );
     expect(response.status).toBe(400);
     expect((await response.json()).errors.length).toBe(1);
   });
 
   test("GraphiQL for browsers with api docs", async () => {
-    const page = new Request("http://api/graphql", { headers: { accept: "text/html" } });
+    const page = new Request("http://api/graphql", {
+      headers: { accept: "text/html" },
+    });
     const on = await (await instance({ apiDocs: true })).r.handle(page);
     expect(on.headers.get("content-type")).toContain("text/html");
     expect(await on.text()).toContain("graphiql");
@@ -129,7 +154,9 @@ describe("graphql over http", () => {
 
   test("the context is not built for preflights", async () => {
     let built = 0;
-    const { r } = await instance({ context: () => ({ userId: String(++built) }) });
+    const { r } = await instance({
+      context: () => ({ userId: String(++built) }),
+    });
     await preflight(r);
     expect(built).toBe(0);
   });
@@ -157,7 +184,10 @@ describe("error masking", () => {
   test("unexpected errors are masked in production and reported", async () => {
     const { r, seen } = await make(false);
     const result = await r.execute({ query: "{ boom denied }" }, {});
-    expect(result.errors?.map((e) => e.message).sort()).toEqual(["Unexpected error.", "You may not"]);
+    expect(result.errors?.map((e) => e.message).sort()).toEqual([
+      "Unexpected error.",
+      "You may not",
+    ]);
     expect(seen).toEqual(["db password is hunter2"]);
   });
 

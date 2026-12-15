@@ -9,7 +9,10 @@
     "example/src/db/seed.ts",
     "bench/run.ts",
     "bench/compare.ts",
-    "bench/suites/*.bench.ts"
+    "bench/suites/*.bench.ts",
+    "engine/ts/src/index.ts",
+    "engine/ts/src/wasm.*.ts",
+    "engine/ts/test/workerd/worker.ts"
   ],
   "ignoreDependencies": [
     "@urql/exchange-graphcache",

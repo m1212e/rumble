@@ -6,7 +6,10 @@ import { makeDBForTest } from "./db/db";
 
 // Tables keyed by several columns (primaryKey({ columns })).
 
-const project = pg.pgTable("project", { id: pg.text().primaryKey(), name: pg.text().notNull() });
+const project = pg.pgTable("project", {
+  id: pg.text().primaryKey(),
+  name: pg.text().notNull(),
+});
 const member = pg.pgTable(
   "member",
   {
@@ -17,8 +20,16 @@ const member = pg.pgTable(
   (t) => [pg.primaryKey({ columns: [t.projectId, t.userName] })],
 );
 const relations = defineRelations({ project, member }, (r) => ({
-  project: { members: r.many.member({ from: r.project.id, to: r.member.projectId }) },
-  member: { project: r.one.project({ from: r.member.projectId, to: r.project.id, optional: false }) },
+  project: {
+    members: r.many.member({ from: r.project.id, to: r.member.projectId }),
+  },
+  member: {
+    project: r.one.project({
+      from: r.member.projectId,
+      to: r.project.id,
+      optional: false,
+    }),
+  },
 }));
 
 const DDL = `
@@ -32,7 +43,9 @@ describe("composite primary keys", async () => {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, rest: true });
   r.abilityBuilder.project.allow("read");
-  r.abilityBuilder.member.allow(["read", "update"]).when((_ctx, m) => m.role.ne("owner"));
+  r.abilityBuilder.member
+    .allow(["read", "update"])
+    .when((_ctx, m) => m.role.ne("owner"));
   r.object({ table: "project" });
   r.object({ table: "member" });
   r.query({ table: "project" });
@@ -43,7 +56,8 @@ describe("composite primary keys", async () => {
     resolve: async (_root, args, _ctx, { db: tools }) =>
       (
         await tools.member.update({
-          where: (m) => m.projectId.eq(args.projectId).and(m.userName.eq(args.userName)),
+          where: (m) =>
+            m.projectId.eq(args.projectId).and(m.userName.eq(args.userName)),
           set: { role: "lead" },
         })
       ).length,
@@ -51,23 +65,45 @@ describe("composite primary keys", async () => {
   const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
 
   test("the single query takes every key column", async () => {
-    const res = await run(`{ member(projectId: "p1", userName: "bob") { role project { name } } }`);
-    expect(res).toEqual({ data: { member: { role: "dev", project: { name: "Apollo" } } } });
-    expect((await run(`{ member(projectId: "p1", userName: "ada") { role } }`)).errors[0].message).toBe("member not found");
+    const res = await run(
+      `{ member(projectId: "p1", userName: "bob") { role project { name } } }`,
+    );
+    expect(res).toEqual({
+      data: { member: { role: "dev", project: { name: "Apollo" } } },
+    });
+    expect(
+      (await run(`{ member(projectId: "p1", userName: "ada") { role } }`))
+        .errors[0].message,
+    ).toBe("member not found");
   });
 
   test("relations and writes work by all key columns", async () => {
-    const res = await run(`{ projects(orderBy: { id: asc }) { id members(orderBy: { userName: asc }) { userName } } }`);
+    const res = await run(
+      `{ projects(orderBy: { id: asc }) { id members(orderBy: { userName: asc }) { userName } } }`,
+    );
     expect(res.data.projects).toEqual([
       { id: "p1", members: [{ userName: "bob" }] },
       { id: "p2", members: [{ userName: "ada" }] },
     ]);
-    expect((await run(`mutation { promote(projectId: "p2", userName: "ada") }`)).data.promote).toBe(1);
-    expect((await run(`{ member(projectId: "p2", userName: "ada") { role } }`)).data.member.role).toBe("lead");
+    expect(
+      (await run(`mutation { promote(projectId: "p2", userName: "ada") }`)).data
+        .promote,
+    ).toBe(1);
+    expect(
+      (await run(`{ member(projectId: "p2", userName: "ada") { role } }`)).data
+        .member.role,
+    ).toBe("lead");
   });
 
   test("REST puts every key column in the path", async () => {
-    const res = await r.handle(new Request("http://localhost/api/member/p1/bob"));
-    expect(await res.json()).toEqual({ projectId: "p1", userName: "bob", role: "dev", project: { id: "p1" } });
+    const res = await r.handle(
+      new Request("http://localhost/api/member/p1/bob"),
+    );
+    expect(await res.json()).toEqual({
+      projectId: "p1",
+      userName: "bob",
+      role: "dev",
+      project: { id: "p1" },
+    });
   });
 });

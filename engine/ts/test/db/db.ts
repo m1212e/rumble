@@ -6,15 +6,25 @@ import { Pool } from "pg";
 import { relations } from "./relations";
 import * as schema from "./schema";
 
-const url = process.env.DATABASE_URL ?? "postgresql://postgres:postgres@localhost:5432/postgres";
+const url =
+  process.env.DATABASE_URL ??
+  "postgresql://postgres:postgres@localhost:5432/postgres";
 let counter = 0;
 const admin = new Pool({ connectionString: url, max: 2 });
 const pools: Pool[] = [];
 
 export async function makeSeededDBInstanceForTest() {
   const name = `rumble_test_${process.pid}_${counter++}`;
-  await admin.query(`drop schema if exists ${name} cascade; create schema ${name}`);
-  const pool = new Pool({ connectionString: url, max: 4, idleTimeoutMillis: 100, allowExitOnIdle: true, options: `-c search_path=${name},public` });
+  await admin.query(
+    `drop schema if exists ${name} cascade; create schema ${name}`,
+  );
+  const pool = new Pool({
+    connectionString: url,
+    max: 4,
+    idleTimeoutMillis: 100,
+    allowExitOnIdle: true,
+    options: `-c search_path=${name},public`,
+  });
   pools.push(pool);
   await pool.query(schema.ddl);
   const db = drizzle({ client: pool, relations });
@@ -63,10 +73,21 @@ export async function makeSeededDBInstanceForTest() {
 export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];
 
 /** An empty Postgres schema with the given DDL, for tests with their own tables. */
-export async function makeDBForTest<R extends Record<string, any>>(ddl: string, relations: R) {
+export async function makeDBForTest<R extends Record<string, any>>(
+  ddl: string,
+  relations: R,
+) {
   const name = `rumble_test_${process.pid}_${counter++}`;
-  await admin.query(`drop schema if exists ${name} cascade; create schema ${name}`);
-  const pool = new Pool({ connectionString: url, max: 4, idleTimeoutMillis: 100, allowExitOnIdle: true, options: `-c search_path=${name},public` });
+  await admin.query(
+    `drop schema if exists ${name} cascade; create schema ${name}`,
+  );
+  const pool = new Pool({
+    connectionString: url,
+    max: 4,
+    idleTimeoutMillis: 100,
+    allowExitOnIdle: true,
+    options: `-c search_path=${name},public`,
+  });
   pools.push(pool);
   await pool.query(ddl);
   return drizzle({ client: pool, relations });

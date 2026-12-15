@@ -67,7 +67,11 @@ async function instance() {
   return r;
 }
 
-const run = async (r: Awaited<ReturnType<typeof instance>>, query: string, variables?: Record<string, unknown>) => {
+const run = async (
+  r: Awaited<ReturnType<typeof instance>>,
+  query: string,
+  variables?: Record<string, unknown>,
+) => {
   const result: any = await r.execute({ query, variables }, {});
   expect(result.errors).toBeUndefined();
   return result.data;
@@ -113,11 +117,15 @@ describe("column types", () => {
     expect(sdl).toMatch(/at: DateTimeWhereInputArgument/);
     expect(sdl).toMatch(/tags: StringArrayWhereInputArgument/);
     expect(sdl).toMatch(/nums: IntArrayWhereInputArgument/);
-    const strings = sdl.match(/input StringArrayWhereInputArgument \{[^}]*\}/)![0];
+    const strings = sdl.match(
+      /input StringArrayWhereInputArgument \{[^}]*\}/,
+    )![0];
     expect(strings).toMatch(/eq: \[String!\]/);
     expect(strings).toMatch(/in: \[\[String!\]!\]/);
     expect(strings).toMatch(/arrayContains: \[String!\]/);
-    const moods = sdl.match(/input MoodArrayNativeEnumArrayWhereInputArgument \{[^}]*\}/)![0];
+    const moods = sdl.match(
+      /input MoodArrayNativeEnumArrayWhereInputArgument \{[^}]*\}/,
+    )![0];
     expect(moods).toMatch(/eq: \[MoodArrayNativeEnum!\]\n/);
     expect(moods).toMatch(/notIn: \[\[MoodArrayNativeEnum!\]!\]/);
     expect(moods).toMatch(/arrayOverlaps: \[MoodArrayNativeEnum!\]/);
@@ -126,7 +134,9 @@ describe("column types", () => {
 
   test("order inputs list columns, not relations", async () => {
     const sdl = (await instance()).sdl();
-    expect(sdl).toMatch(/input ThingOrderInputArgument \{[^}]*price: SortingParameter/);
+    expect(sdl).toMatch(
+      /input ThingOrderInputArgument \{[^}]*price: SortingParameter/,
+    );
   });
 
   test("values read back", async () => {
@@ -165,16 +175,22 @@ describe("column types", () => {
   });
 
   const ids = async (where: string, variables?: Record<string, unknown>) =>
-    (await run(await instance(), `{ things(where: ${where}, orderBy: { id: asc }) { id } }`, variables)).things.map(
-      (t: any) => t.id,
-    );
+    (
+      await run(
+        await instance(),
+        `{ things(where: ${where}, orderBy: { id: asc }) { id } }`,
+        variables,
+      )
+    ).things.map((t: any) => t.id);
 
   test("filters compare in the column's type", async () => {
     expect(await ids(`{ big: { gt: 100 } }`)).toEqual([1]);
     expect(await ids(`{ price: { lt: 1 } }`)).toEqual([2]);
     expect(await ids(`{ at: { gte: "2024-01-01T00:00:00Z" } }`)).toEqual([1]);
     expect(await ids(`{ day: { eq: "2023-12-31" } }`)).toEqual([2]);
-    expect(await ids(`{ uid: { eq: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" } }`)).toEqual([1]);
+    expect(
+      await ids(`{ uid: { eq: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" } }`),
+    ).toEqual([1]);
     expect(await ids(`{ mood: { in: [sad] } }`)).toEqual([2]);
     expect(await ids(`{ docb: { eq: { b: [] } } }`)).toEqual([2]);
     expect(await ids(`{ ip: { eq: "10.0.0.1" } }`)).toEqual([1]);
@@ -182,8 +198,12 @@ describe("column types", () => {
 
   test("array filters", async () => {
     expect(await ids(`{ tags: { arrayContains: ["a"] } }`)).toEqual([1]);
-    expect(await ids(`{ tags: { arrayOverlaps: ["b", "c"] } }`)).toEqual([1, 2]);
-    expect(await ids(`{ tags: { arrayContained: ["a", "b", "z"] } }`)).toEqual([1]);
+    expect(await ids(`{ tags: { arrayOverlaps: ["b", "c"] } }`)).toEqual([
+      1, 2,
+    ]);
+    expect(await ids(`{ tags: { arrayContained: ["a", "b", "z"] } }`)).toEqual([
+      1,
+    ]);
     expect(await ids(`{ tags: { eq: ["c"] } }`)).toEqual([2]);
     expect(await ids(`{ moods: { arrayContains: [ok] } }`)).toEqual([1]);
     expect(await ids(`{ moods: { in: [[sad], [ok]] } }`)).toEqual([2]);

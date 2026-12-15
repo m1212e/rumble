@@ -34,16 +34,25 @@ describe("built-in scalars in GraphQL", async () => {
     type: "[PhoneNumber!]!",
     resolve: () => ["+49 (151) 234-56789", "+4915123456789"],
   });
-  const run = (query: string, variables?: Record<string, unknown>) => r.execute({ query, variables }, {}) as Promise<any>;
+  const run = (query: string, variables?: Record<string, unknown>) =>
+    r.execute({ query, variables }, {}) as Promise<any>;
 
   test("arguments arrive normalized", async () => {
-    const res = await run(`{ echo(email: "Jane@Example.COM", phone: "+49 (151) 234-56789", name: "  Marie – Claire ") }`);
+    const res = await run(
+      `{ echo(email: "Jane@Example.COM", phone: "+49 (151) 234-56789", name: "  Marie – Claire ") }`,
+    );
     expect(res.errors).toBeUndefined();
-    expect(JSON.parse(res.data.echo)).toEqual({ email: "jane@example.com", phone: "+4915123456789", name: "Marie-Claire" });
+    expect(JSON.parse(res.data.echo)).toEqual({
+      email: "jane@example.com",
+      phone: "+4915123456789",
+      name: "Marie-Claire",
+    });
   });
 
   test("variables too", async () => {
-    const res = await run(`query ($e: EmailAddress) { echo(email: $e) }`, { e: "A@B.DE" });
+    const res = await run(`query ($e: EmailAddress) { echo(email: $e) }`, {
+      e: "A@B.DE",
+    });
     expect(JSON.parse(res.data.echo)).toEqual({ email: "a@b.de" });
   });
 
@@ -54,14 +63,18 @@ describe("built-in scalars in GraphQL", async () => {
 
   test("outputs are normalized and checked", async () => {
     expect((await run(`{ contact(raw: "X@Y.Z") }`)).data.contact).toBe("x@y.z");
-    expect((await run(`{ phones }`)).data.phones).toEqual(["+4915123456789", "+4915123456789"]);
+    expect((await run(`{ phones }`)).data.phones).toEqual([
+      "+4915123456789",
+      "+4915123456789",
+    ]);
     const bad = await run(`{ contact(raw: "nope") }`);
     expect(bad.errors[0].message).toMatch(/Invalid email address/);
   });
 
   test("the scalars are in the schema", () => {
     const sdl = r.sdl();
-    for (const name of ["EmailAddress", "PhoneNumber", "PersonName"]) expect(sdl).toContain(`scalar ${name}`);
+    for (const name of ["EmailAddress", "PhoneNumber", "PersonName"])
+      expect(sdl).toContain(`scalar ${name}`);
     expect(sdl).toContain("input AddressInput");
     expect(sdl).toContain("type Address");
   });

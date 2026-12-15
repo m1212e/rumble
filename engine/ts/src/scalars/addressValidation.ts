@@ -2,7 +2,7 @@ import { RumbleError } from "../error";
 import type { AddressShape } from "./address";
 import { addressData, type CountryAddressRules } from "./addressData";
 
-export type AddressIssue = { path: keyof AddressShape; message: string };
+type AddressIssue = { path: keyof AddressShape; message: string };
 
 export type NormalizedAddress = {
   streetAddress: string | null;
@@ -16,7 +16,7 @@ export type NormalizedAddress = {
  * One rule an address is checked against, e.g. `checkPostalCode`. It only runs for countries
  * that have rules, and returns an empty array when the address passes.
  */
-export type AddressCheck = (args: {
+type AddressCheck = (args: {
   address: NormalizedAddress;
   rules: CountryAddressRules;
 }) => AddressIssue[];
@@ -31,7 +31,7 @@ const REQUIRED_FIELD_PATHS: Record<string, keyof AddressShape> = {
 };
 
 /** Flags fields the country requires but the address leaves empty. */
-export const checkRequiredFields: AddressCheck = ({ address, rules }) =>
+const checkRequiredFields: AddressCheck = ({ address, rules }) =>
   [...rules.require]
     .map((code) => REQUIRED_FIELD_PATHS[code])
     .filter((path) => path && !address[path])
@@ -44,7 +44,7 @@ export const checkRequiredFields: AddressCheck = ({ address, rules }) =>
  * Flags a region that isn't in the country's region list. Countries without a list accept any
  * region. Expects the region already resolved by `normalizeAddress`.
  */
-export const checkRegion: AddressCheck = ({ address, rules }) => {
+const checkRegion: AddressCheck = ({ address, rules }) => {
   if (
     !address.region ||
     !rules.regions ||
@@ -104,7 +104,7 @@ export const checkPostalCode: AddressCheck = ({ address, rules }) => {
 };
 
 /** The checks `validateAddress` runs, in order. */
-export const addressChecks: AddressCheck[] = [
+const addressChecks: AddressCheck[] = [
   checkRequiredFields,
   checkRegion,
   checkPostalCode,
@@ -204,7 +204,9 @@ export function parseAddressInput(value: unknown): NormalizedAddress {
   const address = normalizeAddress(input);
   const issues = validateAddress(address);
   if (issues.length > 0) {
-    throw new RumbleError(issues.map((i) => `${i.path}: ${i.message}`).join(" "));
+    throw new RumbleError(
+      issues.map((i) => `${i.path}: ${i.message}`).join(" "),
+    );
   }
   return address;
 }

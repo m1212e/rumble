@@ -22,7 +22,10 @@ describe("primary keys with a differing database name", () => {
     const r = await rumble({ db });
     r.object({ table: "accounts" });
     r.query({ table: "accounts" });
-    const result: any = await r.execute({ query: "{ accounts { accountId } }" }, {});
+    const result: any = await r.execute(
+      { query: "{ accounts { accountId } }" },
+      {},
+    );
     expect(result.errors).toBeUndefined();
     expect(result.data.accounts).toEqual([]);
   });
@@ -37,9 +40,17 @@ describe("primary keys with a differing database name", () => {
     r.abilityBuilder.accounts.allow("read");
     r.object({ table: "accounts" });
     r.query({ table: "accounts" });
-    const result: any = await r.execute({ query: `{ accounts { accountId name } account(accountId: "a") { name } }` }, {});
+    const result: any = await r.execute(
+      {
+        query: `{ accounts { accountId name } account(accountId: "a") { name } }`,
+      },
+      {},
+    );
     expect(result.errors).toBeUndefined();
-    expect(result.data).toEqual({ accounts: [{ accountId: "a", name: "first" }], account: { name: "first" } });
+    expect(result.data).toEqual({
+      accounts: [{ accountId: "a", name: "first" }],
+      account: { name: "first" },
+    });
   });
 });
 
@@ -52,7 +63,9 @@ describe("schemas containing views without a primary key", () => {
     id: text(),
     quantity: integer(),
   }).existing();
-  const relations = defineRelations({ things, thingsView }, () => ({ things: {} }));
+  const relations = defineRelations({ things, thingsView }, () => ({
+    things: {},
+  }));
   const ddl = `create table things_table_for_view_pk_test (id text primary key, quantity integer not null);
     create view things_view_for_view_pk_test as select id, quantity from things_table_for_view_pk_test;
     insert into things_table_for_view_pk_test (id, quantity) values ('a', 3);`;
@@ -63,7 +76,10 @@ describe("schemas containing views without a primary key", () => {
     r.abilityBuilder.things.allow(["read"]);
     r.object({ table: "things" });
     r.query({ table: "things" });
-    const result: any = await r.execute({ query: "{ things { id quantity } }" }, {});
+    const result: any = await r.execute(
+      { query: "{ things { id quantity } }" },
+      {},
+    );
     expect(result.errors).toBeUndefined();
     expect(result.data.things).toEqual([{ id: "a", quantity: 3 }]);
   });
