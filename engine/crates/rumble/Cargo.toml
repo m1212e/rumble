@@ -11,6 +11,7 @@ name = "rumble"
 
 [dependencies]
 toasty.workspace = true
+rumble-derive = { path = "../rumble-derive" }
 toasty-core.workspace = true
 toasty-sql.workspace = true
 serde.workspace = true

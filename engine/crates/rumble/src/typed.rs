@@ -260,17 +260,28 @@ impl<C, A> Resolve<C, A> {
     }
 }
 
-/// Adds a custom field; finish it with [`resolve`](Self::resolve).
+/// Where a custom field goes.
+enum Place {
+    Query,
+    Mutation,
+    Object(usize),
+}
+
+/// Adds a custom field; finish it with [`resolve`](Self::resolve). The
+/// arguments and the GraphQL type come from the resolver's types (see
+/// [`crate::fields`]); `.arg` and `.returns*` set them by hand.
 pub struct FieldBuilder<'a> {
-    target: &'a mut Vec<crate::CustomField>,
+    schema: &'a mut crate::SchemaConfig,
+    place: Place,
     name: String,
-    output: crate::Output,
+    output: Option<crate::Output>,
     args: Vec<(String, String)>,
     description: Option<String>,
 }
 
 impl FieldBuilder<'_> {
-    /// An argument and its GraphQL type, e.g. `.arg("id", "ID!")`.
+    /// An argument and its GraphQL type, e.g. `.arg("id", "ID!")`, for
+    /// [`Raw`](crate::Raw) arguments.
     pub fn arg(mut self, name: &str, ty: &str) -> Self {
         self.args.push((name.into(), ty.into()));
         self
@@ -281,34 +292,35 @@ impl FieldBuilder<'_> {
         self
     }
 
-    /// Returns a GraphQL type, e.g. `"String!"` (the default) or `"[Int!]"`.
+    /// Returns a GraphQL type by name, e.g. `"[Int!]"`, instead of the
+    /// resolver's type.
     pub fn returns(mut self, ty: &str) -> Self {
-        self.output = crate::Output::Type(ty.into());
+        self.output = Some(crate::Output::Type(ty.into()));
         self
     }
 
     /// Returns one row of `M`, read again through the caller's abilities so
     /// selections and masks work as for generated fields. The resolver
-    /// returns the row (or its primary key) as JSON.
+    /// returns the row's primary key (or the row) as JSON.
     pub fn returns_one<M: toasty::schema::Model>(mut self, nullable: bool) -> Self {
-        self.output = crate::Output::Model { model: M::id(), list: false, nullable };
+        self.output = Some(crate::Output::Model { model: M::id(), list: false, nullable });
         self
     }
 
     /// Returns rows of `M`, like [`returns_one`](Self::returns_one).
     pub fn returns_many<M: toasty::schema::Model>(mut self) -> Self {
-        self.output = crate::Output::Model { model: M::id(), list: true, nullable: false };
+        self.output = Some(crate::Output::Model { model: M::id(), list: true, nullable: false });
         self
     }
 
-    /// Resolves the field: `f` gets the context `C`, the arguments as `A`
-    /// (any `Deserialize`, e.g. a struct named like the arguments) and
-    /// returns anything `Serialize`.
+    /// Resolves the field: `f` gets the context `C` and the arguments `A`
+    /// ([`Args`](crate::Args): a `#[derive(rumble::Args)]` struct, `()` or
+    /// [`Raw`](crate::Raw)) and returns an [`OutputType`](crate::OutputType).
     pub fn resolve<C, A, O, Fut>(self, f: impl Fn(Resolve<C, A>) -> Fut + Send + Sync + 'static)
     where
         C: Send + Sync + 'static,
-        A: serde::de::DeserializeOwned + Send + 'static,
-        O: serde::Serialize,
+        A: crate::Args + Send + 'static,
+        O: crate::OutputType,
         Fut: Future<Output = Result<O, Error>> + Send + 'static,
     {
         let f = Arc::new(f);
@@ -318,45 +330,57 @@ impl FieldBuilder<'_> {
                 let ctx = p.session.ctx.clone().downcast::<C>().map_err(|_| {
                     Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
                 })?;
-                let args = serde_json::from_value(p.args).map_err(|e| Error::new(format!("invalid arguments: {e}")))?;
+                let args = A::from_args(p.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
                 let out = f(Resolve { ctx, args, parent: p.parent, session: p.session }).await?;
-                serde_json::to_value(out).map_err(|e| Error::internal(e.to_string()))
+                out.into_json()
             })
         });
-        self.target.push(crate::CustomField {
-            name: self.name,
-            output: self.output,
-            args: self.args,
-            description: self.description,
-            resolve,
-        });
+        let output = match self.output {
+            Some(output) => output,
+            None => {
+                O::register(&mut self.schema.types);
+                crate::Output::Type(O::type_ref())
+            }
+        };
+        A::register(&mut self.schema.types);
+        let mut args = self.args;
+        for (name, ty) in A::args() {
+            if !args.iter().any(|(n, _)| *n == name) {
+                args.push((name, ty));
+            }
+        }
+        let field = crate::CustomField { name: self.name, output, args, description: self.description, resolve };
+        match self.place {
+            Place::Query => self.schema.query_fields.push(field),
+            Place::Mutation => self.schema.mutation_fields.push(field),
+            Place::Object(i) => self.schema.objects[i].fields.push(field),
+        }
     }
 }
 
 impl Builder {
-    fn field_builder<'a>(target: &'a mut Vec<crate::CustomField>, name: &str) -> FieldBuilder<'a> {
-        FieldBuilder { target, name: name.into(), output: crate::Output::Type("String!".into()), args: vec![], description: None }
+    fn field_builder(&mut self, place: Place, name: &str) -> FieldBuilder<'_> {
+        FieldBuilder { schema: &mut self.schema, place, name: name.into(), output: None, args: vec![], description: None }
     }
 
     /// A custom query field.
     pub fn query_field(&mut self, name: &str) -> FieldBuilder<'_> {
-        Self::field_builder(&mut self.schema.query_fields, name)
+        self.field_builder(Place::Query, name)
     }
 
     /// A custom mutation field.
     pub fn mutation_field(&mut self, name: &str) -> FieldBuilder<'_> {
-        Self::field_builder(&mut self.schema.mutation_fields, name)
+        self.field_builder(Place::Mutation, name)
     }
 
     /// A custom field on the object type of `M` (add the object first).
     pub fn field<M: toasty::schema::Model>(&mut self, name: &str) -> FieldBuilder<'_> {
-        let object = self
+        let index = self
             .schema
             .objects
-            .iter_mut()
-            .rev()
-            .find(|o| o.model == M::id())
+            .iter()
+            .rposition(|o| o.model == M::id())
             .unwrap_or_else(|| panic!("add the object type of `{}` before its fields", std::any::type_name::<M>()));
-        Self::field_builder(&mut object.fields, name)
+        self.field_builder(Place::Object(index), name)
     }
 }

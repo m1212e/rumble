@@ -127,8 +127,18 @@ b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id))
 b.object::<User>("User");
 b.object::<Post>("Post");
 b.query::<Post>();
-b.query_field("hello").arg("name", "String!").resolve(|r: rumble::Resolve<Me, Hello>| async move {
-    Ok(format!("hello {}", r.args.name))
+// the GraphQL signature comes from the Rust types:
+// hello(name: String!, loud: Boolean): Greeting!
+#[derive(rumble::Args)]
+struct Hello { name: String, loud: Option<bool> }
+
+/// A greeting.
+#[derive(rumble::Output)]
+struct Greeting { text: String, word_count: i32 }
+
+b.query_field("hello").resolve(|r: rumble::Resolve<Me, Hello>| async move {
+    let text = format!("hello {}", r.args.name);
+    Ok(Greeting { word_count: 2, text: if r.args.loud == Some(true) { text.to_uppercase() } else { text } })
 });
 let rumble = b.build()?;
 
@@ -141,8 +151,14 @@ let app = axum::Router::new().nest(
 );
 ```
 
-Actions can be strings or your own enum (`impl rumble::Action`). Feature
-`opentelemetry` adds `telemetry::OtelTelemetry`.
+Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
+arguments, `#[derive(rumble::Output)]` and `#[derive(rumble::Input)]` for
+object and input types; `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
+`rumble::Id`, `Option<T>` and `Vec<T>` are built in, and field names become
+camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
+signature by hand. Actions can be strings or your own enum
+(`impl rumble::Action`). Feature `opentelemetry` adds
+`telemetry::OtelTelemetry`.
 
 ## Developing
 

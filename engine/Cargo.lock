@@ -1533,6 +1533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rumble-derive"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "rumble-rs"
 version = "0.0.0"
 dependencies = [
@@ -1544,6 +1553,7 @@ dependencies = [
  "indexmap",
  "opentelemetry",
  "pluralizer",
+ "rumble-derive",
  "serde",
  "serde_json",
  "toasty",

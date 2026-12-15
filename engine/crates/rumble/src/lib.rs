@@ -12,6 +12,7 @@ pub mod axum;
 pub mod catalog;
 mod error;
 mod errors_ext;
+pub mod fields;
 pub mod filter;
 pub mod graphql;
 pub mod http;
@@ -38,6 +39,9 @@ use toasty_core::schema::app::ModelId;
 pub use async_graphql;
 pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
 pub use catalog::Catalog;
+pub use fields::{Args, Id, InputType, OutputType, Raw};
+pub use rumble_derive::{Args, Input, Output};
+pub use serde_json::{Map as JsonMap, Value as Json};
 pub use error::Error;
 pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,

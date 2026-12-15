@@ -155,16 +155,36 @@ async fn serves_with_axum() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_fields() {
-    #[derive(serde::Deserialize)]
+    #[derive(rumble::Args)]
     struct Greet {
         name: String,
+        times: Option<i32>,
+        style: Option<Style>,
+    }
+    /// How to greet.
+    #[derive(rumble::Input)]
+    struct Style {
+        loud: bool,
+        suffix_text: Option<String>,
+    }
+    /// A greeting.
+    #[derive(rumble::Output)]
+    struct Greeting {
+        text: String,
+        word_count: i32,
+        meta: Meta,
+    }
+    #[derive(rumble::Output)]
+    #[rumble(name = "GreetingMeta")]
+    struct Meta {
+        #[rumble(name = "by")]
+        author: rumble::Id,
+        tags: Vec<String>,
     }
     #[derive(serde::Deserialize)]
     struct Row {
         name: String,
     }
-    #[derive(serde::Deserialize)]
-    struct NoArgs {}
 
     let Some(mut b) = connect("fields").await else { return };
     b.allow::<User>("read");
@@ -172,26 +192,54 @@ async fn custom_fields() {
     b.object::<User>("User");
     b.object::<Post>("Post");
     b.query::<User>();
-    b.query_field("greet").arg("name", "String!").resolve(|r: rumble::Resolve<Me, Greet>| async move {
-        Ok(format!("hi {}, I am {}", r.args.name, r.ctx.id))
+    b.query_field("greet").resolve(|r: rumble::Resolve<Me, Greet>| async move {
+        let style = r.args.style.unwrap_or(Style { loud: false, suffix_text: None });
+        let mut text = format!("hi {}, I am {}", r.args.name, r.ctx.id).repeat(r.args.times.unwrap_or(1) as usize);
+        if style.loud {
+            text = text.to_uppercase();
+        }
+        text.push_str(&style.suffix_text.unwrap_or_default());
+        let word_count = text.split_whitespace().count() as i32;
+        Ok(Greeting { text, word_count, meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()] } })
     });
-    b.field::<User>("shout").returns("String").resolve(|r: rumble::Resolve<Me, NoArgs>| async move {
-        Ok(r.parent::<Row>()?.name.to_uppercase())
+    b.field::<User>("shout").resolve(|r: rumble::Resolve<Me, ()>| async move {
+        Ok(Some(r.parent::<Row>()?.name.to_uppercase()))
+    });
+    // hand-written signatures still work
+    b.query_field("echo").arg("value", "Int!").returns("Int!").resolve(|r: rumble::Resolve<Me, rumble::Raw>| async move {
+        Ok(rumble::Raw(r.args.0["value"].clone()))
     });
     // every post, but rumble only shows the ones the caller may read
-    b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, NoArgs>| async move {
-        Ok(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }]))
+    b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, ()>| async move {
+        Ok(rumble::Raw(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }])))
     });
     let rumble = b.build().unwrap();
     let res = rumble
         .execute(
             rumble.session(Arc::new(Me { id: "u2".into() })),
-            r#"{ greet(name: "Ada") user(id: "u1") { shout } allPosts { id title } }"#,
+            r#"{ greet(name: "Ada", style: { loud: true, suffixText: "!" }) { text wordCount meta { by tags } }
+                 user(id: "u1") { shout } echo(value: 7) allPosts { id title } }"#,
         )
         .await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
     let json = serde_json::to_value(&res.data).unwrap();
-    assert_eq!(json["greet"], "hi Ada, I am u2");
+    assert_eq!(
+        json["greet"],
+        serde_json::json!({ "text": "HI ADA, I AM U2!", "wordCount": 5, "meta": { "by": "u2", "tags": ["warm"] } })
+    );
+    assert_eq!(json["echo"], 7);
+    let sdl = rumble.sdl();
+    for line in [
+        "greet(name: String!, times: Int, style: Style): Greeting!",
+        "shout: String",
+        "\"\"\"\nA greeting.\n\"\"\"\ntype Greeting",
+        "wordCount: Int!",
+        "meta: GreetingMeta!",
+        "input Style",
+        "suffixText: String",
+    ] {
+        assert!(sdl.contains(line), "missing `{line}` in\n{sdl}");
+    }
     assert_eq!(json["user"]["shout"], "ADA");
     assert_eq!(json["allPosts"], serde_json::json!([{ "id": "p3", "title": "B1" }]));
 }
