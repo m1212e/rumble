@@ -14,10 +14,10 @@ export default {
     const r = await rumble({ db, rest: true });
     r.abilityBuilder.users.allow("read");
     r.abilityBuilder.posts.allow("read");
-    r.object({ table: "users", refName: "User" });
-    r.object({ table: "posts", refName: "Post" });
-    r.query({ table: "users" });
-    r.query({ table: "posts" });
+    r.implementObject({ table: "users", refName: "User" });
+    r.implementObject({ table: "posts", refName: "Post" });
+    r.implementQuery({ table: "users" });
+    r.implementQuery({ table: "posts" });
     try {
       return await r.handle(request);
     } finally {

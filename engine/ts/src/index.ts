@@ -489,7 +489,8 @@ export async function rumble<
     return { ...base, model: ref.table, list, nullable: !!config.nullable };
   };
 
-  function object<T extends Tables>(config: {
+  /** Implements the GraphQL object type of `table`, named like the table (`posts` is `Post`) unless `refName` says otherwise. */
+  function implementObject<T extends Tables>(config: {
     table: T;
     refName?: string;
     fields?: Record<
@@ -514,7 +515,8 @@ export async function rumble<
     return { table: config.table, name };
   }
 
-  function query<T extends Tables>(config: {
+  /** Implements the list and single queries (and live queries) of `table`: `posts(where, orderBy, limit, offset, search)` and `post(id)`. */
+  function implementQuery<T extends Tables>(config: {
     table: T;
     listName?: string;
     singleName?: string;
@@ -533,7 +535,8 @@ export async function rumble<
     );
   }
 
-  function countQuery<T extends Tables>(config: {
+  /** Implements the count query of `table`: `postsCount(where)`. */
+  function implementCount<T extends Tables>(config: {
     table: T;
     name?: string;
     isAllowed?: (ctx: Ctx) => boolean | Promise<boolean>;
@@ -812,9 +815,9 @@ export async function rumble<
     fields: new Proxy({} as any, { get: (_, t: string) => fields.of(t) }) as {
       [T in Tables]: FieldsOf<DB, T>;
     },
-    object,
-    query,
-    countQuery,
+    implementObject,
+    implementQuery,
+    implementCount,
     queryField,
     mutationField,
     build: () => {

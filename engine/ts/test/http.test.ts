@@ -20,10 +20,10 @@ async function instance(options: Partial<Parameters<typeof rumble>[0]> = {}) {
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.posts.allow("read");
   r.abilityBuilder.comments.allow("read");
-  r.object({ table: "users", refName: "User" });
-  r.object({ table: "posts", refName: "Post" });
-  r.object({ table: "comments", refName: "Comment" });
-  r.query({ table: "users" });
+  r.implementObject({ table: "users", refName: "User" });
+  r.implementObject({ table: "posts", refName: "Post" });
+  r.implementObject({ table: "comments", refName: "Comment" });
+  r.implementQuery({ table: "users" });
   return { r, data };
 }
 

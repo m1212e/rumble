@@ -29,12 +29,12 @@ async function setup(
   r.abilityBuilder.posts
     .allow("read")
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
-  r.object({ table: "comments", refName: "Comment" });
-  r.object({ table: "posts", refName: "Post" });
-  r.object({ table: "users", refName: "User" });
-  r.query({ table: "comments" });
-  r.query({ table: "posts" });
-  r.query({ table: "users" });
+  r.implementObject({ table: "comments", refName: "Comment" });
+  r.implementObject({ table: "posts", refName: "Post" });
+  r.implementObject({ table: "users", refName: "User" });
+  r.implementQuery({ table: "comments" });
+  r.implementQuery({ table: "posts" });
+  r.implementQuery({ table: "users" });
   r.mutationField("setCommentText", {
     type: "Int!",
     args: { id: "String!", text: "String!" },
@@ -209,8 +209,8 @@ describe("live queries", async () => {
       },
     });
     r.abilityBuilder.comments.allow(["read", "update"]);
-    r.object({ table: "comments", refName: "Comment" });
-    r.query({ table: "comments" });
+    r.implementObject({ table: "comments", refName: "Comment" });
+    r.implementQuery({ table: "comments" });
 
     const sent: any[] = [];
     let closed: [number, string] | undefined;

@@ -33,7 +33,7 @@ r.abilityBuilder.posts.allow("read").when(({ userId }) => ({
 }));
 r.abilityBuilder.posts.filter("read").by(({ entities }) => entities); // app level checks
 
-const User = r.object({
+const User = r.implementObject({
   table: "users",
   fields: {
     fullName: {
@@ -42,9 +42,9 @@ const User = r.object({
     },
   },
 });
-r.object({ table: "posts" });
-r.query({ table: "users" }); // users, user(id), and live: subscription { users }
-r.countQuery({ table: "posts" });
+r.implementObject({ table: "posts" });
+r.implementQuery({ table: "users" }); // users, user(id), and live: subscription { users }
+r.implementCount({ table: "posts" });
 r.mutationField("rename", {
   type: User,
   args: { id: "String!", name: "String!" },
@@ -123,10 +123,10 @@ struct Me { id: String }
 let mut b = rumble::Builder::connect(toasty::models!(User, Post), PostgreSQL::new(url)?).await?;
 b.allow::<User>("read");
 b.allow::<Post>("read").when(Post::fields().published().eq(true));
-b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
-b.object::<User>("User");
-b.object::<Post>("Post");
-b.query::<Post>();
+b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+b.implement_object::<User>();
+b.implement_object::<Post>();
+b.implement_query::<Post>();
 // the GraphQL signature comes from the Rust types:
 // hello(name: String!, loud: Boolean): Greeting!
 #[derive(rumble::Args)]

@@ -4,10 +4,10 @@
 //! ```ignore
 //! let mut b = rumble::Builder::connect(toasty::models!(User, Post), driver).await?;
 //! b.allow::<User>("read");
-//! b.allow::<Post>("read").when_ctx(|ctx: &Me| Post::fields().owner_id().eq(&ctx.user_id));
-//! b.object::<User>("User");
-//! b.object::<Post>("Post");
-//! b.query::<User>();
+//! b.allow::<Post>("read").when(|ctx: &Me| Post::fields().owner_id().eq(&ctx.user_id));
+//! b.implement_object::<User>();
+//! b.implement_object::<Post>();
+//! b.implement_query::<User>();
 //! let rumble = b.build()?;
 //! ```
 
@@ -123,50 +123,73 @@ pub struct RuleBuilder<'a> {
 }
 
 impl RuleBuilder<'_> {
-    /// A fixed condition: a Toasty expression or a [`Grant`].
-    pub fn when(self, grant: impl Into<Grant>) {
-        self.builder.abilities.set(self.id, Rule::Static(grant.into()));
+    /// Restricts the rule. `when` takes any of:
+    ///
+    /// - a fixed condition: a Toasty expression or a [`Grant`],
+    ///   `.when(Post::fields().published().eq(true))`
+    /// - a function of the request context `C`:
+    ///   `.when(|me: &Me| Post::fields().owner_id().eq(&me.id))`
+    /// - an async function of it, for conditions that need to wait:
+    ///   `.when(|me: Arc<Me>| async move { Ok(lookup(&me).await?) })`
+    ///
+    /// Functions return an expression, a [`Grant`], an [`Outcome`] or `None`
+    /// to grant nothing.
+    pub fn when<M>(self, rule: impl IntoRule<M>) {
+        self.builder.abilities.set(self.id, rule.into_rule());
     }
+}
 
-    /// A condition computed from the request context `C`, e.g.
-    /// `|me: &Me| Post::fields().owner_id().eq(&me.id)`. Return an
-    /// expression, a [`Grant`], an [`Outcome`] or `None` to grant nothing.
-    pub fn when_ctx<C, O>(self, f: impl Fn(&C) -> O + Send + Sync + 'static)
-    where
-        C: Send + Sync + 'static,
-        O: Into<Outcome>,
-    {
-        let f = Arc::new(f);
-        self.builder.abilities.set(
-            self.id,
-            Rule::Dynamic(Arc::new(move |ctx: Ctx| {
-                let outcome = context::<C>(&ctx).map(|c| f(c).into());
-                Box::pin(async move { outcome })
-            })),
-        );
+/// Something [`RuleBuilder::when`] takes; `M` tells the kinds apart.
+pub trait IntoRule<M> {
+    fn into_rule(self) -> Rule;
+}
+
+#[doc(hidden)]
+pub struct Fixed;
+#[doc(hidden)]
+pub struct FromContext<C, O>(std::marker::PhantomData<fn(&C) -> O>);
+#[doc(hidden)]
+pub struct FromContextAsync<C, O, Fut>(std::marker::PhantomData<fn(Arc<C>) -> (O, Fut)>);
+
+impl<G: Into<Grant>> IntoRule<Fixed> for G {
+    fn into_rule(self) -> Rule {
+        Rule::Static(self.into())
     }
+}
 
-    /// Like [`when_ctx`](Self::when_ctx), for conditions that need to wait,
-    /// e.g. on another service. Gets the context as shared `Arc<C>`.
-    pub fn when_async<C, O, Fut>(self, f: impl Fn(Arc<C>) -> Fut + Send + Sync + 'static)
-    where
-        C: Send + Sync + 'static,
-        O: Into<Outcome>,
-        Fut: Future<Output = Result<O, Error>> + Send + 'static,
-    {
-        let f = Arc::new(f);
-        self.builder.abilities.set(
-            self.id,
-            Rule::Dynamic(Arc::new(move |ctx: Ctx| {
-                let f = f.clone();
-                Box::pin(async move {
-                    let c = ctx.downcast::<C>().map_err(|_| {
-                        Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
-                    })?;
-                    Ok(f(c).await?.into())
-                })
-            })),
-        );
+impl<F, C, O> IntoRule<FromContext<C, O>> for F
+where
+    F: Fn(&C) -> O + Send + Sync + 'static,
+    C: Send + Sync + 'static,
+    O: Into<Outcome>,
+{
+    fn into_rule(self) -> Rule {
+        let f = Arc::new(self);
+        Rule::Dynamic(Arc::new(move |ctx: Ctx| {
+            let outcome = context::<C>(&ctx).map(|c| f(c).into());
+            Box::pin(async move { outcome })
+        }))
+    }
+}
+
+impl<F, C, O, Fut> IntoRule<FromContextAsync<C, O, Fut>> for F
+where
+    F: Fn(Arc<C>) -> Fut + Send + Sync + 'static,
+    C: Send + Sync + 'static,
+    O: Into<Outcome>,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    fn into_rule(self) -> Rule {
+        let f = Arc::new(self);
+        Rule::Dynamic(Arc::new(move |ctx: Ctx| {
+            let f = f.clone();
+            Box::pin(async move {
+                let c = ctx.downcast::<C>().map_err(|_| {
+                    Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
+                })?;
+                Ok(f(c).await?.into())
+            })
+        }))
     }
 }
 
@@ -212,20 +235,23 @@ impl Builder {
         );
     }
 
-    /// Exposes `M` as the GraphQL object type `type_name`.
-    pub fn object<M: toasty::schema::Model>(&mut self, type_name: &str) -> &mut ObjectConfig {
-        self.schema.objects.push(ObjectConfig::new(M::id(), type_name));
+    /// Implements the GraphQL object type of `M`, named like the struct
+    /// (`Post`); rename it with `.name("...")` on the result.
+    pub fn implement_object<M: toasty::schema::Model>(&mut self) -> &mut ObjectConfig {
+        let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("Object");
+        self.schema.objects.push(ObjectConfig::new(M::id(), name));
         self.schema.objects.last_mut().unwrap()
     }
 
-    /// Adds list and single queries (and live queries) for `M`.
-    pub fn query<M: toasty::schema::Model>(&mut self) -> &mut QueryConfig {
+    /// Implements the list and single queries (and live queries) of `M`:
+    /// `posts(where, orderBy, limit, offset, search)` and `post(id)`.
+    pub fn implement_query<M: toasty::schema::Model>(&mut self) -> &mut QueryConfig {
         self.schema.queries.push(QueryConfig::new(M::id()));
         self.schema.queries.last_mut().unwrap()
     }
 
-    /// Adds a count query for `M`.
-    pub fn count<M: toasty::schema::Model>(&mut self) -> &mut CountConfig {
+    /// Implements the count query of `M`: `postsCount(where)`.
+    pub fn implement_count<M: toasty::schema::Model>(&mut self) -> &mut CountConfig {
         self.schema.counts.push(CountConfig { model: M::id(), name: None, is_allowed: None, list_action: None });
         self.schema.counts.last_mut().unwrap()
     }
@@ -380,7 +406,7 @@ impl Builder {
             .objects
             .iter()
             .rposition(|o| o.model == M::id())
-            .unwrap_or_else(|| panic!("add the object type of `{}` before its fields", std::any::type_name::<M>()));
+            .unwrap_or_else(|| panic!("call implement_object::<{0}>() before adding fields to it", std::any::type_name::<M>()));
         self.field_builder(Place::Object(index), name)
     }
 }

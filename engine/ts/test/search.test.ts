@@ -59,10 +59,10 @@ async function makeInstance({
     r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
   else r.abilityBuilder.author.allow("read");
   r.abilityBuilder.book.allow("read");
-  r.object({ table: "author", search: authorSearch });
-  r.object({ table: "book", search: bookSearch });
-  r.query({ table: "author" });
-  r.query({ table: "book" });
+  r.implementObject({ table: "author", search: authorSearch });
+  r.implementObject({ table: "book", search: bookSearch });
+  r.implementQuery({ table: "author" });
+  r.implementQuery({ table: "book" });
   return r;
 }
 

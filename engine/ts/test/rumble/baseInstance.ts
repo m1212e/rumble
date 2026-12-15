@@ -13,7 +13,7 @@ export async function makeRumbleSeedInstance(
     defaultLimit,
   });
 
-  const UserRef = r.object({
+  const UserRef = r.implementObject({
     refName: "User",
     table: "users",
     fields: {
@@ -27,14 +27,14 @@ export async function makeRumbleSeedInstance(
       },
     },
   });
-  r.query({ table: "users" });
-  r.countQuery({ table: "users" });
+  r.implementQuery({ table: "users" });
+  r.implementCount({ table: "users" });
 
-  r.object({ refName: "Post", table: "posts" });
-  r.query({ table: "posts" });
+  r.implementObject({ refName: "Post", table: "posts" });
+  r.implementQuery({ table: "posts" });
 
-  r.object({ refName: "Comment", table: "comments" });
-  r.query({ table: "comments" });
+  r.implementObject({ refName: "Comment", table: "comments" });
+  r.implementQuery({ table: "comments" });
 
   r.mutationField("updateUsername", {
     type: UserRef,

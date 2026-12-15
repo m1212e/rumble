@@ -32,10 +32,10 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   r.abilityBuilder.posts
     .filter("read")
     .by(({ entities }) => entities.slice(0, 1));
-  r.object({ table: "users", refName: "User" });
-  r.object({ table: "posts", refName: "Post" });
-  r.query({ table: "users" });
-  r.query({ table: "posts" });
+  r.implementObject({ table: "users", refName: "User" });
+  r.implementObject({ table: "posts", refName: "Post" });
+  r.implementQuery({ table: "users" });
+  r.implementQuery({ table: "posts" });
   const spans = () => exporter.getFinishedSpans();
   return { r, data, spans, logger };
 }

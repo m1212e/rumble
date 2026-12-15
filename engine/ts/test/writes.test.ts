@@ -19,9 +19,9 @@ describe("writes through abilities", async () => {
     r.abilityBuilder.posts
       .allow("delete")
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
-    r.object({ table: "posts", refName: "Post" });
-    r.object({ table: "users", refName: "User" });
-    r.query({ table: "posts" });
+    r.implementObject({ table: "posts", refName: "Post" });
+    r.implementObject({ table: "users", refName: "User" });
+    r.implementQuery({ table: "posts" });
     r.mutationField("createPost", {
       type: "String",
       args: { owner: "String!", text: "String" },

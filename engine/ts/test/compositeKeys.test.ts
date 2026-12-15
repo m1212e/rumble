@@ -46,10 +46,10 @@ describe("composite primary keys", async () => {
   r.abilityBuilder.member
     .allow(["read", "update"])
     .when((_ctx, m) => m.role.ne("owner"));
-  r.object({ table: "project" });
-  r.object({ table: "member" });
-  r.query({ table: "project" });
-  r.query({ table: "member" });
+  r.implementObject({ table: "project" });
+  r.implementObject({ table: "member" });
+  r.implementQuery({ table: "project" });
+  r.implementQuery({ table: "member" });
   r.mutationField("promote", {
     type: "Int!",
     args: { projectId: "String!", userName: "String!" },

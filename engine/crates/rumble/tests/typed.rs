@@ -66,12 +66,14 @@ async fn typed_models_abilities_and_context() {
     b.allow::<User>(Action::Read).when(Grant::all().columns(["id", "name"]));
     // published posts, and your own
     b.allow::<Post>("read").when(Post::fields().published().eq(true));
-    b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
-    b.object::<User>("User");
-    b.object::<Post>("Post");
-    b.query::<User>();
-    b.query::<Post>();
-    b.count::<Post>();
+    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.allow::<User>("update").when(|me: Arc<Me>| async move { Ok(User::fields().id().eq(&me.id)) });
+    b.allow::<User>("delete").when(|_: &Me| None::<toasty::stmt::Expr<bool>>);
+    b.implement_object::<User>();
+    b.implement_object::<Post>();
+    b.implement_query::<User>();
+    b.implement_query::<Post>();
+    b.implement_count::<Post>();
     let rumble = b.build().unwrap();
 
     let as_user = |id: &str| rumble.session(Arc::new(Me { id: id.into() }));
@@ -100,9 +102,9 @@ async fn serves_with_axum() {
     use futures_util::{SinkExt, StreamExt};
     use tower::ServiceExt;
     let Some(mut b) = connect("axum").await else { return };
-    b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
-    b.object::<Post>("Post");
-    b.query::<Post>();
+    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
     let rumble = b.build().unwrap();
     let config = rumble::HttpConfig { rest: Some(Default::default()), ..Default::default() };
     let app = axum::Router::new().nest(
@@ -188,10 +190,10 @@ async fn custom_fields() {
 
     let Some(mut b) = connect("fields").await else { return };
     b.allow::<User>("read");
-    b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
-    b.object::<User>("User");
-    b.object::<Post>("Post");
-    b.query::<User>();
+    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<User>();
+    b.implement_object::<Post>();
+    b.implement_query::<User>();
     b.query_field("greet").resolve(|r: rumble::Resolve<Me, Greet>| async move {
         let style = r.args.style.unwrap_or(Style { loud: false, suffix_text: None });
         let mut text = format!("hi {}, I am {}", r.args.name, r.ctx.id).repeat(r.args.times.unwrap_or(1) as usize);

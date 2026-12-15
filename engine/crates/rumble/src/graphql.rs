@@ -79,6 +79,12 @@ impl ObjectConfig {
             search: SearchColumns::default(),
         }
     }
+
+    /// Names the GraphQL type.
+    pub fn name(&mut self, type_name: impl Into<String>) -> &mut Self {
+        self.type_name = type_name.into();
+        self
+    }
 }
 
 /// Which columns of a model fuzzy search looks at.

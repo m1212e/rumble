@@ -51,11 +51,11 @@ async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
   r.abilityBuilder.book
     .allow("update")
     .when((ctx) => (ctx.admin ? "allow" : undefined));
-  r.object({ table: "author" });
-  r.object({ table: "book" });
-  r.query({ table: "author" });
-  r.query({ table: "book" });
-  r.countQuery({ table: "book" });
+  r.implementObject({ table: "author" });
+  r.implementObject({ table: "book" });
+  r.implementQuery({ table: "author" });
+  r.implementQuery({ table: "book" });
+  r.implementCount({ table: "book" });
   r.mutationField("renameBook", {
     type: "Int!",
     args: { id: "String!", title: "String!" },

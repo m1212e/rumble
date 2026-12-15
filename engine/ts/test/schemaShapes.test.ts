@@ -20,8 +20,8 @@ describe("primary keys with a differing database name", () => {
       relations,
     );
     const r = await rumble({ db });
-    r.object({ table: "accounts" });
-    r.query({ table: "accounts" });
+    r.implementObject({ table: "accounts" });
+    r.implementQuery({ table: "accounts" });
     const result: any = await r.execute(
       { query: "{ accounts { accountId } }" },
       {},
@@ -38,8 +38,8 @@ describe("primary keys with a differing database name", () => {
     );
     const r = await rumble({ db });
     r.abilityBuilder.accounts.allow("read");
-    r.object({ table: "accounts" });
-    r.query({ table: "accounts" });
+    r.implementObject({ table: "accounts" });
+    r.implementQuery({ table: "accounts" });
     const result: any = await r.execute(
       {
         query: `{ accounts { accountId name } account(accountId: "a") { name } }`,
@@ -74,8 +74,8 @@ describe("schemas containing views without a primary key", () => {
     const db = await makeDBForTest(ddl, relations);
     const r = await rumble({ db });
     r.abilityBuilder.things.allow(["read"]);
-    r.object({ table: "things" });
-    r.query({ table: "things" });
+    r.implementObject({ table: "things" });
+    r.implementQuery({ table: "things" });
     const result: any = await r.execute(
       { query: "{ things { id quantity } }" },
       {},

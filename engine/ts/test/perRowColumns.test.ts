@@ -508,10 +508,10 @@ describe("per row column abilities", async () => {
         actions: ["read", "list"],
         context: () => ({ userId: data.users[0].id }),
       });
-      r.object({ refName: "User", table: "users" });
-      r.object({ refName: "Post", table: "posts" });
-      r.object({ refName: "Comment", table: "comments" });
-      r.query({ table: "users", listAction: "list" });
+      r.implementObject({ refName: "User", table: "users" });
+      r.implementObject({ refName: "Post", table: "posts" });
+      r.implementObject({ refName: "Comment", table: "comments" });
+      r.implementQuery({ table: "users", listAction: "list" });
       r.abilityBuilder.posts.allow("read");
 
       let readAbilityUsed = false;

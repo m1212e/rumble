@@ -145,7 +145,7 @@ describe("test rumble basics", async () => {
   test("isAllowed guard on countQuery blocks access when it returns false", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
     // Register a count query for comments with access permanently denied
-    rumble.countQuery({
+    rumble.implementCount({
       table: "comments",
       isAllowed: async () => false,
     });
@@ -165,7 +165,7 @@ describe("test rumble basics", async () => {
 
   test("isAllowed guard on countQuery permits access when it returns true", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
-    rumble.countQuery({
+    rumble.implementCount({
       table: "comments",
       isAllowed: async () => true,
     });
