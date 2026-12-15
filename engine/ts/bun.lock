@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "@m1212e/rumble-next",
+      "dependencies": {
+        "pg-types": "^2",
+      },
       "devDependencies": {
         "@types/bun": "^1.4.5",
         "@types/pg": "^8.23.1",

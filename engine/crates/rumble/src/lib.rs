@@ -55,7 +55,11 @@ impl Builder {
     /// Starts from a connected Toasty database. `names` overrides the names
     /// models are addressed by (see [`Meta::from_schema`]).
     pub fn new(db: toasty::Db, names: &HashMap<ModelId, String>) -> Result<Self, Error> {
-        let meta = Meta::from_schema(&db.schema().app, names)?;
+        Self::with_hints(db, names, &meta::ColumnHints::default())
+    }
+
+    fn with_hints(db: toasty::Db, names: &HashMap<ModelId, String>, hints: &meta::ColumnHints) -> Result<Self, Error> {
+        let meta = Meta::from_schema(&db.schema().app, names, hints)?;
         Ok(Self {
             db,
             meta: Arc::new(meta),
@@ -68,7 +72,7 @@ impl Builder {
 
     /// Connects through `driver` to the models described by a catalog.
     pub async fn from_catalog(catalog: &Catalog, driver: impl Driver) -> Result<Self, Error> {
-        let (models, names) = catalog.build()?;
+        let (models, names, hints) = catalog.build()?;
         let mut builder = toasty::Db::builder();
         builder
             .models(models)
@@ -77,7 +81,7 @@ impl Builder {
             .pool_create_timeout(None)
             .max_pool_size(1);
         let db = builder.build(sql_bridge::Bridge(driver)).await?;
-        Self::new(db, &names)
+        Self::with_hints(db, &names, &hints)
     }
 
     pub fn meta(&self) -> &Arc<Meta> {

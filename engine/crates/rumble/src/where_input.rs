@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use async_graphql::Value as Gql;
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::{Expr, Path, Query, Type};
+use toasty_core::stmt::{Expr, Path, Query};
 
 use crate::abilities::{ColumnAccess, Resolved};
 
 use crate::filter::{self, Op};
 use crate::meta::Meta;
-use crate::value::from_gql;
+use crate::meta::ColumnMeta;
+use crate::value::from_gql_as;
 use crate::Error;
 
 /// Restricts client filters to what the caller may read: masking hides
@@ -113,7 +114,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                     let path = Path::field(model, column.index);
                     operands.push(filter::and(vec![
                         guard.visible(model, column.index),
-                        column_filter(&path, &column.ty, value)?,
+                        column_filter(&path, column, value)?,
                     ]));
                 } else if let Some(r) = m.relation(key) {
                     let inner = filter::and(vec![
@@ -149,10 +150,10 @@ fn list(value: &Gql, f: impl Fn(&Gql) -> Result<Expr, Error>) -> Result<Vec<Expr
     }
 }
 
-fn values(ty: &Type, value: &Gql) -> Result<Vec<toasty_core::stmt::Value>, Error> {
+fn values(c: &ColumnMeta, value: &Gql) -> Result<Vec<toasty_core::stmt::Value>, Error> {
     match value {
-        Gql::List(items) => items.iter().map(|v| from_gql(ty, v)).collect(),
-        other => Ok(vec![from_gql(ty, other)?]),
+        Gql::List(items) => items.iter().map(|v| from_gql_as(&c.ty, c.kind, v)).collect(),
+        other => Ok(vec![from_gql_as(&c.ty, c.kind, other)?]),
     }
 }
 
@@ -163,11 +164,27 @@ fn string(value: &Gql) -> Result<String, Error> {
     }
 }
 
+/// The array column holds the elements of `value`, as many as it has.
+/// (Toasty 0.12 reads lists inside `IN` as records, so `in` on array columns
+/// compares this way instead of by equality.)
+fn same_elements(path: Path, value: toasty_core::stmt::Value) -> Expr {
+    let len = match &value {
+        toasty_core::stmt::Value::List(items) => items.len() as i64,
+        _ => 1,
+    };
+    filter::and(vec![
+        Expr::array_is_superset(path.clone().into_stmt(), value.clone()),
+        Expr::array_is_superset(value, path.clone().into_stmt()),
+        Expr::eq(Expr::array_length(path.into_stmt()), toasty_core::stmt::Value::I64(len)),
+    ])
+}
+
 /// A column's operator object, e.g. `{ eq: 1 }` or `{ in: [1, 2], NOT: {...} }`.
 /// A bare value is shorthand for `eq`.
-pub fn column_filter(path: &Path, ty: &Type, value: &Gql) -> Result<Expr, Error> {
+pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, Error> {
+    let one = |v: &Gql| from_gql_as(&c.ty, c.kind, v);
     let Gql::Object(ops) = value else {
-        return Ok(filter::compare(path.clone(), Op::Eq, from_gql(ty, value)?));
+        return Ok(filter::compare(path.clone(), Op::Eq, one(value)?));
     };
     let mut operands = Vec::new();
     for (op, arg) in ops {
@@ -177,10 +194,21 @@ pub fn column_filter(path: &Path, ty: &Type, value: &Gql) -> Result<Expr, Error>
         let p = || path.clone();
         operands.push(match op.as_str() {
             "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => {
-                filter::compare(p(), Op::parse(op.as_str())?, from_gql(ty, arg)?)
+                filter::compare(p(), Op::parse(op.as_str())?, one(arg)?)
             }
-            "in" => filter::in_list(p(), values(ty, arg)?),
-            "notIn" => filter::not_in_list(p(), values(ty, arg)?),
+            "in" if c.list => filter::or(values(c, arg)?.into_iter().map(|v| same_elements(p(), v)).collect()),
+            "notIn" if c.list => filter::and(
+                values(c, arg)?
+                    .into_iter()
+                    .map(|v| filter::not(same_elements(p(), v)))
+                    .collect(),
+            ),
+            "in" => filter::in_list(p(), values(c, arg)?),
+            "notIn" => filter::not_in_list(p(), values(c, arg)?),
+            // array columns
+            "arrayContains" => Expr::array_is_superset(p().into_stmt(), one(arg)?),
+            "arrayContained" => Expr::array_is_superset(one(arg)?, p().into_stmt()),
+            "arrayOverlaps" => Expr::array_intersects(p().into_stmt(), one(arg)?),
             "like" => filter::like(p(), string(arg)?),
             "ilike" => filter::ilike(p(), string(arg)?),
             "notLike" => filter::not(filter::like(p(), string(arg)?)),
@@ -193,9 +221,9 @@ pub fn column_filter(path: &Path, ty: &Type, value: &Gql) -> Result<Expr, Error>
                 Gql::Boolean(false) => filter::is_null(p()),
                 _ => filter::is_not_null(p()),
             },
-            "AND" => filter::and(list(arg, |v| column_filter(path, ty, v))?),
-            "OR" => filter::or(list(arg, |v| column_filter(path, ty, v))?),
-            "NOT" => filter::not(column_filter(path, ty, arg)?),
+            "AND" => filter::and(list(arg, |v| column_filter(path, c, v))?),
+            "OR" => filter::or(list(arg, |v| column_filter(path, c, v))?),
+            "NOT" => filter::not(column_filter(path, c, arg)?),
             other => return Err(Error::new(format!("unknown filter operator `{other}`"))),
         });
     }

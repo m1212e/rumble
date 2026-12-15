@@ -8,6 +8,7 @@ export type CatalogField = {
   name: string;
   column?: string;
   type?: string;
+  enum?: { name: string; values: string[] };
   nullable?: boolean;
   primaryKey?: boolean;
   auto?: boolean;
@@ -22,24 +23,48 @@ export type Catalog = { models: CatalogModel[] };
 /** Column names, by table key, as the host sees them. */
 export type ColumnInfo = Record<string, { columns: string[]; primaryKey: string[] }>;
 
-function scalarType(column: any): string {
-  const ct: string = column.columnType ?? "";
-  const dt: string = column.dataType ?? "";
-  if (column.dimensions) {
-    throw new RumbleError(`array column "${column.name}" is not supported yet`);
+const pascal = (s: string) =>
+  s
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean)
+    .map((p) => p[0]!.toUpperCase() + p.slice(1))
+    .join("");
+
+const SQL_TYPES: Record<string, string> = {
+  boolean: "bool",
+  smallint: "i16",
+  smallserial: "i16",
+  integer: "i32",
+  serial: "i32",
+  bigint: "i64",
+  bigserial: "i64",
+  real: "f32",
+  "double precision": "f64",
+  text: "string",
+  varchar: "string",
+  char: "string",
+  "character varying": "string",
+  character: "string",
+  "timestamp with time zone": "timestamptz",
+  "timestamp without time zone": "timestamp",
+};
+
+/** The catalog type of a column: see `CatalogField.type` in the engine. */
+function columnType(column: any): { type: string; enum?: { name: string; values: string[] } } {
+  const array = column.dimensions ? "[]".repeat(column.dimensions) : "";
+  if (column.dimensions > 1) {
+    throw new RumbleError(`column "${column.name}" has ${column.dimensions} dimensions; only one is supported`);
   }
-  if (ct === "PgBoolean") return "bool";
-  if (ct === "PgSmallInt" || ct === "PgSmallSerial") return "i16";
-  if (ct === "PgInteger" || ct === "PgSerial") return "i32";
-  if (ct.startsWith("PgBigInt") || ct === "PgBigSerial53" || ct === "PgBigSerial64") return "i64";
-  if (ct === "PgReal") return "f32";
-  if (ct === "PgDoublePrecision" || ct === "PgNumericNumber") return "f64";
-  if (dt.startsWith("string")) return "string";
-  if (dt.startsWith("number")) return "f64";
-  if (dt.startsWith("boolean")) return "bool";
-  throw new RumbleError(
-    `column "${column.name}" has type ${column.getSQLType?.() ?? ct}, which the engine does not support yet`,
-  );
+  if (column.enum?.enumName) {
+    const e = column.enum;
+    const type = e.schema ? `${e.schema}.${e.enumName}` : e.enumName;
+    return { type: type + array, enum: { name: `${pascal(e.enumName)}Enum`, values: [...column.enumValues] } };
+  }
+  const sql = String(column.getSQLType())
+    .replace(/\s*\([^)]*\)/, "")
+    .trim()
+    .toLowerCase();
+  return { type: (SQL_TYPES[sql] ?? sql) + array };
 }
 
 const columnOf = (c: any) => c?._?.column ?? c;
@@ -74,7 +99,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
       fields.push({
         name,
         column: c.name !== name ? c.name : undefined,
-        type: scalarType(c),
+        ...columnType(c),
         nullable: !c.notNull,
         primaryKey: !!c.primary,
         auto: c.columnType?.includes("Serial") || undefined,

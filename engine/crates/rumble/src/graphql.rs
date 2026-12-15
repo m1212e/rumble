@@ -106,7 +106,7 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
     }
     for object in &config.objects {
         let m = meta.model(object.model);
-        let searchable = |c: &crate::meta::ColumnMeta| c.kind == ScalarKind::String;
+        let searchable = |c: &crate::meta::ColumnMeta| c.text && !c.list;
         let columns: Vec<usize> = match &object.search {
             SearchColumns::Off => continue,
             SearchColumns::Text => m.columns.iter().filter(|c| searchable(c)).map(|c| c.index).collect(),
@@ -305,29 +305,41 @@ fn order_name(type_name: &str) -> String {
     format!("{type_name}OrderInputArgument")
 }
 
-fn scalar_filter_name(kind: ScalarKind) -> String {
-    format!("{}WhereInputArgument", kind.graphql_name())
+fn scalar_filter_name(meta: &Meta, kind: ScalarKind, list: bool) -> String {
+    let array = if list { "Array" } else { "" };
+    format!("{}{array}WhereInputArgument", meta.type_name(kind))
 }
 
-/// The input object filtering one scalar column.
-fn scalar_filter(kind: ScalarKind) -> InputObject {
-    let name = scalar_filter_name(kind);
-    let t = kind.graphql_name();
+/// The input object filtering one scalar (or array) column.
+fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
+    let name = scalar_filter_name(meta, kind, list);
+    let t = meta.type_name(kind);
+    let (value, values) = if list {
+        (TypeRef::named_nn_list(t), TypeRef::List(Box::new(TypeRef::named_nn_list_nn(t))))
+    } else {
+        (TypeRef::named(t), TypeRef::named_nn_list(t))
+    };
     let mut o = InputObject::new(&name)
-        .field(InputValue::new("eq", TypeRef::named(t)))
-        .field(InputValue::new("ne", TypeRef::named(t)))
-        .field(InputValue::new("in", TypeRef::named_nn_list(t)))
-        .field(InputValue::new("notIn", TypeRef::named_nn_list(t)))
+        .field(InputValue::new("eq", value.clone()))
+        .field(InputValue::new("ne", value.clone()))
+        .field(InputValue::new("in", values.clone()))
+        .field(InputValue::new("notIn", values))
         .field(InputValue::new("isNull", TypeRef::named(TypeRef::BOOLEAN)))
         .field(InputValue::new("isNotNull", TypeRef::named(TypeRef::BOOLEAN)));
-    if kind != ScalarKind::Boolean && kind != ScalarKind::Json {
-        for op in ["gt", "gte", "lt", "lte"] {
-            o = o.field(InputValue::new(op, TypeRef::named(t)));
+    if list {
+        for op in ["arrayContains", "arrayContained", "arrayOverlaps"] {
+            o = o.field(InputValue::new(op, value.clone()));
         }
-    }
-    if kind == ScalarKind::String {
-        for op in ["like", "ilike", "notLike", "notIlike"] {
-            o = o.field(InputValue::new(op, TypeRef::named(TypeRef::STRING)));
+    } else {
+        if kind.ordered() {
+            for op in ["gt", "gte", "lt", "lte"] {
+                o = o.field(InputValue::new(op, value.clone()));
+            }
+        }
+        if kind == ScalarKind::String {
+            for op in ["like", "ilike", "notLike", "notIlike"] {
+                o = o.field(InputValue::new(op, TypeRef::named(TypeRef::STRING)));
+            }
         }
     }
     o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
@@ -335,11 +347,13 @@ fn scalar_filter(kind: ScalarKind) -> InputObject {
         .field(InputValue::new("NOT", TypeRef::named(&name)))
 }
 
-fn column_type(kind: ScalarKind, nullable: bool) -> TypeRef {
-    if nullable {
-        TypeRef::named(kind.graphql_name())
-    } else {
-        TypeRef::named_nn(kind.graphql_name())
+fn column_type(meta: &Meta, c: &crate::meta::ColumnMeta) -> TypeRef {
+    let t = meta.type_name(c.kind);
+    match (c.list, c.nullable) {
+        (true, true) => TypeRef::named_nn_list(t),
+        (true, false) => TypeRef::named_nn_list_nn(t),
+        (false, true) => TypeRef::named(t),
+        (false, false) => TypeRef::named_nn(t),
     }
 }
 
@@ -460,11 +474,12 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
             continue;
         }
         let index = column.index;
+        let kind = column.kind;
         let nullable = column.nullable;
         let denied = format!("Not allowed to read `{}` of this {}", column.name, config.type_name);
         object = object.field(Field::new(
             column.name.clone(),
-            column_type(column.kind, column.nullable),
+            column_type(meta, column),
             move |ctx| {
                 let denied = denied.clone();
                 FieldFuture::new(async move {
@@ -475,7 +490,8 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                         }
                         return Err(async_graphql::Error::new(denied));
                     }
-                    Ok(Some(FieldValue::value(crate::value::to_gql(&row.values[index]))))
+                    let json = crate::value::to_json_as(&row.values[index], kind);
+                    Ok(Some(FieldValue::value(Gql::from_json(json).unwrap_or(Gql::Null))))
                 })
             },
         ));
@@ -537,14 +553,13 @@ fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> In
     let name = where_name(type_name);
     let mut o = InputObject::new(&name);
     for c in &m.columns {
-        o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(c.kind))));
+        o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(meta, c.kind, c.list))));
     }
     for r in &m.relations {
         if let Some(t) = names.ty(r.target) {
             o = o.field(InputValue::new(r.name.clone(), TypeRef::named(where_name(t))));
         }
     }
-    let _ = meta;
     o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("NOT", TypeRef::named(&name)))
@@ -575,17 +590,28 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
     builder = builder
         .register(Enum::new("SortingParameter").item("asc").item("desc"))
-        .register(Scalar::new("JSON"))
-        .register(Scalar::new("DateTime"));
-    for kind in [
-        ScalarKind::String,
-        ScalarKind::Int,
-        ScalarKind::Float,
-        ScalarKind::Boolean,
-        ScalarKind::Json,
-        ScalarKind::DateTime,
-    ] {
-        builder = builder.register(scalar_filter(kind));
+        .register(Scalar::new("JSON").description("Any JSON value"))
+        .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text"))
+        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"))
+        .register(Scalar::new("BigInt").description("A 64 bit integer"));
+    for e in &meta.enums {
+        let mut gql = Enum::new(&e.name);
+        for v in &e.values {
+            gql = gql.item(v.clone());
+        }
+        builder = builder.register(gql);
+    }
+    // the filter inputs of every column type in use, scalars always
+    let mut filters: Vec<(ScalarKind, bool)> = ScalarKind::BUILT_IN.iter().map(|k| (*k, false)).collect();
+    for object in &config.objects {
+        for c in &meta.model(object.model).columns {
+            if !filters.contains(&(c.kind, c.list)) {
+                filters.push((c.kind, c.list));
+            }
+        }
+    }
+    for (kind, list) in filters {
+        builder = builder.register(scalar_filter(&meta, kind, list));
     }
 
     for object in &config.objects {

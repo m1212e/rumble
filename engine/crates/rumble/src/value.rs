@@ -4,7 +4,42 @@ use async_graphql::Value as Gql;
 use serde_json::{Number, Value as Json};
 use toasty_core::stmt::{Type, Value};
 
+use crate::meta::ScalarKind;
 use crate::Error;
+
+/// A column value as JSON, read as `kind`: JSON documents and numeric text
+/// arrive as strings from the database.
+pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
+    match (value, kind) {
+        (Value::List(items), _) => Json::Array(items.iter().map(|v| to_json_as(v, kind)).collect()),
+        (Value::String(s), ScalarKind::Json) => serde_json::from_str(s).unwrap_or_else(|_| Json::String(s.clone())),
+        (Value::String(s), ScalarKind::Float | ScalarKind::Int | ScalarKind::BigInt) => s
+            .parse::<f64>()
+            .ok()
+            .and_then(Number::from_f64)
+            .map(Json::Number)
+            .unwrap_or_else(|| Json::String(s.clone())),
+        _ => to_json(value),
+    }
+}
+
+/// A JSON value as a column value of type `ty`, read as `kind`.
+pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, Error> {
+    match (ty, kind, json) {
+        (_, _, Json::Null) => Ok(Value::Null),
+        (Type::List(inner), _, Json::Array(items)) => Ok(Value::List(
+            items.iter().map(|i| from_json_as(inner, kind, i)).collect::<Result<_, _>>()?,
+        )),
+        (Type::String, ScalarKind::Json, _) => Ok(Value::String(json.to_string())),
+        _ => from_json(ty, json),
+    }
+}
+
+/// A GraphQL input value as a column value.
+pub fn from_gql_as(ty: &Type, kind: ScalarKind, value: &Gql) -> Result<Value, Error> {
+    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
+    from_json_as(ty, kind, &json)
+}
 
 /// A Toasty value as JSON, for hosts and custom resolvers.
 pub fn to_json(value: &Value) -> Json {
@@ -48,6 +83,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
         Type::String | Type::Uuid => match json {
             Json::String(s) => Value::String(s.clone()),
             Json::Number(n) => Value::String(n.to_string()),
+            Json::Bool(b) => Value::String(b.to_string()),
             _ => return Err(bad()),
         },
         Type::Bool => Value::Bool(json.as_bool().ok_or_else(bad)?),

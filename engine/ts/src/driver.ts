@@ -1,13 +1,47 @@
 // The engine runs every query through Toasty; the host only sends SQL to
 // the database. A driver is any object with this one method.
 
+import pgTypes from "pg-types";
+
 export type Driver = {
   /** Runs `sql`; resolves to the rows as arrays, or the affected row count. */
   query(sql: string, params: unknown[], returning: boolean): Promise<unknown[][] | number>;
 };
 
+// Values the engine reads as text: dates and times keep their meaning (no
+// local time zone applied), JSON stays a document string.
+const text = (v: string) => v;
+const isoInstant = (v: string) => new Date(v).toISOString();
+// a timestamp without time zone is read as UTC, like drizzle does
+const isoUtc = (v: string) => new Date(`${v.replace(" ", "T")}Z`).toISOString();
+const textParsers: Record<number, (v: string) => unknown> = {
+  114: text, // json
+  3802: text, // jsonb
+  1082: text, // date
+  1083: text, // time
+  1266: text, // timetz
+  1186: text, // interval
+  1114: isoUtc, // timestamp
+  1184: isoInstant, // timestamptz
+};
+const arrayOf = (parse: (v: string) => unknown) => (v: string) => pgTypes.arrayParser.create(v, parse).parse();
+const arrayParsers: Record<number, (v: string) => unknown> = {
+  199: arrayOf(text), // json[]
+  3807: arrayOf(text), // jsonb[]
+  1182: arrayOf(text), // date[]
+  1183: arrayOf(text), // time[]
+  1187: arrayOf(text), // interval[]
+  1115: arrayOf(isoUtc), // timestamp[]
+  1185: arrayOf(isoInstant), // timestamptz[]
+};
+const types = {
+  getTypeParser(oid: number, format?: "text" | "binary") {
+    return textParsers[oid] ?? arrayParsers[oid] ?? pgTypes.getTypeParser(oid, format);
+  },
+};
+
 type PgLike = {
-  query(q: { text: string; values: unknown[]; rowMode: "array" }): Promise<{
+  query(q: { text: string; values: unknown[]; rowMode: "array"; types?: unknown }): Promise<{
     rows: unknown[][];
     rowCount: number | null;
   }>;
@@ -20,7 +54,7 @@ export function pgDriver(client: PgLike): Driver {
   return {
     async query(sql, params, returning) {
       if (logSql) console.error(sql, params);
-      const result = await client.query({ text: sql, values: params, rowMode: "array" });
+      const result = await client.query({ text: sql, values: params, rowMode: "array", types });
       return returning ? result.rows : (result.rowCount ?? 0);
     },
   };

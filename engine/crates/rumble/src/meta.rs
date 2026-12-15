@@ -10,44 +10,67 @@ use toasty_core::stmt::Type;
 use crate::Error;
 
 /// The scalar kinds rumble maps to GraphQL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarKind {
     String,
     Int,
+    /// 64 bit integers, the `BigInt` scalar.
     BigInt,
     Float,
     Boolean,
     Json,
+    /// A point in time, ISO 8601 text.
     DateTime,
+    /// A calendar date, `YYYY-MM-DD`.
+    Date,
+    /// One of [`Meta::enums`], by index.
+    Enum(usize),
 }
 
 impl ScalarKind {
     pub(crate) fn from_type(ty: &Type) -> Self {
         match ty {
+            Type::List(inner) => Self::from_type(inner),
             Type::String | Type::Uuid => ScalarKind::String,
             Type::I8 | Type::I16 | Type::I32 | Type::U8 | Type::U16 | Type::U32 => ScalarKind::Int,
             Type::I64 | Type::U64 => ScalarKind::BigInt,
             Type::F32 | Type::F64 => ScalarKind::Float,
             Type::Bool => ScalarKind::Boolean,
-            #[allow(unreachable_patterns)]
-            _ if format!("{ty:?}").contains("Timestamp") => ScalarKind::DateTime,
-            _ => ScalarKind::Json,
+            // behind Toasty features (jiff, rust_decimal, bigdecimal)
+            other => match format!("{other:?}").as_str() {
+                "Timestamp" | "Zoned" | "DateTime" => ScalarKind::DateTime,
+                "Date" => ScalarKind::Date,
+                "Time" => ScalarKind::String,
+                "Decimal" | "BigDecimal" => ScalarKind::Float,
+                _ => ScalarKind::Json,
+            },
         }
     }
 
-    pub(crate) fn graphql_name(self) -> &'static str {
-        match self {
-            ScalarKind::String => "String",
-            ScalarKind::Int => "Int",
-            // GraphQL Int is 32 bit; 64 bit columns are exposed as Int as
-            // long as the values fit, matching the TS package.
-            ScalarKind::BigInt => "Int",
-            ScalarKind::Float => "Float",
-            ScalarKind::Boolean => "Boolean",
-            ScalarKind::Json => "JSON",
-            ScalarKind::DateTime => "DateTime",
-        }
+    /// Kinds with a fixed GraphQL scalar, in registration order.
+    pub(crate) const BUILT_IN: [ScalarKind; 8] = [
+        ScalarKind::String,
+        ScalarKind::Int,
+        ScalarKind::BigInt,
+        ScalarKind::Float,
+        ScalarKind::Boolean,
+        ScalarKind::Json,
+        ScalarKind::DateTime,
+        ScalarKind::Date,
+    ];
+
+    /// Supports `gt`, `lt` and friends.
+    pub(crate) fn ordered(self) -> bool {
+        !matches!(self, ScalarKind::Boolean | ScalarKind::Json | ScalarKind::Enum(_))
     }
+}
+
+/// A database enum, exposed as a GraphQL enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumMeta {
+    /// The GraphQL type name, e.g. `MoodEnum`.
+    pub name: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,8 +80,24 @@ pub struct ColumnMeta {
     pub name: String,
     pub ty: Type,
     pub kind: ScalarKind,
+    /// Holds an array of `kind`.
+    pub list: bool,
+    /// Plain text that fuzzy search can look at.
+    pub text: bool,
     pub nullable: bool,
     pub primary_key: bool,
+}
+
+impl ColumnMeta {
+    /// The value as JSON: JSON documents parsed, everything else as is.
+    pub fn to_json(&self, value: &toasty_core::stmt::Value) -> serde_json::Value {
+        crate::value::to_json_as(value, self.kind)
+    }
+
+    /// A JSON value as a value of this column.
+    pub fn from_json(&self, json: &serde_json::Value) -> Result<toasty_core::stmt::Value, Error> {
+        crate::value::from_json_as(&self.ty, self.kind, json)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -106,13 +145,26 @@ impl ModelMeta {
 pub struct Meta {
     models: Vec<ModelMeta>,
     by_name: HashMap<String, ModelId>,
+    pub enums: Vec<EnumMeta>,
+}
+
+/// What the Toasty schema does not say about a column, from a catalog.
+#[derive(Debug, Clone, Default)]
+pub struct ColumnHints {
+    /// Kind per (model, field index), when it differs from the Toasty type.
+    pub kinds: HashMap<(ModelId, usize), ScalarKind>,
+    pub enums: Vec<EnumMeta>,
 }
 
 impl Meta {
     /// Reads the models of `schema`. `names` overrides the name a model is
     /// addressed by (the TS host keeps its table keys, e.g. `blogPosts`);
     /// otherwise it is the snake case model name.
-    pub fn from_schema(schema: &Schema, names: &HashMap<ModelId, String>) -> Result<Self, Error> {
+    pub fn from_schema(
+        schema: &Schema,
+        names: &HashMap<ModelId, String>,
+        hints: &ColumnHints,
+    ) -> Result<Self, Error> {
         let mut models = Vec::new();
         let mut by_name = HashMap::new();
         for model in schema.models() {
@@ -132,14 +184,20 @@ impl Meta {
                     .clone()
                     .unwrap_or_else(|| format!("field{index}"));
                 match &field.ty {
-                    FieldTy::Primitive(p) => columns.push(ColumnMeta {
-                        index,
-                        name: fname,
-                        kind: ScalarKind::from_type(&p.ty),
-                        ty: p.ty.clone(),
-                        nullable: field.nullable,
-                        primary_key: field.primary_key,
-                    }),
+                    FieldTy::Primitive(p) => {
+                        let hinted = hints.kinds.get(&(id, index)).copied();
+                        let kind = hinted.unwrap_or_else(|| ScalarKind::from_type(&p.ty));
+                        columns.push(ColumnMeta {
+                            index,
+                            name: fname,
+                            kind,
+                            list: matches!(p.ty, Type::List(_)),
+                            text: p.ty == Type::String && kind == ScalarKind::String && p.storage_ty.is_none(),
+                            ty: p.ty.clone(),
+                            nullable: field.nullable,
+                            primary_key: field.primary_key,
+                        })
+                    }
                     FieldTy::BelongsTo(bt) => {
                         let nullable = field.nullable
                             || bt
@@ -217,7 +275,26 @@ impl Meta {
         if models.iter().enumerate().any(|(i, m)| m.id.0 != i) {
             return Err(Error::new("embedded models are not supported yet"));
         }
-        Ok(Self { models, by_name })
+        Ok(Self {
+            models,
+            by_name,
+            enums: hints.enums.clone(),
+        })
+    }
+
+    /// The GraphQL type name of a scalar kind.
+    pub fn type_name(&self, kind: ScalarKind) -> &str {
+        match kind {
+            ScalarKind::String => "String",
+            ScalarKind::Int => "Int",
+            ScalarKind::BigInt => "BigInt",
+            ScalarKind::Float => "Float",
+            ScalarKind::Boolean => "Boolean",
+            ScalarKind::Json => "JSON",
+            ScalarKind::DateTime => "DateTime",
+            ScalarKind::Date => "Date",
+            ScalarKind::Enum(i) => &self.enums[i].name,
+        }
     }
 
     pub fn model(&self, id: ModelId) -> &ModelMeta {

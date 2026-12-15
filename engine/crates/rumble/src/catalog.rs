@@ -13,9 +13,10 @@ use toasty_core::schema::app::{
     ForeignKey, ForeignKeyField, Has, Index, IndexField, IndexId, Model, ModelId, ModelRoot,
     ModelSet, PrimaryKey,
 };
-use toasty_core::schema::db::{IndexOp, IndexScope};
+use toasty_core::schema::db::{self, IndexOp, IndexScope};
 use toasty_core::stmt;
 
+use crate::meta::{ColumnHints, EnumMeta, ScalarKind};
 use crate::Error;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,9 +40,15 @@ pub struct CatalogField {
     /// Column name, when it differs from `name`.
     #[serde(default)]
     pub column: Option<String>,
-    /// Scalar type: `i32`, `i64`, `string`, `bool`, `f64`.
+    /// Column type: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `string`,
+    /// `uuid`, `json`, `jsonb`, `timestamp`, `timestamptz`, `date`,
+    /// `numeric`, or any other Postgres type name (read and written as
+    /// text). A `[]` suffix makes it an array.
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
+    /// A database enum; `type` names the enum type in the database.
+    #[serde(default, rename = "enum")]
+    pub enum_: Option<CatalogEnum>,
     #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
@@ -54,6 +61,13 @@ pub struct CatalogField {
     pub has_many: Option<CatalogHasMany>,
     #[serde(default)]
     pub has_one: Option<CatalogHasMany>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogEnum {
+    /// The GraphQL type name.
+    pub name: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -95,17 +109,51 @@ impl Names {
     }
 }
 
-fn scalar_type(ty: &str) -> Result<stmt::Type, Error> {
+/// The Toasty type, storage type and GraphQL kind of a catalog column type.
+fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, Option<db::Type>, ScalarKind), Error> {
+    if let Some(inner) = ty.strip_suffix("[]") {
+        let (t, storage, kind) = column_type(inner, enum_kind)?;
+        let storage = storage.unwrap_or_else(|| default_storage(&t));
+        return Ok((stmt::Type::List(Box::new(t)), Some(db::Type::List(Box::new(storage))), kind));
+    }
+    let custom = |kind| (stmt::Type::String, Some(db::Type::Custom(ty.to_string())), kind);
+    if let Some(kind) = enum_kind {
+        // `schema.name`, each part quoted
+        let quoted = ty
+            .split('.')
+            .map(|p| format!("\"{}\"", p.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(".");
+        return Ok((stmt::Type::String, Some(db::Type::Custom(quoted)), kind));
+    }
     Ok(match ty {
-        "i16" => stmt::Type::I16,
-        "i32" => stmt::Type::I32,
-        "f32" => stmt::Type::F32,
-        "i64" => stmt::Type::I64,
-        "string" => stmt::Type::String,
-        "bool" => stmt::Type::Bool,
-        "f64" => stmt::Type::F64,
-        other => return Err(Error::new(format!("unsupported scalar type `{other}`"))),
+        "bool" => (stmt::Type::Bool, None, ScalarKind::Boolean),
+        "i16" => (stmt::Type::I16, None, ScalarKind::Int),
+        "i32" => (stmt::Type::I32, None, ScalarKind::Int),
+        "i64" => (stmt::Type::I64, None, ScalarKind::BigInt),
+        "f32" => (stmt::Type::F32, None, ScalarKind::Float),
+        "f64" => (stmt::Type::F64, None, ScalarKind::Float),
+        "string" => (stmt::Type::String, None, ScalarKind::String),
+        "json" | "jsonb" => custom(ScalarKind::Json),
+        "timestamp" | "timestamptz" => custom(ScalarKind::DateTime),
+        "date" => custom(ScalarKind::Date),
+        "numeric" => custom(ScalarKind::Float),
+        "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle" | "geometry" => custom(ScalarKind::Json),
+        "" => return Err(Error::new("empty column type")),
+        _ => custom(ScalarKind::String),
     })
+}
+
+fn default_storage(ty: &stmt::Type) -> db::Type {
+    match ty {
+        stmt::Type::Bool => db::Type::Boolean,
+        stmt::Type::I16 => db::Type::Integer(2),
+        stmt::Type::I32 => db::Type::Integer(4),
+        stmt::Type::I64 => db::Type::Integer(8),
+        stmt::Type::F32 => db::Type::Float(4),
+        stmt::Type::F64 => db::Type::Float(8),
+        _ => db::Type::Text,
+    }
 }
 
 impl Catalog {
@@ -113,8 +161,10 @@ impl Catalog {
         serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))
     }
 
-    /// Builds the Toasty models and the host name of each.
-    pub fn build(&self) -> Result<(ModelSet, HashMap<ModelId, String>), Error> {
+    /// Builds the Toasty models, the host name of each and what the Toasty
+    /// types do not tell about the columns.
+    pub fn build(&self) -> Result<(ModelSet, HashMap<ModelId, String>, ColumnHints), Error> {
+        let mut hints = ColumnHints::default();
         let mut names = Names::default();
         for (i, model) in self.models.iter().enumerate() {
             let id = ModelId(i);
@@ -197,12 +247,22 @@ impl Catalog {
                     let ty =
                         f.ty.as_deref()
                             .ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
+                    let enum_kind = f.enum_.as_ref().map(|e| {
+                        let meta = EnumMeta { name: e.name.clone(), values: e.values.clone() };
+                        let index = match hints.enums.iter().position(|x| x.name == meta.name) {
+                            Some(i) => i,
+                            None => {
+                                hints.enums.push(meta);
+                                hints.enums.len() - 1
+                            }
+                        };
+                        ScalarKind::Enum(index)
+                    });
+                    let (ty, storage_ty, kind) = column_type(ty, enum_kind)
+                        .map_err(|e| Error::new(format!("{}.{}: {}", model.name, f.name, e.message())))?;
+                    hints.kinds.insert((id, j), kind);
                     (
-                        FieldTy::Primitive(FieldPrimitive {
-                            ty: scalar_type(ty)?,
-                            storage_ty: None,
-                            serialize: None,
-                        }),
+                        FieldTy::Primitive(FieldPrimitive { ty, storage_ty, serialize: None }),
                         false,
                     )
                 };
@@ -314,6 +374,6 @@ impl Catalog {
         }
 
         let names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
-        Ok((set, names))
+        Ok((set, names, hints))
     }
 }

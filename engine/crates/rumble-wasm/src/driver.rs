@@ -138,8 +138,31 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
         Some(stmt::Type::F32) => Value::F32(as_f64(&value).ok_or_else(|| bad("f32"))? as f32),
         Some(stmt::Type::F64) => Value::F64(as_f64(&value).ok_or_else(|| bad("f64"))?),
         Some(stmt::Type::Bool) => Value::Bool(value.as_bool().ok_or_else(|| bad("bool"))?),
-        Some(stmt::Type::String) | Some(stmt::Type::Uuid) => {
-            Value::String(value.as_string().ok_or_else(|| bad("string"))?)
+        // text, and columns the engine reads as text (dates, JSON, numeric...)
+        Some(stmt::Type::String) | Some(stmt::Type::Uuid) => Value::String(match value.as_string() {
+            Some(s) => s,
+            None if value.is_object() => js_sys::JSON::stringify(&value)
+                .ok()
+                .and_then(|s| s.as_string())
+                .ok_or_else(|| bad("string"))?,
+            None => match (value.as_f64(), value.as_bool()) {
+                (Some(n), _) => n.to_string(),
+                (_, Some(b)) => b.to_string(),
+                _ => return Err(bad("string")),
+            },
+        }),
+        Some(stmt::Type::List(inner)) => {
+            // arrays of types the JS client does not know (enums) arrive as text
+            if let Some(text) = value.as_string() {
+                return Ok(Value::List(
+                    parse_array(&text)
+                        .into_iter()
+                        .map(|v| cell(v.map(JsValue::from).unwrap_or(JsValue::NULL), Some(inner)))
+                        .collect::<Result<_, _>>()?,
+                ));
+            }
+            let items: Array = value.dyn_into().map_err(|_| bad("array"))?;
+            Value::List(items.iter().map(|v| cell(v, Some(inner))).collect::<Result<_, _>>()?)
         }
         Some(other) => {
             return Err(toasty_core::Error::unsupported_feature(format!(
@@ -160,6 +183,42 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
     })
 }
 
+/// A one-dimensional Postgres array literal, e.g. `{a,"b c",NULL}`.
+fn parse_array(text: &str) -> Vec<Option<String>> {
+    let inner = text.trim().trim_start_matches('{').trim_end_matches('}');
+    let mut out = Vec::new();
+    if inner.is_empty() {
+        return out;
+    }
+    let mut chars = inner.chars().peekable();
+    loop {
+        let mut item = String::new();
+        let quoted = chars.peek() == Some(&'"');
+        if quoted {
+            chars.next();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => item.extend(chars.next()),
+                    '"' => break,
+                    c => item.push(c),
+                }
+            }
+        }
+        while let Some(&c) = chars.peek() {
+            if c == ',' {
+                break;
+            }
+            item.push(c);
+            chars.next();
+        }
+        out.push(if !quoted && item == "NULL" { None } else { Some(item) });
+        if chars.next().is_none() {
+            break;
+        }
+    }
+    out
+}
+
 /// Postgres name for a parameter's storage type, so `$1` can be sent as
 /// `$1::int8`. JS clients send parameters untyped (unlike tokio-postgres,
 /// which prepares with explicit OIDs), and Postgres would otherwise guess
@@ -175,11 +234,16 @@ fn pg_cast(ty: &db::Type) -> Option<String> {
         db::Type::Integer(8) => "int8",
         db::Type::Float(4) => "float4",
         db::Type::Float(8) => "float8",
-        db::Type::Text | db::Type::VarChar(_) => "text",
+        // untyped, so Postgres reads them as whatever the other side is
+        // (an enum array compared with a list of strings, a uuid...)
+        db::Type::Text | db::Type::VarChar(_) => return None,
         db::Type::Uuid => "uuid",
         db::Type::Numeric(_) => "numeric",
         db::Type::Document { binary: true } => "jsonb",
         db::Type::Document { binary: false } => "json",
+        db::Type::Json => "json",
+        db::Type::Jsonb => "jsonb",
+        db::Type::Custom(name) => name,
         _ => return None,
     }
     .to_string())
@@ -206,6 +270,11 @@ fn cast_params(sql: &str, params: &[TypedValue]) -> String {
                 {
                     out.push_str("::");
                     out.push_str(&cast);
+                    // Toasty types a list compared with an array column by its element
+                    let list = matches!(params[n - 1].value, Value::List(_));
+                    if list && !cast.ends_with("[]") {
+                        out.push_str("[]");
+                    }
                 }
                 last = end;
                 i = end;

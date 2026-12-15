@@ -62,7 +62,7 @@ impl Row {
             if self.is_hidden(c.index) {
                 continue;
             }
-            out.insert(c.name.clone(), crate::value::to_json(&self.values[c.index]));
+            out.insert(c.name.clone(), c.to_json(&self.values[c.index]));
         }
         serde_json::Value::Object(out)
     }
@@ -631,7 +631,7 @@ impl Session {
                     v if m.primary_key.len() == 1 => v,
                     _ => return Err(Error::new("expected an object")),
                 };
-                crate::value::from_json(&c.ty, v)
+                c.from_json(v)
             })
             .collect()
     }
@@ -660,7 +660,7 @@ impl Session {
             })?;
             update.assignments.set(
                 stmt::Projection::single(c.index),
-                Expr::Value(crate::value::from_json(&c.ty, value)?),
+                Expr::Value(c.from_json(value)?),
             );
         }
         self.exec(Statement::Update(update)).await?;
