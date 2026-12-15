@@ -102,11 +102,15 @@ export const createCountQueryImplementer = <
           args: {
             where: t.arg({ type: WhereArg, required: false }),
           },
-          resolve: async (_root, args, ctx, _info) => {
+          resolve: async (_root, executorArgs, ctx, _info) => {
             if (isAllowed && !(await isAllowed(ctx))) {
               throw new RumbleErrorSafe("Not allowed to perform this action");
             }
 
+            // The executor memoizes arguments, so every re-run of a live query
+            // gets the args object of its first run: guard a copy, or the
+            // guarded where would be guarded again on every change.
+            const args = { ...executorArgs };
             deepSetProto(args);
 
             // the client may only filter by what it may read
