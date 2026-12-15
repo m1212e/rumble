@@ -6,8 +6,11 @@ cargo build -p rumble-wasm --target wasm32-unknown-unknown --release
 W=target/wasm32-unknown-unknown/release/rumble_wasm.wasm
 wasm-bindgen "$W" --target experimental-nodejs-module --out-dir ts/wasm/node
 wasm-bindgen "$W" --target web --out-dir ts/wasm/web
-if command -v wasm-opt >/dev/null; then
-  for f in ts/wasm/node/rumble_wasm_bg.wasm ts/wasm/web/rumble_wasm_bg.wasm; do
-    wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext "$f" -o "$f"
-  done
+# wasm-opt from binaryen (a dev dependency of ts/, or on PATH)
+OPT=ts/node_modules/.bin/wasm-opt
+command -v "$OPT" >/dev/null || OPT=$(command -v wasm-opt || true)
+if [ -n "$OPT" ]; then
+  "$OPT" -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue \
+    ts/wasm/node/rumble_wasm_bg.wasm -o ts/wasm/node/rumble_wasm_bg.wasm
+  cp ts/wasm/node/rumble_wasm_bg.wasm ts/wasm/web/rumble_wasm_bg.wasm
 fi

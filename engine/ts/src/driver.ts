@@ -24,7 +24,11 @@ const textParsers: Record<number, (v: string) => unknown> = {
   1114: isoUtc, // timestamp
   1184: isoInstant, // timestamptz
 };
-const arrayOf = (parse: (v: string) => unknown) => (v: string) => pgTypes.arrayParser.create(v, parse).parse();
+// pg-types 2 exports `arrayParser.create`; its bundled types describe a later version
+const arrayParser = pgTypes.arrayParser as unknown as {
+  create(source: string, parse: (v: string) => unknown): { parse(): unknown[] };
+};
+const arrayOf = (parse: (v: string) => unknown) => (v: string) => arrayParser.create(v, parse).parse();
 const arrayParsers: Record<number, (v: string) => unknown> = {
   199: arrayOf(text), // json[]
   3807: arrayOf(text), // jsonb[]

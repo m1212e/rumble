@@ -3,7 +3,7 @@
 // `posts.author.email.ilike("%@x")`, `users.posts.some((p) => p.published.eq(true))`.
 
 import type { Catalog } from "./catalog";
-import { Filter, type FieldPath } from "./wasm";
+import { Filter, type FieldPath } from "#wasm";
 
 export { Filter };
 

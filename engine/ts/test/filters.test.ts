@@ -23,7 +23,7 @@ describe("test rumble abilities and filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
     rumble.abilityBuilder.users.filter(["read"]).by(({ entities }) => entities);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
 			query {
@@ -51,7 +51,7 @@ describe("test rumble abilities and filters", async () => {
       return [];
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -72,7 +72,7 @@ describe("test rumble abilities and filters", async () => {
       return [];
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -93,7 +93,7 @@ describe("test rumble abilities and filters", async () => {
       return entities.slice(3);
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -115,7 +115,7 @@ describe("test rumble abilities and filters", async () => {
       return [];
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -148,7 +148,7 @@ describe("test rumble abilities and filters", async () => {
       .set({ ownerId: null })
       .where(eq(schema.posts.id, data.posts[0].id));
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -176,7 +176,7 @@ describe("test rumble abilities and filters", async () => {
     const filter = mock(({ entities }: { entities: any[] }) => entities);
     rumble.abilityBuilder.posts.filter("read").by(filter);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -208,7 +208,7 @@ describe("test rumble abilities and filters", async () => {
   //     return entities.slice(0, 3);
   //   });
 
-  //   const { executor, yogaInstance: _yogaInstance } = build();
+  //   const { executor } = build();
   //   const r = await executor({
   //     document: parse(/* GraphQL */ `
   //       query {
@@ -247,7 +247,7 @@ describe("test rumble abilities and filters", async () => {
       return [];
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -271,7 +271,7 @@ describe("test rumble abilities and filters", async () => {
       return entities.slice(10, 20);
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -297,7 +297,7 @@ describe("test rumble abilities and filters", async () => {
     rumble.abilityBuilder.users.filter("read").by(f1);
     rumble.abilityBuilder.users.filter("read").by(f2);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -331,7 +331,7 @@ describe("test rumble abilities and filters", async () => {
     });
     rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -356,7 +356,7 @@ describe("test rumble abilities and filters", async () => {
     });
     rumble.abilityBuilder.users.filter("read").by(filter);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -381,7 +381,7 @@ describe("test rumble abilities and filters", async () => {
     });
     rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -418,7 +418,7 @@ describe("test rumble abilities and filters", async () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      const { executor, yogaInstance: _yogaInstance } = build();
+      const { executor } = build();
       const r = await executor({
         document: parse(/* GraphQL */ `
           query {
@@ -455,7 +455,7 @@ describe("test rumble abilities and filters", async () => {
       .prefetch(prefetch)
       .by(({ entities }) => entities);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     await executor({
       document: parse(/* GraphQL */ `
 			query {
@@ -492,7 +492,7 @@ describe("test rumble abilities and filters", async () => {
         .filter("read")
         .by(({ entities }) => entities);
 
-      const { executor, yogaInstance: _yogaInstance } = build();
+      const { executor } = build();
       const r = await executor({
         document: parse(/* GraphQL */ `
           query {
@@ -524,7 +524,7 @@ describe("test rumble abilities and filters", async () => {
         .filter("read")
         .by(({ entities }) => entities);
 
-      const { executor, yogaInstance: _yogaInstance } = build();
+      const { executor } = build();
       const r = await executor({
         document: parse(/* GraphQL */ `
           mutation {

@@ -119,14 +119,14 @@ export type RequestTools<DB, Action extends string> = {
   abilities: { [T in TableKeys<DB>]: { filter(action: Action): Promise<Filter> } };
 };
 
-export type FieldConfig<Parent, A extends Record<string, string>, _Out, Ctx> = {
+export type FieldConfig<Parent, A extends Record<string, string>, _Out, Ctx, DB = any, Action extends string = string> = {
   /** A GraphQL type like `"String!"`, an object ref, or `[ref]` for a list. */
   type: string | ObjectRef<any> | [ObjectRef<any>];
   /** For object types: whether the field may be null. */
   nullable?: boolean;
   args?: A;
   description?: string;
-  resolve: (parent: Parent, args: ArgsOf<A>, ctx: Ctx, tools: RequestTools<any, any>) => unknown;
+  resolve: (parent: Parent, args: ArgsOf<A>, ctx: Ctx, tools: RequestTools<DB, Action>) => unknown;
 };
 
 export type AppFilterFn<Ctx, Row, Prefetched> = (p: {

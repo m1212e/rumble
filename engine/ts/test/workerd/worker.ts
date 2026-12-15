@@ -1,0 +1,27 @@
+// A Cloudflare Worker serving rumble, run by run.sh in workerd against the
+// local Postgres: checks that the engine loads and answers on the edge.
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import { rumble } from "../../src";
+import { relations } from "../db/relations";
+
+type Env = { DATABASE_URL: string };
+
+export default {
+  async fetch(request: Request, env: Env) {
+    const pool = new Pool({ connectionString: env.DATABASE_URL, max: 1 });
+    const db = drizzle({ client: pool, relations });
+    const r = await rumble({ db, rest: true });
+    r.abilityBuilder.users.allow("read");
+    r.abilityBuilder.posts.allow("read");
+    r.object({ table: "users", refName: "User" });
+    r.object({ table: "posts", refName: "Post" });
+    r.query({ table: "users" });
+    r.query({ table: "posts" });
+    try {
+      return await r.handle(request);
+    } finally {
+      await pool.end();
+    }
+  },
+};

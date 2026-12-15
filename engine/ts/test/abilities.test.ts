@@ -23,7 +23,7 @@ describe("test rumble abilities", async () => {
   test("allow simple read with helper implementation", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -46,7 +46,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("deny simple read with helper implementation", async () => {
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -64,7 +64,7 @@ describe("test rumble abilities", async () => {
   test("omit indirect read with helper implementation", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -91,7 +91,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
     rumble.abilityBuilder.posts.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -115,7 +115,7 @@ describe("test rumble abilities", async () => {
   test("error indirect read with helper implementation on one to one with error on non nullable relationship", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -136,7 +136,7 @@ describe("test rumble abilities", async () => {
   test("deny indirect read with helper implementation on one to one with error on nullable relationship", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -158,7 +158,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -183,7 +183,7 @@ describe("test rumble abilities", async () => {
       where: (c) => c.published.eq(true),
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -209,7 +209,7 @@ describe("test rumble abilities", async () => {
       return undefined;
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -229,7 +229,7 @@ describe("test rumble abilities", async () => {
     });
     rumble.abilityBuilder.comments.allow("read");
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -248,7 +248,7 @@ describe("test rumble abilities", async () => {
       return "allow";
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -267,7 +267,7 @@ describe("test rumble abilities", async () => {
       .allow("read")
       .when(({ userId }, c) => c.ownerId.eq(userId));
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -286,7 +286,7 @@ describe("test rumble abilities", async () => {
       limit: 3,
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -305,7 +305,7 @@ describe("test rumble abilities", async () => {
       limit: 10,
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -324,7 +324,7 @@ describe("test rumble abilities", async () => {
       limit: 5,
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -347,7 +347,7 @@ describe("test rumble abilities", async () => {
       limit: 4,
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -370,7 +370,7 @@ describe("test rumble abilities", async () => {
       },
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -404,7 +404,7 @@ describe("test rumble abilities", async () => {
       },
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -436,7 +436,7 @@ describe("test rumble abilities", async () => {
       },
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -463,7 +463,7 @@ describe("test rumble abilities", async () => {
       return "allow";
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -486,7 +486,7 @@ describe("test rumble abilities", async () => {
     // acting differently would allow to override the published condition which might lead to unexpected behavior
     rumble.abilityBuilder.comments.allow("read");
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -503,7 +503,7 @@ describe("test rumble abilities", async () => {
   test("pagination", async () => {
     rumble.abilityBuilder.comments.allow("read");
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -537,7 +537,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.users.allow("read");
     rumble.abilityBuilder.comments.allow("read");
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -570,7 +570,7 @@ describe("test rumble abilities", async () => {
   test("count query", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -583,7 +583,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("count query no permissions", async () => {
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -606,7 +606,7 @@ describe("test rumble abilities", async () => {
     });
 
     // OR semantics: published=true OR published=false → all comments (up to defaultLimit of 9)
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -625,7 +625,7 @@ describe("test rumble abilities", async () => {
       where: (c) => c.published.eq(true),
     });
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -656,7 +656,7 @@ describe("test rumble abilities", async () => {
     });
 
     // should return comments that are either owned by the user OR published
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -701,7 +701,7 @@ describe("test rumble abilities", async () => {
   // 		};
   // 	});
 
-  // 	const { executor, yogaInstance } = build();
+  // 	const { executor } = build();
   // 	const r = await executor({
   // 		document: parse(/* GraphQL */ `
   //     query {

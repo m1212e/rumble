@@ -20,7 +20,7 @@ describe("test rumble basics", async () => {
   test("allow simple read without any conditions", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {
@@ -40,7 +40,7 @@ describe("test rumble basics", async () => {
 
     const newName = "NewFirstName";
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         mutation {
@@ -62,7 +62,7 @@ describe("test rumble basics", async () => {
 
     const newName = "NewFirstName";
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         mutation {
@@ -80,7 +80,7 @@ describe("test rumble basics", async () => {
   test("adjustment field full name", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
 
-    const { executor, yogaInstance: _yogaInstance } = build();
+    const { executor } = build();
     const r = await executor({
       document: parse(/* GraphQL */ `
         query {

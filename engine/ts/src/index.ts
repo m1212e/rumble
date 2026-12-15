@@ -21,7 +21,7 @@ import type {
   RowOf,
   TableKeys,
 } from "./types";
-import { type Engine, EngineBuilder, GrantAnswer, type Listener, type Session } from "./wasm";
+import { type Engine, EngineBuilder, GrantAnswer, type Listener, type Session } from "#wasm";
 
 export { pgDriver, type Driver } from "./driver";
 export { postgresPubSub, type PubSub, redisPubSub } from "./pubsub";
@@ -281,11 +281,11 @@ export async function rumble<
 
   // the engine resolvers call: (parent, args, ctx, session)
   const resolver =
-    (config: FieldConfig<any, any, any, Ctx>) =>
+    (config: FieldConfig<any, any, any, Ctx, DB, Action>) =>
     async (parent: unknown, args: any, ctx: Ctx, session: Session) =>
       config.resolve(parent, args, ctx, requestTools(session));
 
-  const fieldDef = (name: string, config: FieldConfig<any, any, any, Ctx>) => {
+  const fieldDef = (name: string, config: FieldConfig<any, any, any, Ctx, DB, Action>) => {
     const type = config.type as unknown;
     const base = {
       name,
@@ -305,7 +305,7 @@ export async function rumble<
   function object<T extends Tables>(config: {
     table: T;
     refName?: string;
-    fields?: Record<string, FieldConfig<RowOf<DB, T>, any, any, Ctx>>;
+    fields?: Record<string, FieldConfig<RowOf<DB, T>, any, any, Ctx, DB, Action>>;
     /** The columns `search` looks at: all text columns without, `false` for no search. */
     search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
   }): ObjectRef<T> {
@@ -345,7 +345,7 @@ export async function rumble<
 
   function queryField<const A extends Record<string, string>>(
     name: string,
-    config: FieldConfig<null, A, any, Ctx>,
+    config: FieldConfig<null, A, any, Ctx, DB, Action>,
   ) {
     ensureNotBuilt("queryField()");
     builder.queryField(fieldDef(name, config));
@@ -353,7 +353,7 @@ export async function rumble<
 
   function mutationField<const A extends Record<string, string>>(
     name: string,
-    config: FieldConfig<null, A, any, Ctx>,
+    config: FieldConfig<null, A, any, Ctx, DB, Action>,
   ) {
     ensureNotBuilt("mutationField()");
     builder.mutationField(fieldDef(name, config));
