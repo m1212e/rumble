@@ -41,3 +41,172 @@ impl PubSub {
         self.local.subscribe()
     }
 }
+
+/// Receives one message of the backend.
+pub type Deliver = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Carries change announcements between server instances. rumble publishes
+/// `"<instance>:<table>"` for each of its changes and ignores its own when
+/// they come back. Built in: [`PostgresPubSub`] (feature `postgres`) and
+/// [`RedisPubSub`] (feature `redis`), speaking the same channel and format as
+/// the TS package, so Rust and TS servers can share one.
+#[async_trait::async_trait]
+pub trait PubSubBackend: Send + Sync + 'static {
+    async fn publish(&self, message: String) -> Result<(), crate::Error>;
+    /// Delivers the messages of every instance until the connection ends.
+    async fn subscribe(&self, deliver: Deliver) -> Result<(), crate::Error>;
+}
+
+/// The channel the built-in backends use unless told otherwise.
+pub const DEFAULT_CHANNEL: &str = "rumble_changes";
+
+/// A random id for this instance's messages.
+pub(crate) fn instance_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_usize(&h as *const _ as usize);
+    format!("{:016x}", h.finish())
+}
+
+#[cfg(feature = "postgres")]
+pub use postgres::PostgresPubSub;
+#[cfg(feature = "redis")]
+pub use redis_backend::RedisPubSub;
+
+#[cfg(feature = "postgres")]
+mod postgres {
+    use std::sync::Mutex;
+
+    use futures_util::StreamExt;
+    use tokio::sync::mpsc;
+    use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+    use tokio_postgres::{AsyncMessage, NoTls, Socket};
+
+    use super::Deliver;
+    use crate::Error;
+
+    /// Postgres `LISTEN`/`NOTIFY` on a connection of its own.
+    pub struct PostgresPubSub {
+        client: tokio_postgres::Client,
+        channel: String,
+        notifications: Mutex<Option<mpsc::UnboundedReceiver<(String, String)>>>,
+    }
+
+    impl PostgresPubSub {
+        /// Connects without TLS; see [`PostgresPubSub::connect_tls`].
+        pub async fn connect(url: &str) -> Result<Self, Error> {
+            Self::connect_tls(url, NoTls).await
+        }
+
+        pub async fn connect_tls<T>(url: &str, tls: T) -> Result<Self, Error>
+        where
+            T: MakeTlsConnect<Socket>,
+            T::Stream: Send + 'static,
+            <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+        {
+            let (client, mut connection) = tokio_postgres::connect(url, tls).await.map_err(pg)?;
+            let (tx, rx) = mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let mut messages = futures_util::stream::poll_fn(move |cx| connection.poll_message(cx));
+                while let Some(Ok(message)) = messages.next().await {
+                    if let AsyncMessage::Notification(n) = message {
+                        let _ = tx.send((n.channel().to_owned(), n.payload().to_owned()));
+                    }
+                }
+            });
+            Ok(Self { client, channel: super::DEFAULT_CHANNEL.into(), notifications: Mutex::new(Some(rx)) })
+        }
+
+        /// Uses another channel than `rumble_changes`.
+        pub fn channel(mut self, channel: impl Into<String>) -> Self {
+            self.channel = channel.into();
+            self
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::PubSubBackend for PostgresPubSub {
+        async fn publish(&self, message: String) -> Result<(), Error> {
+            self.client.execute("select pg_notify($1, $2)", &[&self.channel, &message]).await.map_err(pg)?;
+            Ok(())
+        }
+
+        async fn subscribe(&self, deliver: Deliver) -> Result<(), Error> {
+            let mut rx = self
+                .notifications
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| Error::new("PostgresPubSub is already subscribed"))?;
+            let ident = format!("\"{}\"", self.channel.replace('"', "\"\""));
+            self.client.batch_execute(&format!("LISTEN {ident}")).await.map_err(pg)?;
+            while let Some((channel, payload)) = rx.recv().await {
+                if channel == self.channel {
+                    deliver(&payload);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn pg(e: tokio_postgres::Error) -> Error {
+        Error::new(format!("postgres pubsub: {e}"))
+    }
+}
+
+#[cfg(feature = "redis")]
+mod redis_backend {
+
+    use futures_util::StreamExt;
+    use redis::AsyncCommands;
+
+    use super::Deliver;
+    use crate::Error;
+
+    /// Redis `PUBLISH`/`SUBSCRIBE`; subscribing uses a connection of its own.
+    pub struct RedisPubSub {
+        client: redis::Client,
+        publisher: redis::aio::MultiplexedConnection,
+        channel: String,
+    }
+
+    impl RedisPubSub {
+        /// Connects to `redis://...`.
+        pub async fn connect(url: &str) -> Result<Self, Error> {
+            let client = redis::Client::open(url).map_err(rd)?;
+            let publisher = client.get_multiplexed_async_connection().await.map_err(rd)?;
+            Ok(Self { client, publisher, channel: super::DEFAULT_CHANNEL.into() })
+        }
+
+        /// Uses another channel than `rumble_changes`.
+        pub fn channel(mut self, channel: impl Into<String>) -> Self {
+            self.channel = channel.into();
+            self
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::PubSubBackend for RedisPubSub {
+        async fn publish(&self, message: String) -> Result<(), Error> {
+            let mut c = self.publisher.clone();
+            let _: i64 = c.publish(&self.channel, message).await.map_err(rd)?;
+            Ok(())
+        }
+
+        async fn subscribe(&self, deliver: Deliver) -> Result<(), Error> {
+            let mut pubsub = self.client.get_async_pubsub().await.map_err(rd)?;
+            pubsub.subscribe(&self.channel).await.map_err(rd)?;
+            let mut messages = pubsub.on_message();
+            while let Some(msg) = messages.next().await {
+                if let Ok(payload) = msg.get_payload::<String>() {
+                    deliver(&payload);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn rd(e: redis::RedisError) -> Error {
+        Error::new(format!("redis pubsub: {e}"))
+    }
+}

@@ -222,7 +222,6 @@ fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFu
 #[wasm_bindgen]
 pub struct EngineBuilder {
     inner: Rc<RefCell<Option<Builder>>>,
-    http: Rc<RefCell<rumble::HttpConfig>>,
 }
 
 fn with<T>(b: &EngineBuilder, f: impl FnOnce(&mut Builder) -> Result<T, rumble::Error>) -> Result<T, JsValue> {
@@ -336,7 +335,7 @@ impl EngineBuilder {
             let catalog = Catalog::from_json(&catalog).map_err(err)?;
             let driver = driver::JsDriver::new(driver);
             let builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
-            Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))), http: Default::default() }.into())
+            Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
         })
     }
 
@@ -557,7 +556,9 @@ impl EngineBuilder {
         rest_base_path: Option<String>,
         relation_depth: Option<u32>,
     ) {
-        *self.http.borrow_mut() = rumble::HttpConfig {
+        let mut guard = self.inner.borrow_mut();
+        let Some(b) = guard.as_mut() else { return };
+        b.http = rumble::HttpConfig {
             cors: origins.map(|origins| rumble::Cors { origins, credentials, allowed_headers, max_age }),
             graphiql,
             rest: rest_base_path.map(|base_path| rumble::RestConfig {
@@ -621,8 +622,9 @@ impl EngineBuilder {
             max_lifetime: max_lifetime_ms.map(|ms| std::time::Duration::from_millis(ms as u64)),
             termination,
         };
-        let mut http = self.http.borrow_mut();
-        let rest = http.rest.as_mut().ok_or_else(|| err("webhooks need the REST API"))?;
+        let mut guard = self.inner.borrow_mut();
+        let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
+        let rest = b.http.rest.as_mut().ok_or_else(|| err("webhooks need the REST API"))?;
         rest.webhooks = Some(config);
         Ok(())
     }
@@ -725,15 +727,14 @@ impl EngineBuilder {
             .borrow_mut()
             .take()
             .ok_or_else(|| err("the engine is already built"))?;
-        let rumble = builder.build().map_err(err)?;
-        Ok(Engine { inner: rumble, http: Rc::new(self.http.borrow().clone()) })
+        let rumble = builder.finish().map_err(err)?;
+        Ok(Engine { inner: rumble })
     }
 }
 
 #[wasm_bindgen]
 pub struct Engine {
     inner: rumble::Rumble,
-    http: Rc<rumble::HttpConfig>,
 }
 
 #[wasm_bindgen]
@@ -767,7 +768,6 @@ impl Engine {
         context: Function,
     ) -> Promise {
         let engine = self.inner.clone();
-        let config = self.http.clone();
         runtime::spawn(async move {
             let request = rumble::HttpRequest {
                 method,
@@ -776,7 +776,7 @@ impl Engine {
                 body: body.into_bytes(),
             };
             let response = engine
-                .handle(&config, request, |_| async move {
+                .handle(request, |_| async move {
                     let value = context.call0(&JsValue::NULL).map_err(js_error)?;
                     let value = match value.dyn_into::<Promise>() {
                         Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
@@ -807,8 +807,7 @@ impl Engine {
 
     /// An OpenAPI 3 description of the REST routes, as JSON.
     pub fn openapi(&self) -> String {
-        let config = self.http.rest.clone().unwrap_or_default();
-        self.inner.openapi(&config).to_string()
+        self.inner.openapi().to_string()
     }
 
     /// Announces that rows of `table` changed outside the engine, so live

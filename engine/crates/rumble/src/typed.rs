@@ -2,19 +2,18 @@
 //! conditions are Toasty expressions, the request context is your own type.
 //!
 //! ```ignore
-//! let mut b = rumble::Builder::connect(toasty::models!(User, Post), driver).await?;
+//! let mut b = rumble::rumble().models(toasty::models!(User, Post)).driver(driver).build().await?;
 //! b.allow::<User>("read");
 //! b.allow::<Post>("read").when(|ctx: &Me| Post::fields().owner_id().eq(&ctx.user_id));
 //! b.implement_object::<User>();
 //! b.implement_object::<Post>();
 //! b.implement_query::<User>();
-//! let rumble = b.build()?;
+//! let rumble = b.finish()?;
 //! ```
 
 use std::future::Future;
 use std::sync::Arc;
 
-use toasty_core::driver::Driver;
 
 use crate::abilities::{Ctx, Grant, Outcome, Rule, RuleId};
 use crate::{Builder, CountConfig, Error, ObjectConfig, QueryConfig};
@@ -194,15 +193,6 @@ where
 }
 
 impl Builder {
-    /// Connects to the models of `toasty::models!(...)` through `driver`
-    /// (e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`).
-    pub async fn connect(models: toasty::ModelSet, driver: impl Driver) -> Result<Self, Error> {
-        let mut builder = toasty::Db::builder();
-        builder.models(models);
-        let db = builder.build(crate::sql_bridge::Bridge(driver)).await?;
-        Self::new(db, &Default::default())
-    }
-
     /// Lets callers do `actions` on rows of `M`; restrict it with the
     /// returned builder.
     pub fn allow<M: toasty::schema::Model>(&mut self, actions: impl Actions) -> RuleBuilder<'_> {

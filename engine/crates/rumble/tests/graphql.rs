@@ -66,7 +66,7 @@ async fn reads_with_abilities() {
     let r = b.abilities.allow(posts, vec!["read".into()]);
     let (p, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
     b.abilities.set(r, Rule::Static(Grant { filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::Bool(true))), ..Default::default() }));
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     let s = rumble.session(Arc::new(()));
     let res = rumble
         .execute(s, r#"{ users(orderBy: {id: asc}) { id firstName posts { id title } } postsCount post(id: "p3") { title author { email } } }"#)
@@ -100,7 +100,7 @@ async fn masks_columns_per_row() {
     let r = b.abilities.allow(users, vec!["read".into()]);
     let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
     b.abilities.set(r, Rule::Static(Grant { filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::String("u1".into()))), columns: None, limit: None }));
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     let res = rumble
         .execute(rumble.session(Arc::new(())), r#"{ users(orderBy: {id: asc}) { id firstName email } }"#)
         .await;
@@ -121,7 +121,7 @@ async fn searches_with_trigrams() {
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     rumble.raw("create extension if not exists pg_trgm").await.unwrap();
     let res = rumble
         .execute(
@@ -147,7 +147,7 @@ async fn live_queries_follow_changes() {
     let forwarded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let f = forwarded.clone();
     b.on_change = Some(Arc::new(move |t: &str| f.lock().unwrap().push(t.to_string())));
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     assert!(rumble.sdl().contains("type Subscription"));
 
     let mut stream = rumble.execute_stream(
@@ -189,7 +189,7 @@ async fn live_queries_follow_changes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn subscriptions_over_sse_and_websocket() {
     use futures_util::StreamExt;
-    use rumble::{Body, HttpConfig, HttpRequest, WsOutput};
+    use rumble::{Body, HttpRequest, WsOutput};
     use std::time::Duration;
     let Some(mut b) = setup("transports").await else { return };
     expose(&mut b);
@@ -197,7 +197,7 @@ async fn subscriptions_over_sse_and_websocket() {
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     let query = r#"{"query":"subscription { users(orderBy: {id: asc}) { firstName } }"}"#;
 
     // SSE
@@ -207,9 +207,9 @@ async fn subscriptions_over_sse_and_websocket() {
         headers: vec![("content-type".into(), "application/json".into()), ("accept".into(), accept.into())],
         body: query.as_bytes().to_vec(),
     };
-    let res = rumble.handle(&HttpConfig::default(), request("application/json"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+    let res = rumble.handle(request("application/json"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
     assert_eq!(res.status, 406);
-    let res = rumble.handle(&HttpConfig::default(), request("text/event-stream"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+    let res = rumble.handle(request("text/event-stream"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
     assert_eq!(res.status, 200);
     let Body::Stream(mut events) = res.body else { panic!("expected a stream") };
     let first = String::from_utf8(events.next().await.unwrap()).unwrap();
@@ -301,7 +301,7 @@ async fn reports_spans() {
         Some(v)
     }));
     b.telemetry = Some(config);
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     let request = async_graphql::Request::new("query Named($id: ID!, $secret: String) { user(id: $id) { posts(where: { title: { ne: $secret } }) { id } } }")
         .variables(async_graphql::Variables::from_json(serde_json::json!({ "id": "u1", "secret": "x" })));
     let res = rumble.execute(rumble.session(Arc::new(())), request).await;
@@ -336,7 +336,7 @@ async fn reports_spans() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rest_relations_and_webhooks() {
     use rumble::webhook::{Termination, WebhookConfig};
-    use rumble::{Body, HttpConfig, HttpRequest, RestConfig};
+    use rumble::{Body, HttpRequest, RestConfig};
     use std::time::Duration;
     let Some(mut b) = setup("webhooks").await else { return };
     expose(&mut b);
@@ -344,7 +344,6 @@ async fn rest_relations_and_webhooks() {
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
-    let rumble = b.build().unwrap();
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -359,10 +358,10 @@ async fn rest_relations_and_webhooks() {
     })
     .termination(Termination::Reason)
     .max_lifetime(Duration::from_secs(60));
-    let config = HttpConfig { rest: Some(RestConfig { webhooks: Some(hooks), ..Default::default() }), ..Default::default() };
+    b.http.rest = Some(RestConfig::default().webhooks(hooks));
+    let rumble = b.finish().unwrap();
     let call = |method: &str, url: &str, body: serde_json::Value| {
         let rumble = rumble.clone();
-        let config = config.clone();
         let req = HttpRequest {
             method: method.into(),
             url: url.into(),
@@ -370,7 +369,7 @@ async fn rest_relations_and_webhooks() {
             body: if body.is_null() { vec![] } else { body.to_string().into_bytes() },
         };
         async move {
-            let res = rumble.handle(&config, req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+            let res = rumble.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
             let Body::Bytes(bytes) = res.body else { panic!("stream") };
             (res.status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
         }
@@ -383,7 +382,7 @@ async fn rest_relations_and_webhooks() {
     let (status, user) = call("QUERY", "/api/user/u1", serde_json::Value::Null).await;
     assert_eq!(status, 200, "{user}");
     assert!(user["posts"].as_array().unwrap().iter().all(|p| p.as_object().unwrap().keys().eq(["id"])), "{user}");
-    let openapi = rumble.openapi(config.rest.as_ref().unwrap());
+    let openapi = rumble.openapi();
     assert!(openapi["paths"]["/api/webhook"]["post"].is_object());
     assert!(openapi["paths"]["/api/webhook/{id}"]["delete"].is_object());
 
@@ -432,42 +431,45 @@ async fn rest_relations_and_webhooks() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rest_methods_and_relation_depth() {
-    use rumble::{Body, HttpConfig, HttpRequest, RestConfig};
-    let Some(mut b) = setup("rest_methods").await else { return };
-    expose(&mut b);
-    let users = b.model("users").unwrap();
-    let posts = b.model("posts").unwrap();
-    b.abilities.allow(users, vec!["read".into()]);
-    b.abilities.allow(posts, vec!["read".into()]);
-    let rumble = b.build().unwrap();
-    let call = |config: HttpConfig, method: &str, url: &str, body: &str| {
+    use rumble::{Body, HttpRequest, RestConfig};
+    async fn engine(name: &str, rest: RestConfig) -> Option<rumble::Rumble> {
+        let mut b = setup(name).await?;
+        expose(&mut b);
+        let users = b.model("users").unwrap();
+        let posts = b.model("posts").unwrap();
+        b.abilities.allow(users, vec!["read".into()]);
+        b.abilities.allow(posts, vec!["read".into()]);
+        b.http.rest = Some(rest);
+        Some(b.finish().unwrap())
+    }
+    let Some(flat) = engine("rest_flat", RestConfig::default()).await else { return };
+    let Some(deep) = engine("rest_deep", RestConfig::default().relation_depth(1)).await else { return };
+    let call = |rumble: &rumble::Rumble, method: &str, url: &str, body: &str| {
         let rumble = rumble.clone();
         let req = HttpRequest { method: method.into(), url: url.into(), headers: vec![], body: body.as_bytes().to_vec() };
         async move {
-            let res = rumble.handle(&config, req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+            let res = rumble.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
             let Body::Bytes(bytes) = res.body else { panic!("stream") };
             (res.status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
         }
     };
-    let flat = HttpConfig { rest: Some(RestConfig::default()), ..Default::default() };
-    let deep = HttpConfig { rest: Some(RestConfig { relation_depth: 1, ..Default::default() }), ..Default::default() };
 
     // QUERY takes the arguments as a body, GET as the query string
-    let (status, body) = call(flat.clone(), "QUERY", "/api/posts", r#"{"limit":1,"orderBy":{"id":"asc"}}"#).await;
+    let (status, body) = call(&flat, "QUERY", "/api/posts", r#"{"limit":1,"orderBy":{"id":"asc"}}"#).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["author"], serde_json::json!({ "id": "u1" }));
-    let (status, body) = call(flat.clone(), "GET", "/api/posts?limit=2", "").await;
+    let (status, body) = call(&flat, "GET", "/api/posts?limit=2", "").await;
     assert_eq!((status, body.as_array().unwrap().len()), (200, 2));
-    assert_eq!(call(flat.clone(), "POST", "/api/posts", "{}").await.0, 405);
-    assert_eq!(call(flat.clone(), "QUERY", "/api/posts", r#"{"nope":1}"#).await.0, 400);
+    assert_eq!(call(&flat, "POST", "/api/posts", "{}").await.0, 405);
+    assert_eq!(call(&flat, "QUERY", "/api/posts", r#"{"nope":1}"#).await.0, 400);
 
     // one level of relations in full, then keys
-    let (_, body) = call(deep.clone(), "QUERY", "/api/post/p1", "").await;
+    let (_, body) = call(&deep, "QUERY", "/api/post/p1", "").await;
     assert_eq!(body["author"]["firstName"], "Ada", "{body}");
     assert!(body["author"]["posts"][0].as_object().unwrap().keys().eq(["id"]), "{body}");
 
-    let doc = rumble.openapi(flat.rest.as_ref().unwrap());
+    let doc = flat.openapi();
     assert_eq!(doc["openapi"], "3.2.0");
     assert!(doc["paths"]["/api/posts"]["query"]["requestBody"].is_object());
     assert!(doc["paths"]["/api/posts"]["get"]["parameters"].is_array());

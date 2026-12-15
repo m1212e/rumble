@@ -129,7 +129,18 @@ struct Post {
 
 struct Me { id: String }
 
-let mut b = rumble::Builder::connect(toasty::models!(User, Post), PostgreSQL::new(url)?).await?;
+// the same options as TS' `await rumble({...})`, checked at compile time
+let mut b = rumble::rumble()
+    .models(toasty::models!(User, Post))
+    .driver(PostgreSQL::new(url)?)
+    .default_limit(100)
+    .search(Search::threshold(0.3))
+    .api_docs(cfg!(debug_assertions)) // introspection, GraphiQL, unmasked errors, no limits
+    .cors(Cors::origins(["https://app.example.com"]).credentials())
+    .rest(RestConfig::default().relation_depth(1))
+    .pubsub(PostgresPubSub::connect(url).await?) // feature "postgres"; RedisPubSub with "redis"
+    .build()
+    .await?;
 b.allow::<User>("read");
 b.allow::<Post>("read").when(Post::fields().published().eq(true));
 b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
@@ -149,12 +160,12 @@ b.query_field("hello").resolve(|r: rumble::Resolve<Me, Hello>| async move {
     let text = format!("hello {}", r.args.name);
     Ok(Greeting { word_count: 2, text: if r.args.loud == Some(true) { text.to_uppercase() } else { text } })
 });
-let rumble = b.build()?;
+let rumble = b.finish()?;
 
 // feature "axum": GraphQL, SSE, WebSockets, GraphiQL and REST in one router
 let app = axum::Router::new().nest(
     "/graphql",
-    rumble::axum::router(rumble, HttpConfig::default(), |req: RequestHead| async move {
+    rumble::axum::router(rumble, |req: RequestHead| async move {
         Ok(Me { id: user_from(&req.headers)? })
     }),
 );
@@ -167,7 +178,9 @@ object and input types; `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
 camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
 signature by hand. Actions can be strings or your own enum
 (`impl rumble::Action`). Feature `opentelemetry` adds
-`telemetry::OtelTelemetry`.
+`telemetry::OtelTelemetry`. Features `postgres` and `redis` add
+`pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share the TS
+package's channel and message format, so Rust and TS servers can mix.
 
 ## Developing
 

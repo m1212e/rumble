@@ -4,7 +4,7 @@
 //! ```ignore
 //! let app = axum::Router::new().nest(
 //!     "/graphql",
-//!     rumble::axum::router(rumble, HttpConfig::default(), |req: rumble::axum::RequestHead| async move {
+//!     rumble::axum::router(rumble, |req: rumble::axum::RequestHead| async move {
 //!         Ok(Me { id: user_from(&req.headers)? })
 //!     }),
 //! );
@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 
-use crate::{ws, Ctx, Error, HttpConfig, HttpRequest, Rumble};
+use crate::{ws, Ctx, Error, HttpRequest, Rumble};
 
 /// What the context function sees of a request. For a WebSocket it is the
 /// upgrade request, with what the client sent on connecting.
@@ -39,13 +39,12 @@ type ContextFn = Arc<dyn Fn(RequestHead) -> crate::BoxFuture<Result<Ctx, Error>>
 #[derive(Clone)]
 struct AppState {
     rumble: Rumble,
-    config: Arc<HttpConfig>,
     context: ContextFn,
 }
 
 /// A router answering every path below where it is mounted. `context`
 /// builds your request context type `C` from the request.
-pub fn router<C, F, Fut>(rumble: Rumble, config: HttpConfig, context: F) -> Router
+pub fn router<C, F, Fut>(rumble: Rumble, context: F) -> Router
 where
     C: Send + Sync + 'static,
     F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
@@ -55,7 +54,7 @@ where
         let fut = context(head);
         Box::pin(async move { fut.await.map(|c| Arc::new(c) as Ctx) })
     });
-    let state = AppState { rumble, config: Arc::new(config), context };
+    let state = AppState { rumble, context };
     Router::new().fallback(handle).with_state(state)
 }
 
@@ -93,7 +92,7 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
     let context = state.context.clone();
     let response = state
         .rumble
-        .handle(&state.config, request, move |_| context(head))
+        .handle(request, move |_| context(head))
         .await;
     let mut out = match response.body {
         crate::Body::Bytes(bytes) => Response::new(Body::from(bytes)),

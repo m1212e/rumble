@@ -290,7 +290,7 @@ impl Rumble {
             .collect();
         let method = request.method.to_ascii_uppercase();
         if segments.len() == 1 && segments[0] == "openapi.json" && method == "GET" {
-            return Some(json_response(200, &self.openapi(config)));
+            return Some(json_response(200, &self.openapi_for(config)));
         }
         let Some(name) = segments.first() else {
             return Some(json_response(404, &json!({ "errors": [{ "message": "no such route" }] })));
@@ -363,7 +363,12 @@ impl Rumble {
     }
 
     /// An OpenAPI 3 description of the REST routes.
-    pub fn openapi(&self, config: &RestConfig) -> Json {
+    pub fn openapi(&self) -> Json {
+        let config = self.http_config().rest.clone().unwrap_or_default();
+        self.openapi_for(&config)
+    }
+
+    fn openapi_for(&self, config: &RestConfig) -> Json {
         let registry = self.schema.registry();
         let base = config.base_path.trim_end_matches('/');
         let mut paths = Map::new();

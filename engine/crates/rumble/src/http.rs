@@ -105,11 +105,12 @@ impl HttpResponse {
 impl Rumble {
     /// Answers a GraphQL over HTTP request. `context` builds the request
     /// context; it only runs for requests that execute an operation.
-    pub async fn handle<F, Fut>(&self, config: &HttpConfig, request: HttpRequest, context: F) -> HttpResponse
+    pub async fn handle<F, Fut>(&self, request: HttpRequest, context: F) -> HttpResponse
     where
         F: FnOnce(&HttpRequest) -> Fut,
         Fut: Future<Output = Result<Ctx, Error>>,
     {
+        let config = &*self.http_config_arc();
         let origin = request.header("origin").map(str::to_owned);
         let rest = config
             .rest

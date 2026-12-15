@@ -46,6 +46,12 @@ impl rumble::Action for Action {
 }
 
 async fn connect(name: &str) -> Option<Builder> {
+    let url = database(name)?;
+    Some(rumble::rumble().models(toasty::models!(User, Post)).driver(PostgreSQL::new(&url).unwrap()).api_docs(true).build().await.unwrap())
+}
+
+/// A fresh, seeded database; its URL.
+fn database(name: &str) -> Option<String> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = format!("rumble_rs_test_typed_{name}");
     let _ = std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("drop database if exists {db}")).output();
@@ -57,7 +63,7 @@ async fn connect(name: &str) -> Option<Builder> {
         insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',false,'u2');";
     let out = std::process::Command::new("psql").arg(&url).arg("-c").arg(sql).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    Some(Builder::connect(toasty::models!(User, Post), PostgreSQL::new(&url).unwrap()).await.unwrap())
+    Some(url)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -74,7 +80,7 @@ async fn typed_models_abilities_and_context() {
     b.implement_query::<User>();
     b.implement_query::<Post>();
     b.implement_count::<Post>();
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
 
     let as_user = |id: &str| rumble.session(Arc::new(Me { id: id.into() }));
     let run = |id: &'static str, q: &'static str| {
@@ -105,11 +111,11 @@ async fn serves_with_axum() {
     b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.implement_object::<Post>();
     b.implement_query::<Post>();
-    let rumble = b.build().unwrap();
-    let config = rumble::HttpConfig { rest: Some(Default::default()), ..Default::default() };
+    b.http.rest = Some(Default::default());
+    let rumble = b.finish().unwrap();
     let app = axum::Router::new().nest(
         "/graphql",
-        rumble::axum::router(rumble.clone(), config, |req: rumble::axum::RequestHead| async move {
+        rumble::axum::router(rumble.clone(), |req: rumble::axum::RequestHead| async move {
             let id = match &req.connection_params {
                 Some(p) => p["user"].as_str().map(str::to_string),
                 None => req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string),
@@ -215,7 +221,7 @@ async fn custom_fields() {
     b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, ()>| async move {
         Ok(rumble::Raw(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }])))
     });
-    let rumble = b.build().unwrap();
+    let rumble = b.finish().unwrap();
     let res = rumble
         .execute(
             rumble.session(Arc::new(Me { id: "u2".into() })),
@@ -244,4 +250,51 @@ async fn custom_fields() {
     }
     assert_eq!(json["user"]["shout"], "ADA");
     assert_eq!(json["allPosts"], serde_json::json!([{ "id": "p3", "title": "B1" }]));
+}
+
+/// Two instances sharing changes: a live query on one sees a write on the other.
+async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble::PubSubBackend) {
+    use futures_util::StreamExt;
+    async fn instance(url: &str, pubsub: impl rumble::PubSubBackend) -> rumble::Rumble {
+        let mut b = rumble::rumble()
+            .models(toasty::models!(User, Post))
+            .driver(PostgreSQL::new(url).unwrap())
+            .pubsub(pubsub)
+            .build()
+            .await
+            .unwrap();
+        b.allow::<User>("read");
+        b.allow::<Post>("read");
+        b.implement_object::<User>();
+        b.implement_object::<Post>();
+        b.implement_query::<Post>();
+        b.finish().unwrap()
+    }
+    let (a, b) = (instance(url, a).await, instance(url, b).await);
+    let mut live = a.execute_stream(a.session(Arc::new(())), r#"subscription { post(id: "p1") { title } }"#);
+    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<async_graphql::Response> {
+        tokio::time::timeout(std::time::Duration::from_secs(3), s.next()).await.ok().flatten()
+    }
+    assert_eq!(next(&mut live).await.unwrap().data.into_json().unwrap()["post"]["title"], "A1");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await; // both listening
+    b.raw("update posts set title = 'Shared' where id = 'p1'").await.unwrap();
+    b.changed("posts"); // a table name, as after raw SQL
+    assert_eq!(next(&mut live).await.unwrap().data.into_json().unwrap()["post"]["title"], "Shared");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_pubsub() {
+    use rumble::pubsub::PostgresPubSub;
+    let Some(url) = database("pg_pubsub") else { return };
+    let (a, b) = (PostgresPubSub::connect(&url).await.unwrap(), PostgresPubSub::connect(&url).await.unwrap());
+    shares_changes(&url, a, b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn redis_pubsub() {
+    use rumble::pubsub::RedisPubSub;
+    let Ok(redis) = std::env::var("REDIS_URL") else { return };
+    let Some(url) = database("redis_pubsub") else { return };
+    let (a, b) = (RedisPubSub::connect(&redis).await.unwrap(), RedisPubSub::connect(&redis).await.unwrap());
+    shares_changes(&url, a, b).await;
 }
