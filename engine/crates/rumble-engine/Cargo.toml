@@ -1,0 +1,17 @@
+[package]
+name = "rumble-engine"
+description = "Spike: shared rumble engine on top of Toasty"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+toasty.workspace = true
+toasty-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+toasty-driver-postgresql.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
