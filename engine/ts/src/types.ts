@@ -8,6 +8,9 @@ type TableOf<DB, T extends string> = Relations<DB> extends Record<T, { table: in
 
 export type RowOf<DB, T extends string> = TableOf<DB, T> extends { $inferSelect: infer R } ? R : Record<string, unknown>;
 
+/** The values to insert into table `T`: columns with defaults may be left out. */
+export type InsertOf<DB, T extends string> = TableOf<DB, T> extends { $inferInsert: infer R } ? R : Record<string, unknown>;
+
 type RelationsOf<DB, T extends string> = Relations<DB> extends Record<T, { relations: infer R }> ? R : {};
 
 type RelationFields<DB, Rel> = Rel extends { targetTableName: infer Target extends string; relationType: "many" }
@@ -95,6 +98,20 @@ export type RequestTools<DB, Action extends string> = {
       update(opts: {
         where: Filter | ((fields: FieldsOf<DB, T>) => Filter);
         set: Partial<RowOf<DB, T>>;
+        action?: Action;
+      }): Promise<RowOf<DB, T>[]>;
+      /**
+       * Inserts a row (or rows) the caller may `create`: each must match the
+       * action's condition and set only columns it grants. Resolves to the
+       * rows as the caller may read them.
+       */
+      insert<V extends InsertOf<DB, T> | InsertOf<DB, T>[]>(
+        values: V,
+        opts?: { action?: Action },
+      ): Promise<V extends unknown[] ? RowOf<DB, T>[] : RowOf<DB, T> | undefined>;
+      /** Deletes the matching rows the caller may `delete`; resolves to them as they were. */
+      delete(opts: {
+        where: Filter | ((fields: FieldsOf<DB, T>) => Filter);
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
     };

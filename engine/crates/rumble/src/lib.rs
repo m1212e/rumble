@@ -31,7 +31,7 @@ pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, R
 pub use catalog::Catalog;
 pub use error::Error;
 pub use graphql::{
-    CountConfig, CustomField, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
+    CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
 pub use http::{Cors, HttpConfig, HttpRequest, HttpResponse};
@@ -95,6 +95,7 @@ impl Builder {
 
     pub fn build(self) -> Result<Rumble, Error> {
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
+        let errors = self.schema.errors.clone();
         let search = graphql::search_columns(&self.meta, &self.schema)?;
         if let Some(t) = self.schema.search.as_ref().and_then(|s| s.threshold) {
             if !(0.0..=1.0).contains(&t) {
@@ -114,7 +115,7 @@ impl Builder {
             search_threshold: self.schema.search.as_ref().and_then(|s| s.threshold),
             search_ready: Default::default(),
         });
-        Ok(Rumble { inner, schema })
+        Ok(Rumble { inner, schema, errors })
     }
 }
 
@@ -123,6 +124,7 @@ impl Builder {
 pub struct Rumble {
     inner: Arc<Inner>,
     schema: async_graphql::dynamic::Schema,
+    errors: graphql::ErrorConfig,
 }
 
 impl Rumble {
@@ -150,6 +152,23 @@ impl Rumble {
         let mut response = self.schema.execute(request.into().data(session)).await;
         if !response.errors.is_empty() {
             errors_ext::propagate(&trace, &mut response.data, &mut response.errors);
+            for e in &mut response.errors {
+                let internal = match e.extensions.as_mut() {
+                    Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
+                        ext.unset(graphql::INTERNAL);
+                        true
+                    }
+                    _ => false,
+                };
+                if internal {
+                    if let Some(report) = &self.errors.report {
+                        report(&Error::internal(e.message.clone()));
+                    }
+                    if self.errors.mask {
+                        e.message = "Unexpected error.".into();
+                    }
+                }
+            }
         }
         response
     }

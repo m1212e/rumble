@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rumble } from "../src";
+import { RumbleError, rumble } from "../src";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
 // Ported from cors.test.ts and armor.test.ts, plus the HTTP basics yoga did.
@@ -132,5 +132,38 @@ describe("graphql over http", () => {
     const { r } = await instance({ context: () => ({ userId: String(++built) }) });
     await preflight(r);
     expect(built).toBe(0);
+  });
+});
+
+describe("error masking", () => {
+  const make = async (apiDocs: boolean) => {
+    const seen: string[] = [];
+    const { r } = await instance({ apiDocs, onError: (m) => seen.push(m) });
+    r.queryField("boom", {
+      type: "String",
+      resolve: () => {
+        throw new Error("db password is hunter2");
+      },
+    });
+    r.queryField("denied", {
+      type: "String",
+      resolve: () => {
+        throw new RumbleError("You may not");
+      },
+    });
+    return { r, seen };
+  };
+
+  test("unexpected errors are masked in production and reported", async () => {
+    const { r, seen } = await make(false);
+    const result = await r.execute({ query: "{ boom denied }" }, {});
+    expect(result.errors?.map((e) => e.message).sort()).toEqual(["Unexpected error.", "You may not"]);
+    expect(seen).toEqual(["db password is hunter2"]);
+  });
+
+  test("api docs show them", async () => {
+    const { r } = await make(true);
+    const result = await r.execute({ query: "{ boom }" }, {});
+    expect(result.errors?.[0]?.message).toBe("db password is hunter2");
   });
 });

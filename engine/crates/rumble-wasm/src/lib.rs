@@ -304,13 +304,26 @@ fn pairs(fields: Array) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A rumble error as a JS error: client-facing ones are `RumbleError`s, so
+/// they stay unmasked when a resolver lets them through.
+fn rumble_err(e: rumble::Error) -> JsValue {
+    let error = js_sys::Error::new(e.message());
+    if !e.is_internal() {
+        error.set_name("RumbleError");
+    }
+    error.into()
+}
+
 fn js_error(e: JsValue) -> rumble::Error {
     let msg = Reflect::get(&e, &JsValue::from_str("message"))
         .ok()
         .and_then(|m| m.as_string())
         .or_else(|| e.as_string())
         .unwrap_or_else(|| format!("{e:?}"));
-    rumble::Error::new(msg)
+    // a RumbleError is meant for the client, anything else is masked in production
+    let safe = Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).as_deref()
+        == Some("RumbleError");
+    if safe { rumble::Error::new(msg) } else { rumble::Error::internal(msg) }
 }
 
 #[wasm_bindgen]
@@ -460,6 +473,22 @@ impl EngineBuilder {
         with(self, |b| {
             let object = rumble::types::ObjectType { name: name.clone(), description, fields };
             b.schema.types.objects.insert(name, object);
+            Ok(())
+        })
+    }
+
+    /// Masks internal error messages; `report(message)` sees each of them.
+    pub fn errors(&self, mask: bool, report: JsValue) -> Result<(), JsValue> {
+        let report = report.dyn_into::<Function>().ok().map(SendWrapper::new);
+        with(self, |b| {
+            b.schema.errors = rumble::ErrorConfig {
+                mask,
+                report: report.map(|f| {
+                    Arc::new(move |e: &rumble::Error| {
+                        let _ = f.call1(&JsValue::NULL, &JsValue::from_str(e.message()));
+                    }) as Arc<dyn Fn(&rumble::Error) + Send + Sync>
+                }),
+            };
             Ok(())
         })
     }
@@ -705,7 +734,7 @@ impl Session {
         let s = self.inner.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
-            let ability = s.ability(id, &action).await.map_err(err)?;
+            let ability = s.ability(id, &action).await.map_err(rumble_err)?;
             Ok(Filter { expr: ability.filter.clone() }.into())
         })
     }
@@ -727,7 +756,7 @@ impl Session {
                     &action,
                 )
                 .await
-                .map_err(err)?;
+                .map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }
@@ -736,7 +765,7 @@ impl Session {
         let s = self.inner.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
-            let n = s.count(id, filter.map(|f| f.expr), None).await.map_err(err)?;
+            let n = s.count(id, filter.map(|f| f.expr), None).await.map_err(rumble_err)?;
             Ok(JsValue::from_f64(n as f64))
         })
     }
@@ -749,7 +778,29 @@ impl Session {
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let set: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&set).map_err(err)?;
-            let rows = s.update(id, filter, &set, &action).await.map_err(err)?;
+            let rows = s.update(id, filter, &set, &action).await.map_err(rumble_err)?;
+            Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
+        })
+    }
+
+    /// Inserts rows (a JSON array of objects); resolves to them as the caller may read them.
+    pub fn insert(&self, model: String, rows: String, action: String) -> Promise {
+        let s = self.inner.clone();
+        runtime::spawn(async move {
+            let id = model_id(&s, &model)?;
+            let rows: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(&rows).map_err(err)?;
+            let rows = s.insert(id, &rows, &action).await.map_err(rumble_err)?;
+            Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
+        })
+    }
+
+    /// Deletes the matching rows the caller may `action`; resolves to them as they were.
+    pub fn delete(&self, model: String, filter: &Filter, action: String) -> Promise {
+        let s = self.inner.clone();
+        let filter = filter.expr.clone();
+        runtime::spawn(async move {
+            let id = model_id(&s, &model)?;
+            let rows = s.delete(id, filter, &action).await.map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }

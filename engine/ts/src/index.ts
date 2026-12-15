@@ -61,6 +61,12 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
    */
   limits?: { maxDepth?: number | null; maxComplexity?: number | null; maxDirectives?: number | null };
   /**
+   * Sees every unexpected error (anything but a `RumbleError`: database
+   * failures, bugs in resolvers). Clients get "Unexpected error." for them
+   * unless `apiDocs` is on. Defaults to logging with `console.error`.
+   */
+  onError?: (message: string) => void;
+  /**
    * Which other origins may call `handle`. Without it no CORS headers are
    * sent, so a cookie session is never usable cross-site.
    */
@@ -118,6 +124,7 @@ export async function rumble<
     limit(options.limits?.maxDirectives, 50),
     apiDocs,
   );
+  builder.errors(!apiDocs, options.onError ?? ((message: string) => console.error("rumble:", message)));
   const cors = options.cors;
   builder.http(
     cors ? [cors.origin].flat() : undefined,
@@ -343,6 +350,17 @@ export async function rumble<
                 JSON.stringify(opts.set),
                 opts.action ?? "update",
               ),
+            ),
+          insert: async (values: any, opts: any = {}) => {
+            const many = Array.isArray(values);
+            const rows = JSON.parse(
+              await session.insert(table, JSON.stringify(many ? values : [values]), opts.action ?? "create"),
+            );
+            return many ? rows : rows[0];
+          },
+          delete: async (opts: any) =>
+            JSON.parse(
+              await session.delete(table, toFilter(table, opts.where) ?? Filter.always(), opts.action ?? "delete"),
             ),
         };
       },

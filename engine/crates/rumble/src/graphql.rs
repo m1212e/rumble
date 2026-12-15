@@ -199,11 +199,21 @@ pub struct SchemaConfig {
     pub counts: Vec<CountConfig>,
     pub query_fields: Vec<CustomField>,
     pub mutation_fields: Vec<CustomField>,
+    pub errors: ErrorConfig,
     /// Scalars, input and object types for custom fields.
     pub types: crate::types::Types,
     pub limits: Limits,
     /// `None` turns search off.
     pub search: Option<Search>,
+}
+
+/// How internal errors reach clients.
+#[derive(Clone, Default)]
+pub struct ErrorConfig {
+    /// Replaces the message of internal errors with "Unexpected error.".
+    pub mask: bool,
+    /// Sees every internal error, e.g. to log it.
+    pub report: Option<Arc<dyn Fn(&Error) + Send + Sync>>,
 }
 
 /// Protects the API from expensive requests. The default suits production:
@@ -272,8 +282,16 @@ pub fn type_ref(ty: &str) -> TypeRef {
     TypeRef::Named(ty.to_string().into())
 }
 
+/// Marks internal errors so [`crate::Rumble::execute`] can mask them.
+pub(crate) const INTERNAL: &str = "rumbleInternal";
+
 fn gql_err(e: Error) -> async_graphql::Error {
-    async_graphql::Error::new(e.message().to_string())
+    use async_graphql::ErrorExtensions;
+    let mut err = async_graphql::Error::new(e.message().to_string());
+    if e.is_internal() {
+        err = err.extend_with(|_, ext| ext.set(INTERNAL, true));
+    }
+    err
 }
 
 fn session<'a>(ctx: &ResolverContext<'a>) -> Result<&'a Arc<Session>, async_graphql::Error> {
@@ -784,6 +802,11 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
     for def in &config.query_fields {
         query = query.field(custom_field(def, &names, false)?);
+    }
+    if config.queries.is_empty() && config.counts.is_empty() && config.query_fields.is_empty() {
+        return Err(Error::new(
+            "the schema has no queries; GraphQL needs at least one (add one with query() or queryField())",
+        ));
     }
     builder = builder.register(query);
 

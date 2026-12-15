@@ -636,7 +636,89 @@ impl Session {
             .collect()
     }
 
-    /// Updates the rows matching `filter` the caller may `action`, returning them.
+    /// Inserts rows the caller may `action` (usually `create`), returning
+    /// them as the caller may read them. Each row must match the action's
+    /// filter and only set columns the action grants on every row; a row
+    /// that does not is removed again and the call fails.
+    pub async fn insert(
+        &self,
+        model: ModelId,
+        rows: &[serde_json::Map<String, serde_json::Value>],
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let ability = self.ability(model, action).await?;
+        if ability.blocked {
+            return Err(Error::new(format!("Not allowed to {action} `{}`", self.meta().model(model).name)));
+        }
+        let m = self.meta().model(model).clone();
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut fields = vec![Expr::Default; m.field_count];
+            for (name, value) in row {
+                let c = m
+                    .column(name)
+                    .ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+                if !matches!(where_input::visible(&ability, c.index), Expr::Value(Value::Bool(true))) {
+                    return Err(Error::new(format!("Not allowed to set `{name}` of `{}`", m.name)));
+                }
+                fields[c.index] = Expr::Value(c.from_json(value)?);
+            }
+            records.push(Expr::record_from_vec(fields));
+        }
+        if records.is_empty() {
+            return Ok(vec![]);
+        }
+        let insert = stmt::Insert {
+            target: stmt::InsertTarget::Model(model),
+            source: Query::values(stmt::Values::new(records)),
+            upsert: None,
+            returning: Some(stmt::Returning::Model { include: vec![] }),
+        };
+        let inserted = self.exec(Statement::Insert(insert)).await?;
+        let keys: Vec<Vec<Value>> = inserted
+            .into_iter()
+            .map(|v| match v {
+                Value::Record(r) => Ok(m.primary_key.iter().map(|i| r.fields[*i].clone()).collect()),
+                other => Err(Error::new(format!("expected a record, got {other:?}"))),
+            })
+            .collect::<Result<_, _>>()?;
+        let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
+        let matching = self.select(model, allowed, &[], None, None).await?;
+        if matching.len() != keys.len() {
+            let mut db = self.inner.db.clone();
+            let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
+            db.exec_untyped(Statement::Delete(delete)).await?;
+            return Err(Error::new(format!("Not allowed to {action} this `{}`", m.name)));
+        }
+        let keys = matching.iter().map(|r| r.key(&m.primary_key)).collect();
+        self.find_by_keys_json(model, keys).await
+    }
+
+    /// Deletes the rows matching `filter` the caller may `action` (usually
+    /// `delete`), returning them as they were.
+    pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
+        let ability = self.ability(model, action).await?;
+        let filter = filter::and(vec![filter, ability.filter.clone()]);
+        let pk = self.meta().model(model).primary_key.clone();
+        let targets = self.select(model, filter, &[], None, None).await?;
+        if targets.is_empty() {
+            return Ok(vec![]);
+        }
+        let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
+        let before = self.find_by_keys_json(model, keys.clone()).await?;
+        let delete = Query::new_select(model, key_filter(model, &pk, keys)).delete();
+        self.exec(Statement::Delete(delete)).await?;
+        Ok(before)
+    }
+
+    /// Rows by primary key as the caller may read them, as JSON.
+    async fn find_by_keys_json(&self, model: ModelId, keys: Vec<Vec<Value>>) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = self.read_by_keys(model, keys, None).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// Updates the rows matching `filter` the caller may `action`, returning
+    /// them as the caller may read them.
     pub async fn update(
         &self,
         model: ModelId,
@@ -664,10 +746,7 @@ impl Session {
             );
         }
         self.exec(Statement::Update(update)).await?;
-        let rows = self
-            .select(model, key_filter(model, &pk, keys), &[], None, None)
-            .await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        self.find_by_keys_json(model, keys).await
     }
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
