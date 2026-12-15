@@ -1,0 +1,148 @@
+# rumble on a Rust engine
+
+One engine, written in Rust on [Toasty](https://github.com/tokio-rs/toasty),
+serves rumble for Rust and, compiled to wasm, for TypeScript. It builds the
+GraphQL schema, resolves abilities, runs every query and speaks HTTP, SSE,
+WebSockets and REST. Hosts supply the database driver, the request context
+and their own resolvers. Postgres only.
+
+| Path | What it is |
+| --- | --- |
+| `crates/rumble` | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
+| `crates/rumble-wasm` | wasm bindings, a Toasty driver backed by a JS database client |
+| `ts` | The TypeScript package on top of the wasm build |
+
+## TypeScript
+
+```ts
+import { drizzle } from "drizzle-orm/node-postgres";
+import { rumble } from "rumble";
+
+const db = drizzle({ client: pool, relations });
+const r = await rumble({
+  db,
+  context: async (request) => ({ userId: await userFrom(request) }),
+  search: true, // pg_trgm fuzzy search on list queries
+  rest: true, // GET /api/users, GET /api/user/{id}, /api/openapi.json
+});
+
+r.abilityBuilder.users.allow("read");
+r.abilityBuilder.posts.allow("read").when(({ userId }) => ({
+  where: (p) => p.published.eq(true).or(p.ownerId.eq(userId)),
+  columns: ["id", "title", "ownerId"],
+}));
+r.abilityBuilder.posts.filter("read").by(({ entities }) => entities); // app level checks
+
+const User = r.object({
+  table: "users",
+  fields: {
+    fullName: { type: "String", resolve: (u) => `${u.firstName} ${u.lastName}` },
+  },
+});
+r.object({ table: "posts" });
+r.query({ table: "users" }); // users, user(id), and live: subscription { users }
+r.countQuery({ table: "posts" });
+r.mutationField("rename", {
+  type: User,
+  args: { id: "String!", name: "String!" },
+  // reads and writes through the caller's abilities
+  resolve: async (_root, args, _ctx, { db }) =>
+    (await db.users.update({ where: (u) => u.id.eq(args.id), set: { firstName: args.name } }))[0],
+});
+
+Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
+```
+
+- **Live queries.** Every query has a subscription twin that sends the
+  result again whenever a table it reads changes. rumble's own writes
+  announce themselves; call `r.changed("posts")` after raw SQL. With several
+  instances pass `pubsub: postgresPubSub(pool)` or `redisPubSub({ publisher, subscriber })`.
+- **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
+  for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
+  for handler style servers like Bun. The context gets the client's
+  `connectionParams`.
+- **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
+- **Production defaults:** introspection, GraphiQL and unlimited queries are
+  only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
+  errors reach clients as "Unexpected error." and `onError`.
+- **Edge:** the package resolves a workerd or Vercel Edge build of the engine
+  through the `workerd` and `edge-light` export conditions
+  (`bun run test:workerd` checks Cloudflare's runtime against Postgres).
+
+### Coming from `@m1212e/rumble`
+
+| Before (Pothos and Yoga) | Now |
+| --- | --- |
+| `rumble({ db })` | `await rumble({ db })` (the engine loads first) |
+| `where` objects in abilities | filter builders: `(p) => p.ownerId.eq(id)` |
+| `schemaBuilder.queryFields(...)` with Pothos | `queryField(name, { type, args, resolve })` |
+| `createYoga()` | `handle(request)`, a fetch handler |
+| `createSofa()` | `rest: true` |
+| `pubsub({ table }).updated(id)` after writes | nothing; `changed(table)` only after raw SQL |
+| `resolveRelationalRules`, statement size options | gone: relations load in one query per level |
+| `otel: { enabled: true }` | `otel: { tracer }` (or the global tracer) |
+| SOFA webhooks | not ported |
+| client generation | not ported yet |
+
+## Rust
+
+```rust
+#[derive(toasty::Model)]
+struct Post {
+    #[key]
+    id: String,
+    title: String,
+    published: bool,
+    #[index]
+    owner_id: String,
+    #[belongs_to(key = owner_id, references = id)]
+    owner: toasty::Deferred<User>,
+}
+
+struct Me { id: String }
+
+let mut b = rumble::Builder::connect(toasty::models!(User, Post), PostgreSQL::new(url)?).await?;
+b.allow::<User>("read");
+b.allow::<Post>("read").when(Post::fields().published().eq(true));
+b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
+b.object::<User>("User");
+b.object::<Post>("Post");
+b.query::<Post>();
+b.query_field("hello").arg("name", "String!").resolve(|r: rumble::Resolve<Me, Hello>| async move {
+    Ok(format!("hello {}", r.args.name))
+});
+let rumble = b.build()?;
+
+// feature "axum": GraphQL, SSE, WebSockets, GraphiQL and REST in one router
+let app = axum::Router::new().nest(
+    "/graphql",
+    rumble::axum::router(rumble, HttpConfig::default(), |req: RequestHead| async move {
+        Ok(Me { id: user_from(&req.headers)? })
+    }),
+);
+```
+
+Actions can be strings or your own enum (`impl rumble::Action`). Feature
+`opentelemetry` adds `telemetry::OtelTelemetry`.
+
+## Developing
+
+```sh
+./build-wasm.sh                        # needs wasm-bindgen-cli 0.2.130
+cargo test -p rumble-rs --all-features # needs DATABASE_URL
+cd ts && bun install && bun test       # needs Postgres (DATABASE_URL or localhost)
+bun run typecheck && bun run test:workerd
+```
+
+## Waiting on Toasty
+
+The engine works around these until they are fixed upstream:
+
+- `LIKE` or other binary operators in `ORDER BY` panic ("cannot resolve column
+  in free context"), and pg_trgm has no operators: search goes through
+  `sql_bridge`, which rewrites marked expressions into raw SQL.
+- A list value inside `IN` is read as a record: array columns compare with
+  `@>`/`<@` instead.
+- Text array parameters are typed by their element.
+- Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
+  from the JS event loop (`rumble-wasm/src/runtime.rs`).
