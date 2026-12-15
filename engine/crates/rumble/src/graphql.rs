@@ -104,6 +104,45 @@ pub struct SchemaConfig {
     pub counts: Vec<CountConfig>,
     pub query_fields: Vec<CustomField>,
     pub mutation_fields: Vec<CustomField>,
+    pub limits: Limits,
+}
+
+/// Protects the API from expensive requests. The default suits production:
+/// the limits of graphql-armor and no introspection. [`Limits::development`]
+/// lifts all of them.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Deepest allowed selection, counting every field (leaves included).
+    pub max_depth: Option<usize>,
+    /// Highest allowed complexity (one point per field).
+    pub max_complexity: Option<usize>,
+    /// Most directives allowed on one field.
+    pub max_directives: Option<usize>,
+    /// Answers introspection queries (the schema, for tools and explorers).
+    pub introspection: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_depth: Some(6),
+            max_complexity: Some(5000),
+            max_directives: Some(50),
+            introspection: false,
+        }
+    }
+}
+
+impl Limits {
+    /// No limits, introspection on.
+    pub fn development() -> Self {
+        Self {
+            max_depth: None,
+            max_complexity: None,
+            max_directives: None,
+            introspection: true,
+        }
+    }
 }
 
 pub fn plural(name: &str) -> String {
@@ -597,6 +636,19 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         builder = builder.register(mutation);
     }
 
+    let limits = &config.limits;
+    if let Some(n) = limits.max_depth {
+        builder = builder.limit_depth(n);
+    }
+    if let Some(n) = limits.max_complexity {
+        builder = builder.limit_complexity(n);
+    }
+    if let Some(n) = limits.max_directives {
+        builder = builder.limit_directives(n);
+    }
+    if !limits.introspection {
+        builder = builder.disable_introspection();
+    }
     builder
         .extension(crate::errors_ext::ErrorPath)
         .finish()

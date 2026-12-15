@@ -1,0 +1,136 @@
+import { describe, expect, test } from "bun:test";
+import { rumble } from "../src";
+import { makeSeededDBInstanceForTest } from "./db/db";
+
+// Ported from cors.test.ts and armor.test.ts, plus the HTTP basics yoga did.
+
+const ORIGIN = "https://evil.example";
+
+// depth-11 path: users(1) -> posts(2) -> comments(3) -> author(4) -> posts(5) -> comments(6) -> author(7) -> posts(8) -> comments(9) -> author(10) -> id(11)
+const DEEP_QUERY = `{ users { posts { comments { author { posts { comments { author { posts { comments { author { id } } } } } } } } } } }`;
+
+async function instance(options: Partial<Parameters<typeof rumble>[0]> = {}) {
+  const { db, data } = await makeSeededDBInstanceForTest();
+  const r = await rumble({ db, defaultLimit: 9, context: () => ({ userId: data.users[0]!.id }), ...options });
+  r.abilityBuilder.users.allow("read");
+  r.abilityBuilder.posts.allow("read");
+  r.abilityBuilder.comments.allow("read");
+  r.object({ table: "users", refName: "User" });
+  r.object({ table: "posts", refName: "Post" });
+  r.object({ table: "comments", refName: "Comment" });
+  r.query({ table: "users" });
+  return { r, data };
+}
+
+const preflight = (r: Awaited<ReturnType<typeof instance>>["r"]) =>
+  r.handle(
+    new Request("http://api/graphql", {
+      method: "OPTIONS",
+      headers: {
+        origin: ORIGIN,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+    }),
+  );
+
+const post = (query: string, headers: Record<string, string> = {}) =>
+  new Request("http://api/graphql", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ query }),
+  });
+
+describe("cors", () => {
+  test("sends no CORS headers by default, so a cookie session is never usable cross-site", async () => {
+    const { r } = await instance();
+    const response = await preflight(r);
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
+    expect(response.headers.get("access-control-allow-credentials")).toBeNull();
+  });
+
+  test("honours an explicit cors option", async () => {
+    const { r } = await instance({ cors: { origin: [ORIGIN], credentials: true } });
+    const response = await preflight(r);
+    expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+    expect(response.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(response.headers.get("access-control-allow-headers")).toBe("content-type");
+  });
+
+  test("other origins get no CORS headers", async () => {
+    const { r } = await instance({ cors: { origin: "https://app.example" } });
+    const response = await preflight(r);
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
+describe("limits", () => {
+  test("default limits reject deep queries when api docs are off", async () => {
+    const { r } = await instance({ apiDocs: false, limits: { maxDepth: 10 } });
+    const result = await r.execute({ query: DEEP_QUERY }, {});
+    expect(result.errors?.length).toBeGreaterThan(0);
+  });
+
+  test("custom limits allow deeper queries", async () => {
+    const { r } = await instance({ apiDocs: false, limits: { maxDepth: 12 } });
+    const result = await r.execute({ query: DEEP_QUERY }, {});
+    expect(result.errors).toBeUndefined();
+  });
+
+  test("api docs lift the limits", async () => {
+    const { r } = await instance({ apiDocs: true });
+    const result = await r.execute({ query: DEEP_QUERY }, {});
+    expect(result.errors).toBeUndefined();
+  });
+
+  test("introspection only with api docs", async () => {
+    const off = await (await instance({ apiDocs: false })).r.execute({ query: "{ __schema { queryType { name } } }" }, {});
+    expect(off.errors?.length).toBeGreaterThan(0);
+    const on = await (await instance({ apiDocs: true })).r.execute({ query: "{ __schema { queryType { name } } }" }, {});
+    expect(on.data).toEqual({ __schema: { queryType: { name: "Query" } } });
+  });
+});
+
+describe("graphql over http", () => {
+  test("POST runs the query with the request's context", async () => {
+    const { r, data } = await instance();
+    const response = await r.handle(post(`{ users(limit: 1) { id } }`));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toEqual({ data: { users: [{ id: data.users[0]!.id }] } });
+  });
+
+  test("GET runs queries but no mutations", async () => {
+    const { r } = await instance();
+    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    const q = encodeURIComponent("{ users(limit: 2) { id } }");
+    const ok = await r.handle(new Request(`http://api/graphql?query=${q}`));
+    expect((await ok.json()).data.users).toHaveLength(2);
+    const m = encodeURIComponent("mutation { touch }");
+    const blocked = await r.handle(new Request(`http://api/graphql?query=${m}`));
+    expect(blocked.status).toBe(405);
+  });
+
+  test("graphql-response+json answers invalid queries with 400", async () => {
+    const { r } = await instance();
+    const response = await r.handle(post(`{ nope }`, { accept: "application/graphql-response+json" }));
+    expect(response.status).toBe(400);
+    expect((await response.json()).errors.length).toBe(1);
+  });
+
+  test("GraphiQL for browsers with api docs", async () => {
+    const page = new Request("http://api/graphql", { headers: { accept: "text/html" } });
+    const on = await (await instance({ apiDocs: true })).r.handle(page);
+    expect(on.headers.get("content-type")).toContain("text/html");
+    expect(await on.text()).toContain("graphiql");
+    const off = await (await instance({ apiDocs: false })).r.handle(page);
+    expect(off.status).toBe(400);
+  });
+
+  test("the context is not built for preflights", async () => {
+    let built = 0;
+    const { r } = await instance({ context: () => ({ userId: String(++built) }) });
+    await preflight(r);
+    expect(built).toBe(0);
+  });
+});

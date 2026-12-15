@@ -36,6 +36,26 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
   defaultLimit?: number | null;
   /** The actions abilities can grant. */
   actions?: readonly Action[];
+  /**
+   * Discloses the API's structure: answers introspection, serves GraphiQL to
+   * browsers and lifts `limits`. Defaults to `NODE_ENV === "development"`.
+   */
+  apiDocs?: boolean;
+  /**
+   * Request limits while `apiDocs` is off; `null` lifts one. Defaults:
+   * depth 6 (counting every field), complexity 5000, 50 directives.
+   */
+  limits?: { maxDepth?: number | null; maxComplexity?: number | null; maxDirectives?: number | null };
+  /**
+   * Which other origins may call `handle`. Without it no CORS headers are
+   * sent, so a cookie session is never usable cross-site.
+   */
+  cors?: {
+    origin: string | string[];
+    credentials?: boolean;
+    allowedHeaders?: string[];
+    maxAge?: number;
+  };
 };
 
 export type GraphQLRequest = {
@@ -72,6 +92,23 @@ export async function rumble<
   const { catalog, columns } = catalogFromDrizzle(relations);
   const builder: EngineBuilder = await EngineBuilder.create(JSON.stringify(catalog), toDriver(options.db));
   builder.defaultLimit(options.defaultLimit ?? undefined);
+  const apiDocs = options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
+  const limit = (value: number | null | undefined, fallback: number) =>
+    apiDocs || value === null ? undefined : (value ?? fallback);
+  builder.limits(
+    limit(options.limits?.maxDepth, 6),
+    limit(options.limits?.maxComplexity, 5000),
+    limit(options.limits?.maxDirectives, 50),
+    apiDocs,
+  );
+  const cors = options.cors;
+  builder.http(
+    cors ? [cors.origin].flat() : undefined,
+    cors?.credentials ?? false,
+    cors?.allowedHeaders,
+    cors?.maxAge,
+    apiDocs,
+  );
 
   let engine: Engine | undefined;
   const pathFn = (model: string, segments: string[]) =>
@@ -313,26 +350,14 @@ export async function rumble<
   }
 
   /** Serves GraphQL over HTTP (GET and POST), fetch style. */
+  /** Answers GraphQL over HTTP: GET, POST, CORS and, with `apiDocs`, GraphiQL. */
   async function handle(request: Request): Promise<Response> {
-    let body: GraphQLRequest;
-    if (request.method === "GET") {
-      const url = new URL(request.url);
-      const variables = url.searchParams.get("variables");
-      body = {
-        query: url.searchParams.get("query") ?? "",
-        variables: variables ? JSON.parse(variables) : undefined,
-        operationName: url.searchParams.get("operationName"),
-      };
-    } else if (request.method === "POST") {
-      body = (await request.json()) as GraphQLRequest;
-    } else {
-      return new Response("Method not allowed", { status: 405 });
-    }
-    const context = options.context ? await options.context(request) : ({} as Ctx);
-    const result = await execute(body, context);
-    return new Response(JSON.stringify(result), {
-      headers: { "content-type": "application/graphql-response+json; charset=utf-8" },
-    });
+    const e = build();
+    const headers = [...request.headers].flat();
+    const body = request.method === "POST" ? await request.text() : "";
+    const context = () => (options.context ? options.context(request) : ({} as Ctx));
+    const res = await e.handle(request.method, request.url, headers, body, context);
+    return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: res.headers });
   }
 
   return {

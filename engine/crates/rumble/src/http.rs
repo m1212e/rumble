@@ -1,0 +1,293 @@
+//! GraphQL over HTTP, independent of any server framework: hosts turn their
+//! request into an [`HttpRequest`] and send back the [`HttpResponse`].
+//!
+//! Handles GET and POST (JSON) requests, CORS (off unless configured, so a
+//! cookie session is never usable cross-site) and, with `graphiql`, serves
+//! the GraphiQL explorer to browsers.
+
+use std::future::Future;
+
+use async_graphql::parser::types::OperationType;
+
+use crate::{Ctx, Error, Rumble};
+
+/// Which other origins may call the API.
+#[derive(Clone, Debug, Default)]
+pub struct Cors {
+    /// Allowed origins, `*` for any (never combined with credentials).
+    pub origins: Vec<String>,
+    /// Lets the browser send cookies and authorization headers.
+    pub credentials: bool,
+    /// Request headers the browser may send (default: whatever it asks for).
+    pub allowed_headers: Option<Vec<String>>,
+    /// Seconds a preflight answer may be cached.
+    pub max_age: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HttpConfig {
+    /// `None` sends no CORS headers at all.
+    pub cors: Option<Cors>,
+    /// Serves GraphiQL to browsers that GET the endpoint without a query.
+    pub graphiql: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HttpRequest {
+    pub method: String,
+    /// Path and query string, or a full URL.
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), content_type.into())],
+            body: body.into(),
+        }
+    }
+
+    fn error(status: u16, message: &str) -> Self {
+        let body = serde_json::json!({ "errors": [{ "message": message }] });
+        Self::new(status, "application/json; charset=utf-8", body.to_string())
+    }
+}
+
+impl Rumble {
+    /// Answers a GraphQL over HTTP request. `context` builds the request
+    /// context; it only runs for requests that execute an operation.
+    pub async fn handle<F, Fut>(&self, config: &HttpConfig, request: HttpRequest, context: F) -> HttpResponse
+    where
+        F: FnOnce(&HttpRequest) -> Fut,
+        Fut: Future<Output = Result<Ctx, Error>>,
+    {
+        let origin = request.header("origin").map(str::to_owned);
+        let mut response = self.respond(config, &request, context).await;
+        if let (Some(cors), Some(origin)) = (&config.cors, origin) {
+            cors_headers(cors, &origin, &request, &mut response);
+        }
+        response
+    }
+
+    async fn respond<F, Fut>(&self, config: &HttpConfig, request: &HttpRequest, context: F) -> HttpResponse
+    where
+        F: FnOnce(&HttpRequest) -> Fut,
+        Fut: Future<Output = Result<Ctx, Error>>,
+    {
+        let gql = match request.method.to_ascii_uppercase().as_str() {
+            "OPTIONS" => {
+                return HttpResponse {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                };
+            }
+            "GET" => {
+                let params = query_params(&request.url);
+                let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                let Some(query) = get("query") else {
+                    let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
+                    if config.graphiql && wants_html {
+                        return HttpResponse::new(200, "text/html; charset=utf-8", graphiql_page());
+                    }
+                    return HttpResponse::error(400, "missing `query`");
+                };
+                let mut req = async_graphql::Request::new(query);
+                if let Some(name) = get("operationName") {
+                    req = req.operation_name(name);
+                }
+                if let Some(vars) = get("variables") {
+                    match serde_json::from_str(&vars) {
+                        Ok(v) => req = req.variables(async_graphql::Variables::from_json(v)),
+                        Err(_) => return HttpResponse::error(400, "`variables` is not valid JSON"),
+                    }
+                }
+                // a link or an image could otherwise run mutations with the user's cookies
+                if is_mutation(&req) {
+                    let mut res = HttpResponse::error(405, "mutations need a POST request");
+                    res.headers.push(("allow".into(), "POST".into()));
+                    return res;
+                }
+                req
+            }
+            "POST" => {
+                let ct = request.header("content-type").unwrap_or("");
+                if !ct.contains("json") {
+                    return HttpResponse::error(415, "send the request as application/json");
+                }
+                match serde_json::from_slice::<async_graphql::Request>(&request.body) {
+                    Ok(r) => r,
+                    Err(e) => return HttpResponse::error(400, &format!("invalid request body: {e}")),
+                }
+            }
+            _ => {
+                let mut res = HttpResponse::error(405, "use GET or POST");
+                res.headers.push(("allow".into(), "GET, POST".into()));
+                return res;
+            }
+        };
+
+        let ctx = match context(request).await {
+            Ok(c) => c,
+            Err(e) => return HttpResponse::error(500, e.message()),
+        };
+        let response = self.execute(self.session(ctx), gql).await;
+        let graphql_json = request
+            .header("accept")
+            .is_some_and(|a| a.contains("application/graphql-response+json"));
+        // requests that never ran (syntax or validation errors) are 400 in
+        // the graphql-response+json media type, plain JSON is always 200
+        let status = if graphql_json && response.data == async_graphql::Value::Null && response.is_err() {
+            400
+        } else {
+            200
+        };
+        let ct = if graphql_json {
+            "application/graphql-response+json; charset=utf-8"
+        } else {
+            "application/json; charset=utf-8"
+        };
+        let body = serde_json::to_vec(&response).unwrap_or_default();
+        HttpResponse::new(status, ct, body)
+    }
+}
+
+fn is_mutation(req: &async_graphql::Request) -> bool {
+    let Ok(doc) = async_graphql::parser::parse_query(&req.query) else {
+        return false;
+    };
+    doc.operations.iter().any(|(name, op)| {
+        let selected = match (&req.operation_name, name) {
+            (Some(want), Some(n)) => want == n.as_str(),
+            _ => true,
+        };
+        selected && op.node.ty == OperationType::Mutation
+    })
+}
+
+fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut HttpResponse) {
+    let any = cors.origins.iter().any(|o| o == "*");
+    let allowed = any || cors.origins.iter().any(|o| o == origin);
+    if !allowed {
+        return;
+    }
+    let h = &mut response.headers;
+    if any && !cors.credentials {
+        h.push(("access-control-allow-origin".into(), "*".into()));
+    } else {
+        h.push(("access-control-allow-origin".into(), origin.into()));
+        h.push(("vary".into(), "Origin".into()));
+    }
+    if cors.credentials {
+        h.push(("access-control-allow-credentials".into(), "true".into()));
+    }
+    if request.method.eq_ignore_ascii_case("OPTIONS") {
+        h.push(("access-control-allow-methods".into(), "GET, POST, OPTIONS".into()));
+        let headers = match &cors.allowed_headers {
+            Some(list) => Some(list.join(", ")),
+            None => request.header("access-control-request-headers").map(str::to_owned),
+        };
+        if let Some(headers) = headers {
+            h.push(("access-control-allow-headers".into(), headers));
+        }
+        if let Some(age) = cors.max_age {
+            h.push(("access-control-max-age".into(), age.to_string()));
+        }
+    }
+}
+
+fn query_params(url: &str) -> Vec<(String, String)> {
+    let Some((_, query)) = url.split_once('?') else {
+        return vec![];
+    };
+    let query = query.split('#').next().unwrap_or("");
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| bytes.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[i], escaped) {
+            (_, Some(b)) => {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+            (b'+', _) => out.push(b' '),
+            (b, _) => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn graphiql_page() -> &'static str {
+    r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GraphiQL</title>
+<link rel="stylesheet" href="https://unpkg.com/graphiql@3/graphiql.min.css" />
+<style>body { margin: 0; height: 100vh; } #graphiql { height: 100vh; }</style>
+</head>
+<body>
+<div id="graphiql"></div>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/graphiql@3/graphiql.min.js"></script>
+<script>
+  const fetcher = GraphiQL.createFetcher({ url: location.pathname });
+  ReactDOM.createRoot(document.getElementById("graphiql")).render(
+    React.createElement(GraphiQL, { fetcher, defaultEditorToolbarOpen: true }),
+  );
+</script>
+</body>
+</html>"#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_query_strings() {
+        let p = query_params("/graphql?query=%7B%20a%20%7D&x=1+2&bad=%zz&end=%4");
+        assert_eq!(p[0], ("query".into(), "{ a }".into()));
+        assert_eq!(p[1], ("x".into(), "1 2".into()));
+        assert_eq!(p[2], ("bad".into(), "%zz".into()));
+        assert_eq!(p[3], ("end".into(), "%4".into()));
+    }
+}

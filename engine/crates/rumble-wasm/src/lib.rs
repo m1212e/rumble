@@ -221,6 +221,7 @@ fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFu
 #[wasm_bindgen]
 pub struct EngineBuilder {
     inner: Rc<RefCell<Option<Builder>>>,
+    http: Rc<RefCell<rumble::HttpConfig>>,
 }
 
 fn with<T>(b: &EngineBuilder, f: impl FnOnce(&mut Builder) -> Result<T, rumble::Error>) -> Result<T, JsValue> {
@@ -296,7 +297,7 @@ impl EngineBuilder {
             let catalog = Catalog::from_json(&catalog).map_err(err)?;
             let driver = driver::JsDriver::new(driver);
             let builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
-            Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
+            Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))), http: Default::default() }.into())
         })
     }
 
@@ -394,6 +395,40 @@ impl EngineBuilder {
         })
     }
 
+    /// Request limits; `None` lifts one.
+    pub fn limits(
+        &self,
+        max_depth: Option<u32>,
+        max_complexity: Option<u32>,
+        max_directives: Option<u32>,
+        introspection: bool,
+    ) -> Result<(), JsValue> {
+        with(self, |b| {
+            b.schema.limits = rumble::Limits {
+                max_depth: max_depth.map(|n| n as usize),
+                max_complexity: max_complexity.map(|n| n as usize),
+                max_directives: max_directives.map(|n| n as usize),
+                introspection,
+            };
+            Ok(())
+        })
+    }
+
+    /// HTTP serving: CORS (`origins` undefined sends no CORS headers) and GraphiQL.
+    pub fn http(
+        &self,
+        origins: Option<Vec<String>>,
+        credentials: bool,
+        allowed_headers: Option<Vec<String>>,
+        max_age: Option<u32>,
+        graphiql: bool,
+    ) {
+        *self.http.borrow_mut() = rumble::HttpConfig {
+            cors: origins.map(|origins| rumble::Cors { origins, credentials, allowed_headers, max_age }),
+            graphiql,
+        };
+    }
+
     /// Exposes a model as an object type with extra fields.
     pub fn object(&self, model: &str, type_name: String, fields: Array) -> Result<(), JsValue> {
         let mut guard = self.inner.borrow_mut();
@@ -484,13 +519,14 @@ impl EngineBuilder {
             .take()
             .ok_or_else(|| err("the engine is already built"))?;
         let rumble = builder.build().map_err(err)?;
-        Ok(Engine { inner: rumble })
+        Ok(Engine { inner: rumble, http: Rc::new(self.http.borrow().clone()) })
     }
 }
 
 #[wasm_bindgen]
 pub struct Engine {
     inner: rumble::Rumble,
+    http: Rc<rumble::HttpConfig>,
 }
 
 #[wasm_bindgen]
@@ -511,6 +547,47 @@ impl Engine {
     pub fn session(&self, ctx: JsValue) -> Session {
         let ctx: rumble::Ctx = Arc::new(SendWrapper::new(ctx));
         Session { inner: self.inner.session(ctx) }
+    }
+
+    /// Answers a GraphQL over HTTP request; resolves to `{ status, headers, body }`.
+    /// `context(request)` builds the request context, it may return a promise.
+    pub fn handle(
+        &self,
+        method: String,
+        url: String,
+        headers: Vec<String>,
+        body: String,
+        context: Function,
+    ) -> Promise {
+        let engine = self.inner.clone();
+        let config = self.http.clone();
+        runtime::spawn(async move {
+            let request = rumble::HttpRequest {
+                method,
+                url,
+                headers: headers.chunks(2).map(|p| (p[0].clone(), p.get(1).cloned().unwrap_or_default())).collect(),
+                body: body.into_bytes(),
+            };
+            let response = engine
+                .handle(&config, request, |_| async move {
+                    let value = context.call0(&JsValue::NULL).map_err(js_error)?;
+                    let value = match value.dyn_into::<Promise>() {
+                        Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
+                        Err(v) => v,
+                    };
+                    Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+                })
+                .await;
+            let out = js_sys::Object::new();
+            Reflect::set(&out, &"status".into(), &JsValue::from(response.status))?;
+            let headers = Array::new();
+            for (k, v) in response.headers {
+                headers.push(&Array::of2(&k.into(), &v.into()));
+            }
+            Reflect::set(&out, &"headers".into(), &headers)?;
+            Reflect::set(&out, &"body".into(), &String::from_utf8_lossy(&response.body).into_owned().into())?;
+            Ok(out.into())
+        })
     }
 
     /// Executes a GraphQL request; resolves to the JSON response.

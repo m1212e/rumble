@@ -12,6 +12,7 @@ mod error;
 mod errors_ext;
 pub mod filter;
 pub mod graphql;
+pub mod http;
 pub mod loader;
 pub mod meta;
 mod session;
@@ -28,9 +29,10 @@ pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, R
 pub use catalog::Catalog;
 pub use error::Error;
 pub use graphql::{
-    CountConfig, CustomField, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
+    CountConfig, CustomField, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
+pub use http::{Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use meta::Meta;
 pub use session::Session;
 pub use toasty_core::stmt::{Expr, Value};
