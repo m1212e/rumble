@@ -34,7 +34,12 @@ impl Op {
 }
 
 /// Resolves `["author", "name"]` on `post` to a Toasty path.
-pub fn path(schema: &Schema, names: &Names, model: &str, segments: &[&str]) -> Result<(Path, ModelId), Error> {
+pub fn path(
+    schema: &Schema,
+    names: &Names,
+    model: &str,
+    segments: &[&str],
+) -> Result<(Path, ModelId), Error> {
     let mut current = names.model(model)?;
     let mut out: Option<Path> = None;
     for segment in segments {

@@ -24,5 +24,7 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
-  }
+  },
+  // the Rust engine spike has its own toolchain
+  "exclude": ["node_modules", "out", "engine"]
 }

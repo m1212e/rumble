@@ -1,0 +1,22 @@
+[package]
+name = "rumble-wasm"
+description = "Spike: the rumble engine compiled to wasm, with a JS-backed Toasty driver"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rumble-engine = { path = "../rumble-engine" }
+toasty-core.workspace = true
+toasty-sql.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+send_wrapper = { version = "0.6", features = ["futures"] }

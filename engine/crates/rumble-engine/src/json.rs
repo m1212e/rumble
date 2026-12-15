@@ -6,7 +6,12 @@ use toasty_core::stmt::Value;
 
 use crate::Error;
 
-pub(crate) fn row(schema: &Schema, model: ModelId, value: Value, included: &[usize]) -> Result<Json, Error> {
+pub(crate) fn row(
+    schema: &Schema,
+    model: ModelId,
+    value: Value,
+    included: &[usize],
+) -> Result<Json, Error> {
     let Value::Record(record) = value else {
         return Err(Error::new(format!("expected a record, got {value:?}")));
     };
@@ -32,7 +37,9 @@ pub(crate) fn row(schema: &Schema, model: ModelId, value: Value, included: &[usi
             }
             FieldTy::Has(has) if included.contains(&index) => {
                 let Value::List(items) = value else {
-                    return Err(Error::new(format!("expected a list for `{name}`, got {value:?}")));
+                    return Err(Error::new(format!(
+                        "expected a list for `{name}`, got {value:?}"
+                    )));
                 };
                 let items = items
                     .into_iter()

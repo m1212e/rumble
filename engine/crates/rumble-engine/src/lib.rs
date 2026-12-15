@@ -130,7 +130,11 @@ impl Engine {
     }
 
     /// Runs a read and returns the rows as JSON.
-    pub async fn find_many(&self, model: &str, query: FindMany) -> Result<serde_json::Value, Error> {
+    pub async fn find_many(
+        &self,
+        model: &str,
+        query: FindMany,
+    ) -> Result<serde_json::Value, Error> {
         let model_id = self.names.model(model)?;
         let filter = query.filter.unwrap_or(Expr::Value(Value::Bool(true)));
         let mut select = Query::new_select(model_id, filter);

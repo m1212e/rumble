@@ -22,13 +22,27 @@ async fn ability_filtered_reads() {
     // everyone reads published posts; the request's user also reads their own
     let mut abilities = Abilities::default();
     let (published, _) = engine.path("post", &["published"]).unwrap();
-    abilities.allow(post, "read", Condition::When(filter::compare(published, filter::Op::Eq, Value::Bool(true))));
+    abilities.allow(
+        post,
+        "read",
+        Condition::When(filter::compare(
+            published,
+            filter::Op::Eq,
+            Value::Bool(true),
+        )),
+    );
     let (author_id, _) = engine.path("post", &["authorId"]).unwrap();
     let own = Condition::When(filter::compare(author_id, filter::Op::Eq, Value::I64(1)));
 
     let visible = abilities.filter(post, "read", &[own]);
     let rows = engine
-        .find_many("post", FindMany { filter: Some(visible.clone()), ..Default::default() })
+        .find_many(
+            "post",
+            FindMany {
+                filter: Some(visible.clone()),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1334 + 6);
@@ -43,7 +57,10 @@ async fn ability_filtered_reads() {
                     visible,
                     filter::compare(author_name, filter::Op::Eq, Value::String("user 2".into())),
                 ])),
-                include: vec![IncludeSpec { field: "author".into(), filter: None }],
+                include: vec![IncludeSpec {
+                    field: "author".into(),
+                    filter: None,
+                }],
                 limit: Some(5),
             },
         )
@@ -64,8 +81,21 @@ async fn has_many_any_and_filtered_include() {
     let (posts, target) = engine.path("user", &["posts"]).unwrap();
     assert_eq!(target, post);
     let (title, _) = engine.path("post", &["title"]).unwrap();
-    let any = filter::any(posts, post, filter::compare(title, filter::Op::Eq, Value::String("post 1999".into())));
-    let rows = engine.find_many("user", FindMany { filter: Some(any), ..Default::default() }).await.unwrap();
+    let any = filter::any(
+        posts,
+        post,
+        filter::compare(title, filter::Op::Eq, Value::String("post 1999".into())),
+    );
+    let rows = engine
+        .find_many(
+            "user",
+            FindMany {
+                filter: Some(any),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], 100);
@@ -80,7 +110,11 @@ async fn has_many_any_and_filtered_include() {
                 filter: Some(filter::compare(id, filter::Op::Eq, Value::I64(1))),
                 include: vec![IncludeSpec {
                     field: "posts".into(),
-                    filter: Some(filter::compare(published, filter::Op::Eq, Value::Bool(true))),
+                    filter: Some(filter::compare(
+                        published,
+                        filter::Op::Eq,
+                        Value::Bool(true),
+                    )),
                 }],
                 limit: None,
             },

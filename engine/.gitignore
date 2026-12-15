@@ -1,1 +1,4 @@
 target/
+spike/node_modules/
+spike/pkg-node/
+spike/pkg-web/

@@ -131,11 +131,17 @@ impl Catalog {
             let mut fk_fields = Vec::new();
 
             for (j, f) in model.fields.iter().enumerate() {
-                let field_id = FieldId { model: id, index: j };
+                let field_id = FieldId {
+                    model: id,
+                    index: j,
+                };
                 let (ty, deferred) = if let Some(bt) = &f.belongs_to {
                     let target = names.model(&bt.target)?;
                     let source = names.field(id, &bt.key)?;
-                    fk_fields.push(FieldId { model: id, index: source });
+                    fk_fields.push(FieldId {
+                        model: id,
+                        index: source,
+                    });
                     let target_field = names.field(target, &bt.references)?;
                     (
                         FieldTy::BelongsTo(BelongsTo {
@@ -144,8 +150,14 @@ impl Catalog {
                             pair: None,
                             foreign_key: ForeignKey {
                                 fields: vec![ForeignKeyField {
-                                    source: FieldId { model: id, index: source },
-                                    target: FieldId { model: target, index: target_field },
+                                    source: FieldId {
+                                        model: id,
+                                        index: source,
+                                    },
+                                    target: FieldId {
+                                        model: target,
+                                        index: target_field,
+                                    },
                                 }],
                             },
                         }),
@@ -161,15 +173,17 @@ impl Catalog {
                             cardinality: Cardinality::Many {
                                 singular: Name::new(&hm.target),
                             },
-                            pair_id: FieldId { model: target, index: pair },
+                            pair_id: FieldId {
+                                model: target,
+                                index: pair,
+                            },
                         }),
                         true,
                     )
                 } else {
-                    let ty = f
-                        .ty
-                        .as_deref()
-                        .ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
+                    let ty =
+                        f.ty.as_deref()
+                            .ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
                     (
                         FieldTy::Primitive(FieldPrimitive {
                             ty: scalar_type(ty)?,
@@ -204,11 +218,17 @@ impl Catalog {
             }
 
             if pk.is_empty() {
-                return Err(Error::new(format!("model `{}` has no primary key", model.name)));
+                return Err(Error::new(format!(
+                    "model `{}` has no primary key",
+                    model.name
+                )));
             }
 
             let pk_index = Index {
-                id: IndexId { model: id, index: 0 },
+                id: IndexId {
+                    model: id,
+                    index: 0,
+                },
                 name: None,
                 fields: pk
                     .iter()
@@ -225,7 +245,10 @@ impl Catalog {
             let mut indices = vec![pk_index];
             for field in fk_fields {
                 indices.push(Index {
-                    id: IndexId { model: id, index: indices.len() },
+                    id: IndexId {
+                        model: id,
+                        index: indices.len(),
+                    },
                     name: None,
                     fields: vec![IndexField {
                         field,
@@ -244,7 +267,10 @@ impl Catalog {
                 fields,
                 primary_key: PrimaryKey {
                     fields: pk,
-                    index: IndexId { model: id, index: 0 },
+                    index: IndexId {
+                        model: id,
+                        index: 0,
+                    },
                 },
                 table_name: model.table.clone(),
                 indices,
