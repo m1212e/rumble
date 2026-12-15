@@ -1,0 +1,525 @@
+//! Reading rows: ability filters, limits, column masks and the relations a
+//! GraphQL selection asks for, loaded one query per relation level.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_graphql::{SelectionField, Value as Gql};
+use toasty::Executor;
+use toasty_core::driver::Rows;
+use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::{
+    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning,
+    Statement, Value,
+};
+
+use crate::abilities::{ColumnAccess, Resolved};
+use crate::filter;
+use crate::meta::{Meta, RelationMeta};
+use crate::session::Session;
+use crate::value::from_gql;
+use crate::where_input;
+use crate::Error;
+
+/// A loaded row with the relations its selection asked for.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub model: ModelId,
+    /// By Toasty field index; relation fields are `Null`.
+    pub values: Vec<Value>,
+    /// By field index: the caller may not see this column on this row.
+    pub hidden: Option<Vec<bool>>,
+    /// Loaded relations by response key (alias or field name).
+    pub related: HashMap<String, Related>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Related {
+    One(Option<Arc<Row>>),
+    Many(Vec<Arc<Row>>),
+}
+
+impl Row {
+    pub fn is_hidden(&self, index: usize) -> bool {
+        self.hidden.as_ref().is_some_and(|h| h[index])
+    }
+
+    pub fn key(&self, fields: &[usize]) -> Vec<Value> {
+        fields.iter().map(|f| self.values[*f].clone()).collect()
+    }
+
+    /// The key as a hashable string.
+    pub fn hkey(&self, fields: &[usize]) -> String {
+        hkey(&self.key(fields))
+    }
+
+    /// The row as a JSON object of its visible columns.
+    pub fn to_json(&self, meta: &Meta) -> serde_json::Value {
+        let m = meta.model(self.model);
+        let mut out = serde_json::Map::new();
+        for c in &m.columns {
+            let v = if self.is_hidden(c.index) {
+                serde_json::Value::Null
+            } else {
+                crate::value::to_json(&self.values[c.index])
+            };
+            out.insert(c.name.clone(), v);
+        }
+        serde_json::Value::Object(out)
+    }
+}
+
+/// Sorting, paging and filtering asked for by the caller.
+#[derive(Debug, Clone, Default)]
+pub struct ListArgs {
+    pub filter: Option<Expr>,
+    pub order: Vec<(usize, Direction)>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl ListArgs {
+    /// Reads `where`, `orderBy`, `limit` and `offset` field arguments.
+    pub fn from_arguments(
+        meta: &Meta,
+        model: ModelId,
+        args: &[(async_graphql::Name, Gql)],
+    ) -> Result<Self, Error> {
+        let mut out = ListArgs::default();
+        let m = meta.model(model);
+        for (name, value) in args {
+            if matches!(value, Gql::Null) {
+                continue;
+            }
+            match name.as_str() {
+                "where" => out.filter = Some(where_input::to_expr(meta, model, value, None)?),
+                "orderBy" => {
+                    if let Gql::Object(fields) = value {
+                        for (col, dir) in fields {
+                            let Some(c) = m.column(col.as_str()) else {
+                                return Err(Error::new(format!("cannot order by `{col}`")));
+                            };
+                            let dir = match dir {
+                                Gql::Enum(e) if e.as_str() == "desc" => Direction::Desc,
+                                Gql::String(s) if s == "desc" => Direction::Desc,
+                                Gql::Null => continue,
+                                _ => Direction::Asc,
+                            };
+                            out.order.push((c.index, dir));
+                        }
+                    }
+                }
+                "limit" => out.limit = int(value),
+                "offset" => out.offset = int(value),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn int(v: &Gql) -> Option<i64> {
+    match v {
+        Gql::Number(n) => n.as_i64(),
+        _ => None,
+    }
+}
+
+/// The limit of a list read: an explicit limit wins unless the ability allows
+/// less; otherwise the default limit caps the ability limit.
+pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Option<i64>) -> Option<i64> {
+    if let Some(e) = explicit {
+        if ability.is_none_or(|a| a > e) {
+            return Some(e);
+        }
+    }
+    if let Some(d) = default {
+        if ability.is_none_or(|a| a > d) {
+            return Some(d);
+        }
+    }
+    ability
+}
+
+/// Toasty values are not `Hash`; keys are compared by their debug form.
+pub fn hkey(values: &[Value]) -> String {
+    format!("{values:?}")
+}
+
+/// A filter matching the rows whose `fields` equal one of `keys`.
+pub fn key_filter(model: ModelId, fields: &[usize], keys: Vec<Vec<Value>>) -> Expr {
+    if fields.len() == 1 {
+        let values = keys.into_iter().map(|mut k| k.remove(0)).collect();
+        return filter::in_list(Path::field(model, fields[0]), values);
+    }
+    filter::or(
+        keys.into_iter()
+            .map(|key| {
+                filter::and(
+                    fields
+                        .iter()
+                        .zip(key)
+                        .map(|(f, v)| Expr::eq(Path::field(model, *f).into_stmt(), v))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+impl Session {
+    /// Runs a select and returns the raw records.
+    pub(crate) async fn select(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        order: &[(usize, Direction)],
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> Result<Vec<Row>, Error> {
+        if matches!(filter, Expr::Value(Value::Bool(false))) || limit == Some(0) {
+            return Ok(vec![]);
+        }
+        let mut query = Query::new_select(model, filter);
+        query.single = false;
+        if !order.is_empty() {
+            query.order_by = Some(OrderBy {
+                exprs: order
+                    .iter()
+                    .map(|(f, d)| OrderByExpr {
+                        expr: Path::field(model, *f).into_stmt(),
+                        order: Some(*d),
+                    })
+                    .collect(),
+            });
+        }
+        if limit.is_some() || offset.is_some() {
+            query.limit = Some(Limit::Offset(LimitOffset {
+                limit: Expr::Value(Value::I64(limit.unwrap_or(i64::MAX))),
+                offset: offset.map(|o| Expr::Value(Value::I64(o))),
+            }));
+        }
+        let values = self.exec(Statement::Query(query)).await?;
+        let field_count = self.meta().model(model).field_count;
+        values
+            .into_iter()
+            .map(|v| match v {
+                Value::Record(r) => {
+                    let mut values: Vec<Value> = r.fields.into_iter().collect();
+                    values.resize(field_count, Value::Null);
+                    Ok(Row {
+                        model,
+                        values,
+                        hidden: None,
+                        related: HashMap::new(),
+                    })
+                }
+                other => Err(Error::new(format!("expected a record, got {other:?}"))),
+            })
+            .collect()
+    }
+
+    pub(crate) async fn exec(&self, statement: Statement) -> Result<Vec<Value>, Error> {
+        let mut db = self.inner.db.clone();
+        let response = db.exec_untyped(statement).await?;
+        Ok(match response.values {
+            Rows::Stream(stream) => stream.collect().await?,
+            Rows::Value(Value::List(values)) => values,
+            Rows::Value(v) => vec![v],
+            Rows::Count(n) => vec![Value::U64(n)],
+        })
+    }
+
+    /// Counts the rows matching `filter` that the caller may read.
+    pub async fn count(&self, model: ModelId, filter: Option<Expr>) -> Result<u64, Error> {
+        let ability = self.ability(model, &self.inner.read_action).await?;
+        let filter = filter::and(vec![filter.unwrap_or_else(filter::always), ability.filter.clone()]);
+        if matches!(filter, Expr::Value(Value::Bool(false))) {
+            return Ok(0);
+        }
+        let mut query = Query::new_select(model, filter);
+        let select = query.body.as_select_mut_unwrap();
+        select.returning = Returning::Project(Expr::count_star());
+        select.group_by = Some(stmt::GroupBy::implicit());
+        query.single = true;
+        let values = self.exec(Statement::Query(query)).await?;
+        let n = match values.into_iter().next() {
+            Some(Value::U64(n)) => n,
+            Some(Value::I64(n)) => n as u64,
+            Some(Value::Record(r)) => match r.fields.into_iter().next() {
+                Some(Value::U64(n)) => n,
+                Some(Value::I64(n)) => n as u64,
+                other => return Err(Error::new(format!("unexpected count {other:?}"))),
+            },
+            None => 0,
+            other => return Err(Error::new(format!("unexpected count {other:?}"))),
+        };
+        Ok(n)
+    }
+
+    /// Reads the rows of `model` the caller may read, with the relations
+    /// `selection` asks for.
+    pub async fn read(
+        &self,
+        model: ModelId,
+        args: ListArgs,
+        single: bool,
+        selection: Option<&SelectionField<'_>>,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        let ability = self.ability(model, &self.inner.read_action).await?;
+        let filter = filter::and(vec![
+            args.filter.clone().unwrap_or_else(filter::always),
+            ability.filter.clone(),
+        ]);
+        let limit = if single {
+            Some(1)
+        } else {
+            resolve_limit(ability.limit, args.limit, self.inner.default_limit)
+        };
+        let mut rows = self
+            .select(model, filter, &args.order, limit, args.offset)
+            .await?;
+        self.mask(model, &ability, &mut rows).await?;
+        if let Some(selection) = selection {
+            Box::pin(self.attach(model, &mut rows, selection)).await?;
+        }
+        Ok(rows.into_iter().map(Arc::new).collect())
+    }
+
+    /// Marks the columns each row may not show.
+    async fn mask(&self, model: ModelId, ability: &Resolved, rows: &mut [Row]) -> Result<(), Error> {
+        let ColumnAccess::Masked(mask) = &ability.columns else {
+            return Ok(());
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let pk = self.meta().model(model).primary_key.clone();
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut keys: Vec<Vec<Value>> = Vec::new();
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.hidden = Some(mask.guaranteed.iter().map(|v| !v).collect());
+            let entry = by_key.entry(row.hkey(&pk)).or_default();
+            if entry.is_empty() {
+                keys.push(row.key(&pk));
+            }
+            entry.push(i);
+        }
+        for (group_filter, columns) in &mask.groups {
+            let keys = keys.clone();
+            let filter = filter::and(vec![key_filter(model, &pk, keys), group_filter.clone()]);
+            let matched = self.select(model, filter, &[], None, None).await?;
+            for m in matched {
+                for i in by_key.get(&m.hkey(&pk)).into_iter().flatten() {
+                    let hidden = rows[*i].hidden.as_mut().unwrap();
+                    for c in columns {
+                        hidden[*c] = false;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads the relations `selection` asks for onto `rows`.
+    async fn attach(
+        &self,
+        model: ModelId,
+        rows: &mut [Row],
+        selection: &SelectionField<'_>,
+    ) -> Result<(), Error> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let meta = self.inner.meta.clone();
+        let m = meta.model(model);
+        for child in selection.selection_set() {
+            let Some(relation) = m.relation(child.name()) else {
+                continue;
+            };
+            let key = child.alias().unwrap_or(child.name()).to_string();
+            let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
+            let args = ListArgs::from_arguments(&meta, relation.target, &arguments)?;
+            self.load_relation(relation, rows, &key, args, &child).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn load_relation(
+        &self,
+        relation: &RelationMeta,
+        rows: &mut [Row],
+        key: &str,
+        args: ListArgs,
+        child: &SelectionField<'_>,
+    ) -> Result<(), Error> {
+        // rows hiding the columns a relation joins on must not reveal it
+        let visible = |row: &Row| !relation.source_fields.iter().any(|f| row.is_hidden(*f));
+        let mut keys: Vec<Vec<Value>> = rows
+            .iter()
+            .filter(|r| visible(r))
+            .map(|r| r.key(&relation.source_fields))
+            .filter(|k| !k.iter().any(|v| matches!(v, Value::Null)))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        keys.retain(|k| seen.insert(hkey(k)));
+
+        let ability = self.ability(relation.target, &self.inner.read_action).await?;
+        let mut children = if keys.is_empty() {
+            vec![]
+        } else {
+            let filter = filter::and(vec![
+                key_filter(relation.target, &relation.target_fields, keys),
+                args.filter.clone().unwrap_or_else(filter::always),
+                ability.filter.clone(),
+            ]);
+            self.select(relation.target, filter, &args.order, None, None)
+                .await?
+        };
+        self.mask(relation.target, &ability, &mut children).await?;
+        Box::pin(self.attach(relation.target, &mut children, child)).await?;
+
+        let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();
+        for c in children {
+            grouped
+                .entry(c.hkey(&relation.target_fields))
+                .or_default()
+                .push(Arc::new(c));
+        }
+        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let offset = args.offset.unwrap_or(0).max(0) as usize;
+        for row in rows.iter_mut() {
+            let group = if visible(row) {
+                grouped
+                    .get(&row.hkey(&relation.source_fields))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let related = if relation.many {
+                let it = group.into_iter().skip(offset);
+                Related::Many(match limit {
+                    Some(l) => it.take(l.max(0) as usize).collect(),
+                    None => it.collect(),
+                })
+            } else {
+                Related::One(group.into_iter().next())
+            };
+            row.related.insert(key.to_string(), related);
+        }
+        Ok(())
+    }
+
+    /// Reads rows by primary key, e.g. the rows a mutation returned.
+    pub async fn read_by_keys(
+        &self,
+        model: ModelId,
+        keys: Vec<Vec<Value>>,
+        selection: Option<&SelectionField<'_>>,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        let pk = self.meta().model(model).primary_key.clone();
+        let rows = self
+            .read(
+                model,
+                ListArgs {
+                    filter: Some(key_filter(model, &pk, keys.clone())),
+                    limit: Some(i64::MAX),
+                    ..Default::default()
+                },
+                false,
+                selection,
+            )
+            .await?;
+        // keep the order the keys came in
+        let by_key: HashMap<String, Arc<Row>> =
+            rows.into_iter().map(|r| (r.hkey(&pk), r)).collect();
+        Ok(keys.iter().filter_map(|k| by_key.get(&hkey(k)).cloned()).collect())
+    }
+
+    /// The primary key of `json` (a row returned by a host resolver).
+    pub fn key_of_json(&self, model: ModelId, json: &serde_json::Value) -> Result<Vec<Value>, Error> {
+        let m = self.meta().model(model);
+        m.primary_key
+            .iter()
+            .map(|f| {
+                let c = m.column_by_index(*f).unwrap();
+                let v = match json {
+                    serde_json::Value::Object(o) => o.get(&c.name).ok_or_else(|| {
+                        Error::new(format!(
+                            "a `{}` row returned by a resolver has no `{}`",
+                            m.name, c.name
+                        ))
+                    })?,
+                    // a bare primary key value
+                    v if m.primary_key.len() == 1 => v,
+                    _ => return Err(Error::new("expected an object")),
+                };
+                crate::value::from_json(&c.ty, v)
+            })
+            .collect()
+    }
+
+    /// Updates the rows matching `filter` the caller may `action`, returning them.
+    pub async fn update(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        set: &serde_json::Map<String, serde_json::Value>,
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let ability = self.ability(model, action).await?;
+        let filter = filter::and(vec![filter, ability.filter.clone()]);
+        let pk = self.meta().model(model).primary_key.clone();
+        let targets = self.select(model, filter, &[], None, None).await?;
+        if targets.is_empty() {
+            return Ok(vec![]);
+        }
+        let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
+        let m = self.meta().model(model).clone();
+        let mut update = Query::new_select(model, key_filter(model, &pk, keys.clone())).update();
+        for (name, value) in set {
+            let c = m.column(name).ok_or_else(|| {
+                Error::new(format!("unknown column `{name}` on `{}`", m.name))
+            })?;
+            update.assignments.set(
+                stmt::Projection::single(c.index),
+                Expr::Value(crate::value::from_json(&c.ty, value)?),
+            );
+        }
+        self.exec(Statement::Update(update)).await?;
+        let rows = self
+            .select(model, key_filter(model, &pk, keys), &[], None, None)
+            .await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// Reads rows the caller may `action`, as JSON, for host resolvers.
+    pub async fn find(
+        &self,
+        model: ModelId,
+        args: ListArgs,
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let ability = self.ability(model, action).await?;
+        let filter = filter::and(vec![
+            args.filter.clone().unwrap_or_else(filter::always),
+            ability.filter.clone(),
+        ]);
+        let limit = resolve_limit(ability.limit, args.limit, None);
+        let mut rows = self
+            .select(model, filter, &args.order, limit, args.offset)
+            .await?;
+        self.mask(model, &ability, &mut rows).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+}
+
+/// Reads a GraphQL input value for a column.
+pub fn column_value(meta: &Meta, model: ModelId, column: &str, value: &Gql) -> Result<Value, Error> {
+    let m = meta.model(model);
+    let c = m
+        .column(column)
+        .ok_or_else(|| Error::new(format!("unknown column `{column}` on `{}`", m.name)))?;
+    from_gql(&c.ty, value)
+}

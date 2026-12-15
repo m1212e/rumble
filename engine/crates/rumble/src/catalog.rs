@@ -52,6 +52,8 @@ pub struct CatalogField {
     pub belongs_to: Option<CatalogBelongsTo>,
     #[serde(default)]
     pub has_many: Option<CatalogHasMany>,
+    #[serde(default)]
+    pub has_one: Option<CatalogHasMany>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,7 +74,7 @@ pub struct CatalogHasMany {
 
 /// Name lookups resolved once from the catalog.
 #[derive(Debug, Clone, Default)]
-pub struct Names {
+struct Names {
     models: HashMap<String, ModelId>,
     fields: HashMap<(ModelId, String), usize>,
 }
@@ -95,7 +97,9 @@ impl Names {
 
 fn scalar_type(ty: &str) -> Result<stmt::Type, Error> {
     Ok(match ty {
+        "i16" => stmt::Type::I16,
         "i32" => stmt::Type::I32,
+        "f32" => stmt::Type::F32,
         "i64" => stmt::Type::I64,
         "string" => stmt::Type::String,
         "bool" => stmt::Type::Bool,
@@ -109,8 +113,8 @@ impl Catalog {
         serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))
     }
 
-    /// Builds the Toasty models and the name lookups.
-    pub fn build(&self) -> Result<(ModelSet, Names), Error> {
+    /// Builds the Toasty models and the host name of each.
+    pub fn build(&self) -> Result<(ModelSet, HashMap<ModelId, String>), Error> {
         let mut names = Names::default();
         for (i, model) in self.models.iter().enumerate() {
             let id = ModelId(i);
@@ -163,15 +167,24 @@ impl Catalog {
                         }),
                         true,
                     )
-                } else if let Some(hm) = &f.has_many {
+                } else if let Some(hm) = f.has_many.as_ref().or(f.has_one.as_ref()) {
                     let target = names.model(&hm.target)?;
                     let pair = names.field(target, &hm.pair)?;
+                    let many = f.has_many.is_some();
                     (
                         FieldTy::Has(Has {
                             target,
-                            expr_ty: stmt::Type::List(Box::new(stmt::Type::Model(target))),
-                            cardinality: Cardinality::Many {
-                                singular: Name::new(&hm.target),
+                            expr_ty: if many {
+                                stmt::Type::List(Box::new(stmt::Type::Model(target)))
+                            } else {
+                                stmt::Type::Model(target)
+                            },
+                            cardinality: if many {
+                                Cardinality::Many {
+                                    singular: Name::new(&hm.target),
+                                }
+                            } else {
+                                Cardinality::One
                             },
                             pair_id: FieldId {
                                 model: target,
@@ -300,6 +313,7 @@ impl Catalog {
             set.add(model);
         }
 
+        let names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
         Ok((set, names))
     }
 }

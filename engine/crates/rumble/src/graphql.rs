@@ -1,0 +1,560 @@
+//! The GraphQL schema: one object type per exposed model, list, single and
+//! count queries, where and order inputs, and the host's custom fields.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use async_graphql::dynamic::{
+    Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext,
+    Scalar, Schema, SchemaBuilder, TypeRef,
+};
+use async_graphql::Value as Gql;
+use toasty_core::schema::app::ModelId;
+
+use crate::abilities::{BoxFuture, Ctx};
+use crate::loader::{ListArgs, Related, Row};
+use crate::meta::{Meta, ModelMeta, RelationMeta, ScalarKind};
+use crate::session::Session;
+use crate::Error;
+
+/// A loaded row as a GraphQL parent value.
+#[derive(Clone)]
+pub struct RowRef(pub Arc<Row>);
+
+/// What a custom field returns.
+#[derive(Debug, Clone)]
+pub enum Output {
+    /// A GraphQL type by name, e.g. `String!` or `[Int!]!`. Resolvers return
+    /// its value as JSON.
+    Type(String),
+    /// Rows of a model. Resolvers return the rows (or their primary keys);
+    /// rumble reads them again through the caller's read abilities, so
+    /// nested selections and column masks work as for generated fields.
+    Model {
+        model: ModelId,
+        list: bool,
+        nullable: bool,
+    },
+}
+
+pub struct ResolveParams {
+    pub session: Arc<Session>,
+    /// The parent row as JSON, for fields on object types.
+    pub parent: Option<serde_json::Value>,
+    pub args: serde_json::Value,
+}
+
+pub type Resolver =
+    Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct CustomField {
+    pub name: String,
+    pub output: Output,
+    /// Argument name and GraphQL type, e.g. `("id", "ID!")`.
+    pub args: Vec<(String, String)>,
+    pub description: Option<String>,
+    pub resolve: Resolver,
+}
+
+pub type Guard = Arc<dyn Fn(Ctx) -> BoxFuture<Result<bool, Error>> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct ObjectConfig {
+    pub model: ModelId,
+    pub type_name: String,
+    pub fields: Vec<CustomField>,
+}
+
+#[derive(Clone)]
+pub struct QueryConfig {
+    pub model: ModelId,
+    pub list_name: Option<String>,
+    pub single_name: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct CountConfig {
+    pub model: ModelId,
+    pub name: Option<String>,
+    pub is_allowed: Option<Guard>,
+}
+
+#[derive(Clone, Default)]
+pub struct SchemaConfig {
+    pub objects: Vec<ObjectConfig>,
+    pub queries: Vec<QueryConfig>,
+    pub counts: Vec<CountConfig>,
+    pub query_fields: Vec<CustomField>,
+    pub mutation_fields: Vec<CustomField>,
+}
+
+pub fn plural(name: &str) -> String {
+    pluralizer::pluralize(name, 2, false)
+}
+
+pub fn singular(name: &str) -> String {
+    pluralizer::pluralize(name, 1, false)
+}
+
+pub fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Parses `[String!]!` style type names.
+pub fn type_ref(ty: &str) -> TypeRef {
+    let ty = ty.trim();
+    if let Some(inner) = ty.strip_suffix('!') {
+        return TypeRef::NonNull(Box::new(type_ref(inner)));
+    }
+    if let Some(inner) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        return TypeRef::List(Box::new(type_ref(inner)));
+    }
+    TypeRef::Named(ty.to_string().into())
+}
+
+fn gql_err(e: Error) -> async_graphql::Error {
+    async_graphql::Error::new(e.message().to_string())
+}
+
+fn session<'a>(ctx: &ResolverContext<'a>) -> Result<&'a Arc<Session>, async_graphql::Error> {
+    ctx.ctx.data::<Arc<Session>>()
+}
+
+fn row<'a>(ctx: &ResolverContext<'a>) -> Result<&'a RowRef, async_graphql::Error> {
+    ctx.parent_value.try_downcast_ref::<RowRef>()
+}
+
+fn rows_value(rows: Vec<Arc<Row>>) -> FieldValue<'static> {
+    FieldValue::list(rows.into_iter().map(|r| FieldValue::owned_any(RowRef(r))))
+}
+
+struct Names {
+    types: HashMap<ModelId, String>,
+}
+
+impl Names {
+    fn ty(&self, model: ModelId) -> Option<&str> {
+        self.types.get(&model).map(|s| s.as_str())
+    }
+}
+
+fn where_name(type_name: &str) -> String {
+    format!("{type_name}WhereInputArgument")
+}
+
+fn order_name(type_name: &str) -> String {
+    format!("{type_name}OrderInputArgument")
+}
+
+fn scalar_filter_name(kind: ScalarKind) -> String {
+    format!("{}WhereInputArgument", kind.graphql_name())
+}
+
+/// The input object filtering one scalar column.
+fn scalar_filter(kind: ScalarKind) -> InputObject {
+    let name = scalar_filter_name(kind);
+    let t = kind.graphql_name();
+    let mut o = InputObject::new(&name)
+        .field(InputValue::new("eq", TypeRef::named(t)))
+        .field(InputValue::new("ne", TypeRef::named(t)))
+        .field(InputValue::new("in", TypeRef::named_nn_list(t)))
+        .field(InputValue::new("notIn", TypeRef::named_nn_list(t)))
+        .field(InputValue::new("isNull", TypeRef::named(TypeRef::BOOLEAN)))
+        .field(InputValue::new("isNotNull", TypeRef::named(TypeRef::BOOLEAN)));
+    if kind != ScalarKind::Boolean && kind != ScalarKind::Json {
+        for op in ["gt", "gte", "lt", "lte"] {
+            o = o.field(InputValue::new(op, TypeRef::named(t)));
+        }
+    }
+    if kind == ScalarKind::String {
+        for op in ["like", "ilike", "notLike", "notIlike"] {
+            o = o.field(InputValue::new(op, TypeRef::named(TypeRef::STRING)));
+        }
+    }
+    o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
+        .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
+        .field(InputValue::new("NOT", TypeRef::named(&name)))
+}
+
+fn column_type(kind: ScalarKind, nullable: bool) -> TypeRef {
+    if nullable {
+        TypeRef::named(kind.graphql_name())
+    } else {
+        TypeRef::named_nn(kind.graphql_name())
+    }
+}
+
+fn relation_args(field: Field, target: &str, many: bool) -> Field {
+    let mut field = field
+        .argument(InputValue::new("where", TypeRef::named(where_name(target))))
+        .argument(InputValue::new("orderBy", TypeRef::named(order_name(target))));
+    if many {
+        field = field
+            .argument(InputValue::new("limit", TypeRef::named(TypeRef::INT)))
+            .argument(InputValue::new("offset", TypeRef::named(TypeRef::INT)));
+    }
+    field
+}
+
+fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
+    if relation.many {
+        TypeRef::named_nn_list_nn(target)
+    } else if relation.nullable {
+        TypeRef::named(target)
+    } else {
+        TypeRef::named_nn(target)
+    }
+}
+
+fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {
+    Ok(match output {
+        Output::Type(t) => type_ref(t),
+        Output::Model {
+            model,
+            list,
+            nullable,
+        } => {
+            let name = names.ty(*model).ok_or_else(|| {
+                Error::new("a custom field returns a model that has no object type")
+            })?;
+            match (list, nullable) {
+                (true, false) => TypeRef::named_nn_list_nn(name),
+                (true, true) => TypeRef::named_nn_list(name),
+                (false, false) => TypeRef::named_nn(name),
+                (false, true) => TypeRef::named(name),
+            }
+        }
+    })
+}
+
+/// Builds a field calling a host resolver.
+fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Field, Error> {
+    let ty = output_type(&def.output, names)?;
+    let resolve = def.resolve.clone();
+    let output = def.output.clone();
+    let mut field = Field::new(def.name.clone(), ty, move |ctx| {
+        let resolve = resolve.clone();
+        let output = output.clone();
+        FieldFuture::new(async move {
+            let session = session(&ctx)?.clone();
+            let parent = if on_object {
+                Some(row(&ctx)?.0.to_json(session.meta()))
+            } else {
+                None
+            };
+            let args = Gql::Object(ctx.args.as_index_map().clone()).into_json()?;
+            let result = resolve(ResolveParams {
+                session: session.clone(),
+                parent,
+                args,
+            })
+            .await
+            .map_err(gql_err)?;
+            match output {
+                Output::Type(_) => Ok(Some(FieldValue::value(Gql::from_json(result)?))),
+                Output::Model { model, list, .. } => {
+                    let items: Vec<serde_json::Value> = match result {
+                        serde_json::Value::Null => vec![],
+                        serde_json::Value::Array(items) if list => items,
+                        other => vec![other],
+                    };
+                    let keys = items
+                        .iter()
+                        .map(|i| session.key_of_json(model, i))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(gql_err)?;
+                    let field = ctx.field();
+                    let rows = session
+                        .read_by_keys(model, keys, Some(&field))
+                        .await
+                        .map_err(gql_err)?;
+                    if list {
+                        Ok(Some(rows_value(rows)))
+                    } else {
+                        Ok(rows
+                            .into_iter()
+                            .next()
+                            .map(|r| FieldValue::owned_any(RowRef(r))))
+                    }
+                }
+            }
+        })
+    });
+    for (name, ty) in &def.args {
+        field = field.argument(InputValue::new(name.clone(), type_ref(ty)));
+    }
+    if let Some(d) = &def.description {
+        field = field.description(d.clone());
+    }
+    Ok(field)
+}
+
+fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &Names) -> Result<Object, Error> {
+    let mut object = Object::new(&config.type_name);
+    let custom: BTreeSet<&str> = config.fields.iter().map(|f| f.name.as_str()).collect();
+
+    for column in &m.columns {
+        if custom.contains(column.name.as_str()) || column.name.starts_with("__") {
+            continue;
+        }
+        let index = column.index;
+        let nullable = column.nullable;
+        let denied = format!("Not allowed to read `{}` of this {}", column.name, config.type_name);
+        object = object.field(Field::new(
+            column.name.clone(),
+            column_type(column.kind, column.nullable),
+            move |ctx| {
+                let denied = denied.clone();
+                FieldFuture::new(async move {
+                    let row = &row(&ctx)?.0;
+                    if row.is_hidden(index) {
+                        if nullable {
+                            return Ok(None::<FieldValue>);
+                        }
+                        return Err(async_graphql::Error::new(denied));
+                    }
+                    Ok(Some(FieldValue::value(crate::value::to_gql(&row.values[index]))))
+                })
+            },
+        ));
+    }
+
+    for relation in &m.relations {
+        if custom.contains(relation.name.as_str()) {
+            continue;
+        }
+        let Some(target) = names.ty(relation.target) else {
+            continue;
+        };
+        let rel = relation.clone();
+        let meta = meta.clone();
+        let field = Field::new(relation.name.clone(), relation_type(target, relation), move |ctx| {
+            let rel = rel.clone();
+            let meta = meta.clone();
+            FieldFuture::new(async move {
+                let parent = &row(&ctx)?.0;
+                let key = ctx.field().alias().unwrap_or(ctx.field().name()).to_string();
+                let related = match parent.related.get(&key) {
+                    Some(r) => r.clone(),
+                    None => {
+                        // not planned ahead (e.g. a row from a custom field): load it alone
+                        let session = session(&ctx)?;
+                        let arguments = ctx.field().arguments()?;
+                        let args = ListArgs::from_arguments(&meta, rel.target, &arguments)
+                            .map_err(gql_err)?;
+                        let mut rows = vec![(**parent).clone()];
+                        let field = ctx.field();
+                        session
+                            .load_relation(&rel, &mut rows, &key, args, &field)
+                            .await
+                            .map_err(gql_err)?;
+                        rows.remove(0).related.remove(&key).unwrap()
+                    }
+                };
+                Ok(match related {
+                    Related::Many(rows) => Some(rows_value(rows)),
+                    Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
+                })
+            })
+        });
+        let field = relation_args(field, target, relation.many).description(format!(
+            "Get the {} related to this {}",
+            relation.name,
+            singular(&m.name)
+        ));
+        object = object.field(field);
+    }
+
+    for def in &config.fields {
+        object = object.field(custom_field(def, names, true)?);
+    }
+    Ok(object)
+}
+
+fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> InputObject {
+    let name = where_name(type_name);
+    let mut o = InputObject::new(&name);
+    for c in &m.columns {
+        o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(c.kind))));
+    }
+    for r in &m.relations {
+        if let Some(t) = names.ty(r.target) {
+            o = o.field(InputValue::new(r.name.clone(), TypeRef::named(where_name(t))));
+        }
+    }
+    let _ = meta;
+    o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
+        .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
+        .field(InputValue::new("NOT", TypeRef::named(&name)))
+}
+
+fn order_input(m: &ModelMeta, type_name: &str) -> InputObject {
+    let mut o = InputObject::new(order_name(type_name));
+    for c in &m.columns {
+        o = o.field(InputValue::new(c.name.clone(), TypeRef::named("SortingParameter")));
+    }
+    o
+}
+
+pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Error> {
+    let names = Names {
+        types: config
+            .objects
+            .iter()
+            .map(|o| (o.model, o.type_name.clone()))
+            .collect(),
+    };
+
+    let mut query = Object::new("Query");
+    let has_mutation = !config.mutation_fields.is_empty();
+    let mut builder: SchemaBuilder =
+        Schema::build("Query", has_mutation.then_some("Mutation"), None);
+
+    builder = builder
+        .register(Enum::new("SortingParameter").item("asc").item("desc"))
+        .register(Scalar::new("JSON"))
+        .register(Scalar::new("DateTime"));
+    for kind in [
+        ScalarKind::String,
+        ScalarKind::Int,
+        ScalarKind::Float,
+        ScalarKind::Boolean,
+        ScalarKind::Json,
+        ScalarKind::DateTime,
+    ] {
+        builder = builder.register(scalar_filter(kind));
+    }
+
+    for object in &config.objects {
+        let m = meta.model(object.model);
+        builder = builder
+            .register(object_type(&meta, m, object, &names)?)
+            .register(where_input(&meta, m, &names, &object.type_name))
+            .register(order_input(m, &object.type_name));
+    }
+
+    for q in &config.queries {
+        let model = q.model;
+        let m = meta.model(model);
+        let type_name = names.ty(model).ok_or_else(|| {
+            Error::new(format!("`{}` needs an object type before it gets a query", m.name))
+        })?;
+        let list_name = q.list_name.clone().unwrap_or_else(|| plural(&m.name));
+        let single_name = q.single_name.clone().unwrap_or_else(|| singular(&m.name));
+        if list_name == single_name {
+            return Err(Error::new(format!(
+                "`{}` has the same plural and singular name; set the query names explicitly",
+                m.name
+            )));
+        }
+
+        let meta_l = meta.clone();
+        let list = Field::new(list_name.clone(), TypeRef::named_nn_list_nn(type_name), move |ctx| {
+            let meta = meta_l.clone();
+            FieldFuture::new(async move {
+                let session = session(&ctx)?;
+                let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
+                    .map_err(gql_err)?;
+                let field = ctx.field();
+                let rows = session
+                    .read(model, args, false, Some(&field))
+                    .await
+                    .map_err(gql_err)?;
+                Ok(Some(rows_value(rows)))
+            })
+        });
+        query = query.field(
+            relation_args(list, type_name, true).description(format!("List all {list_name}")),
+        );
+
+        let pk: Vec<(String, usize)> = m
+            .primary_key
+            .iter()
+            .map(|i| (m.column_by_index(*i).unwrap().name.clone(), *i))
+            .collect();
+        let meta_s = meta.clone();
+        let pk_s = pk.clone();
+        let not_found = format!("{single_name} not found");
+        let mut single = Field::new(single_name.clone(), TypeRef::named_nn(type_name), move |ctx| {
+            let meta = meta_s.clone();
+            let pk = pk_s.clone();
+            let not_found = not_found.clone();
+            FieldFuture::new(async move {
+                let session = session(&ctx)?;
+                let mut key = Vec::new();
+                for (name, _) in &pk {
+                    let v = ctx.args.try_get(name)?;
+                    key.push(
+                        crate::loader::column_value(&meta, model, name, v.as_value())
+                            .map_err(gql_err)?,
+                    );
+                }
+                let field = ctx.field();
+                let rows = session
+                    .read_by_keys(model, vec![key], Some(&field))
+                    .await
+                    .map_err(gql_err)?;
+                let row = rows.into_iter().next().ok_or_else(|| {
+                    async_graphql::Error::new(not_found)
+                })?;
+                Ok(Some(FieldValue::owned_any(RowRef(row))))
+            })
+        });
+        for (name, _) in &pk {
+            single = single.argument(InputValue::new(name.clone(), TypeRef::named_nn(TypeRef::ID)));
+        }
+        query = query.field(single.description(format!("Get a single {} by its id", singular(&m.name))));
+    }
+
+    for c in &config.counts {
+        let model = c.model;
+        let m = meta.model(model);
+        let name = c.name.clone().unwrap_or_else(|| format!("{}Count", plural(&m.name)));
+        let type_name = names.ty(model).map(|s| s.to_string()).unwrap_or_else(|| upper_first(&singular(&m.name)));
+        let meta_c = meta.clone();
+        let guard = c.is_allowed.clone();
+        let mut field = Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
+            let meta = meta_c.clone();
+            let guard = guard.clone();
+            FieldFuture::new(async move {
+                let session = session(&ctx)?;
+                if let Some(g) = guard {
+                    if !g(session.ctx.clone()).await.map_err(gql_err)? {
+                        return Err(async_graphql::Error::new("Not allowed"));
+                    }
+                }
+                let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
+                    .map_err(gql_err)?;
+                let n = session.count(model, args.filter).await.map_err(gql_err)?;
+                Ok(Some(FieldValue::value(Gql::from(n as i64))))
+            })
+        });
+        if names.ty(model).is_some() {
+            field = field.argument(InputValue::new("where", TypeRef::named(where_name(&type_name))));
+        }
+        query = query.field(field);
+    }
+
+    for def in &config.query_fields {
+        query = query.field(custom_field(def, &names, false)?);
+    }
+    builder = builder.register(query);
+
+    if has_mutation {
+        let mut mutation = Object::new("Mutation");
+        for def in &config.mutation_fields {
+            mutation = mutation.field(custom_field(def, &names, false)?);
+        }
+        builder = builder.register(mutation);
+    }
+
+    builder
+        .extension(crate::errors_ext::ErrorPath)
+        .finish()
+        .map_err(|e| Error::new(format!("invalid schema: {e}")))
+}

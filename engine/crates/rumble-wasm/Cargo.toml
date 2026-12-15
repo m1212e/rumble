@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rumble-engine = { path = "../rumble-engine" }
+rumble = { package = "rumble-rs", path = "../rumble" }
 toasty-core.workspace = true
 toasty-sql.workspace = true
 serde_json.workspace = true

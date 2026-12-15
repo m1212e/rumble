@@ -1,0 +1,92 @@
+//! Conversions between Toasty values, JSON and GraphQL values.
+
+use async_graphql::Value as Gql;
+use serde_json::{Number, Value as Json};
+use toasty_core::stmt::{Type, Value};
+
+use crate::Error;
+
+/// A Toasty value as JSON, for hosts and custom resolvers.
+pub fn to_json(value: &Value) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::I8(n) => Json::Number((*n).into()),
+        Value::I16(n) => Json::Number((*n).into()),
+        Value::I32(n) => Json::Number((*n).into()),
+        Value::I64(n) => Json::Number((*n).into()),
+        Value::U8(n) => Json::Number((*n).into()),
+        Value::U16(n) => Json::Number((*n).into()),
+        Value::U32(n) => Json::Number((*n).into()),
+        Value::U64(n) => Json::Number((*n).into()),
+        Value::F32(n) => Number::from_f64(*n as f64).map(Json::Number).unwrap_or(Json::Null),
+        Value::F64(n) => Number::from_f64(*n).map(Json::Number).unwrap_or(Json::Null),
+        Value::String(s) => Json::String(s.clone()),
+        Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
+        Value::Record(r) => Json::Array(r.fields.iter().map(to_json).collect()),
+        other => Json::String(format!("{other:?}")),
+    }
+}
+
+/// A Toasty value as a GraphQL output value.
+pub fn to_gql(value: &Value) -> Gql {
+    match value {
+        Value::Null => Gql::Null,
+        Value::Bool(b) => Gql::Boolean(*b),
+        Value::String(s) => Gql::String(s.clone()),
+        other => Gql::from_json(to_json(other)).unwrap_or(Gql::Null),
+    }
+}
+
+/// A JSON value as a Toasty value of type `ty`.
+pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
+    let bad = || Error::new(format!("expected a value of type {ty:?}, got {json}"));
+    if json.is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(match ty {
+        Type::String | Type::Uuid => match json {
+            Json::String(s) => Value::String(s.clone()),
+            Json::Number(n) => Value::String(n.to_string()),
+            _ => return Err(bad()),
+        },
+        Type::Bool => Value::Bool(json.as_bool().ok_or_else(bad)?),
+        Type::I8 => Value::I8(int(json).ok_or_else(bad)? as i8),
+        Type::I16 => Value::I16(int(json).ok_or_else(bad)? as i16),
+        Type::I32 => Value::I32(int(json).ok_or_else(bad)? as i32),
+        Type::I64 => Value::I64(int(json).ok_or_else(bad)?),
+        Type::U8 => Value::U8(int(json).ok_or_else(bad)? as u8),
+        Type::U16 => Value::U16(int(json).ok_or_else(bad)? as u16),
+        Type::U32 => Value::U32(int(json).ok_or_else(bad)? as u32),
+        Type::U64 => Value::U64(int(json).ok_or_else(bad)? as u64),
+        Type::F32 => Value::F32(json.as_f64().ok_or_else(bad)? as f32),
+        Type::F64 => Value::F64(json.as_f64().ok_or_else(bad)?),
+        Type::List(inner) => match json {
+            Json::Array(items) => Value::List(
+                items
+                    .iter()
+                    .map(|i| from_json(inner, i))
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => return Err(bad()),
+        },
+        _ => return Err(Error::new(format!("unsupported column type {ty:?}"))),
+    })
+}
+
+fn int(json: &Json) -> Option<i64> {
+    match json {
+        Json::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Json::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// A GraphQL input value as a Toasty value of type `ty`.
+pub fn from_gql(ty: &Type, value: &Gql) -> Result<Value, Error> {
+    let json = value
+        .clone()
+        .into_json()
+        .map_err(|e| Error::new(e.to_string()))?;
+    from_json(ty, &json)
+}
