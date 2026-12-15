@@ -360,6 +360,32 @@ impl EngineBuilder {
         })
     }
 
+    /// `f(ctx, entities)` answers with the indices of the entities to keep.
+    #[wasm_bindgen(js_name = appFilter)]
+    pub fn app_filter(&self, model: &str, actions: Vec<String>, f: Function) -> Result<(), JsValue> {
+        let f = SendWrapper::new(f);
+        with(self, |b| {
+            let id = b.model(model)?;
+            b.abilities.app_filter(
+                id,
+                actions,
+                Arc::new(move |ctx: rumble::Ctx, entities: Vec<serde_json::Value>| {
+                    let f = f.clone();
+                    boxed(async move {
+                        let entities = json_to_js(&serde_json::Value::Array(entities)).map_err(js_error)?;
+                        let keep = call_js(&f, &Array::of2(&ctx_js(&ctx), &entities)).await.map_err(js_error)?;
+                        let keep: Vec<usize> = Array::from(&keep)
+                            .iter()
+                            .filter_map(|v| v.as_f64().map(|n| n as usize))
+                            .collect();
+                        Ok(keep)
+                    })
+                }),
+            );
+            Ok(())
+        })
+    }
+
     #[wasm_bindgen(js_name = defaultLimit)]
     pub fn default_limit(&self, limit: Option<f64>) -> Result<(), JsValue> {
         with(self, |b| {

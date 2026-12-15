@@ -280,10 +280,37 @@ impl Session {
             .select(model, filter, &args.order, limit, args.offset)
             .await?;
         self.mask(model, &ability, &mut rows).await?;
+        let mut rows = self.app_filter(model, &self.inner.read_action, rows).await?;
         if let Some(selection) = selection {
             Box::pin(self.attach(model, &mut rows, selection)).await?;
         }
         Ok(rows.into_iter().map(Arc::new).collect())
+    }
+
+    /// Runs the application level filters of `model` and `action`. Each gets
+    /// every row; a row stays if any filter keeps it.
+    pub(crate) async fn app_filter(&self, model: ModelId, action: &str, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
+            return Ok(rows);
+        };
+        let entities: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json(self.meta())).collect();
+        let answers = futures_util::future::join_all(
+            filters.iter().map(|f| f(self.ctx.clone(), entities.clone())),
+        )
+        .await;
+        let mut keep = vec![false; rows.len()];
+        for answer in answers {
+            for i in answer? {
+                if let Some(k) = keep.get_mut(i) {
+                    *k = true;
+                }
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(r, k)| k.then_some(r))
+            .collect())
     }
 
     /// Marks the columns each row may not show.
@@ -377,6 +404,9 @@ impl Session {
                 .await?
         };
         self.mask(relation.target, &ability, &mut children).await?;
+        let mut children = self
+            .app_filter(relation.target, &self.inner.read_action, children)
+            .await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
 
         let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();

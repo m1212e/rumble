@@ -24,7 +24,7 @@ use std::sync::Arc;
 use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
 
-pub use abilities::{BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
+pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
 pub use catalog::Catalog;
 pub use error::Error;
 pub use graphql::{
@@ -92,6 +92,7 @@ impl Builder {
             meta: self.meta,
             abilities: Arc::new(Compiled {
                 access: self.abilities.compile(),
+                app_filters: self.abilities.compile_app_filters(),
             }),
             default_limit: self.default_limit,
             read_action: self.read_action,

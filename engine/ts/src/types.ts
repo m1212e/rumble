@@ -101,3 +101,18 @@ export type FieldConfig<Parent, A extends Record<string, string>, _Out, Ctx> = {
   description?: string;
   resolve: (parent: Parent, args: ArgsOf<A>, ctx: Ctx, tools: RequestTools<any, any>) => unknown;
 };
+
+export type AppFilterFn<Ctx, Row, Prefetched> = (p: {
+  context: Ctx;
+  entities: Row[];
+  prefetched: Prefetched;
+}) => Row[] | Promise<Row[]>;
+
+export type AppFilterBuilder<Ctx, Row> = {
+  /** Keeps the returned rows `by` answers with. */
+  by(filter: AppFilterFn<Ctx, Row, undefined>): void;
+  /** Loads data for the filter from the context, before the rows arrive. */
+  prefetch<P>(prefetch: (p: { context: Ctx }) => P | Promise<P>): {
+    by(filter: AppFilterFn<Ctx, Row, Awaited<P>>): void;
+  };
+};

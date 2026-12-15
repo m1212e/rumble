@@ -91,9 +91,15 @@ impl RuleId {
     }
 }
 
+/// An application level filter: gets the rows a read returned (as JSON) and
+/// answers with the indices of the rows to keep.
+pub type AppFilter =
+    Arc<dyn Fn(Ctx, Vec<serde_json::Value>) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct Registry {
     rules: Vec<(ModelId, Vec<String>, Rule)>,
+    app_filters: Vec<(ModelId, Vec<String>, AppFilter)>,
 }
 
 impl Registry {
@@ -108,6 +114,21 @@ impl Registry {
 
     pub fn rule_mut(&mut self, id: RuleId) -> &mut Rule {
         &mut self.rules[id.0].2
+    }
+
+    /// Registers an application level filter for reads of `actions`.
+    pub fn app_filter(&mut self, model: ModelId, actions: Vec<String>, filter: AppFilter) {
+        self.app_filters.push((model, actions, filter));
+    }
+
+    pub(crate) fn compile_app_filters(&self) -> HashMap<(ModelId, String), Vec<AppFilter>> {
+        let mut out: HashMap<(ModelId, String), Vec<AppFilter>> = HashMap::new();
+        for (model, actions, f) in &self.app_filters {
+            for a in actions {
+                out.entry((*model, a.clone())).or_default().push(f.clone());
+            }
+        }
+        out
     }
 
     /// The rules of a model and action in registration order, after the
@@ -194,6 +215,7 @@ impl Resolved {
 
 pub(crate) struct Compiled {
     pub access: HashMap<(ModelId, String), Access>,
+    pub app_filters: HashMap<(ModelId, String), Vec<AppFilter>>,
 }
 
 impl Compiled {
@@ -222,11 +244,9 @@ impl Compiled {
             }
         }
         // dynamic rules may be slow (e.g. call another service): run them at once
-        let mut outcomes = Vec::new();
-        for fut in dynamic {
-            outcomes.push(fut.await?);
-        }
+        let outcomes = futures_util::future::join_all(dynamic).await;
         for outcome in outcomes {
+            let outcome = outcome?;
             match outcome {
                 Outcome::Allow => return Ok(Resolved::unrestricted()),
                 Outcome::Deny => {}

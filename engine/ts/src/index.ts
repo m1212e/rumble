@@ -6,6 +6,7 @@ import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
 import type {
+  AppFilterBuilder,
   AbilityAnswer,
   AbilityCondition,
   ArgsOf,
@@ -101,6 +102,34 @@ export async function rumble<
   };
 
   const tableBuilder = (table: string) => ({
+    /**
+     * Registers an application level filter: after a read, `by` gets the
+     * returned rows and answers with the ones to keep. `prefetch` runs first
+     * with the context only, e.g. to load permissions from another service.
+     */
+    filter(action: Action | readonly Action[]) {
+      ensureNotBuilt("filter()");
+      const actions = (Array.isArray(action) ? action : [action]) as string[];
+      const register = (prefetch?: (p: { context: Ctx }) => unknown) => ({
+        by(by: (p: { context: Ctx; entities: any[]; prefetched: any }) => any[] | Promise<any[]>) {
+          builder.appFilter(table, actions, async (context: Ctx, entities: any[]) => {
+            if (entities.length === 0) {
+              // nothing to filter: a failing prefetch does not matter
+              if (prefetch) await Promise.resolve(prefetch({ context })).catch(() => {});
+              return [];
+            }
+            const prefetched = prefetch ? await prefetch({ context }) : undefined;
+            const kept = await by({ context, entities, prefetched });
+            const index = new Map(entities.map((e, i) => [e, i]));
+            return kept.map((e) => index.get(e)).filter((i) => i !== undefined);
+          });
+        },
+      });
+      return {
+        prefetch: (prefetch: (p: { context: Ctx }) => unknown) => register(prefetch),
+        ...register(),
+      };
+    },
     allow(action: Action | readonly Action[]) {
       ensureNotBuilt("allow()");
       const actions = (Array.isArray(action) ? action : [action]) as string[];
@@ -143,6 +172,7 @@ export async function rumble<
       allow(action: Action | readonly Action[]): {
         when(condition: AbilityCondition<FieldsOf<DB, T>, Ctx, RowOf<DB, T>>): void;
       };
+      filter(action: Action | readonly Action[]): AppFilterBuilder<Ctx, RowOf<DB, T>>;
     };
   };
 
