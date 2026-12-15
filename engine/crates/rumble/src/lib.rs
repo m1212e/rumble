@@ -20,6 +20,7 @@ pub mod rest;
 mod session;
 pub mod types;
 pub mod sql_bridge;
+pub mod telemetry;
 pub mod value;
 pub mod where_input;
 pub mod ws;
@@ -39,6 +40,7 @@ pub use graphql::{
     SchemaConfig,
 };
 pub use rest::RestConfig;
+pub use telemetry::{Telemetry, TelemetryConfig};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;
@@ -59,6 +61,8 @@ pub struct Builder {
     /// Sees every change this instance makes, to share it with other
     /// instances (see [`pubsub`]).
     pub on_change: Option<pubsub::Forward>,
+    /// Receives spans of operations, ability checks and filters.
+    pub telemetry: Option<TelemetryConfig>,
 }
 
 impl Builder {
@@ -78,6 +82,7 @@ impl Builder {
             default_limit: None,
             read_action: "read".into(),
             on_change: None,
+            telemetry: None,
         })
     }
 
@@ -125,6 +130,7 @@ impl Builder {
             search_threshold: self.schema.search.as_ref().and_then(|s| s.threshold),
             search_ready: Default::default(),
             pubsub: pubsub::PubSub::new(self.on_change),
+            telemetry: self.telemetry,
         });
         let routes = Arc::new(rest::routes(schema.registry()));
         Ok(Rumble { inner, schema, errors, routes })
@@ -152,7 +158,27 @@ impl Rumble {
 
     /// Starts a request for the caller described by `ctx`.
     pub fn session(&self, ctx: Ctx) -> Arc<Session> {
-        Arc::new(Session::new(self.inner.clone(), ctx))
+        self.session_via(ctx, "direct")
+    }
+
+    /// Starts a request that arrived through `transport` (reported as
+    /// `rumble.transport` in traces).
+    pub fn session_via(&self, ctx: Ctx, transport: &'static str) -> Arc<Session> {
+        Arc::new(Session::new(self.inner.clone(), ctx, transport))
+    }
+
+    fn operation_span(&self, session: &Session, request: &async_graphql::Request, stream: bool) -> telemetry::Span {
+        let Some(config) = &self.inner.telemetry else {
+            return telemetry::Span::none();
+        };
+        let attrs = telemetry::operation_attrs(config, request, session.transport);
+        let subscription = attrs
+            .iter()
+            .any(|(k, v)| k == "graphql.operation.type" && *v == telemetry::Attr::from("subscription"));
+        let name = if stream && subscription { "graphql.subscribe" } else { "graphql.execute" };
+        let span = telemetry::Span::start(Some(&config.telemetry), None, name, attrs);
+        session.set_span(span.id());
+        span
     }
 
     /// Executes a GraphQL request.
@@ -162,8 +188,13 @@ impl Rumble {
         request: impl Into<async_graphql::Request>,
     ) -> async_graphql::Response {
         let trace = session.errors.clone();
-        let mut response = self.schema.execute(request.into().data(session)).await;
+        let request = request.into();
+        let mut span = self.operation_span(&session, &request, false);
+        let mut response = self.schema.execute(request.data(session)).await;
         self.finish(&trace, &mut response);
+        if let Some(e) = response.errors.first() {
+            span.fail(e.message.clone());
+        }
         response
     }
 
@@ -178,11 +209,16 @@ impl Rumble {
         use futures_util::StreamExt;
         let this = self.clone();
         let trace = session.errors.clone();
-        let stream = self.schema.execute_stream(request.into().data(session));
+        let request = request.into();
+        let mut span = self.operation_span(&session, &request, true);
+        let stream = self.schema.execute_stream(request.data(session));
         let mut last: Option<async_graphql::Response> = None;
         stream
             .filter_map(move |mut response| {
                 this.finish(&trace, &mut response);
+                if let Some(e) = response.errors.first() {
+                    span.fail(e.message.clone());
+                }
                 *trace.lock().unwrap() = Default::default();
                 let same = last.as_ref().is_some_and(|l| {
                     l.data == response.data && l.errors == response.errors

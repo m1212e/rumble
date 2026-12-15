@@ -360,6 +360,7 @@ impl RequestAbilities {
         model: ModelId,
         action: &str,
         ctx: &Ctx,
+        trace: Option<(&Arc<dyn crate::telemetry::Telemetry>, Option<u64>)>,
     ) -> Result<Arc<Resolved>, Error> {
         let cell = self
             .cache
@@ -369,10 +370,33 @@ impl RequestAbilities {
             .or_default()
             .clone();
         cell.get_or_try_init(|| async {
-            self.compiled
-                .resolve(meta, model, action, ctx)
-                .await
-                .map(Arc::new)
+            use crate::telemetry::{attrs, Span};
+            let mut span = Span::start(
+                trace.map(|t| t.0),
+                trace.and_then(|t| t.1),
+                "rumble.abilities.prepare",
+                attrs([("rumble.table", meta.model(model).name.as_str().into()), ("rumble.action", action.into())]),
+            );
+            if span.id().is_some() {
+                let (total, dynamic) = match self.compiled.access.get(&(model, action.to_string())) {
+                    Some(Access::Rules(rules)) => {
+                        (rules.len(), rules.iter().filter(|r| matches!(r, Rule::Dynamic(_))).count())
+                    }
+                    Some(Access::Unrestricted) => (1, 0),
+                    None => (0, 0),
+                };
+                span.set(attrs([
+                    ("rumble.abilities.total", total.into()),
+                    ("rumble.abilities.dynamic", dynamic.into()),
+                    ("rumble.abilities.static", (total - dynamic).into()),
+                ]));
+            }
+            let resolved = self.compiled.resolve(meta, model, action, ctx).await;
+            match &resolved {
+                Ok(r) => span.set(attrs([("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" }.into())])),
+                Err(e) => span.fail(e.message()),
+            }
+            resolved.map(Arc::new)
         })
         .await
         .cloned()

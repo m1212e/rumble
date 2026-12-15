@@ -198,7 +198,7 @@ impl Rumble {
         if subscription {
             // GraphQL over SSE, distinct connections mode
             let events = self
-                .execute_stream(self.session(ctx), gql)
+                .execute_stream(self.session_via(ctx, "sse"), gql)
                 .map(|r| {
                     let data = serde_json::to_string(&r).unwrap_or_default();
                     format!("event: next\ndata: {data}\n\n").into_bytes()
@@ -216,7 +216,7 @@ impl Rumble {
                 body: Body::Stream(events.boxed()),
             };
         }
-        let response = self.execute(self.session(ctx), gql).await;
+        let response = self.execute(self.session_via(ctx, "graphql"), gql).await;
         let graphql_json = request
             .header("accept")
             .is_some_and(|a| a.contains("application/graphql-response+json"));

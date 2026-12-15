@@ -944,11 +944,11 @@ fn live<'a>(
         let tables = Arc::new(tables);
         // subscribe before the first run so no change slips through
         let rx = session.inner.pubsub.subscribe();
-        Ok(futures_util::stream::unfold((rx, true), move |(mut rx, first)| {
+        Ok(futures_util::stream::unfold((rx, 0usize), move |(mut rx, index)| {
             let (session, run, tables) = (session.clone(), run.clone(), tables.clone());
             async move {
                 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-                if !first {
+                if index > 0 {
                     loop {
                         match rx.recv().await {
                             Ok(table) if tables.contains(&*table) => break,
@@ -965,8 +965,20 @@ fn live<'a>(
                     }
                     session.refresh_abilities();
                 }
-                let item = run(session, field).await;
-                Some((item, (rx, false)))
+                let op = session.span();
+                let mut event = crate::telemetry::Span::start(
+                    session.telemetry(),
+                    op,
+                    "graphql.subscribe.event",
+                    crate::telemetry::attrs([("rumble.subscription.event_index", index.into())]),
+                );
+                session.set_span(event.id().or(op));
+                let item = run(session.clone(), field).await;
+                session.set_span(op);
+                if let Err(e) = &item {
+                    event.fail(e.message.clone());
+                }
+                Some((item, (rx, index + 1)))
             }
         }))
     })

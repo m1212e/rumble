@@ -19,6 +19,7 @@ pub(crate) struct Inner {
     pub search_threshold: Option<f64>,
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
+    pub telemetry: Option<crate::telemetry::TelemetryConfig>,
 }
 
 /// One request against the engine. Host resolvers receive it to read and
@@ -28,17 +29,35 @@ pub struct Session {
     pub ctx: Ctx,
     abilities: RequestAbilities,
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
+    /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
+    pub(crate) transport: &'static str,
+    /// The span the request's work reports under.
+    span: std::sync::Mutex<Option<u64>>,
 }
 
 impl Session {
-    pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx) -> Self {
+    pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str) -> Self {
         let abilities = RequestAbilities::new(inner.abilities.clone());
         Self {
             inner,
             ctx,
             abilities,
             errors: Default::default(),
+            transport,
+            span: Default::default(),
         }
+    }
+
+    pub(crate) fn telemetry(&self) -> Option<&Arc<dyn crate::telemetry::Telemetry>> {
+        self.inner.telemetry.as_ref().map(|t| &t.telemetry)
+    }
+
+    pub(crate) fn span(&self) -> Option<u64> {
+        *self.span.lock().unwrap()
+    }
+
+    pub(crate) fn set_span(&self, span: Option<u64>) {
+        *self.span.lock().unwrap() = span;
     }
 
     pub fn meta(&self) -> &Meta {
@@ -47,8 +66,9 @@ impl Session {
 
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
+        let trace = self.telemetry().map(|t| (t, self.span()));
         self.abilities
-            .get(&self.inner.meta, model, action, &self.ctx)
+            .get(&self.inner.meta, model, action, &self.ctx, trace)
             .await
     }
 

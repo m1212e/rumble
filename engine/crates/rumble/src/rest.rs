@@ -247,7 +247,7 @@ impl Rumble {
             Err(e) => return Some(json_response(500, &json!({ "errors": [{ "message": e.message() }] }))),
         };
         let gql = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
-        let response = self.execute(self.session(ctx), gql).await;
+        let response = self.execute(self.session_via(ctx, "rest"), gql).await;
         if !response.errors.is_empty() {
             let status = status_of(&response.errors);
             return Some(json_response(status, &json!({ "errors": response.errors })));

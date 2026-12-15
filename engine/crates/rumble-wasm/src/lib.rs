@@ -479,6 +479,26 @@ impl EngineBuilder {
     }
 
     /// Masks internal error messages; `report(message)` sees each of them.
+    /// Reports spans: `start(parent, name, attributes) => id`,
+    /// `set(id, attributes)`, `end(id, error)`.
+    pub fn telemetry(
+        &self,
+        start: Function,
+        set: Function,
+        end: Function,
+        include_document: bool,
+        include_variables: bool,
+    ) -> Result<(), JsValue> {
+        let telemetry = JsTelemetry { start: SendWrapper::new(start), set: SendWrapper::new(set), end: SendWrapper::new(end) };
+        with(self, |b| {
+            let mut config = rumble::TelemetryConfig::new(Arc::new(telemetry));
+            config.include_document = include_document;
+            config.include_variables = include_variables;
+            b.telemetry = Some(config);
+            Ok(())
+        })
+    }
+
     /// Sees every change this instance makes (a table name), to share it
     /// with other instances through a broker.
     #[wasm_bindgen(js_name = onChange)]
@@ -973,5 +993,44 @@ impl WsConnection {
         self.tx.close_channel();
         self.abort.abort();
         runtime::pump();
+    }
+}
+
+struct JsTelemetry {
+    start: SendWrapper<Function>,
+    set: SendWrapper<Function>,
+    end: SendWrapper<Function>,
+}
+
+fn js_attrs(attrs: rumble::telemetry::Attrs) -> JsValue {
+    let out = js_sys::Object::new();
+    for (k, v) in attrs {
+        let v = match v {
+            rumble::telemetry::Attr::Str(s) => JsValue::from_str(&s),
+            rumble::telemetry::Attr::Int(i) => JsValue::from_f64(i as f64),
+            rumble::telemetry::Attr::Bool(b) => JsValue::from_bool(b),
+        };
+        let _ = Reflect::set(&out, &JsValue::from_str(&k), &v);
+    }
+    out.into()
+}
+
+impl rumble::Telemetry for JsTelemetry {
+    fn start(&self, parent: Option<u64>, name: &'static str, attrs: rumble::telemetry::Attrs) -> u64 {
+        let parent = parent.map(|p| JsValue::from_f64(p as f64)).unwrap_or(JsValue::NULL);
+        self.start
+            .call3(&JsValue::NULL, &parent, &JsValue::from_str(name), &js_attrs(attrs))
+            .ok()
+            .and_then(|id| id.as_f64())
+            .unwrap_or(0.0) as u64
+    }
+
+    fn set(&self, span: u64, attrs: rumble::telemetry::Attrs) {
+        let _ = self.set.call2(&JsValue::NULL, &JsValue::from_f64(span as f64), &js_attrs(attrs));
+    }
+
+    fn end(&self, span: u64, error: Option<&str>) {
+        let error = error.map(JsValue::from_str).unwrap_or(JsValue::NULL);
+        let _ = self.end.call2(&JsValue::NULL, &JsValue::from_f64(span as f64), &error);
     }
 }

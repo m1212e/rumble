@@ -261,3 +261,74 @@ async fn subscriptions_over_sse_and_websocket() {
     assert_eq!(out.next().await, Some(WsOutput::Close(4403, "Forbidden".into())));
     assert!(out.next().await.is_none());
 }
+
+#[derive(Default)]
+struct Recorder {
+    spans: std::sync::Mutex<Vec<(u64, Option<u64>, &'static str, rumble::telemetry::Attrs, Option<Option<String>>)>>,
+}
+
+impl rumble::Telemetry for Recorder {
+    fn start(&self, parent: Option<u64>, name: &'static str, attrs: rumble::telemetry::Attrs) -> u64 {
+        let mut spans = self.spans.lock().unwrap();
+        let id = spans.len() as u64 + 1;
+        spans.push((id, parent, name, attrs, None));
+        id
+    }
+    fn set(&self, span: u64, attrs: rumble::telemetry::Attrs) {
+        self.spans.lock().unwrap()[span as usize - 1].3.extend(attrs);
+    }
+    fn end(&self, span: u64, error: Option<&str>) {
+        self.spans.lock().unwrap()[span as usize - 1].4 = Some(error.map(str::to_string));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_spans() {
+    use rumble::telemetry::Attr;
+    let Some(mut b) = setup("telemetry").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    b.abilities.app_filter(posts, vec!["read".into()], Arc::new(|_ctx, rows: Vec<serde_json::Value>| {
+        Box::pin(async move { Ok((0..rows.len()).filter(|i| i % 2 == 0).collect()) })
+    }));
+    let recorder = Arc::new(Recorder::default());
+    let mut config = rumble::TelemetryConfig::new(recorder.clone());
+    config.redact = Some(Arc::new(|mut v: serde_json::Value| {
+        v.as_object_mut()?.remove("secret");
+        Some(v)
+    }));
+    b.telemetry = Some(config);
+    let rumble = b.build().unwrap();
+    let request = async_graphql::Request::new("query Named($id: ID!, $secret: String) { user(id: $id) { posts(where: { title: { ne: $secret } }) { id } } }")
+        .variables(async_graphql::Variables::from_json(serde_json::json!({ "id": "u1", "secret": "x" })));
+    let res = rumble.execute(rumble.session(Arc::new(())), request).await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+
+    let spans = recorder.spans.lock().unwrap().clone();
+    let names: Vec<_> = spans.iter().map(|s| s.2).collect();
+    assert_eq!(names, ["graphql.execute", "rumble.abilities.prepare", "rumble.abilities.prepare", "rumble.filters.apply"]);
+    let op = &spans[0];
+    let attr = |s: &(u64, Option<u64>, &str, rumble::telemetry::Attrs, Option<Option<String>>), k: &str| {
+        s.3.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    };
+    assert_eq!(attr(op, "graphql.operation.name"), Some(Attr::from("Named")));
+    assert_eq!(attr(op, "graphql.operation.type"), Some(Attr::from("query")));
+    assert_eq!(attr(op, "rumble.transport"), Some(Attr::from("direct")));
+    assert_eq!(attr(op, "graphql.variables.id"), Some(Attr::from("u1")));
+    assert_eq!(attr(op, "graphql.variables.secret"), None);
+    assert!(spans[1..].iter().all(|s| s.1 == Some(op.0)), "children of the operation");
+    assert_eq!(attr(&spans[1], "rumble.table"), Some(Attr::from("users")));
+    assert_eq!(attr(&spans[2], "rumble.abilities.status"), Some(Attr::from("granted")));
+    assert_eq!(attr(&spans[3], "rumble.filters.total"), Some(Attr::Int(2)));
+    assert_eq!(attr(&spans[3], "rumble.filters.allowed"), Some(Attr::Int(1)));
+    assert!(spans.iter().all(|s| s.4 == Some(None)), "all ended without error");
+    drop(spans);
+
+    // failures mark the operation span
+    recorder.spans.lock().unwrap().clear();
+    let _ = rumble.execute(rumble.session(Arc::new(())), r#"{ user(id: "nope") { id } }"#).await;
+    assert_eq!(recorder.spans.lock().unwrap()[0].4, Some(Some("user not found".into())));
+}

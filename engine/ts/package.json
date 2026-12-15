@@ -17,6 +17,8 @@
     "drizzle-orm": "1.0.0-rc.6"
   },
   "devDependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@types/bun": "^1.4.5",
     "@types/pg": "^8.23.1",
     "drizzle-orm": "1.0.0-rc.6",

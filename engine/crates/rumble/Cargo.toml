@@ -21,6 +21,10 @@ indexmap = "2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 async-trait.workspace = true
 pluralizer = "0.6"
+opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
+
+[features]
+opentelemetry = ["dep:opentelemetry"]
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true

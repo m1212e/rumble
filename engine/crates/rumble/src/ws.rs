@@ -163,7 +163,7 @@ where
                     return Some(WsOutput::Close(4409, format!("Subscriber for {id} already exists")));
                 }
                 let (handle, registration) = AbortHandle::new_pair();
-                let responses = self.rumble.execute_stream(self.rumble.session(ctx), request);
+                let responses = self.rumble.execute_stream(self.rumble.session_via(ctx, "websocket"), request);
                 let next_id = id.clone();
                 let op = Abortable::new(responses, registration)
                     .map(move |r| Event::Next(next_id.clone(), r))

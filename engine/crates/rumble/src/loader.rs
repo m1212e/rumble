@@ -434,6 +434,16 @@ impl Session {
         let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
             return Ok(rows);
         };
+        let mut span = crate::telemetry::Span::start(
+            self.telemetry(),
+            self.span(),
+            "rumble.filters.apply",
+            crate::telemetry::attrs([
+                ("rumble.table", self.meta().model(model).name.as_str().into()),
+                ("rumble.action", action.into()),
+                ("rumble.filters.total", rows.len().into()),
+            ]),
+        );
         let entities: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json(self.meta())).collect();
         let answers = futures_util::future::join_all(
             filters.iter().map(|f| f(self.ctx.clone(), entities.clone())),
@@ -441,12 +451,14 @@ impl Session {
         .await;
         let mut keep = vec![false; rows.len()];
         for answer in answers {
-            for i in answer? {
+            let answer = answer.inspect_err(|e| span.fail(e.message()))?;
+            for i in answer {
                 if let Some(k) = keep.get_mut(i) {
                     *k = true;
                 }
             }
         }
+        span.set(crate::telemetry::attrs([("rumble.filters.allowed", keep.iter().filter(|k| **k).count().into())]));
         Ok(rows
             .into_iter()
             .zip(keep)

@@ -6,6 +6,7 @@ import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
 import type { PubSub } from "./pubsub";
+import { type LoggerOptions, type OtelOptions, telemetryHooks } from "./telemetry";
 import { registerBuiltInTypes } from "./scalars";
 import type {
   AppFilterBuilder,
@@ -24,6 +25,7 @@ import { type Engine, EngineBuilder, GrantAnswer, type Listener, type Session } 
 
 export { pgDriver, type Driver } from "./driver";
 export { postgresPubSub, type PubSub, redisPubSub } from "./pubsub";
+export type { IncludeVariables, LoggerOptions, OtelOptions, RumbleLogger } from "./telemetry";
 export { RumbleError } from "./error";
 export { and, Filter, not, or } from "./filters";
 export {
@@ -94,6 +96,16 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
    * `/api/openapi.json`. `true` uses `/api`.
    */
   rest?: boolean | { basePath?: string };
+  /**
+   * OpenTelemetry tracing: spans for operations (`graphql.execute`,
+   * `graphql.subscribe`, `graphql.subscribe.event`), ability checks
+   * (`rumble.abilities.prepare`) and application filters
+   * (`rumble.filters.apply`), the same for every transport
+   * (`rumble.transport`). Needs `@opentelemetry/api`.
+   */
+  otel?: OtelOptions;
+  /** Structured logs of every operation, e.g. with pino. */
+  logger?: LoggerOptions;
 };
 
 export type GraphQLRequest = {
@@ -144,6 +156,8 @@ export async function rumble<
   );
   const onError = options.onError ?? ((message: string) => console.error("rumble:", message));
   builder.errors(!apiDocs, onError);
+  const hooks = await telemetryHooks(options.otel, options.logger);
+  if (hooks) builder.telemetry(hooks.start, hooks.set, hooks.end, hooks.includeDocument, hooks.includeVariables);
   const pubsub = options.pubsub;
   const instance = crypto.randomUUID();
   if (pubsub) {
