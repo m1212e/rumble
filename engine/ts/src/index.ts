@@ -5,6 +5,7 @@ import { catalogFromDrizzle } from "./catalog";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
+import { registerBuiltInTypes } from "./scalars";
 import type {
   AppFilterBuilder,
   AbilityAnswer,
@@ -23,6 +24,13 @@ import { type Engine, EngineBuilder, GrantAnswer, type Session } from "./wasm";
 export { pgDriver, type Driver } from "./driver";
 export { RumbleError } from "./error";
 export { and, Filter, not, or } from "./filters";
+export {
+  type AddressShape,
+  normalizeEmailAddress,
+  normalizePersonName,
+  normalizePhoneNumber,
+  parseAddressInput,
+} from "./scalars";
 export type * from "./types";
 
 const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
@@ -98,6 +106,7 @@ export async function rumble<
   const { catalog, columns } = catalogFromDrizzle(relations);
   const builder: EngineBuilder = await EngineBuilder.create(JSON.stringify(catalog), toDriver(options.db));
   builder.defaultLimit(options.defaultLimit ?? undefined);
+  registerBuiltInTypes(builder);
   const search = typeof options.search === "object" ? options.search : { enabled: options.search };
   if (search.enabled ?? typeof options.search === "object") builder.search(search.threshold);
   const apiDocs = options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";

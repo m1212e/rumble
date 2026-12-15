@@ -199,6 +199,8 @@ pub struct SchemaConfig {
     pub counts: Vec<CountConfig>,
     pub query_fields: Vec<CustomField>,
     pub mutation_fields: Vec<CustomField>,
+    /// Scalars, input and object types for custom fields.
+    pub types: crate::types::Types,
     pub limits: Limits,
     /// `None` turns search off.
     pub search: Option<Search>,
@@ -288,6 +290,7 @@ fn rows_value(rows: Vec<Arc<Row>>) -> FieldValue<'static> {
 
 struct Names {
     types: HashMap<ModelId, String>,
+    types_host: Arc<crate::types::Types>,
     search: HashMap<ModelId, Vec<usize>>,
 }
 
@@ -408,9 +411,13 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
     let ty = output_type(&def.output, names)?;
     let resolve = def.resolve.clone();
     let output = def.output.clone();
+    let types = names.types_host.clone();
+    let arg_types = def.args.clone();
     let mut field = Field::new(def.name.clone(), ty, move |ctx| {
         let resolve = resolve.clone();
         let output = output.clone();
+        let types = types.clone();
+        let arg_types = arg_types.clone();
         FieldFuture::new(async move {
             let session = session(&ctx)?.clone();
             let parent = if on_object {
@@ -418,7 +425,16 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
             } else {
                 None
             };
-            let args = Gql::Object(ctx.args.as_index_map().clone()).into_json()?;
+            let mut args = match Gql::Object(ctx.args.as_index_map().clone()).into_json()? {
+                serde_json::Value::Object(map) => map,
+                _ => Default::default(),
+            };
+            for (name, ty) in &arg_types {
+                if let Some(v) = args.remove(name) {
+                    args.insert(name.clone(), types.parse(ty, v).map_err(gql_err)?);
+                }
+            }
+            let args = serde_json::Value::Object(args);
             let result = resolve(ResolveParams {
                 session: session.clone(),
                 parent,
@@ -427,7 +443,7 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
             .await
             .map_err(gql_err)?;
             match output {
-                Output::Type(_) => Ok(Some(FieldValue::value(Gql::from_json(result)?))),
+                Output::Type(ty) => types.output(&ty, result).map_err(gql_err),
                 Output::Model { model, list, .. } => {
                     let items: Vec<serde_json::Value> = match result {
                         serde_json::Value::Null => vec![],
@@ -581,7 +597,9 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             .map(|o| (o.model, o.type_name.clone()))
             .collect(),
         search: search_columns(&meta, config)?,
+        types_host: Arc::new(config.types.clone()),
     };
+    let (scalars, inputs, objects) = names.types_host.schema_types();
 
     let mut query = Object::new("Query");
     let has_mutation = !config.mutation_fields.is_empty();
@@ -594,6 +612,15 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text"))
         .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"))
         .register(Scalar::new("BigInt").description("A 64 bit integer"));
+    for t in scalars {
+        builder = builder.register(t);
+    }
+    for t in inputs {
+        builder = builder.register(t);
+    }
+    for t in objects {
+        builder = builder.register(t);
+    }
     for e in &meta.enums {
         let mut gql = Enum::new(&e.name);
         for v in &e.values {

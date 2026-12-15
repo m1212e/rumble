@@ -16,6 +16,7 @@ pub mod http;
 pub mod loader;
 pub mod meta;
 mod session;
+pub mod types;
 pub mod sql_bridge;
 pub mod value;
 pub mod where_input;

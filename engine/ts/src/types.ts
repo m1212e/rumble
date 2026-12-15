@@ -50,13 +50,23 @@ export type AbilityCondition<F, Ctx, Row = Record<string, unknown>> =
 
 export type ObjectRef<T extends string> = { table: T; name: string };
 
-type Scalar<S extends string> = S extends "String" | "ID"
-  ? string
-  : S extends "Int" | "Float"
-    ? number
-    : S extends "Boolean"
-      ? boolean
-      : unknown;
+type Scalars = {
+  String: string;
+  ID: string;
+  Int: number;
+  Float: number;
+  BigInt: number;
+  Boolean: boolean;
+  DateTime: string;
+  Date: string;
+  JSON: unknown;
+  EmailAddress: string;
+  PhoneNumber: string;
+  PersonName: string;
+  AddressInput: import("./scalars/addressValidation").NormalizedAddress;
+};
+
+type Scalar<S extends string> = S extends keyof Scalars ? Scalars[S] : unknown;
 
 /** The TypeScript type of a GraphQL type string, e.g. `"[Int!]"` -> `number[] | null | undefined`. */
 export type ArgType<S extends string> = S extends `${infer Inner}!`

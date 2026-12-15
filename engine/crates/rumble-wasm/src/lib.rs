@@ -280,6 +280,30 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
     })
 }
 
+/// A synchronous JS function `(value) => value` as a codec; throwing rejects.
+fn codec(f: JsValue) -> Option<rumble::types::Codec> {
+    let f: Function = f.dyn_into().ok()?;
+    let f = SendWrapper::new(f);
+    Some(Arc::new(move |value: serde_json::Value| {
+        let arg = json_to_js(&value).map_err(js_error)?;
+        let out = f.call1(&JsValue::NULL, &arg).map_err(js_error)?;
+        if out.is_undefined() {
+            return Ok(serde_json::Value::Null);
+        }
+        js_to_json(&out).map_err(js_error)
+    }))
+}
+
+fn pairs(fields: Array) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .filter_map(|f| {
+            let f: Array = f.dyn_into().ok()?;
+            Some((f.get(0).as_string()?, f.get(1).as_string()?))
+        })
+        .collect()
+}
+
 fn js_error(e: JsValue) -> rumble::Error {
     let msg = Reflect::get(&e, &JsValue::from_str("message"))
         .ok()
@@ -400,6 +424,42 @@ impl EngineBuilder {
     pub fn search(&self, threshold: Option<f64>) -> Result<(), JsValue> {
         with(self, |b| {
             b.schema.search = Some(rumble::Search { threshold });
+            Ok(())
+        })
+    }
+
+    /// A scalar; `parse` and `serialize` check and normalize values (throw to reject).
+    pub fn scalar(&self, name: String, description: Option<String>, parse: JsValue, serialize: JsValue) -> Result<(), JsValue> {
+        with(self, |b| {
+            let scalar = rumble::types::ScalarType {
+                name: name.clone(),
+                description,
+                parse: codec(parse),
+                serialize: codec(serialize),
+            };
+            b.schema.types.scalars.insert(name, scalar);
+            Ok(())
+        })
+    }
+
+    /// An input object type: `fields` as `[name, type]` pairs, `validate(value)` returns the value to use.
+    #[wasm_bindgen(js_name = inputType)]
+    pub fn input_type(&self, name: String, description: Option<String>, fields: Array, validate: JsValue) -> Result<(), JsValue> {
+        let fields = pairs(fields);
+        with(self, |b| {
+            let input = rumble::types::InputType { name: name.clone(), description, fields, validate: codec(validate) };
+            b.schema.types.inputs.insert(name, input);
+            Ok(())
+        })
+    }
+
+    /// An object type read from the JSON resolvers return: `fields` as `[name, type]` pairs.
+    #[wasm_bindgen(js_name = objectType)]
+    pub fn object_type(&self, name: String, description: Option<String>, fields: Array) -> Result<(), JsValue> {
+        let fields = pairs(fields);
+        with(self, |b| {
+            let object = rumble::types::ObjectType { name: name.clone(), description, fields };
+            b.schema.types.objects.insert(name, object);
             Ok(())
         })
     }
