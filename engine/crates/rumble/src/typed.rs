@@ -230,3 +230,133 @@ impl Builder {
         self.schema.counts.last_mut().unwrap()
     }
 }
+
+/// What a custom field's resolver gets.
+pub struct Resolve<C, A> {
+    /// The request context.
+    pub ctx: Arc<C>,
+    /// The arguments.
+    pub args: A,
+    /// The parent row as JSON (fields on object types).
+    pub parent: Option<serde_json::Value>,
+    /// Reads and writes through the caller's abilities.
+    pub session: Arc<crate::Session>,
+}
+
+impl<C, A> Resolve<C, A> {
+    /// The parent row as your type.
+    pub fn parent<P: serde::de::DeserializeOwned>(&self) -> Result<P, Error> {
+        serde_json::from_value(self.parent.clone().unwrap_or_default()).map_err(|e| Error::internal(e.to_string()))
+    }
+
+    /// The filter of the caller's `action` ability on `M`, to put into your
+    /// own Toasty queries.
+    pub async fn ability<M: toasty::schema::Model>(&self, action: impl Action) -> Result<toasty_core::stmt::Expr, Error> {
+        let resolved = self.session.ability(M::id(), action.name()).await?;
+        if resolved.blocked {
+            return Ok(crate::filter::never());
+        }
+        Ok(resolved.filter.clone())
+    }
+}
+
+/// Adds a custom field; finish it with [`resolve`](Self::resolve).
+pub struct FieldBuilder<'a> {
+    target: &'a mut Vec<crate::CustomField>,
+    name: String,
+    output: crate::Output,
+    args: Vec<(String, String)>,
+    description: Option<String>,
+}
+
+impl FieldBuilder<'_> {
+    /// An argument and its GraphQL type, e.g. `.arg("id", "ID!")`.
+    pub fn arg(mut self, name: &str, ty: &str) -> Self {
+        self.args.push((name.into(), ty.into()));
+        self
+    }
+
+    pub fn description(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Returns a GraphQL type, e.g. `"String!"` (the default) or `"[Int!]"`.
+    pub fn returns(mut self, ty: &str) -> Self {
+        self.output = crate::Output::Type(ty.into());
+        self
+    }
+
+    /// Returns one row of `M`, read again through the caller's abilities so
+    /// selections and masks work as for generated fields. The resolver
+    /// returns the row (or its primary key) as JSON.
+    pub fn returns_one<M: toasty::schema::Model>(mut self, nullable: bool) -> Self {
+        self.output = crate::Output::Model { model: M::id(), list: false, nullable };
+        self
+    }
+
+    /// Returns rows of `M`, like [`returns_one`](Self::returns_one).
+    pub fn returns_many<M: toasty::schema::Model>(mut self) -> Self {
+        self.output = crate::Output::Model { model: M::id(), list: true, nullable: false };
+        self
+    }
+
+    /// Resolves the field: `f` gets the context `C`, the arguments as `A`
+    /// (any `Deserialize`, e.g. a struct named like the arguments) and
+    /// returns anything `Serialize`.
+    pub fn resolve<C, A, O, Fut>(self, f: impl Fn(Resolve<C, A>) -> Fut + Send + Sync + 'static)
+    where
+        C: Send + Sync + 'static,
+        A: serde::de::DeserializeOwned + Send + 'static,
+        O: serde::Serialize,
+        Fut: Future<Output = Result<O, Error>> + Send + 'static,
+    {
+        let f = Arc::new(f);
+        let resolve: crate::Resolver = Arc::new(move |p: crate::ResolveParams| {
+            let f = f.clone();
+            Box::pin(async move {
+                let ctx = p.session.ctx.clone().downcast::<C>().map_err(|_| {
+                    Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
+                })?;
+                let args = serde_json::from_value(p.args).map_err(|e| Error::new(format!("invalid arguments: {e}")))?;
+                let out = f(Resolve { ctx, args, parent: p.parent, session: p.session }).await?;
+                serde_json::to_value(out).map_err(|e| Error::internal(e.to_string()))
+            })
+        });
+        self.target.push(crate::CustomField {
+            name: self.name,
+            output: self.output,
+            args: self.args,
+            description: self.description,
+            resolve,
+        });
+    }
+}
+
+impl Builder {
+    fn field_builder<'a>(target: &'a mut Vec<crate::CustomField>, name: &str) -> FieldBuilder<'a> {
+        FieldBuilder { target, name: name.into(), output: crate::Output::Type("String!".into()), args: vec![], description: None }
+    }
+
+    /// A custom query field.
+    pub fn query_field(&mut self, name: &str) -> FieldBuilder<'_> {
+        Self::field_builder(&mut self.schema.query_fields, name)
+    }
+
+    /// A custom mutation field.
+    pub fn mutation_field(&mut self, name: &str) -> FieldBuilder<'_> {
+        Self::field_builder(&mut self.schema.mutation_fields, name)
+    }
+
+    /// A custom field on the object type of `M` (add the object first).
+    pub fn field<M: toasty::schema::Model>(&mut self, name: &str) -> FieldBuilder<'_> {
+        let object = self
+            .schema
+            .objects
+            .iter_mut()
+            .rev()
+            .find(|o| o.model == M::id())
+            .unwrap_or_else(|| panic!("add the object type of `{}` before its fields", std::any::type_name::<M>()));
+        Self::field_builder(&mut object.fields, name)
+    }
+}

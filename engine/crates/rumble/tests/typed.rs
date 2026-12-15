@@ -152,3 +152,46 @@ async fn serves_with_axum() {
     let next: serde_json::Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(next["payload"]["data"]["posts"][1]["title"], "A2!");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_fields() {
+    #[derive(serde::Deserialize)]
+    struct Greet {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct NoArgs {}
+
+    let Some(mut b) = connect("fields").await else { return };
+    b.allow::<User>("read");
+    b.allow::<Post>("read").when_ctx(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.object::<User>("User");
+    b.object::<Post>("Post");
+    b.query::<User>();
+    b.query_field("greet").arg("name", "String!").resolve(|r: rumble::Resolve<Me, Greet>| async move {
+        Ok(format!("hi {}, I am {}", r.args.name, r.ctx.id))
+    });
+    b.field::<User>("shout").returns("String").resolve(|r: rumble::Resolve<Me, NoArgs>| async move {
+        Ok(r.parent::<Row>()?.name.to_uppercase())
+    });
+    // every post, but rumble only shows the ones the caller may read
+    b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, NoArgs>| async move {
+        Ok(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }]))
+    });
+    let rumble = b.build().unwrap();
+    let res = rumble
+        .execute(
+            rumble.session(Arc::new(Me { id: "u2".into() })),
+            r#"{ greet(name: "Ada") user(id: "u1") { shout } allPosts { id title } }"#,
+        )
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let json = serde_json::to_value(&res.data).unwrap();
+    assert_eq!(json["greet"], "hi Ada, I am u2");
+    assert_eq!(json["user"]["shout"], "ADA");
+    assert_eq!(json["allPosts"], serde_json::json!([{ "id": "p3", "title": "B1" }]));
+}

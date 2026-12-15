@@ -44,7 +44,7 @@ pub use graphql::{
 };
 pub use rest::RestConfig;
 pub use telemetry::{Telemetry, TelemetryConfig};
-pub use typed::{context, Action, Actions, RuleBuilder};
+pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;

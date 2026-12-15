@@ -2,6 +2,7 @@
 // builds its Toasty models from.
 
 import { getColumns, getTableName, is, View } from "drizzle-orm";
+import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { RumbleError } from "./error";
 
 export type CatalogField = {
@@ -93,15 +94,20 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
   for (const [key, entry] of tables) {
     const cols = getColumns(entry.table) as Record<string, any>;
     const fields: CatalogField[] = [];
+    // column level `.primaryKey()` and table level `primaryKey({ columns })`
+    const composite = new Set(
+      getTableConfig(entry.table as PgTable).primaryKeys.flatMap((pk) => pk.columns.map((c) => c.name)),
+    );
+    const isKey = (c: any) => c.primary || composite.has(c.name);
     const primaryKey: string[] = [];
     for (const [name, c] of Object.entries(cols)) {
-      if (c.primary) primaryKey.push(name);
+      if (isKey(c)) primaryKey.push(name);
       fields.push({
         name,
         column: c.name !== name ? c.name : undefined,
         ...columnType(c),
         nullable: !c.notNull,
-        primaryKey: !!c.primary,
+        primaryKey: isKey(c),
         auto: c.columnType?.includes("Serial") || undefined,
       });
     }
