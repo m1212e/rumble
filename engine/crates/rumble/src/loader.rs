@@ -117,6 +117,69 @@ impl ListArgs {
     }
 }
 
+impl Session {
+    /// Reads list arguments from a client, guarding `where` and `orderBy`
+    /// so they only see what the caller may read.
+    pub async fn list_args(
+        &self,
+        model: ModelId,
+        args: &[(async_graphql::Name, Gql)],
+    ) -> Result<ListArgs, Error> {
+        let meta = self.inner.meta.clone();
+        let mut out = ListArgs::from_arguments(&meta, model, &[])?;
+        let mut models = std::collections::HashSet::new();
+        models.insert(model);
+        for (name, value) in args {
+            if name.as_str() == "where" {
+                where_input::models_used(&meta, model, value, &mut models);
+            }
+        }
+        let mut abilities = HashMap::new();
+        for m in models {
+            abilities.insert(m, self.ability(m, &self.inner.read_action).await?);
+        }
+        let guard = where_input::Guard { abilities };
+        let m = meta.model(model);
+        for (name, value) in args {
+            if matches!(value, Gql::Null) {
+                continue;
+            }
+            match name.as_str() {
+                "where" => out.filter = Some(where_input::to_guarded_expr(&meta, model, value, &guard)?),
+                "orderBy" => {
+                    if let Gql::Object(fields) = value {
+                        for (col, dir) in fields {
+                            let Some(c) = m.column(col.as_str()) else {
+                                return Err(Error::new(format!("cannot order by `{col}`")));
+                            };
+                            let dir = match dir {
+                                Gql::Enum(e) if e.as_str() == "desc" => Direction::Desc,
+                                Gql::String(s) if s == "desc" => Direction::Desc,
+                                Gql::Null => continue,
+                                _ => Direction::Asc,
+                            };
+                            match guard.visible(model, c.index) {
+                                Expr::Value(Value::Bool(true)) => out.order.push((c.index, dir)),
+                                // no row exposes it: sorting by it changes nothing
+                                Expr::Value(Value::Bool(false)) => {}
+                                _ => {
+                                    return Err(Error::new(format!(
+                                        "cannot sort by `{col}`: it is readable on some rows only"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                "limit" => out.limit = int(value),
+                "offset" => out.offset = int(value),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
 fn int(v: &Gql) -> Option<i64> {
     match v {
         Gql::Number(n) => n.as_i64(),
@@ -379,7 +442,7 @@ impl Session {
             };
             let key = child.alias().unwrap_or(child.name()).to_string();
             let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
-            let args = ListArgs::from_arguments(&meta, relation.target, &arguments)?;
+            let args = self.list_args(relation.target, &arguments).await?;
             self.load_relation(relation, rows, &key, args, &child).await?;
         }
         Ok(())
@@ -408,10 +471,20 @@ impl Session {
         let children = if keys.is_empty() {
             vec![]
         } else {
+            // related rows only belong to a row if they expose the columns
+            // the relation joins on
+            let joined = filter::and(
+                relation
+                    .target_fields
+                    .iter()
+                    .map(|f| where_input::visible(&ability, *f))
+                    .collect(),
+            );
             let filter = filter::and(vec![
                 key_filter(relation.target, &relation.target_fields, keys),
                 args.filter.clone().unwrap_or_else(filter::always),
                 ability.filter.clone(),
+                joined,
             ]);
             self.select(relation.target, filter, &args.order, None, None)
                 .await?

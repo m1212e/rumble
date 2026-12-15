@@ -362,8 +362,8 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                         // not planned ahead (e.g. a row from a custom field): load it alone
                         let session = session(&ctx)?;
                         let arguments = ctx.field().arguments()?;
-                        let args = ListArgs::from_arguments(&meta, rel.target, &arguments)
-                            .map_err(gql_err)?;
+                        let _ = &meta;
+                        let args = session.list_args(rel.target, &arguments).await.map_err(gql_err)?;
                         let mut rows = vec![(**parent).clone()];
                         let field = ctx.field();
                         session
@@ -477,8 +477,8 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             let list_action = list_action.clone();
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
-                let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
-                    .map_err(gql_err)?;
+                let _ = &meta;
+                let args = session.list_args(model, &ctx.field().arguments()?).await.map_err(gql_err)?;
                 let field = ctx.field();
                 let action = list_action.unwrap_or_else(|| session.inner.read_action.clone());
                 let rows = session
@@ -563,8 +563,8 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
                         return Err(async_graphql::Error::new("Not allowed"));
                     }
                 }
-                let args = ListArgs::from_arguments(&meta, model, &ctx.field().arguments()?)
-                    .map_err(gql_err)?;
+                let _ = &meta;
+                let args = session.list_args(model, &ctx.field().arguments()?).await.map_err(gql_err)?;
                 let n = session
                     .count(model, args.filter, list_action.as_deref())
                     .await
