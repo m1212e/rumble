@@ -266,7 +266,7 @@ fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut
         h.push(("access-control-allow-credentials".into(), "true".into()));
     }
     if request.method.eq_ignore_ascii_case("OPTIONS") {
-        h.push(("access-control-allow-methods".into(), "GET, POST, OPTIONS".into()));
+        h.push(("access-control-allow-methods".into(), "GET, POST, QUERY, PUT, PATCH, DELETE, OPTIONS".into()));
         let headers = match &cors.allowed_headers {
             Some(list) => Some(list.join(", ")),
             None => request.header("access-control-request-headers").map(str::to_owned),

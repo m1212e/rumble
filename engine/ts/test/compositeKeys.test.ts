@@ -68,6 +68,6 @@ describe("composite primary keys", async () => {
 
   test("REST puts every key column in the path", async () => {
     const res = await r.handle(new Request("http://localhost/api/member/p1/bob"));
-    expect(await res.json()).toEqual({ projectId: "p1", userName: "bob", role: "dev" });
+    expect(await res.json()).toEqual({ projectId: "p1", userName: "bob", role: "dev", project: { id: "p1" } });
   });
 });

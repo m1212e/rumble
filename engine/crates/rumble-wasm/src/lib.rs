@@ -555,12 +555,76 @@ impl EngineBuilder {
         max_age: Option<u32>,
         graphiql: bool,
         rest_base_path: Option<String>,
+        relation_depth: Option<u32>,
     ) {
         *self.http.borrow_mut() = rumble::HttpConfig {
             cors: origins.map(|origins| rumble::Cors { origins, credentials, allowed_headers, max_age }),
             graphiql,
-            rest: rest_base_path.map(|base_path| rumble::RestConfig { base_path }),
+            rest: rest_base_path.map(|base_path| rumble::RestConfig {
+                base_path,
+                relation_depth: relation_depth.unwrap_or(0) as usize,
+                webhooks: None,
+            }),
         };
+    }
+
+    /// Delivers subscriptions to webhooks under the REST base path (call
+    /// after `http`). `send(url, body)` POSTs JSON and rejects on failure;
+    /// `sleep(ms)` and `newId()` back the lifetime and ids. `termination`:
+    /// `undefined`/`false` none, `true` the reason, a string, or a function
+    /// of the reason.
+    pub fn webhooks(
+        &self,
+        send: Function,
+        sleep: Function,
+        new_id: Function,
+        max_lifetime_ms: Option<f64>,
+        termination: JsValue,
+    ) -> Result<(), JsValue> {
+        let send = Arc::new(SendWrapper::new(send));
+        let sleep = Arc::new(SendWrapper::new(sleep));
+        let new_id = SendWrapper::new(new_id);
+        let termination = if termination.is_function() {
+            let f = SendWrapper::new(termination.unchecked_into::<Function>());
+            Some(rumble::Termination::Custom(Arc::new(move |reason: &str| {
+                f.call1(&JsValue::NULL, &JsValue::from_str(reason))
+                    .ok()
+                    .and_then(|v| js_to_json(&v).ok())
+                    .unwrap_or(serde_json::Value::Null)
+            })))
+        } else if let Some(text) = termination.as_string() {
+            Some(rumble::Termination::Text(text))
+        } else if termination.as_bool() == Some(true) {
+            Some(rumble::Termination::Reason)
+        } else {
+            None
+        };
+        let config = rumble::WebhookConfig {
+            send: Arc::new(move |url: String, body: serde_json::Value| {
+                let send = send.clone();
+                Box::pin(SendWrapper::new(async move {
+                    let body = json_to_js(&body).map_err(|e| rumble::Error::new(format!("{e:?}")))?;
+                    call_js(&send, &Array::of2(&JsValue::from_str(&url), &body))
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| rumble::Error::new(format!("{e:?}")))
+                }))
+            }),
+            spawn: Arc::new(|task| runtime::spawn_detached(task)),
+            sleep: Arc::new(move |d: std::time::Duration| {
+                let sleep = sleep.clone();
+                Box::pin(SendWrapper::new(async move {
+                    let _ = call_js(&sleep, &Array::of1(&JsValue::from_f64(d.as_millis() as f64))).await;
+                }))
+            }),
+            new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),
+            max_lifetime: max_lifetime_ms.map(|ms| std::time::Duration::from_millis(ms as u64)),
+            termination,
+        };
+        let mut http = self.http.borrow_mut();
+        let rest = http.rest.as_mut().ok_or_else(|| err("webhooks need the REST API"))?;
+        rest.webhooks = Some(config);
+        Ok(())
     }
 
     /// Exposes a model as an object type with extra fields.

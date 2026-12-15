@@ -25,6 +25,10 @@ opentelemetry = { version = "0.33", optional = true, default-features = false, f
 axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
 futures-channel = { version = "0.3", optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+uuid = { version = "1", features = ["v4"] }
+
 [features]
 opentelemetry = ["dep:opentelemetry"]
 axum = ["dep:axum", "dep:futures-channel", "futures-util/sink"]

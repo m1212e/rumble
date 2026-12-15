@@ -24,3 +24,5 @@ curl -s -X POST localhost:8787/graphql -H 'content-type: application/json' -d '{
 echo
 curl -s localhost:8787/api/user/u1
 echo
+curl -s -X QUERY localhost:8787/api/users -H 'content-type: application/json' -d '{"limit":1}'
+echo

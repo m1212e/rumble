@@ -49,6 +49,12 @@ async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
     resolve: async (_root, args, _ctx, { db: tools }) =>
       (await tools.book.update({ where: (b) => b.id.eq(args.id), set: { title: args.title } })).length,
   });
+  r.mutationField("deleteBook", {
+    type: "Int!",
+    args: { id: "ID!" },
+    resolve: async (_root, args, _ctx, { db: tools }) =>
+      (await tools.book.update({ where: (b) => b.id.eq(args.id), set: { title: "deleted" } })).length,
+  });
   r.queryField("fail", {
     type: "String",
     resolve: () => {
@@ -68,7 +74,7 @@ describe("REST", () => {
     const orderBy = encodeURIComponent(JSON.stringify({ pages: "asc" }));
     const res = await get(r, `/api/books?where=${where}&orderBy=${orderBy}&limit=1`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([{ id: "b2", title: "The Left Hand of Darkness", pages: 304, authorId: "a1" }]);
+    expect(await res.json()).toEqual([{ id: "b2", title: "The Left Hand of Darkness", pages: 304, authorId: "a1", author: { id: "a1" } }]);
   });
 
   test("works with search, with the argument as JSON", async () => {
@@ -82,13 +88,48 @@ describe("REST", () => {
   test("gets one row by its id in the path, 404 if there is none", async () => {
     const r = await makeInstance();
     const res = await get(r, "/api/book/b3");
-    expect(await res.json()).toEqual({ id: "b3", title: "Small Gods", pages: 284, authorId: "a2" });
+    expect(await res.json()).toEqual({ id: "b3", title: "Small Gods", pages: 284, authorId: "a2", author: { id: "a2" } });
     expect((await get(r, "/api/book/nope")).status).toBe(404);
   });
 
   test("leaves out the columns the caller may not read", async () => {
     const r = await makeInstance();
-    expect(await (await get(r, "/api/author/a1")).json()).toEqual({ id: "a1", name: "Ursula Le Guin", secret: null });
+    expect(await (await get(r, "/api/author/a1")).json()).toEqual({
+      id: "a1",
+      name: "Ursula Le Guin",
+      secret: null,
+      books: [{ id: "b1" }, { id: "b2" }],
+    });
+  });
+
+  test("relationDepth returns that many levels of relations in full", async () => {
+    const r = await makeInstance({ relationDepth: 1 });
+    const book = (await (await get(r, "/api/book/b3")).json()) as any;
+    expect(book.author).toEqual({ id: "a2", name: "Terry Pratchett", secret: null, books: [{ id: "b3" }] });
+  });
+
+  test("queries answer QUERY with the arguments as a JSON body", async () => {
+    const r = await makeInstance();
+    const res = await get(r, "/api/books", {
+      method: "QUERY",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ where: { authorId: { eq: "a1" } }, orderBy: { pages: "asc" }, limit: 1 }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any[]).map((b) => b.id)).toEqual(["b2"]);
+    expect((await get(r, "/api/book/b3", { method: "QUERY" })).status).toBe(200);
+    const wrong = await get(r, "/api/books", { method: "POST", body: "{}" });
+    expect(wrong.status).toBe(405);
+    expect(wrong.headers.get("allow")).toBe("QUERY, GET");
+  });
+
+  test("mutations named after an HTTP verb use it, with ids in the path", async () => {
+    const r = await makeInstance();
+    const del = (admin: boolean) =>
+      get(r, "/api/deleteBook/b2", { method: "DELETE", headers: admin ? { "x-admin": "1" } : {} });
+    expect((await get(r, "/api/deleteBook/b2", { method: "POST" })).status).toBe(405);
+    expect(await (await del(false)).json()).toBe(0);
+    expect(await (await del(true)).json()).toBe(1);
   });
 
   test("counts", async () => {
@@ -135,10 +176,14 @@ describe("REST", () => {
   test("describes the routes as OpenAPI", async () => {
     const r = await makeInstance();
     const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
-    expect(doc.openapi).toBe("3.0.3");
+    expect(doc.openapi).toBe("3.2.0");
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining(["/api/books", "/api/book/{id}", "/api/booksCount", "/api/renameBook", "/api/fail"]),
     );
+    expect(doc.paths["/api/books"].query.requestBody.content["application/json"].schema.properties.limit).toEqual({
+      type: "integer",
+    });
+    expect(doc.paths["/api/deleteBook/{id}"].delete.operationId).toBe("deleteBook");
     expect(doc.paths["/api/book/{id}"].get.parameters[0]).toMatchObject({ name: "id", in: "path", required: true });
     expect(doc.paths["/api/renameBook"].post.requestBody.content["application/json"].schema.required).toEqual([
       "id",
@@ -146,6 +191,7 @@ describe("REST", () => {
     ]);
     const item = doc.paths["/api/books"].get.responses["200"].content["application/json"].schema.items;
     expect(item.properties.pages).toEqual({ type: "integer" });
+    expect(item.properties.author).toEqual({ type: "object", properties: { id: { type: "string" } } });
     expect(doc.components.schemas.BookWhereInputArgument.type).toBe("object");
     expect(r.openapi()).toEqual(doc);
   });
@@ -153,5 +199,111 @@ describe("REST", () => {
   test("is off unless enabled", async () => {
     const r = await makeInstance(false);
     expect((await get(r, "/api/books")).status).not.toBe(200);
+  });
+});
+
+describe("webhooks", () => {
+  type Hit = { path: string; body: any };
+  async function receiver() {
+    const hits: Hit[] = [];
+    let wake = () => {};
+    let failing = false;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        hits.push({ path: new URL(req.url).pathname, body: await req.json() });
+        wake();
+        return new Response(null, { status: failing ? 500 : 200 });
+      },
+    });
+    const next = async (): Promise<Hit> => {
+      const deadline = Date.now() + 3000;
+      while (hits.length === 0) {
+        if (Date.now() > deadline) throw new Error("no webhook call");
+        await new Promise<void>((r) => {
+          wake = r;
+          setTimeout(r, 50);
+        });
+      }
+      return hits.shift()!;
+    };
+    return {
+      url: (path: string) => `http://localhost:${server.port}${path}`,
+      next,
+      hits,
+      fail: () => {
+        failing = true;
+      },
+      stop: () => server.stop(true),
+    };
+  }
+  const json = (r: Awaited<ReturnType<typeof makeInstance>>, method: string, path: string, body?: unknown) =>
+    get(r, path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+  test("delivers events, restarts with new variables and stops", async () => {
+    const hook = await receiver();
+    const r = await makeInstance({ webhooks: { terminationMessage: true } });
+    const start = await json(r, "POST", "/api/webhook", {
+      subscription: "book",
+      variables: { id: "b1" },
+      url: hook.url("/a"),
+    });
+    expect(start.status).toBe(200);
+    const { id } = (await start.json()) as { id: string };
+    const first = await hook.next();
+    expect(first.path).toBe("/a");
+    expect(first.body.data.book).toMatchObject({ id: "b1", title: "The Dispossessed", author: { id: "a1" } });
+
+    await get(r, "/api/renameBook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-admin": "1" },
+      body: JSON.stringify({ id: "b1", title: "Changed" }),
+    });
+    expect((await hook.next()).body.data.book.title).toBe("Changed");
+
+    const update = await json(r, "POST", `/api/webhook/${id}`, { variables: { id: "b3" } });
+    expect(await update.json()).toEqual({ id });
+    expect((await hook.next()).body.data.book.id).toBe("b3");
+
+    expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(200);
+    expect((await hook.next()).body).toEqual({
+      extensions: { webhook: { termination: { reason: "Subscription terminated" } } },
+    });
+    expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(404);
+    hook.stop();
+    r.close();
+  });
+
+  test("stops on a delivery error and after the max lifetime", async () => {
+    const hook = await receiver();
+    const r = await makeInstance({
+      webhooks: { terminationMessage: (reason) => ({ why: reason }), maxSubscriptionWebhookLifetimeSeconds: 0.3 },
+    });
+    await json(r, "POST", "/api/webhook", { subscription: "books", variables: { limit: 1 }, url: hook.url("/life") });
+    expect((await hook.next()).body.data.books).toHaveLength(1);
+    expect((await hook.next()).body.extensions.webhook.termination).toEqual({
+      why: "Max subscription lifetime reached",
+    });
+
+    hook.fail();
+    await json(r, "POST", "/api/webhook", { subscription: "books", url: hook.url("/fail") });
+    expect((await hook.next()).body.data.books).toHaveLength(3);
+    expect((await hook.next()).body.extensions.webhook.termination).toEqual({
+      why: "Subscription stopped due to delivery error",
+    });
+    hook.stop();
+    r.close();
+  });
+
+  test("documents the webhook routes and rejects unknown subscriptions", async () => {
+    const r = await makeInstance({ webhooks: true });
+    const doc = r.openapi() as any;
+    expect(doc.paths["/api/webhook"].post.operationId).toBe("webhook_create");
+    expect(doc.components.schemas.WebhookCreateBody.properties.subscription.enum).toContain("books");
+    expect((await json(r, "POST", "/api/webhook", { subscription: "nope", url: "http://x" })).status).toBe(404);
   });
 });

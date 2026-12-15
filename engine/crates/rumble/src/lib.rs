@@ -18,6 +18,7 @@ pub mod http;
 pub mod loader;
 pub mod meta;
 pub mod pubsub;
+pub mod webhook;
 pub mod rest;
 mod session;
 pub mod types;
@@ -43,6 +44,7 @@ pub use graphql::{
     SchemaConfig,
 };
 pub use rest::RestConfig;
+pub use webhook::{Termination, WebhookConfig};
 pub use telemetry::{Telemetry, TelemetryConfig};
 pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
@@ -137,7 +139,8 @@ impl Builder {
             telemetry: self.telemetry,
         });
         let routes = Arc::new(rest::routes(schema.registry()));
-        Ok(Rumble { inner, schema, errors, routes })
+        let keys = Arc::new(rest::keys(schema.registry()));
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default() })
     }
 }
 
@@ -148,6 +151,8 @@ pub struct Rumble {
     schema: async_graphql::dynamic::Schema,
     errors: graphql::ErrorConfig,
     routes: Arc<Vec<rest::Route>>,
+    keys: Arc<rest::Keys>,
+    webhooks: webhook::Hooks,
 }
 
 impl Rumble {

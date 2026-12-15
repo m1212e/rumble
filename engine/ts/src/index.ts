@@ -39,6 +39,30 @@ export type * from "./types";
 
 const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
 
+/** Webhook delivery for subscriptions (see the `rest` option). */
+export type WebhookOptions = {
+  /** Stops a subscription after this many seconds. */
+  maxSubscriptionWebhookLifetimeSeconds?: number;
+  /**
+   * Sends `{ extensions: { webhook: { termination } } }` when a subscription
+   * stops: `true` with `{ reason }`, a string as the reason, or a function
+   * of the reason building `termination`.
+   */
+  terminationMessage?: boolean | string | ((reason: string) => unknown);
+  /** Delivers one message; throw to stop the subscription. Default: `fetch` POST of JSON. */
+  send?: (url: string, body: unknown) => Promise<void>;
+};
+
+async function postJson(url: string, body: unknown) {
+  const res = await fetch(url, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json" },
+  });
+  await res.body?.cancel();
+  if (!res.ok) throw new Error(`Failed to send data to ${url}: ${res.status} ${res.statusText}`);
+}
+
 export type RumbleOptions<DB, Ctx, Action extends string> = {
   /** A drizzle instance created with `relations` (node-postgres). */
   db: DB;
@@ -91,11 +115,28 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
     maxAge?: number;
   };
   /**
-   * Serves REST routes next to GraphQL: `GET /api/users`, `GET /api/user/{id}`,
-   * `POST /api/createPost` (one per query and mutation field), described at
+   * Serves REST routes next to GraphQL, one per root field, described at
    * `/api/openapi.json`. `true` uses `/api`.
+   *
+   * - Queries answer `QUERY` with the arguments as a JSON body, and `GET`
+   *   with them in the query string: `QUERY /api/users`, `GET /api/user/{id}`.
+   * - Mutations answer `POST`, or the verb their name starts with:
+   *   `deleteBook(id: ID!)` is `DELETE /api/deleteBook/{id}`, likewise for
+   *   `put`, `patch` and `post`.
+   * - Related rows come as their primary key (`"author": { "id": "a1" }`),
+   *   as in SOFA, after `relationDepth` levels returned in full (default 0).
+   * - `webhooks` delivers subscriptions to URLs, as SOFA did:
+   *   `POST /api/webhook` with `{ subscription, variables, url }` answers
+   *   `{ id }`; `POST /api/webhook/{id}` with `{ variables }` restarts it,
+   *   `DELETE /api/webhook/{id}` stops it.
    */
-  rest?: boolean | { basePath?: string };
+  rest?:
+    | boolean
+    | {
+        basePath?: string;
+        relationDepth?: number;
+        webhooks?: boolean | WebhookOptions;
+      };
   /**
    * OpenTelemetry tracing: spans for operations (`graphql.execute`,
    * `graphql.subscribe`, `graphql.subscribe.event`), ability checks
@@ -166,14 +207,32 @@ export async function rumble<
     });
   }
   const cors = options.cors;
+  const rest = options.rest === true ? {} : options.rest || undefined;
   builder.http(
     cors ? [cors.origin].flat() : undefined,
     cors?.credentials ?? false,
     cors?.allowedHeaders,
     cors?.maxAge,
     apiDocs,
-    options.rest ? (typeof options.rest === "object" ? options.rest.basePath : undefined) ?? "/api" : undefined,
+    rest ? (rest.basePath ?? "/api") : undefined,
+    rest?.relationDepth,
   );
+  if (rest?.webhooks) {
+    const hooks = rest.webhooks === true ? {} : rest.webhooks;
+    builder.webhooks(
+      hooks.send ?? postJson,
+      (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer: any = setTimeout(resolve, ms);
+          timer?.unref?.();
+        }),
+      () => crypto.randomUUID(),
+      hooks.maxSubscriptionWebhookLifetimeSeconds !== undefined
+        ? hooks.maxSubscriptionWebhookLifetimeSeconds * 1000
+        : undefined,
+      hooks.terminationMessage,
+    );
+  }
 
   let engine: Engine | undefined;
   const pathFn = (model: string, segments: string[]) =>
@@ -443,12 +502,11 @@ export async function rumble<
     return JSON.parse(result);
   }
 
-  /** Serves GraphQL over HTTP (GET and POST), fetch style. */
   /** Answers GraphQL over HTTP: GET, POST, CORS and, with `apiDocs`, GraphiQL. */
   async function handle(request: Request): Promise<Response> {
     const e = build();
     const headers = [...request.headers].flat();
-    const body = request.method === "POST" ? await request.text() : "";
+    const body = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
     const context = () => makeContext(request, {});
     const res = await e.handle(request.method, request.url, headers, body, context);
     if (res.events) {

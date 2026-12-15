@@ -23,7 +23,7 @@ const r = await rumble({
   db,
   context: async (request) => ({ userId: await userFrom(request) }),
   search: true, // pg_trgm fuzzy search on list queries
-  rest: true, // GET /api/users, GET /api/user/{id}, /api/openapi.json
+  rest: true, // QUERY or GET /api/users, GET /api/user/{id}, /api/openapi.json
 });
 
 r.abilityBuilder.users.allow("read");
@@ -61,6 +61,16 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
   for handler style servers like Bun. The context gets the client's
   `connectionParams`.
+- **REST** (`rest: true` or `rest: { basePath, relationDepth, webhooks }`):
+  one route per root field, in SOFA's shape. Queries answer `QUERY` with
+  the arguments as a JSON body (and `GET` with a query string). Mutations
+  answer `POST`, or the verb their name starts with: `deleteBook(id: ID!)`
+  is `DELETE /api/deleteBook/{id}`, likewise `put`, `patch`, `post`.
+  Related rows come as their key (`"author": { "id": "a1" }`) after
+  `relationDepth` levels in full (default 0). `webhooks` delivers
+  subscriptions to URLs like SOFA did (`POST /api/webhook`,
+  `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
+  `terminationMessage`). OpenAPI 3.2 at `/api/openapi.json`.
 - **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
@@ -81,7 +91,8 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `pubsub({ table }).updated(id)` after writes | nothing; `changed(table)` only after raw SQL |
 | `resolveRelationalRules`, statement size options | gone: relations load in one query per level |
 | `otel: { enabled: true }` | `otel: { tracer }` (or the global tracer) |
-| SOFA webhooks | not ported |
+| SOFA webhooks | `rest: { webhooks: true }`, same routes and options |
+| REST: `GET` queries, `POST` mutations | `QUERY` (or `GET`) queries; mutations use the verb in their name |
 | client generation | not ported yet |
 
 ## Rust

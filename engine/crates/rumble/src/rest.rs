@@ -1,11 +1,22 @@
-//! REST endpoints derived from the GraphQL schema, in the style of SOFA:
-//! every query field is a `GET` route, every mutation field a `POST` route,
-//! named after the field (`GET /api/users`, `GET /api/user/{id}`,
-//! `POST /api/createPost`). Arguments come from the query string (JSON for
-//! input objects and lists) or the JSON body; required `ID!` arguments are
-//! path segments. A route answers with the field's value; objects include
-//! their scalar fields (relations are left out, use GraphQL for those).
-//! `GET {base}/openapi.json` describes all routes.
+//! REST endpoints derived from the GraphQL schema, in the style of SOFA.
+//!
+//! Every root field is a route named after it under the base path:
+//!
+//! - Queries answer `QUERY` (RFC 9110 extension, arguments as a JSON body)
+//!   and `GET` (arguments in the query string, JSON for input objects and
+//!   lists): `QUERY /api/users`, `GET /api/user/{id}`. Required `ID!`
+//!   arguments are path segments.
+//! - Mutations answer `POST`, or the HTTP verb their name starts with:
+//!   `deleteBook(id: ID!)` is `DELETE /api/deleteBook/{id}`, `putBook` is
+//!   `PUT`, and so on for `patch` and `post`. Arguments come as a JSON body;
+//!   required `ID!` arguments are path segments except for `POST`.
+//! - Subscriptions are delivered to webhooks (see [`crate::webhook`]).
+//!
+//! A route answers with the field's value. Objects carry their scalar
+//! fields and embedded objects; related rows come as their primary key
+//! (`"author": { "id": "a1" }`, `"books": [{ "id": "b1" }]`), as SOFA does.
+//! [`RestConfig::relation_depth`] expands that many levels of relations in
+//! full first. `GET {base}/openapi.json` describes all routes.
 
 use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use serde_json::{json, Map, Value as Json};
@@ -17,24 +28,63 @@ use crate::Rumble;
 #[derive(Clone, Debug)]
 pub struct RestConfig {
     pub base_path: String,
+    /// How many levels of relations are returned in full before related
+    /// rows come as their primary key only. `0` (the default, as in SOFA):
+    /// `{ "id": "b1", "author": { "id": "a1" } }`; `1`: the author in full,
+    /// with its own relations as keys.
+    pub relation_depth: usize,
+    /// Subscriptions delivered to webhooks (`{base}/webhook`).
+    pub webhooks: Option<crate::webhook::WebhookConfig>,
 }
 
 impl Default for RestConfig {
     fn default() -> Self {
-        Self { base_path: "/api".into() }
+        Self { base_path: "/api".into(), relation_depth: 0, webhooks: None }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Query,
+    Mutation,
+    /// Not a route: served through webhooks.
+    Subscription,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
-    mutation: bool,
-    field: String,
+    pub(crate) kind: Kind,
+    pub(crate) field: String,
     description: Option<String>,
     /// Path segments after the field name, by argument name.
     path_args: Vec<String>,
     args: Vec<(String, String)>,
     ty: String,
-    selection: String,
+    /// The HTTP method of a mutation.
+    method: &'static str,
+}
+
+impl Route {
+    /// The GraphQL operation for this route with the given variables.
+    pub(crate) fn operation(&self, registry: &Registry, keys: &Keys, config: &RestConfig, variables: &Map<String, Json>) -> String {
+        // required arguments are always passed, so a missing one is reported
+        let given: Vec<&(String, String)> =
+            self.args.iter().filter(|(n, t)| variables.contains_key(n) || t.ends_with('!')).collect();
+        let decls: Vec<String> = given.iter().map(|(n, t)| format!("${n}: {t}")).collect();
+        let pass: Vec<String> = given.iter().map(|(n, _)| format!("{n}: ${n}")).collect();
+        format!(
+            "{} {}{{ {}{} {} }}",
+            match self.kind {
+                Kind::Query => "query",
+                Kind::Mutation => "mutation",
+                Kind::Subscription => "subscription",
+            },
+            if decls.is_empty() { String::new() } else { format!("({}) ", decls.join(", ")) },
+            self.field,
+            if pass.is_empty() { String::new() } else { format!("({})", pass.join(", ")) },
+            selection(registry, keys, &self.ty, 0, config.relation_depth),
+        )
+    }
 }
 
 /// The named type of a type reference like `[User!]!`.
@@ -42,27 +92,66 @@ fn named(ty: &str) -> &str {
     ty.trim_matches(|c| c == '[' || c == ']' || c == '!')
 }
 
-fn selection(registry: &Registry, ty: &str, depth: usize) -> String {
+/// Primary key fields per object type: the arguments of its single query.
+pub(crate) type Keys = std::collections::HashMap<String, Vec<String>>;
+
+pub(crate) fn keys(registry: &Registry) -> Keys {
+    let mut keys = Keys::new();
+    if let Some(MetaType::Object { fields, .. }) = registry.types.get(registry.query_type.as_str()) {
+        for f in fields.values() {
+            if f.ty.ends_with('!') && !f.ty.starts_with('[') && !f.args.is_empty() && f.args.values().all(|a| a.ty == "ID!") {
+                keys.entry(named(&f.ty).to_string())
+                    .or_insert_with(|| f.args.keys().map(|k| k.to_string()).collect());
+            }
+        }
+    }
+    keys
+}
+
+/// How a route shows a field of an object type.
+enum Shape<'a> {
+    Leaf,
+    /// An embedded object, or a relation still within the relation depth.
+    Expand,
+    /// A relation past the relation depth: the related rows' keys.
+    Keys(&'a [String]),
+    Skip,
+}
+
+fn shape<'a>(registry: &Registry, keys: &'a Keys, f: &async_graphql::registry::MetaField, depth: usize, relations: usize) -> Shape<'a> {
+    if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
+        return Shape::Skip;
+    }
+    match registry.types.get(named(&f.ty)) {
+        Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => Shape::Leaf,
+        Some(MetaType::Object { .. }) => match keys.get(named(&f.ty)) {
+            Some(_) if relations > 0 => Shape::Expand,
+            Some(key) => Shape::Keys(key),
+            None if f.args.is_empty() && depth < 3 => Shape::Expand,
+            None => Shape::Skip,
+        },
+        _ => Shape::Skip,
+    }
+}
+
+/// What a route selects of a type (see the module docs).
+fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize) -> String {
     let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) else {
         return String::new();
     };
     let mut out = Vec::new();
     for f in fields.values() {
-        if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
-            continue;
-        }
-        match registry.types.get(named(&f.ty)) {
-            Some(MetaType::Object { .. }) => {
-                // custom object values; relations (which take arguments) are left out
-                if f.args.is_empty() && depth < 3 {
-                    let inner = selection(registry, &f.ty, depth + 1);
-                    if !inner.is_empty() {
-                        out.push(format!("{} {inner}", f.name));
-                    }
+        match shape(registry, keys, f, depth, relations) {
+            Shape::Leaf => out.push(f.name.clone()),
+            Shape::Keys(key) => out.push(format!("{} {{ {} }}", f.name, key.join(" "))),
+            Shape::Expand => {
+                let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
+                let inner = selection(registry, keys, &f.ty, depth + 1, relations);
+                if !inner.is_empty() {
+                    out.push(format!("{} {inner}", f.name));
                 }
             }
-            Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => out.push(f.name.clone()),
-            _ => {}
+            Shape::Skip => {}
         }
     }
     if out.is_empty() {
@@ -72,12 +161,26 @@ fn selection(registry: &Registry, ty: &str, depth: usize) -> String {
     }
 }
 
+/// The HTTP method a mutation's name asks for, `POST` otherwise.
+fn mutation_method(name: &str) -> &'static str {
+    for (prefix, method) in [("post", "POST"), ("put", "PUT"), ("patch", "PATCH"), ("delete", "DELETE")] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_uppercase() || c == '_') {
+                return method;
+            }
+        }
+    }
+    "POST"
+}
+
 pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
     let mut routes = Vec::new();
-    let roots = [(registry.query_type.as_str(), false)]
+    let roots = [(registry.query_type.as_str(), Kind::Query)]
         .into_iter()
-        .chain(registry.mutation_type.as_deref().map(|m| (m, true)));
-    for (root, mutation) in roots {
+        .chain(registry.mutation_type.as_deref().map(|m| (m, Kind::Mutation)))
+        .chain(registry.subscription_type.as_deref().map(|s| (s, Kind::Subscription)));
+    for (root, kind) in roots {
+        let mutation = kind == Kind::Mutation;
         let Some(MetaType::Object { fields, .. }) = registry.types.get(root) else {
             continue;
         };
@@ -85,19 +188,21 @@ pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
             if f.name.starts_with("__") {
                 continue;
             }
-            let path_args = if mutation {
+            let method = if mutation { mutation_method(&f.name) } else { "QUERY" };
+            // required ids are path segments, except for POST (creating)
+            let path_args = if method == "POST" {
                 vec![]
             } else {
                 f.args.values().filter(|a| a.ty == "ID!").map(|a| a.name.clone()).collect()
             };
             routes.push(Route {
-                mutation,
+                kind,
                 field: f.name.clone(),
                 description: f.description.clone(),
                 path_args,
                 args: f.args.values().map(|a| (a.name.clone(), a.ty.clone())).collect(),
                 ty: f.ty.clone(),
-                selection: selection(registry, &f.ty, 0),
+                method,
             });
         }
     }
@@ -154,7 +259,7 @@ fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
         .unwrap_or(400)
 }
 
-fn json_response(status: u16, body: &Json) -> HttpResponse {
+pub(crate) fn json_response(status: u16, body: &Json) -> HttpResponse {
     HttpResponse::new(status, "application/json; charset=utf-8", body.to_string())
 }
 
@@ -190,58 +295,59 @@ impl Rumble {
         let Some(name) = segments.first() else {
             return Some(json_response(404, &json!({ "errors": [{ "message": "no such route" }] })));
         };
-        let Some(route) = self.routes.iter().find(|r| &r.field == name && r.path_args.len() == segments.len() - 1) else {
+        if segments[0] == "webhook" {
+            if let Some(webhooks) = &config.webhooks {
+                return Some(self.webhook(config, webhooks, &method, &segments[1..], request, ctx).await);
+            }
+        }
+        let Some(route) = self
+            .routes
+            .iter()
+            .find(|r| r.kind != Kind::Subscription && &r.field == name && r.path_args.len() == segments.len() - 1)
+        else {
             return Some(json_response(404, &json!({ "errors": [{ "message": format!("no route `{name}`") }] })));
         };
-        let expected = if route.mutation { "POST" } else { "GET" };
-        if method != expected {
-            let mut res = json_response(405, &json!({ "errors": [{ "message": format!("use {expected}") }] }));
-            res.headers.push(("allow".into(), expected.into()));
+        let allowed: &[&str] = if route.kind == Kind::Mutation { &[route.method] } else { &["QUERY", "GET"] };
+        if !allowed.contains(&method.as_str()) {
+            let allow = allowed.join(", ");
+            let mut res = json_response(405, &json!({ "errors": [{ "message": format!("use {allow}") }] }));
+            res.headers.push(("allow".into(), allow));
             return Some(res);
         }
 
         let registry = self.schema.registry();
         let mut variables = Map::new();
+        let unknown = |k: &str| json_response(400, &json!({ "errors": [{ "message": format!("unknown argument `{k}`") }] }));
+        for (k, v) in query_params(&request.url) {
+            let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
+                return Some(unknown(&k));
+            };
+            match arg_value(registry, ty, &v) {
+                Ok(value) => {
+                    variables.insert(k, value);
+                }
+                Err(e) => {
+                    return Some(json_response(400, &json!({ "errors": [{ "message": format!("argument `{k}`: {e}") }] })));
+                }
+            }
+        }
+        if method != "GET" && !request.body.is_empty() {
+            match serde_json::from_slice::<Json>(&request.body) {
+                Ok(Json::Object(body)) => {
+                    if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+                        return Some(unknown(k));
+                    }
+                    variables.extend(body)
+                }
+                _ => {
+                    return Some(json_response(400, &json!({ "errors": [{ "message": "send the arguments as a JSON object" }] })));
+                }
+            }
+        }
         for (name, value) in route.path_args.iter().zip(&segments[1..]) {
             variables.insert(name.clone(), Json::String(value.clone()));
         }
-        if route.mutation {
-            if !request.body.is_empty() {
-                match serde_json::from_slice::<Json>(&request.body) {
-                    Ok(Json::Object(body)) => variables.extend(body),
-                    _ => {
-                        return Some(json_response(400, &json!({ "errors": [{ "message": "send the arguments as a JSON object" }] })));
-                    }
-                }
-            }
-        } else {
-            for (k, v) in query_params(&request.url) {
-                let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
-                    return Some(json_response(400, &json!({ "errors": [{ "message": format!("unknown argument `{k}`") }] })));
-                };
-                match arg_value(registry, ty, &v) {
-                    Ok(value) => {
-                        variables.insert(k, value);
-                    }
-                    Err(e) => {
-                        return Some(json_response(400, &json!({ "errors": [{ "message": format!("argument `{k}`: {e}") }] })));
-                    }
-                }
-            }
-        }
-        // required arguments are always passed, so a missing one is reported
-        let given: Vec<&(String, String)> =
-            route.args.iter().filter(|(n, t)| variables.contains_key(n) || t.ends_with('!')).collect();
-        let decls: Vec<String> = given.iter().map(|(n, t)| format!("${n}: {t}")).collect();
-        let pass: Vec<String> = given.iter().map(|(n, _)| format!("{n}: ${n}")).collect();
-        let query = format!(
-            "{} {}{{ {}{} {} }}",
-            if route.mutation { "mutation" } else { "query" },
-            if decls.is_empty() { String::new() } else { format!("({}) ", decls.join(", ")) },
-            route.field,
-            if pass.is_empty() { String::new() } else { format!("({})", pass.join(", ")) },
-            route.selection,
-        );
+        let query = route.operation(registry, &self.keys, config, &variables);
         let ctx = match ctx.await {
             Ok(c) => c,
             Err(e) => return Some(json_response(500, &json!({ "errors": [{ "message": e.message() }] }))),
@@ -262,49 +368,67 @@ impl Rumble {
         let base = config.base_path.trim_end_matches('/');
         let mut paths = Map::new();
         let mut used = Vec::new();
-        for r in self.routes.iter() {
+        for r in self.routes.iter().filter(|r| r.kind != Kind::Subscription) {
+            let mutation = r.kind == Kind::Mutation;
             let mut path = format!("{base}/{}", r.field);
             for p in &r.path_args {
                 path.push_str(&format!("/{{{p}}}"));
             }
-            let mut parameters = Vec::new();
+            let mut path_params = Vec::new();
+            let mut query_params = Vec::new();
             let mut body = Map::new();
             let mut required = Vec::new();
             for (name, ty) in &r.args {
                 let schema = type_schema(registry, ty, &mut used);
-                if r.mutation {
-                    body.insert(name.clone(), schema);
-                    if ty.ends_with('!') {
-                        required.push(Json::String(name.clone()));
-                    }
+                if r.path_args.contains(name) {
+                    path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
+                    continue;
+                }
+                let complex = ty.starts_with('[')
+                    || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
+                let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
+                if complex {
+                    p["content"] = json!({ "application/json": { "schema": schema.clone() } });
                 } else {
-                    let place = if r.path_args.contains(name) { "path" } else { "query" };
-                    let complex = ty.starts_with('[')
-                        || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
-                    let mut p = json!({ "name": name, "in": place, "required": ty.ends_with('!') });
-                    if complex {
-                        p["content"] = json!({ "application/json": { "schema": schema } });
-                    } else {
-                        p["schema"] = schema;
+                    p["schema"] = schema.clone();
+                }
+                query_params.push(p);
+                body.insert(name.clone(), schema);
+                if ty.ends_with('!') {
+                    required.push(Json::String(name.clone()));
+                }
+            }
+            let output = output_schema(registry, &self.keys, &r.ty, 0, config.relation_depth, &mut used);
+            let op = |id: String, parameters: Vec<Json>, with_body: bool| {
+                let mut op = json!({
+                    "operationId": id,
+                    "parameters": parameters,
+                    "responses": {
+                        "200": { "description": "", "content": { "application/json": { "schema": output } } },
+                        "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
                     }
-                    parameters.push(p);
+                });
+                if let Some(d) = &r.description {
+                    op["description"] = Json::String(d.clone());
                 }
-            }
-            let mut op = json!({
-                "operationId": r.field,
-                "parameters": parameters,
-                "responses": {
-                    "200": { "description": "", "content": { "application/json": { "schema": output_schema(registry, &r.ty, 0, &mut used) } } },
-                    "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
+                if with_body && !body.is_empty() {
+                    op["requestBody"] = json!({
+                        "required": !required.is_empty(),
+                        "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } },
+                    });
                 }
-            });
-            if let Some(d) = &r.description {
-                op["description"] = Json::String(d.clone());
+                op
+            };
+            let mut item = Map::new();
+            if mutation {
+                item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params.clone(), true));
+            } else {
+                item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
+                let mut get_params = path_params.clone();
+                get_params.extend(query_params);
+                item.insert("get".into(), op(format!("{}_get", r.field), get_params, false));
             }
-            if r.mutation {
-                op["requestBody"] = json!({ "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } } });
-            }
-            paths.insert(path, json!({ if r.mutation { "post" } else { "get" }: op }));
+            paths.insert(path, Json::Object(item));
         }
         let mut schemas = Map::new();
         let mut i = 0;
@@ -315,13 +439,62 @@ impl Rumble {
             }
             i += 1;
         }
+        if config.webhooks.is_some() {
+            webhook_docs(&self.routes, base, &mut paths, &mut schemas);
+        }
         json!({
-            "openapi": "3.0.3",
+            "openapi": "3.2.0",
             "info": { "title": "rumble API", "version": "1.0.0" },
             "paths": paths,
             "components": { "schemas": schemas },
         })
     }
+}
+
+fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, schemas: &mut Map<String, Json>) {
+    let subscriptions: Vec<&str> =
+        routes.iter().filter(|r| r.kind == Kind::Subscription).map(|r| r.field.as_str()).collect();
+    let id = json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } });
+    let answer = json!({ "200": { "description": "The subscription", "content": { "application/json": {
+        "schema": { "$ref": "#/components/schemas/WebhookDetailResponse" } } } } });
+    paths.insert(format!("{base}/webhook"), json!({ "post": {
+        "operationId": "webhook_create",
+        "description": "Starts a subscription; every event is POSTed to `url` as a GraphQL result.",
+        "requestBody": { "required": true, "content": { "application/json": {
+            "schema": { "$ref": "#/components/schemas/WebhookCreateBody" } } } },
+        "responses": answer,
+    } }));
+    paths.insert(format!("{base}/webhook/{{id}}"), json!({
+        "post": {
+            "operationId": "webhook_update",
+            "description": "Restarts a subscription with new variables.",
+            "parameters": [id],
+            "requestBody": { "required": true, "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookUpdateBody" } } } },
+            "responses": answer,
+        },
+        "delete": {
+            "operationId": "webhook_delete",
+            "description": "Stops a subscription.",
+            "parameters": [id],
+            "responses": answer,
+        },
+    }));
+    let variables = json!({ "type": "object", "description": "The subscription's arguments." });
+    schemas.insert("WebhookCreateBody".into(), json!({
+        "type": "object",
+        "required": ["subscription", "url"],
+        "properties": {
+            "subscription": { "type": "string", "enum": subscriptions, "description": "The subscription field." },
+            "variables": variables,
+            "url": { "type": "string", "format": "uri", "description": "Where events are POSTed." },
+        },
+    }));
+    schemas.insert("WebhookUpdateBody".into(), json!({ "type": "object", "properties": { "variables": variables } }));
+    schemas.insert("WebhookDetailResponse".into(), json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "Use it to update or stop the subscription." } },
+    }));
 }
 
 fn scalar_schema(name: &str) -> Option<Json> {
@@ -397,27 +570,35 @@ fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<St
 }
 
 /// The schema of a route's response: the fields [`selection`] picks.
-fn output_schema(registry: &Registry, ty: &str, depth: usize, used: &mut Vec<String>) -> Json {
+fn output_schema(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize, used: &mut Vec<String>) -> Json {
     if let Some(inner) = ty.trim_end_matches('!').strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        return json!({ "type": "array", "items": output_schema(registry, inner, depth, used) });
+        return json!({ "type": "array", "items": output_schema(registry, keys, inner, depth, relations, used) });
     }
     let Some(MetaType::Object { fields, description, .. }) = registry.types.get(named(ty)) else {
         return type_schema(registry, ty, used);
     };
     let mut props = Map::new();
     for f in fields.values() {
-        if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
-            continue;
-        }
-        match registry.types.get(named(&f.ty)) {
-            Some(MetaType::Object { .. }) if f.args.is_empty() && depth < 3 => {
-                props.insert(f.name.clone(), output_schema(registry, &f.ty, depth + 1, used));
+        let schema = match shape(registry, keys, f, depth, relations) {
+            Shape::Leaf => type_schema(registry, &f.ty, used),
+            Shape::Keys(key) => {
+                let Some(MetaType::Object { fields: target, .. }) = registry.types.get(named(&f.ty)) else { continue };
+                let mut item = Map::new();
+                for k in key {
+                    if let Some(kf) = target.get(k.as_str()) {
+                        item.insert(k.clone(), type_schema(registry, &kf.ty, used));
+                    }
+                }
+                let item = json!({ "type": "object", "properties": item });
+                if f.ty.starts_with('[') { json!({ "type": "array", "items": item }) } else { item }
             }
-            Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => {
-                props.insert(f.name.clone(), type_schema(registry, &f.ty, used));
+            Shape::Expand => {
+                let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
+                output_schema(registry, keys, &f.ty, depth + 1, relations, used)
             }
-            _ => {}
-        }
+            Shape::Skip => continue,
+        };
+        props.insert(f.name.clone(), schema);
     }
     json!({ "type": "object", "properties": props, "description": description })
 }
