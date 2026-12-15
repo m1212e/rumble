@@ -160,14 +160,15 @@ export async function rumble<
     },
   });
 
-  const abilityBuilder = new Proxy({} as Record<string, ReturnType<typeof tableBuilder>>, {
-    get(cache, table) {
-      if (typeof table !== "string") return undefined;
-      if (!columns[table]) throw new RumbleError(`rumble: unknown table "${table}"`);
-      cache[table] ??= tableBuilder(table);
-      return cache[table];
+  const abilityBuilder = new Proxy(
+    Object.fromEntries(Object.keys(columns).map((t) => [t, tableBuilder(t)])),
+    {
+      get(builders, table) {
+        if (typeof table !== "string" || table in builders) return builders[table as string];
+        throw new RumbleError(`rumble: unknown table "${table}"`);
+      },
     },
-  }) as {
+  ) as {
     [T in Tables]: {
       allow(action: Action | readonly Action[]): {
         when(condition: AbilityCondition<FieldsOf<DB, T>, Ctx, RowOf<DB, T>>): void;

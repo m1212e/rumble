@@ -1,7 +1,7 @@
 // Turns a drizzle schema and its relations into the catalog the engine
 // builds its Toasty models from.
 
-import { getColumns, getTableName } from "drizzle-orm";
+import { getColumns, getTableName, is, View } from "drizzle-orm";
 import { RumbleError } from "./error";
 
 export type CatalogField = {
@@ -49,13 +49,14 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
   catalog: Catalog;
   columns: ColumnInfo;
 } {
-  const tables = Object.entries(relations) as [string, any][];
+  // views have no primary key and are not exposed
+  const tables = (Object.entries(relations) as [string, any][]).filter(([, e]) => !is(e.table, View));
   const keyOfTable = new Map<any, string>();
   for (const [key, entry] of tables) keyOfTable.set(entry.table, key);
 
   // ts key of a column object, per table
   const columnKey = (tableKey: string, column: any) => {
-    const cols = getColumns(relations[tableKey].table) as Record<string, any>;
+    const cols = getColumns(relations[tableKey]!.table) as Record<string, any>;
     const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
     if (!found) throw new RumbleError(`column ${columnOf(column).name} not found on ${tableKey}`);
     return found[0];

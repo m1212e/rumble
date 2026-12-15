@@ -124,19 +124,34 @@ impl Session {
         &self,
         model: ModelId,
         args: &[(async_graphql::Name, Gql)],
+        action: Option<&str>,
     ) -> Result<ListArgs, Error> {
         let meta = self.inner.meta.clone();
         let mut out = ListArgs::from_arguments(&meta, model, &[])?;
+        // client filters and sorting only see what the requester may read:
+        // the listed model with the action it is read with, related models
+        // with the read action
         let mut models = std::collections::HashSet::new();
-        models.insert(model);
         for (name, value) in args {
-            if name.as_str() == "where" {
-                where_input::models_used(&meta, model, value, &mut models);
+            match (name.as_str(), value) {
+                (_, Gql::Null) => {}
+                ("where", _) => {
+                    models.insert(model);
+                    where_input::models_used(&meta, model, value, &mut models);
+                }
+                ("orderBy", _) => {
+                    models.insert(model);
+                }
+                _ => {}
             }
         }
         let mut abilities = HashMap::new();
         for m in models {
-            abilities.insert(m, self.ability(m, &self.inner.read_action).await?);
+            let a = match action {
+                Some(a) if m == model => a,
+                _ => self.inner.read_action.as_str(),
+            };
+            abilities.insert(m, self.ability(m, a).await?);
         }
         let guard = where_input::Guard { abilities };
         let m = meta.model(model);
@@ -442,7 +457,7 @@ impl Session {
             };
             let key = child.alias().unwrap_or(child.name()).to_string();
             let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
-            let args = self.list_args(relation.target, &arguments).await?;
+            let args = self.list_args(relation.target, &arguments, None).await?;
             self.load_relation(relation, rows, &key, args, &child).await?;
         }
         Ok(())
