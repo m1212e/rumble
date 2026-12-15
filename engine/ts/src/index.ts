@@ -5,6 +5,7 @@ import { catalogFromDrizzle } from "./catalog";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
+import type { PubSub } from "./pubsub";
 import { registerBuiltInTypes } from "./scalars";
 import type {
   AppFilterBuilder,
@@ -19,9 +20,10 @@ import type {
   RowOf,
   TableKeys,
 } from "./types";
-import { type Engine, EngineBuilder, GrantAnswer, type Session } from "./wasm";
+import { type Engine, EngineBuilder, GrantAnswer, type Listener, type Session } from "./wasm";
 
 export { pgDriver, type Driver } from "./driver";
+export { postgresPubSub, type PubSub, redisPubSub } from "./pubsub";
 export { RumbleError } from "./error";
 export { and, Filter, not, or } from "./filters";
 export {
@@ -38,8 +40,18 @@ const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
 export type RumbleOptions<DB, Ctx, Action extends string> = {
   /** A drizzle instance created with `relations` (node-postgres). */
   db: DB;
-  /** Builds the context of a request; ability rules and resolvers get it. */
-  context?: (request: Request) => Ctx | Promise<Ctx>;
+  /**
+   * Builds the context of a request; ability rules and resolvers get it.
+   * For a WebSocket, `request` is the upgrade request and `connectionParams`
+   * what the client sent when connecting (e.g. a token).
+   */
+  context?: (request: Request, extra: { connectionParams?: Record<string, unknown> }) => Ctx | Promise<Ctx>;
+  /**
+   * Shares changes with other instances of the server, so live queries see
+   * writes made anywhere: `postgresPubSub(pool)`, `redisPubSub(...)` or your
+   * own. Not needed for a single instance.
+   */
+  pubsub?: PubSub;
   /** Caps list reads that ask for no limit. */
   defaultLimit?: number | null;
   /** The actions abilities can grant. */
@@ -124,7 +136,15 @@ export async function rumble<
     limit(options.limits?.maxDirectives, 50),
     apiDocs,
   );
-  builder.errors(!apiDocs, options.onError ?? ((message: string) => console.error("rumble:", message)));
+  const onError = options.onError ?? ((message: string) => console.error("rumble:", message));
+  builder.errors(!apiDocs, onError);
+  const pubsub = options.pubsub;
+  const instance = crypto.randomUUID();
+  if (pubsub) {
+    builder.onChange((table: string) => {
+      Promise.resolve(pubsub.publish(`${instance}:${table}`)).catch((e) => onError(`pubsub publish failed: ${e}`));
+    });
+  }
   const cors = options.cors;
   builder.http(
     cors ? [cors.origin].flat() : undefined,
@@ -318,9 +338,24 @@ export async function rumble<
     builder.mutationField(fieldDef(name, config));
   }
 
+  let unsubscribe: Promise<(() => void) | void | undefined> | undefined;
   const build = () => {
-    engine ??= builder.build();
-    return engine;
+    if (engine) return engine;
+    const e = builder.build();
+    engine = e;
+    if (pubsub) {
+      unsubscribe = Promise.resolve(
+        pubsub.subscribe((message) => {
+          const i = message.indexOf(":");
+          // this instance's own changes were delivered already
+          if (i > 0 && message.slice(0, i) !== instance) e.notify(message.slice(i + 1));
+        }),
+      ).catch((err) => {
+        onError(`pubsub subscribe failed: ${err}`);
+        return undefined;
+      });
+    }
+    return e;
   };
 
   /** Reads and writes through the caller's abilities. */
@@ -393,9 +428,116 @@ export async function rumble<
     const e = build();
     const headers = [...request.headers].flat();
     const body = request.method === "POST" ? await request.text() : "";
-    const context = () => (options.context ? options.context(request) : ({} as Ctx));
+    const context = () => makeContext(request, {});
     const res = await e.handle(request.method, request.url, headers, body, context);
+    if (res.events) {
+      // a subscription: server-sent events until the client goes away
+      const events: Listener = res.events;
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          events.start(
+            (chunk: string) => controller.enqueue(encoder.encode(chunk)),
+            () => controller.close(),
+          );
+        },
+        cancel() {
+          events.close();
+        },
+      });
+      request.signal?.addEventListener("abort", () => events.close());
+      return new Response(stream, { status: res.status, headers: res.headers });
+    }
     return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: res.headers });
+  }
+
+  const makeContext = (request: Request, extra: { connectionParams?: Record<string, unknown> }) =>
+    options.context ? options.context(request, extra) : ({} as Ctx);
+
+  /**
+   * Runs a subscription (or any operation) for the caller described by
+   * `context`: a live query yields its result now and again whenever it
+   * changes. Stop it with `break` or `return()`.
+   */
+  function subscribe(request: GraphQLRequest, context: Ctx): AsyncIterableIterator<GraphQLResponse> {
+    const e = build();
+    const listener = e.subscribe(
+      e.session(context),
+      request.query,
+      request.variables ? JSON.stringify(request.variables) : undefined,
+      request.operationName ?? undefined,
+    );
+    const queue: GraphQLResponse[] = [];
+    let done = false;
+    let wake: (() => void) | undefined;
+    listener.start(
+      (json: string) => {
+        queue.push(JSON.parse(json));
+        wake?.();
+      },
+      () => {
+        done = true;
+        wake?.();
+      },
+    );
+    const stop = () => {
+      if (!done) listener.close();
+      done = true;
+      wake?.();
+    };
+    return {
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      async next() {
+        while (queue.length === 0 && !done) await new Promise<void>((r) => (wake = r));
+        wake = undefined;
+        const value = queue.shift();
+        return value ? { value, done: false } : { value: undefined, done: true };
+      },
+      async return() {
+        stop();
+        return { value: undefined, done: true };
+      },
+    };
+  }
+
+  /**
+   * Serves GraphQL over a WebSocket (protocol `graphql-transport-ws`, as
+   * spoken by the `graphql-ws` client) for runtimes with handler style
+   * sockets, like Bun: create the connection in `open`, pass it each
+   * `message` and call `close` when the socket closes. `request` is the
+   * upgrade request, for the context.
+   */
+  function websocket(
+    socket: { send(data: string): void; close(code?: number, reason?: string): void },
+    request?: Request,
+  ) {
+    const e = build();
+    const conn = e.websocket(
+      (connectionParams: Record<string, unknown> | null) =>
+        makeContext(request ?? new Request("http://localhost/"), { connectionParams: connectionParams ?? undefined }),
+      (data: string) => socket.send(data),
+      (code: number, reason: string) => socket.close(code, reason),
+    );
+    return {
+      message: (data: string | ArrayBuffer | Uint8Array) =>
+        conn.receive(typeof data === "string" ? data : new TextDecoder().decode(data)),
+      close: () => conn.close(),
+    };
+  }
+
+  /**
+   * Serves GraphQL over a standard `WebSocket` (Deno, Cloudflare Workers,
+   * Node's `ws`), wiring its events. Accept the upgrade with the
+   * `graphql-transport-ws` protocol.
+   */
+  function handleWebSocket(socket: WebSocketLike, request?: Request) {
+    const conn = websocket(socket, request);
+    socket.addEventListener("message", (event: { data: unknown }) =>
+      conn.message(event.data as string | ArrayBuffer),
+    );
+    socket.addEventListener("close", () => conn.close());
   }
 
   return {
@@ -414,8 +556,21 @@ export async function rumble<
     },
     execute,
     handle,
+    subscribe,
+    websocket,
+    handleWebSocket,
+    /**
+     * Announces that rows of `table` changed outside rumble (raw SQL, another
+     * service), so live queries reading it run again. rumble's own writes
+     * announce themselves.
+     */
+    changed: (table: Tables) => build().changed(table),
     /** The schema in SDL. */
     sdl: () => build().sdl(),
+    /** Stops listening to the `pubsub`, e.g. before closing its connections. */
+    close: async () => {
+      (await unsubscribe)?.();
+    },
   };
 }
 
@@ -429,5 +584,15 @@ function defaultTypeName(table: string) {
 }
 
 export type Rumble = Awaited<ReturnType<typeof rumble>>;
+
+/** The WebSocket subprotocol rumble speaks. */
+export const WEBSOCKET_PROTOCOL = "graphql-transport-ws";
+
+type WebSocketLike = {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  addEventListener(type: "close", listener: () => void): void;
+};
 // silence unused type helper import in some TS setups
 export type { ArgsOf };

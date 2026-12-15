@@ -18,6 +18,7 @@ use rumble::{
     BoxFuture, Builder, Catalog, CountConfig, CustomField, Grant, ObjectConfig, Outcome, Output,
     QueryConfig, ResolveParams, Rule,
 };
+use futures_util::StreamExt;
 use send_wrapper::SendWrapper;
 use toasty_core::stmt::{Expr, Path};
 use wasm_bindgen::prelude::*;
@@ -478,6 +479,19 @@ impl EngineBuilder {
     }
 
     /// Masks internal error messages; `report(message)` sees each of them.
+    /// Sees every change this instance makes (a table name), to share it
+    /// with other instances through a broker.
+    #[wasm_bindgen(js_name = onChange)]
+    pub fn on_change(&self, f: Function) -> Result<(), JsValue> {
+        let f = SendWrapper::new(f);
+        with(self, |b| {
+            b.on_change = Some(Arc::new(move |table: &str| {
+                let _ = f.call1(&JsValue::NULL, &JsValue::from_str(table));
+            }));
+            Ok(())
+        })
+    }
+
     pub fn errors(&self, mask: bool, report: JsValue) -> Result<(), JsValue> {
         let report = report.dyn_into::<Function>().ok().map(SendWrapper::new);
         with(self, |b| {
@@ -692,9 +706,83 @@ impl Engine {
                 headers.push(&Array::of2(&k.into(), &v.into()));
             }
             Reflect::set(&out, &"headers".into(), &headers)?;
-            Reflect::set(&out, &"body".into(), &String::from_utf8_lossy(&response.body).into_owned().into())?;
+            match response.body {
+                rumble::Body::Bytes(bytes) => {
+                    Reflect::set(&out, &"body".into(), &String::from_utf8_lossy(&bytes).into_owned().into())?;
+                }
+                rumble::Body::Stream(events) => {
+                    let events = events.map(|chunk| String::from_utf8_lossy(&chunk).into_owned()).boxed();
+                    Reflect::set(&out, &"events".into(), &Listener::new(events).into())?;
+                }
+            }
             Ok(out.into())
         })
+    }
+
+    /// Announces that rows of `table` changed outside the engine, so live
+    /// queries reading it run again. Forwarded like the engine's own writes.
+    pub fn changed(&self, table: &str) {
+        self.inner.changed(table);
+        runtime::pump();
+    }
+
+    /// Delivers a change another instance announced.
+    pub fn notify(&self, table: &str) {
+        self.inner.notify(table);
+        runtime::pump();
+    }
+
+    /// Executes a request that may be a subscription; `start` the returned
+    /// listener to receive each JSON response.
+    pub fn subscribe(
+        &self,
+        session: &Session,
+        query: String,
+        variables: Option<String>,
+        operation_name: Option<String>,
+    ) -> Result<Listener, JsValue> {
+        let request = request(query, variables, operation_name)?;
+        let responses = self
+            .inner
+            .execute_stream(session.inner.clone(), request)
+            .map(|r| serde_json::to_string(&r).unwrap_or_default())
+            .boxed();
+        Ok(Listener::new(responses))
+    }
+
+    /// Serves one WebSocket connection (protocol `graphql-transport-ws`).
+    /// `context(payload)` builds the request context from the client's
+    /// `connection_init` payload and may throw to refuse it; `send(text)` and
+    /// `close(code, reason)` act on the socket.
+    pub fn websocket(&self, context: Function, send: Function, close: Function) -> WsConnection {
+        let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
+        let context = SendWrapper::new(context);
+        let out = self.inner.websocket(rx, move |payload| {
+            SendWrapper::new(async move {
+                let payload = js_sys::JSON::parse(&payload.to_string()).unwrap_or(JsValue::NULL);
+                let value = context.call1(&JsValue::NULL, &payload).map_err(js_error)?;
+                let value = match value.dyn_into::<Promise>() {
+                    Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
+                    Err(v) => v,
+                };
+                Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+            })
+        });
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        let mut out = futures_util::stream::Abortable::new(out, registration);
+        runtime::spawn_detached(async move {
+            while let Some(message) = out.next().await {
+                match message {
+                    rumble::WsOutput::Text(text) => {
+                        let _ = send.call1(&JsValue::NULL, &JsValue::from_str(&text));
+                    }
+                    rumble::WsOutput::Close(code, reason) => {
+                        let _ = close.call2(&JsValue::NULL, &JsValue::from(code), &JsValue::from_str(&reason));
+                    }
+                }
+            }
+        });
+        WsConnection { tx, abort }
     }
 
     /// Executes a GraphQL request; resolves to the JSON response.
@@ -702,14 +790,7 @@ impl Engine {
         let engine = self.inner.clone();
         let session = session.inner.clone();
         runtime::spawn(async move {
-            let mut request = async_graphql::Request::new(query);
-            if let Some(v) = variables {
-                let v: serde_json::Value = serde_json::from_str(&v).map_err(err)?;
-                request = request.variables(async_graphql::Variables::from_json(v));
-            }
-            if let Some(op) = operation_name {
-                request = request.operation_name(op);
-            }
+            let request = request(query, variables, operation_name)?;
             let response = engine.execute(session, request).await;
             Ok(JsValue::from_str(&serde_json::to_string(&response).map_err(err)?))
         })
@@ -807,3 +888,82 @@ impl Session {
 }
 
 use wasm_bindgen::convert::TryFromJsValue;
+
+fn request(query: String, variables: Option<String>, operation_name: Option<String>) -> Result<async_graphql::Request, JsValue> {
+    let mut request = async_graphql::Request::new(query);
+    if let Some(v) = variables {
+        let v: serde_json::Value = serde_json::from_str(&v).map_err(err)?;
+        request = request.variables(async_graphql::Variables::from_json(v));
+    }
+    if let Some(op) = operation_name {
+        request = request.operation_name(op);
+    }
+    Ok(request)
+}
+
+/// A stream of results (live query responses or server-sent events), pushed
+/// to JS once started.
+#[wasm_bindgen]
+pub struct Listener {
+    stream: RefCell<Option<futures_util::stream::BoxStream<'static, String>>>,
+    abort: RefCell<Option<futures_util::future::AbortHandle>>,
+}
+
+impl Listener {
+    fn new(stream: futures_util::stream::BoxStream<'static, String>) -> Self {
+        Self { stream: RefCell::new(Some(stream)), abort: RefCell::new(None) }
+    }
+}
+
+#[wasm_bindgen]
+impl Listener {
+    /// Calls `next(item)` for each item and `done()` once the stream ends
+    /// (not after `close`).
+    pub fn start(&self, next: Function, done: Function) -> Result<(), JsValue> {
+        let stream = self.stream.borrow_mut().take().ok_or_else(|| err("the listener already started"))?;
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        *self.abort.borrow_mut() = Some(abort);
+        let mut stream = futures_util::stream::Abortable::new(stream, registration);
+        runtime::spawn_detached(async move {
+            while let Some(item) = stream.next().await {
+                let _ = next.call1(&JsValue::NULL, &JsValue::from_str(&item));
+            }
+            if !stream.is_aborted() {
+                let _ = done.call0(&JsValue::NULL);
+            }
+        });
+        Ok(())
+    }
+
+    /// Stops the stream.
+    pub fn close(&self) {
+        self.stream.borrow_mut().take();
+        if let Some(abort) = self.abort.borrow_mut().take() {
+            abort.abort();
+            runtime::pump();
+        }
+    }
+}
+
+/// One WebSocket connection.
+#[wasm_bindgen]
+pub struct WsConnection {
+    tx: futures_channel::mpsc::UnboundedSender<String>,
+    abort: futures_util::future::AbortHandle,
+}
+
+#[wasm_bindgen]
+impl WsConnection {
+    /// A text message from the client.
+    pub fn receive(&self, message: String) {
+        let _ = self.tx.unbounded_send(message);
+        runtime::pump();
+    }
+
+    /// The socket closed.
+    pub fn close(&self) {
+        self.tx.close_channel();
+        self.abort.abort();
+        runtime::pump();
+    }
+}

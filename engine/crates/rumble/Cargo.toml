@@ -24,4 +24,6 @@ pluralizer = "0.6"
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+futures-util = { version = "0.3", features = ["std"] }
+futures-channel = "0.3"

@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use async_graphql::dynamic::{
     Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext,
-    Scalar, Schema, SchemaBuilder, TypeRef,
+    Scalar, Schema, SchemaBuilder, Subscription, SubscriptionField, SubscriptionFieldFuture,
+    TypeRef,
 };
+use async_graphql::SelectionField;
 use async_graphql::Value as Gql;
 use toasty_core::schema::app::ModelId;
 
@@ -378,19 +380,26 @@ fn column_type(meta: &Meta, c: &crate::meta::ColumnMeta) -> TypeRef {
     }
 }
 
-fn relation_args(field: Field, target: &str, many: bool, search: bool) -> Field {
-    let mut field = field
-        .argument(InputValue::new("where", TypeRef::named(where_name(target))))
-        .argument(InputValue::new("orderBy", TypeRef::named(order_name(target))));
-    if many {
-        field = field
-            .argument(InputValue::new("limit", TypeRef::named(TypeRef::INT)))
-            .argument(InputValue::new("offset", TypeRef::named(TypeRef::INT)));
-        if search {
-            field = field.argument(InputValue::new("search", TypeRef::named(search_name(target))));
-        }
+fn relation_args(mut field: Field, target: &str, many: bool, search: bool) -> Field {
+    for input in list_inputs(target, many, search) {
+        field = field.argument(input);
     }
     field
+}
+
+fn list_inputs(target: &str, many: bool, search: bool) -> Vec<InputValue> {
+    let mut inputs = vec![
+        InputValue::new("where", TypeRef::named(where_name(target))),
+        InputValue::new("orderBy", TypeRef::named(order_name(target))),
+    ];
+    if many {
+        inputs.push(InputValue::new("limit", TypeRef::named(TypeRef::INT)));
+        inputs.push(InputValue::new("offset", TypeRef::named(TypeRef::INT)));
+        if search {
+            inputs.push(InputValue::new("search", TypeRef::named(search_name(target))));
+        }
+    }
+    inputs
 }
 
 fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
@@ -621,8 +630,13 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
     let mut query = Object::new("Query");
     let has_mutation = !config.mutation_fields.is_empty();
-    let mut builder: SchemaBuilder =
-        Schema::build("Query", has_mutation.then_some("Mutation"), None);
+    let mut subscription = Subscription::new("Subscription");
+    let has_subscription = !config.queries.is_empty();
+    let mut builder: SchemaBuilder = Schema::build(
+        "Query",
+        has_mutation.then_some("Mutation"),
+        has_subscription.then_some("Subscription"),
+    );
 
     builder = builder
         .register(Enum::new("SortingParameter").item("asc").item("desc"))
@@ -685,82 +699,67 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
                 m.name
             )));
         }
+        let searchable = names.search.contains_key(&model);
+        let list_description = format!("List all {list_name}");
+        let single_description = format!("Get a single {} by its id", singular(&m.name));
 
-        let meta_l = meta.clone();
         let list_action = q.list_action.clone();
         let list = Field::new(list_name.clone(), TypeRef::named_nn_list_nn(type_name), move |ctx| {
-            let meta = meta_l.clone();
-            let list_action = list_action.clone();
+            let action = list_action.clone();
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
-                let _ = &meta;
-                let action = list_action.unwrap_or_else(|| session.inner.read_action.clone());
-                let args = session
-                    .list_args(model, &ctx.field().arguments()?, Some(&action))
-                    .await
-                    .map_err(gql_err)?;
-                let field = ctx.field();
-                let rows = session
-                    .read_as(model, args, false, Some(&field), &action)
-                    .await
-                    .map_err(gql_err)?;
-                Ok(Some(rows_value(rows)))
+                Ok(Some(resolve_list(session, model, ctx.field(), action.as_deref()).await?))
             })
         });
-        query = query.field(
-            relation_args(list, type_name, true, names.search.contains_key(&model)).description(format!("List all {list_name}")),
-        );
+        query = query.field(relation_args(list, type_name, true, searchable).description(&list_description));
 
-        let pk: Vec<(String, usize)> = m
+        let list_action = q.list_action.clone();
+        let mut live_list = SubscriptionField::new(list_name.clone(), TypeRef::named_nn_list_nn(type_name), move |ctx| {
+            let action = list_action.clone();
+            live(ctx, model, move |session, field| {
+                let action = action.clone();
+                Box::pin(async move { resolve_list(&session, model, field, action.as_deref()).await })
+            })
+        });
+        for input in list_inputs(type_name, true, searchable) {
+            live_list = live_list.argument(input);
+        }
+        subscription = subscription.field(live_list.description(format!("{list_description}, again whenever they change")));
+
+        let pk: Vec<String> = m
             .primary_key
             .iter()
-            .map(|i| (m.column_by_index(*i).unwrap().name.clone(), *i))
+            .map(|i| m.column_by_index(*i).unwrap().name.clone())
             .collect();
-        let meta_s = meta.clone();
-        let pk_s = pk.clone();
-        let not_found = format!("{single_name} not found");
+        let not_found: Arc<str> = format!("{single_name} not found").into();
         let read_action = q.read_action.clone();
+        let (pk_s, not_found_s) = (pk.clone(), not_found.clone());
         let mut single = Field::new(single_name.clone(), TypeRef::named_nn(type_name), move |ctx| {
-            let meta = meta_s.clone();
-            let pk = pk_s.clone();
-            let not_found = not_found.clone();
-            let read_action = read_action.clone();
+            let (pk, not_found, action) = (pk_s.clone(), not_found_s.clone(), read_action.clone());
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
-                let mut key = Vec::new();
-                for (name, _) in &pk {
-                    let v = ctx.args.try_get(name)?;
-                    key.push(
-                        crate::loader::column_value(&meta, model, name, v.as_value())
-                            .map_err(gql_err)?,
-                    );
-                }
-                let field = ctx.field();
-                let pk_fields = session.meta().model(model).primary_key.clone();
-                let action = read_action.unwrap_or_else(|| session.inner.read_action.clone());
-                let rows = session
-                    .read_as(
-                        model,
-                        ListArgs {
-                            filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])),
-                            ..Default::default()
-                        },
-                        true,
-                        Some(&field),
-                        &action,
-                    )
-                    .await
-                    .map_err(gql_err)?;
-                let row = rows.into_iter().next().ok_or_else(|| {
-                    async_graphql::Error::new(not_found)
-                })?;
-                Ok(Some(FieldValue::owned_any(RowRef(row))))
+                let key = single_key(session, model, &pk, &ctx)?;
+                Ok(Some(resolve_single(session, model, key, ctx.field(), action.as_deref(), &not_found).await?))
             })
         });
-        for (name, _) in &pk {
+        let read_action = q.read_action.clone();
+        let mut live_single = SubscriptionField::new(single_name.clone(), TypeRef::named_nn(type_name), move |ctx| {
+            let (pk, not_found, action) = (pk.clone(), not_found.clone(), read_action.clone());
+            let key = session(&ctx).and_then(|s| single_key(s, model, &pk, &ctx));
+            live(ctx, model, move |session, field| {
+                let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
+                Box::pin(async move {
+                    resolve_single(&session, model, key?, field, action.as_deref(), &not_found).await
+                })
+            })
+        });
+        for i in &m.primary_key {
+            let name = m.column_by_index(*i).unwrap().name.clone();
             single = single.argument(InputValue::new(name.clone(), TypeRef::named_nn(TypeRef::ID)));
+            live_single = live_single.argument(InputValue::new(name, TypeRef::named_nn(TypeRef::ID)));
         }
-        query = query.field(single.description(format!("Get a single {} by its id", singular(&m.name))));
+        query = query.field(single.description(&single_description));
+        subscription = subscription.field(live_single.description(format!("{single_description}, again whenever it changes")));
     }
 
     for c in &config.counts {
@@ -809,6 +808,9 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         ));
     }
     builder = builder.register(query);
+    if has_subscription {
+        builder = builder.register(subscription);
+    }
 
     if has_mutation {
         let mut mutation = Object::new("Mutation");
@@ -835,4 +837,131 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         .extension(crate::errors_ext::ErrorPath)
         .finish()
         .map_err(|e| Error::new(format!("invalid schema: {e}")))
+}
+
+async fn resolve_list<'a>(
+    session: &Session,
+    model: ModelId,
+    field: SelectionField<'a>,
+    action: Option<&str>,
+) -> Result<FieldValue<'static>, async_graphql::Error> {
+    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
+    let args = session
+        .list_args(model, &field.arguments()?, Some(&action))
+        .await
+        .map_err(gql_err)?;
+    let rows = session
+        .read_as(model, args, false, Some(&field), &action)
+        .await
+        .map_err(gql_err)?;
+    Ok(rows_value(rows))
+}
+
+fn single_key(
+    session: &Session,
+    model: ModelId,
+    pk: &[String],
+    ctx: &ResolverContext<'_>,
+) -> Result<Vec<toasty_core::stmt::Value>, async_graphql::Error> {
+    let mut key = Vec::new();
+    for name in pk {
+        let v = ctx.args.try_get(name)?;
+        key.push(crate::loader::column_value(session.meta(), model, name, v.as_value()).map_err(gql_err)?);
+    }
+    Ok(key)
+}
+
+async fn resolve_single<'a>(
+    session: &Session,
+    model: ModelId,
+    key: Vec<toasty_core::stmt::Value>,
+    field: SelectionField<'a>,
+    action: Option<&str>,
+    not_found: &str,
+) -> Result<FieldValue<'static>, async_graphql::Error> {
+    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
+    let pk_fields = session.meta().model(model).primary_key.clone();
+    let rows = session
+        .read_as(
+            model,
+            ListArgs {
+                filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])),
+                ..Default::default()
+            },
+            true,
+            Some(&field),
+            &action,
+        )
+        .await
+        .map_err(gql_err)?;
+    let row = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| async_graphql::Error::new(not_found))?;
+    Ok(FieldValue::owned_any(RowRef(row)))
+}
+
+/// The models a selection reads, starting at `model`.
+fn watched(meta: &Meta, model: ModelId, field: SelectionField<'_>, into: &mut std::collections::HashSet<String>) {
+    let m = meta.model(model);
+    into.insert(m.name.clone());
+    for child in field.selection_set() {
+        if let Some(relation) = m.relation(child.name()) {
+            watched(meta, relation.target, child, into);
+        }
+    }
+}
+
+type Run<'a> = Arc<
+    dyn Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<FieldValue<'a>, async_graphql::Error>>
+        + Send
+        + Sync
+        + 'a,
+>;
+
+/// A live query: runs once, then again after each change to a model the
+/// selection reads. Changes that arrive together cause one run.
+fn live<'a>(
+    ctx: ResolverContext<'a>,
+    model: ModelId,
+    run: impl Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<FieldValue<'a>, async_graphql::Error>>
+        + Send
+        + Sync
+        + 'a,
+) -> SubscriptionFieldFuture<'a> {
+    let run: Run<'a> = Arc::new(run);
+    SubscriptionFieldFuture::new(async move {
+        let session = session(&ctx)?.clone();
+        let field = ctx.ctx.field();
+        let mut tables = std::collections::HashSet::new();
+        watched(session.meta(), model, field, &mut tables);
+        let tables = Arc::new(tables);
+        // subscribe before the first run so no change slips through
+        let rx = session.inner.pubsub.subscribe();
+        Ok(futures_util::stream::unfold((rx, true), move |(mut rx, first)| {
+            let (session, run, tables) = (session.clone(), run.clone(), tables.clone());
+            async move {
+                use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+                if !first {
+                    loop {
+                        match rx.recv().await {
+                            Ok(table) if tables.contains(&*table) => break,
+                            Ok(_) => continue,
+                            Err(RecvError::Lagged(_)) => break,
+                            Err(RecvError::Closed) => return None,
+                        }
+                    }
+                    loop {
+                        match rx.try_recv() {
+                            Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    session.refresh_abilities();
+                }
+                let item = run(session, field).await;
+                Some((item, (rx, false)))
+            }
+        }))
+    })
 }

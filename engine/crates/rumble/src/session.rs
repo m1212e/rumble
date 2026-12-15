@@ -18,6 +18,7 @@ pub(crate) struct Inner {
     pub search: std::collections::HashMap<ModelId, Vec<usize>>,
     pub search_threshold: Option<f64>,
     pub search_ready: tokio::sync::OnceCell<()>,
+    pub pubsub: crate::pubsub::PubSub,
 }
 
 /// One request against the engine. Host resolvers receive it to read and

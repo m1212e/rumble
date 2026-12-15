@@ -8,6 +8,8 @@
 use std::future::Future;
 
 use async_graphql::parser::types::OperationType;
+use futures_util::stream::BoxStream;
+use futures_util::StreamExt;
 
 use crate::{Ctx, Error, Rumble};
 
@@ -50,11 +52,37 @@ impl HttpRequest {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Body,
+}
+
+/// A response body: whole, or a stream of server-sent events for
+/// subscriptions, sent as it comes.
+pub enum Body {
+    Bytes(Vec<u8>),
+    Stream(BoxStream<'static, Vec<u8>>),
+}
+
+impl Body {
+    /// The whole body; `None` for a stream.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Body::Bytes(b) => Some(b),
+            Body::Stream(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Body::Bytes(b) => write!(f, "Body::Bytes({})", String::from_utf8_lossy(b)),
+            Body::Stream(_) => write!(f, "Body::Stream"),
+        }
+    }
 }
 
 impl HttpResponse {
@@ -62,7 +90,7 @@ impl HttpResponse {
         Self {
             status,
             headers: vec![("content-type".into(), content_type.into())],
-            body: body.into(),
+            body: Body::Bytes(body.into()),
         }
     }
 
@@ -98,7 +126,7 @@ impl Rumble {
                 return HttpResponse {
                     status: 204,
                     headers: vec![],
-                    body: vec![],
+                    body: Body::Bytes(vec![]),
                 };
             }
             "GET" => {
@@ -122,7 +150,7 @@ impl Rumble {
                     }
                 }
                 // a link or an image could otherwise run mutations with the user's cookies
-                if is_mutation(&req) {
+                if operation(&req) == Some(OperationType::Mutation) {
                     let mut res = HttpResponse::error(405, "mutations need a POST request");
                     res.headers.push(("allow".into(), "POST".into()));
                     return res;
@@ -146,10 +174,39 @@ impl Rumble {
             }
         };
 
+        let subscription = operation(&gql) == Some(OperationType::Subscription);
+        let accept = request.header("accept").unwrap_or("");
+        if subscription && !accept.contains("text/event-stream") {
+            return HttpResponse::error(
+                406,
+                "subscriptions need `accept: text/event-stream` or a WebSocket",
+            );
+        }
         let ctx = match context(request).await {
             Ok(c) => c,
             Err(e) => return HttpResponse::error(500, e.message()),
         };
+        if subscription {
+            // GraphQL over SSE, distinct connections mode
+            let events = self
+                .execute_stream(self.session(ctx), gql)
+                .map(|r| {
+                    let data = serde_json::to_string(&r).unwrap_or_default();
+                    format!("event: next\ndata: {data}\n\n").into_bytes()
+                })
+                .chain(futures_util::stream::once(async {
+                    b"event: complete\ndata:\n\n".to_vec()
+                }));
+            return HttpResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".into(), "text/event-stream; charset=utf-8".into()),
+                    ("cache-control".into(), "no-cache".into()),
+                    ("x-accel-buffering".into(), "no".into()),
+                ],
+                body: Body::Stream(events.boxed()),
+            };
+        }
         let response = self.execute(self.session(ctx), gql).await;
         let graphql_json = request
             .header("accept")
@@ -171,17 +228,16 @@ impl Rumble {
     }
 }
 
-fn is_mutation(req: &async_graphql::Request) -> bool {
-    let Ok(doc) = async_graphql::parser::parse_query(&req.query) else {
-        return false;
-    };
-    doc.operations.iter().any(|(name, op)| {
-        let selected = match (&req.operation_name, name) {
+/// The type of the operation a request runs, if it names a valid one.
+fn operation(req: &async_graphql::Request) -> Option<OperationType> {
+    let doc = async_graphql::parser::parse_query(&req.query).ok()?;
+    doc.operations
+        .iter()
+        .find(|(name, _)| match (&req.operation_name, name) {
             (Some(want), Some(n)) => want == n.as_str(),
             _ => true,
-        };
-        selected && op.node.ty == OperationType::Mutation
-    })
+        })
+        .map(|(_, op)| op.node.ty)
 }
 
 fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut HttpResponse) {

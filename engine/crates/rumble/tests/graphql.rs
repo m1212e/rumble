@@ -133,3 +133,131 @@ async fn searches_with_trigrams() {
     assert!(res.errors.is_empty(), "{:?}", res.errors);
     assert_eq!(json["data"]["users"], serde_json::json!([{ "id": "u1", "posts": [{ "id": "p2" }] }]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_queries_follow_changes() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    let Some(mut b) = setup("live").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into(), "update".into()]);
+    let forwarded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let f = forwarded.clone();
+    b.on_change = Some(Arc::new(move |t: &str| f.lock().unwrap().push(t.to_string())));
+    let rumble = b.build().unwrap();
+    assert!(rumble.sdl().contains("type Subscription"));
+
+    let mut stream = rumble.execute_stream(
+        rumble.session(Arc::new(())),
+        r#"subscription { user(id: "u1") { firstName posts(orderBy: {id: asc}) { title } } }"#,
+    );
+    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<async_graphql::Response> {
+        tokio::time::timeout(Duration::from_millis(500), s.next()).await.ok().flatten()
+    }
+    let first = next(&mut stream).await.expect("initial result");
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let json = serde_json::to_value(&first.data).unwrap();
+    assert_eq!(json["user"]["posts"][0]["title"], "A1");
+
+    // a write through the engine reaches the subscription and is forwarded
+    let session = rumble.session(Arc::new(()));
+    let (p, _) = filter::path(rumble.meta(), posts, &["id"]).unwrap();
+    let mut set = serde_json::Map::new();
+    set.insert("title".into(), "changed".into());
+    session
+        .update(posts, filter::compare(p.clone(), filter::Op::Eq, rumble::Value::String("p1".into())), &set, "update")
+        .await
+        .unwrap();
+    let second = next(&mut stream).await.expect("result after update");
+    assert_eq!(serde_json::to_value(&second.data).unwrap()["user"]["posts"][0]["title"], "changed");
+    assert_eq!(forwarded.lock().unwrap().as_slice(), ["posts"]);
+
+    // writes that leave the result alone emit nothing
+    rumble.notify("posts");
+    assert!(next(&mut stream).await.is_none());
+
+    // raw writes are announced by the host
+    rumble.raw("update users set first_name = 'Ada L' where id = 'u1'").await.unwrap();
+    rumble.changed("users");
+    let third = next(&mut stream).await.expect("result after raw write");
+    assert_eq!(serde_json::to_value(&third.data).unwrap()["user"]["firstName"], "Ada L");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscriptions_over_sse_and_websocket() {
+    use futures_util::StreamExt;
+    use rumble::{Body, HttpConfig, HttpRequest, WsOutput};
+    use std::time::Duration;
+    let Some(mut b) = setup("transports").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    let rumble = b.build().unwrap();
+    let query = r#"{"query":"subscription { users(orderBy: {id: asc}) { firstName } }"}"#;
+
+    // SSE
+    let request = |accept: &str| HttpRequest {
+        method: "POST".into(),
+        url: "/graphql".into(),
+        headers: vec![("content-type".into(), "application/json".into()), ("accept".into(), accept.into())],
+        body: query.as_bytes().to_vec(),
+    };
+    let res = rumble.handle(&HttpConfig::default(), request("application/json"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+    assert_eq!(res.status, 406);
+    let res = rumble.handle(&HttpConfig::default(), request("text/event-stream"), |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+    assert_eq!(res.status, 200);
+    let Body::Stream(mut events) = res.body else { panic!("expected a stream") };
+    let first = String::from_utf8(events.next().await.unwrap()).unwrap();
+    assert!(first.starts_with("event: next\ndata: {\"data\":{\"users\":[{\"firstName\":\"Ada\"}"), "{first}");
+    rumble.raw("update users set first_name = 'Bobby' where id = 'u2'").await.unwrap();
+    rumble.changed("users");
+    let second = String::from_utf8(events.next().await.unwrap()).unwrap();
+    assert!(second.contains("Bobby"), "{second}");
+
+    // WebSocket
+    let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
+    let mut out = rumble.websocket(rx, |payload| async move {
+        if payload["token"] == "secret" { Ok(Arc::new(()) as rumble::Ctx) } else { Err(rumble::Error::new("no")) }
+    });
+    async fn recv(s: &mut futures_util::stream::BoxStream<'static, WsOutput>) -> serde_json::Value {
+        match tokio::time::timeout(Duration::from_millis(1000), s.next()).await.unwrap().unwrap() {
+            WsOutput::Text(t) => serde_json::from_str(&t).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+    tx.unbounded_send(r#"{"type":"connection_init","payload":{"token":"secret"}}"#.into()).unwrap();
+    assert_eq!(recv(&mut out).await["type"], "connection_ack");
+    tx.unbounded_send(format!(r#"{{"type":"subscribe","id":"1","payload":{query}}}"#)).unwrap();
+    let next = recv(&mut out).await;
+    assert_eq!(next["type"], "next");
+    assert_eq!(next["payload"]["data"]["users"][1]["firstName"], "Bobby");
+    tx.unbounded_send(r#"{"type":"subscribe","id":"2","payload":{"query":"{ nope }"}}"#.into()).unwrap();
+    let err = recv(&mut out).await;
+    assert_eq!(err["type"], "error");
+    assert_eq!(err["id"], "2");
+    tx.unbounded_send(r#"{"type":"subscribe","id":"3","payload":{"query":"{ postsCount }"}}"#.into()).unwrap();
+    assert_eq!(recv(&mut out).await["payload"]["data"]["postsCount"], 3);
+    assert_eq!(recv(&mut out).await, serde_json::json!({"type":"complete","id":"3"}));
+    rumble.raw("update users set first_name = 'Ada L' where id = 'u1'").await.unwrap();
+    rumble.changed("users");
+    assert_eq!(recv(&mut out).await["payload"]["data"]["users"][0]["firstName"], "Ada L");
+    tx.unbounded_send(r#"{"type":"ping"}"#.into()).unwrap();
+    assert_eq!(recv(&mut out).await["type"], "pong");
+    tx.unbounded_send(r#"{"type":"complete","id":"1"}"#.into()).unwrap();
+    rumble.changed("users");
+    assert!(tokio::time::timeout(Duration::from_millis(300), out.next()).await.is_err());
+    drop(tx);
+    assert!(out.next().await.is_none());
+
+    // refused init closes the socket
+    let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
+    let mut out = rumble.websocket(rx, |_| async { Err::<rumble::Ctx, _>(rumble::Error::new("no")) });
+    tx.unbounded_send(r#"{"type":"connection_init"}"#.into()).unwrap();
+    assert_eq!(out.next().await, Some(WsOutput::Close(4403, "Forbidden".into())));
+    assert!(out.next().await.is_none());
+}

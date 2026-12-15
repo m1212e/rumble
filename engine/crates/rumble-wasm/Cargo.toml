@@ -22,3 +22,5 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 send_wrapper = { version = "0.6", features = ["futures"] }
 console_error_panic_hook = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-channel = "0.3"

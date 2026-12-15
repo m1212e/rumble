@@ -352,6 +352,11 @@ impl Session {
         })
     }
 
+    /// Announces a write to `model` to subscriptions.
+    pub(crate) fn changed(&self, model: ModelId) {
+        self.inner.pubsub.publish(&self.inner.meta.model(model).name);
+    }
+
     /// Counts the rows matching `filter` that the caller may read.
     pub async fn count(&self, model: ModelId, filter: Option<Expr>, action: Option<&str>) -> Result<u64, Error> {
         let action = action.unwrap_or(&self.inner.read_action).to_string();
@@ -675,6 +680,7 @@ impl Session {
             returning: Some(stmt::Returning::Model { include: vec![] }),
         };
         let inserted = self.exec(Statement::Insert(insert)).await?;
+        self.changed(model);
         let keys: Vec<Vec<Value>> = inserted
             .into_iter()
             .map(|v| match v {
@@ -708,6 +714,7 @@ impl Session {
         let before = self.find_by_keys_json(model, keys.clone()).await?;
         let delete = Query::new_select(model, key_filter(model, &pk, keys)).delete();
         self.exec(Statement::Delete(delete)).await?;
+        self.changed(model);
         Ok(before)
     }
 
@@ -746,6 +753,7 @@ impl Session {
             );
         }
         self.exec(Statement::Update(update)).await?;
+        self.changed(model);
         self.find_by_keys_json(model, keys).await
     }
 

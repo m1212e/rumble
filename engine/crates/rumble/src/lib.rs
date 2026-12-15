@@ -15,11 +15,13 @@ pub mod graphql;
 pub mod http;
 pub mod loader;
 pub mod meta;
+pub mod pubsub;
 mod session;
 pub mod types;
 pub mod sql_bridge;
 pub mod value;
 pub mod where_input;
+pub mod ws;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use std::sync::Arc;
 use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
 
+pub use async_graphql;
 pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
 pub use catalog::Catalog;
 pub use error::Error;
@@ -34,7 +37,8 @@ pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
-pub use http::{Cors, HttpConfig, HttpRequest, HttpResponse};
+pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
+pub use ws::WsOutput;
 pub use meta::Meta;
 pub use session::Session;
 pub use toasty_core::stmt::{Expr, Value};
@@ -50,6 +54,9 @@ pub struct Builder {
     pub schema: SchemaConfig,
     pub default_limit: Option<i64>,
     pub read_action: String,
+    /// Sees every change this instance makes, to share it with other
+    /// instances (see [`pubsub`]).
+    pub on_change: Option<pubsub::Forward>,
 }
 
 impl Builder {
@@ -68,6 +75,7 @@ impl Builder {
             schema: SchemaConfig::default(),
             default_limit: None,
             read_action: "read".into(),
+            on_change: None,
         })
     }
 
@@ -114,6 +122,7 @@ impl Builder {
             search,
             search_threshold: self.schema.search.as_ref().and_then(|s| s.threshold),
             search_ready: Default::default(),
+            pubsub: pubsub::PubSub::new(self.on_change),
         });
         Ok(Rumble { inner, schema, errors })
     }
@@ -150,27 +159,76 @@ impl Rumble {
     ) -> async_graphql::Response {
         let trace = session.errors.clone();
         let mut response = self.schema.execute(request.into().data(session)).await;
-        if !response.errors.is_empty() {
-            errors_ext::propagate(&trace, &mut response.data, &mut response.errors);
-            for e in &mut response.errors {
-                let internal = match e.extensions.as_mut() {
-                    Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
-                        ext.unset(graphql::INTERNAL);
-                        true
-                    }
-                    _ => false,
+        self.finish(&trace, &mut response);
+        response
+    }
+
+    /// Executes a GraphQL request that may be a subscription: one response
+    /// for a query or mutation, one per change for a subscription. Responses
+    /// equal to the one before are left out.
+    pub fn execute_stream(
+        &self,
+        session: Arc<Session>,
+        request: impl Into<async_graphql::Request>,
+    ) -> futures_util::stream::BoxStream<'static, async_graphql::Response> {
+        use futures_util::StreamExt;
+        let this = self.clone();
+        let trace = session.errors.clone();
+        let stream = self.schema.execute_stream(request.into().data(session));
+        let mut last: Option<async_graphql::Response> = None;
+        stream
+            .filter_map(move |mut response| {
+                this.finish(&trace, &mut response);
+                *trace.lock().unwrap() = Default::default();
+                let same = last.as_ref().is_some_and(|l| {
+                    l.data == response.data && l.errors == response.errors
+                });
+                let out = if same {
+                    None
+                } else {
+                    last = Some(clone_response(&response));
+                    Some(response)
                 };
-                if internal {
-                    if let Some(report) = &self.errors.report {
-                        report(&Error::internal(e.message.clone()));
-                    }
-                    if self.errors.mask {
-                        e.message = "Unexpected error.".into();
-                    }
+                async move { out }
+            })
+            .boxed()
+    }
+
+    /// Error semantics and masking for one response.
+    fn finish(&self, trace: &std::sync::Mutex<errors_ext::ErrorTrace>, response: &mut async_graphql::Response) {
+        if response.errors.is_empty() {
+            return;
+        }
+        errors_ext::propagate(trace, &mut response.data, &mut response.errors);
+        for e in &mut response.errors {
+            let internal = match e.extensions.as_mut() {
+                Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
+                    ext.unset(graphql::INTERNAL);
+                    true
+                }
+                _ => false,
+            };
+            if internal {
+                if let Some(report) = &self.errors.report {
+                    report(&Error::internal(e.message.clone()));
+                }
+                if self.errors.mask {
+                    e.message = "Unexpected error.".into();
                 }
             }
         }
-        response
+    }
+
+    /// Announces that rows of `table` changed outside the engine, e.g. by raw
+    /// SQL, so subscriptions reading it run again. Forwarded like the
+    /// engine's own writes.
+    pub fn changed(&self, table: &str) {
+        self.inner.pubsub.publish(table);
+    }
+
+    /// Delivers a change another instance announced (see [`pubsub`]).
+    pub fn notify(&self, table: &str) {
+        self.inner.pubsub.notify(table);
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).
@@ -178,4 +236,10 @@ impl Rumble {
         let mut db = self.inner.db.clone();
         Ok(toasty::sql::statement(sql).exec(&mut db).await?)
     }
+}
+
+fn clone_response(r: &async_graphql::Response) -> async_graphql::Response {
+    let mut out = async_graphql::Response::new(r.data.clone());
+    out.errors = r.errors.clone();
+    out
 }

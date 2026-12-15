@@ -1285,6 +1285,7 @@ version = "0.0.0"
 dependencies = [
  "async-graphql",
  "async-trait",
+ "futures-channel",
  "futures-util",
  "indexmap",
  "pluralizer",
@@ -1304,6 +1305,8 @@ dependencies = [
  "async-graphql",
  "async-trait",
  "console_error_panic_hook",
+ "futures-channel",
+ "futures-util",
  "js-sys",
  "rumble-rs",
  "send_wrapper",

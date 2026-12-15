@@ -6,5 +6,6 @@ export {
   type FieldPath,
   Filter,
   GrantAnswer,
+  Listener,
   Session,
 } from "../wasm/node/rumble_wasm.js";

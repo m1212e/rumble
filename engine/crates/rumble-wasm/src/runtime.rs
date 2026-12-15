@@ -40,14 +40,12 @@ pub fn pump() {
                 tokio::task::yield_now().await;
                 let pending = PENDING.with(Cell::get);
                 let in_flight = IN_FLIGHT.with(Cell::get);
-                if pending == 0 {
-                    break;
-                }
-                // Tasks that wait on JS cannot progress until a promise settles;
-                // a few extra rounds let tasks woken by channels finish first.
-                if in_flight > 0 {
+                // Tasks that wait on JS cannot progress until a promise
+                // settles, and detached tasks (live queries) may be woken by
+                // channels: a few extra rounds let those run first.
+                if pending == 0 || in_flight > 0 {
                     idle += 1;
-                    if idle > 8 {
+                    if idle > 16 {
                         break;
                     }
                 } else {
@@ -92,4 +90,17 @@ where
             Err(_) => Err(JsValue::from_str("rumble engine task was dropped")),
         }
     })
+}
+
+/// Runs a Rust future on the runtime in the background. It does not keep the
+/// pump busy while it waits (on changes, for example), so it must only wait
+/// on JS promises, channels and timers of the engine.
+pub fn spawn_detached<F>(future: F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    RT.with(|rt| {
+        rt.spawn(send_wrapper::SendWrapper::new(future));
+    });
+    pump();
 }
