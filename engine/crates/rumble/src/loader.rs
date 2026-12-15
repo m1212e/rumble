@@ -653,7 +653,7 @@ impl Session {
     ) -> Result<Vec<serde_json::Value>, Error> {
         let ability = self.ability(model, action).await?;
         if ability.blocked {
-            return Err(Error::new(format!("Not allowed to {action} `{}`", self.meta().model(model).name)));
+            return Err(Error::forbidden(format!("Not allowed to {action} `{}`", self.meta().model(model).name)));
         }
         let m = self.meta().model(model).clone();
         let mut records = Vec::with_capacity(rows.len());
@@ -664,7 +664,7 @@ impl Session {
                     .column(name)
                     .ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
                 if !matches!(where_input::visible(&ability, c.index), Expr::Value(Value::Bool(true))) {
-                    return Err(Error::new(format!("Not allowed to set `{name}` of `{}`", m.name)));
+                    return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
                 }
                 fields[c.index] = Expr::Value(c.from_json(value)?);
             }
@@ -694,7 +694,7 @@ impl Session {
             let mut db = self.inner.db.clone();
             let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
             db.exec_untyped(Statement::Delete(delete)).await?;
-            return Err(Error::new(format!("Not allowed to {action} this `{}`", m.name)));
+            return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
         }
         let keys = matching.iter().map(|r| r.key(&m.primary_key)).collect();
         self.find_by_keys_json(model, keys).await

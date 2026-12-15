@@ -7,17 +7,39 @@ use std::fmt;
 pub struct Error {
     message: String,
     internal: bool,
+    code: Option<&'static str>,
 }
 
 impl Error {
     /// An error meant for the client, e.g. a denied ability or invalid input.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: false }
+        Self { message: msg.into(), internal: false, code: None }
+    }
+
+    /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self::new(msg).with_code("FORBIDDEN")
+    }
+
+    /// The thing asked for does not exist, or the caller may not see it
+    /// (`NOT_FOUND`, HTTP 404 over REST).
+    pub fn not_found(msg: impl Into<String>) -> Self {
+        Self::new(msg).with_code("NOT_FOUND")
+    }
+
+    /// Sets `extensions.code` of the GraphQL error.
+    pub fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    pub fn code(&self) -> Option<&'static str> {
+        self.code
     }
 
     /// An error the client should not see the details of.
     pub fn internal(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: true }
+        Self { message: msg.into(), internal: true, code: None }
     }
 
     pub fn message(&self) -> &str {

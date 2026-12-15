@@ -32,6 +32,8 @@ pub struct HttpConfig {
     pub cors: Option<Cors>,
     /// Serves GraphiQL to browsers that GET the endpoint without a query.
     pub graphiql: bool,
+    /// Serves REST routes (see [`crate::rest`]) next to GraphQL.
+    pub rest: Option<crate::rest::RestConfig>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,7 +88,7 @@ impl std::fmt::Debug for Body {
 }
 
 impl HttpResponse {
-    fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
             headers: vec![("content-type".into(), content_type.into())],
@@ -109,7 +111,14 @@ impl Rumble {
         Fut: Future<Output = Result<Ctx, Error>>,
     {
         let origin = request.header("origin").map(str::to_owned);
-        let mut response = self.respond(config, &request, context).await;
+        let rest = config
+            .rest
+            .as_ref()
+            .filter(|r| !request.method.eq_ignore_ascii_case("OPTIONS") && crate::rest::rest_path(r, &request.url).is_some());
+        let mut response = match rest {
+            Some(rest) => self.rest(rest, &request, context(&request)).await,
+            None => self.respond(config, &request, context).await,
+        };
         if let (Some(cors), Some(origin)) = (&config.cors, origin) {
             cors_headers(cors, &origin, &request, &mut response);
         }
@@ -271,7 +280,7 @@ fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut
     }
 }
 
-fn query_params(url: &str) -> Vec<(String, String)> {
+pub(crate) fn query_params(url: &str) -> Vec<(String, String)> {
     let Some((_, query)) = url.split_once('?') else {
         return vec![];
     };
@@ -286,7 +295,7 @@ fn query_params(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

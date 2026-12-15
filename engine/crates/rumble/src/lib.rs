@@ -16,6 +16,7 @@ pub mod http;
 pub mod loader;
 pub mod meta;
 pub mod pubsub;
+pub mod rest;
 mod session;
 pub mod types;
 pub mod sql_bridge;
@@ -37,6 +38,7 @@ pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
+pub use rest::RestConfig;
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;
@@ -124,7 +126,8 @@ impl Builder {
             search_ready: Default::default(),
             pubsub: pubsub::PubSub::new(self.on_change),
         });
-        Ok(Rumble { inner, schema, errors })
+        let routes = Arc::new(rest::routes(schema.registry()));
+        Ok(Rumble { inner, schema, errors, routes })
     }
 }
 
@@ -134,6 +137,7 @@ pub struct Rumble {
     inner: Arc<Inner>,
     schema: async_graphql::dynamic::Schema,
     errors: graphql::ErrorConfig,
+    routes: Arc<Vec<rest::Route>>,
 }
 
 impl Rumble {

@@ -534,10 +534,12 @@ impl EngineBuilder {
         allowed_headers: Option<Vec<String>>,
         max_age: Option<u32>,
         graphiql: bool,
+        rest_base_path: Option<String>,
     ) {
         *self.http.borrow_mut() = rumble::HttpConfig {
             cors: origins.map(|origins| rumble::Cors { origins, credentials, allowed_headers, max_age }),
             graphiql,
+            rest: rest_base_path.map(|base_path| rumble::RestConfig { base_path }),
         };
     }
 
@@ -717,6 +719,12 @@ impl Engine {
             }
             Ok(out.into())
         })
+    }
+
+    /// An OpenAPI 3 description of the REST routes, as JSON.
+    pub fn openapi(&self) -> String {
+        let config = self.http.rest.clone().unwrap_or_default();
+        self.inner.openapi(&config).to_string()
     }
 
     /// Announces that rows of `table` changed outside the engine, so live

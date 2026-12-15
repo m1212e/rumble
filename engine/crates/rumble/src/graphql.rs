@@ -291,7 +291,13 @@ fn gql_err(e: Error) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
     let mut err = async_graphql::Error::new(e.message().to_string());
     if e.is_internal() {
-        err = err.extend_with(|_, ext| ext.set(INTERNAL, true));
+        err = err.extend_with(|_, ext| {
+            ext.set(INTERNAL, true);
+            ext.set("code", "INTERNAL_SERVER_ERROR");
+        });
+    }
+    if let Some(code) = e.code() {
+        err = err.extend_with(|_, ext| ext.set("code", code));
     }
     err
 }
@@ -531,7 +537,7 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                         if nullable {
                             return Ok(None::<FieldValue>);
                         }
-                        return Err(async_graphql::Error::new(denied));
+                        return Err(gql_err(Error::forbidden(denied)));
                     }
                     let json = crate::value::to_json_as(&row.values[index], kind);
                     Ok(Some(FieldValue::value(Gql::from_json(json).unwrap_or(Gql::Null))))
@@ -778,7 +784,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
                 let session = session(&ctx)?;
                 if let Some(g) = guard {
                     if !g(session.ctx.clone()).await.map_err(gql_err)? {
-                        return Err(async_graphql::Error::new("Not allowed"));
+                        return Err(gql_err(Error::forbidden("Not allowed")));
                     }
                 }
                 let _ = &meta;
@@ -897,7 +903,7 @@ async fn resolve_single<'a>(
     let row = rows
         .into_iter()
         .next()
-        .ok_or_else(|| async_graphql::Error::new(not_found))?;
+        .ok_or_else(|| gql_err(Error::not_found(not_found)))?;
     Ok(FieldValue::owned_any(RowRef(row)))
 }
 

@@ -88,6 +88,12 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
     allowedHeaders?: string[];
     maxAge?: number;
   };
+  /**
+   * Serves REST routes next to GraphQL: `GET /api/users`, `GET /api/user/{id}`,
+   * `POST /api/createPost` (one per query and mutation field), described at
+   * `/api/openapi.json`. `true` uses `/api`.
+   */
+  rest?: boolean | { basePath?: string };
 };
 
 export type GraphQLRequest = {
@@ -152,6 +158,7 @@ export async function rumble<
     cors?.allowedHeaders,
     cors?.maxAge,
     apiDocs,
+    options.rest ? (typeof options.rest === "object" ? options.rest.basePath : undefined) ?? "/api" : undefined,
   );
 
   let engine: Engine | undefined;
@@ -567,6 +574,8 @@ export async function rumble<
     changed: (table: Tables) => build().changed(table),
     /** The schema in SDL. */
     sdl: () => build().sdl(),
+    /** An OpenAPI 3 description of the REST routes (see the `rest` option). */
+    openapi: () => JSON.parse(build().openapi()),
     /** Stops listening to the `pubsub`, e.g. before closing its connections. */
     close: async () => {
       (await unsubscribe)?.();
