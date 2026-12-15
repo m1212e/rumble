@@ -16,7 +16,7 @@ and their own resolvers. Postgres only.
 
 ```ts
 import { drizzle } from "drizzle-orm/node-postgres";
-import { rumble } from "rumble";
+import { rumble } from "@m1212e/rumble-next";
 
 const db = drizzle({ client: pool, relations });
 const r = await rumble({
