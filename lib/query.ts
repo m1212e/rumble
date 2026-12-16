@@ -185,7 +185,13 @@ export const createQueryImplementer = <
             });
           },
           args: manyArgs,
-          resolve: async (query, _root, args, ctx, _info) => {
+          resolve: async (query, _root, executorArgs, ctx, _info) => {
+            // The executor memoizes arguments, so every re-run of a live query
+            // gets the args object of its first run. Everything below writes to
+            // args (guarded where/orderBy, search), so work on a copy: written
+            // back, the guarded where would be guarded again on every change.
+            const args = { ...executorArgs };
+
             // args does not have Object.prototype as prototype, so we need to set it
             // otherwise some libraries (like drizzle-orm) might have issues with it
             deepSetProto(args);
