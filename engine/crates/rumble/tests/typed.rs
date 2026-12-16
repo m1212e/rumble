@@ -75,8 +75,8 @@ async fn typed_models_abilities_and_context() {
     b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.allow::<User>("update").when(|me: Arc<Me>| async move { Ok(User::fields().id().eq(&me.id)) });
     b.allow::<User>("delete").when(|_: &Me| None::<toasty::stmt::Expr<bool>>);
-    b.implement_object::<User>();
-    b.implement_object::<Post>();
+    b.implement_object::<User>().no_search();
+    b.implement_object::<Post>().search(["title"]);
     b.implement_query::<User>();
     b.implement_query::<Post>();
     b.implement_count::<Post>();

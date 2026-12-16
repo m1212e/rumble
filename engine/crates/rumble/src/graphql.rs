@@ -85,6 +85,18 @@ impl ObjectConfig {
         self.type_name = type_name.into();
         self
     }
+
+    /// Searches only these columns (default: every text column).
+    pub fn search<S: Into<String>>(&mut self, columns: impl IntoIterator<Item = S>) -> &mut Self {
+        self.search = SearchColumns::Only(columns.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// No `search` argument for this type.
+    pub fn no_search(&mut self) -> &mut Self {
+        self.search = SearchColumns::Off;
+        self
+    }
 }
 
 /// Which columns of a model fuzzy search looks at.
