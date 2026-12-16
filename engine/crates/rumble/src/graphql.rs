@@ -190,6 +190,54 @@ impl QueryConfig {
             read_action: None,
         }
     }
+
+    /// Renames the list query (default: the plural, `posts`).
+    pub fn list_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.list_name = Some(name.into());
+        self
+    }
+
+    /// Renames the single query (default: the singular, `post`).
+    pub fn single_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.single_name = Some(name.into());
+        self
+    }
+
+    /// The action the list query checks (default `read`).
+    pub fn list_action(&mut self, action: impl crate::Action) -> &mut Self {
+        self.list_action = Some(action.name().to_owned());
+        self
+    }
+
+    /// The action the single query checks (default `read`).
+    pub fn read_action(&mut self, action: impl crate::Action) -> &mut Self {
+        self.read_action = Some(action.name().to_owned());
+        self
+    }
+}
+
+impl CountConfig {
+    /// Renames the query (default: `postsCount`).
+    pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// The action whose rules decide what is counted (default `read`).
+    pub fn list_action(&mut self, action: impl crate::Action) -> &mut Self {
+        self.list_action = Some(action.name().to_owned());
+        self
+    }
+
+    /// Lets only callers `allowed` approves count at all.
+    pub fn is_allowed<C: Send + Sync + 'static>(&mut self, allowed: impl Fn(&C) -> bool + Send + Sync + 'static) -> &mut Self {
+        let allowed = Arc::new(allowed);
+        self.is_allowed = Some(Arc::new(move |ctx: Ctx| {
+            let allowed = allowed.clone();
+            Box::pin(async move { Ok(crate::context::<C>(&ctx).map(|c| allowed(c)).unwrap_or(false)) })
+        }));
+        self
+    }
 }
 
 #[derive(Clone)]

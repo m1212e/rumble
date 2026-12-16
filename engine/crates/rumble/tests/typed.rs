@@ -80,6 +80,7 @@ async fn typed_models_abilities_and_context() {
     b.implement_query::<User>();
     b.implement_query::<Post>();
     b.implement_count::<Post>();
+    b.implement_count::<User>().name("people").is_allowed(|me: &Me| me.id == "u1");
     let rumble = b.finish().unwrap();
 
     let as_user = |id: &str| rumble.session(Arc::new(Me { id: id.into() }));
@@ -96,6 +97,9 @@ async fn typed_models_abilities_and_context() {
         bob["data"]["users"],
         serde_json::json!([{ "name": "Ada", "posts": [{ "id": "p1" }] }, { "name": "Bob", "posts": [{ "id": "p3" }] }])
     );
+
+    assert_eq!(run("u1", "{ people }").await["data"]["people"], 2);
+    assert!(run("u2", "{ people }").await["errors"].is_array());
 
     // a context of the wrong type is an internal error, not a panic
     let wrong = rumble.execute(rumble.session(Arc::new(42u32)), "{ posts { id } }").await;
