@@ -23,6 +23,8 @@ import {
   lazy,
   map,
   merge,
+  onEnd,
+  onPush,
   onStart,
   pipe,
   type Source,
@@ -77,6 +79,37 @@ function dedupeResults(queryName: string) {
       }),
     );
   };
+}
+
+/**
+ * `share`, except that a subscriber joining while the source runs gets the latest value first.
+ * Plain `share` gives it nothing until the next push, so a second subscriber of a live query (or
+ * one that subscribes after Svelte's subscriber started the source) saw no data until it changed.
+ */
+function shareLatest<T>(source: Source<T>): Source<T> {
+  let running = false;
+  let hasLatest = false;
+  let latest: T | undefined;
+  const shared = pipe(
+    source,
+    onStart(() => {
+      running = true;
+      hasLatest = false;
+    }),
+    onPush((v) => {
+      hasLatest = true;
+      latest = v;
+    }),
+    onEnd(() => {
+      running = false;
+      hasLatest = false;
+      latest = undefined;
+    }),
+    share,
+  );
+  return lazy(() =>
+    running && hasLatest ? merge([fromValue(latest as T), shared]) : shared,
+  );
 }
 
 // TODO: this could use some refactoring and less type check disable (remove uses of any)
@@ -277,7 +310,7 @@ export function makeGraphQLQueryRequest({
         onError?.(v.error);
         return false;
       }),
-      share,
+      shareLatest,
       map((v: any) => {
         const data = v.data?.[queryName];
         if (typeof data === "object" && data !== null) {

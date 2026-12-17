@@ -104,6 +104,34 @@ describe("client live query deduplication", () => {
     sub.unsubscribe();
   });
 
+  test("a subscriber joining a running live query gets the current data", async () => {
+    const { promise, push } = setup([{ id: "1", name: "a" }]);
+    const result = await promise;
+
+    const first: any[] = [];
+    const second: any[] = [];
+    const sub1 = result.subscribe({
+      next: (v: any) => first.push(JSON.parse(JSON.stringify(v))),
+    });
+    const sub2 = result.subscribe({
+      next: (v: any) => second.push(JSON.parse(JSON.stringify(v))),
+    });
+    await tick();
+    expect(first).toEqual([[{ id: "1", name: "a" }]]);
+    expect(second).toEqual([[{ id: "1", name: "a" }]]);
+
+    push([{ id: "1", name: "b" }]);
+    await tick();
+    expect(first.length).toBe(2);
+    expect(second).toEqual([
+      [{ id: "1", name: "a" }],
+      [{ id: "1", name: "b" }],
+    ]);
+
+    sub1.unsubscribe();
+    sub2.unsubscribe();
+  });
+
   test("errors are never deduplicated", () => {
     const subject = makeSubject<any>();
     const client = { subscription: () => subject.source } as any;
