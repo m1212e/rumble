@@ -83,6 +83,12 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 - **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* (args, ctx, tools) {...} })`
   streams your own events; object types are read through the caller's
   abilities at every event.
+- **Nothing outlives its client:** stopped subscriptions free everything
+  (a subscription field's `signal` aborts and its generator returns), an
+  iterator from `r.subscribe` that nobody reads any more is collected and
+  stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
+  after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
+  resubscribe. `r.activeSubscriptions()` counts what runs.
 - **Context that follows the caller:** over WebSocket and SSE, live queries
   and subscription fields build the context again (and re-resolve
   abilities) before each run, so revoked rights apply at the next change

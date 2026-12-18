@@ -456,3 +456,35 @@ async fn mcp_tools_and_ai_privacy() {
     })).await;
     assert!(call["result"]["structuredContent"]["result"].get("posts").is_none(), "{call}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscriptions_end_and_are_counted() {
+    use futures_util::StreamExt;
+    let Some(url) = database("lifetime") else { return };
+    let mut b = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .max_subscription_lifetime(std::time::Duration::from_millis(200))
+        .build()
+        .await
+        .unwrap();
+    b.allow::<User>("read");
+    b.implement_object::<User>();
+    b.implement_query::<User>();
+    let rumble = b.finish().unwrap();
+    let query = r#"subscription { user(id: "u1") { name } }"#;
+    let mut stopped = rumble.execute_stream(rumble.session(Arc::new(())), query);
+    let mut expiring = rumble.execute_stream(rumble.session(Arc::new(())), query);
+    assert!(stopped.next().await.unwrap().errors.is_empty());
+    assert!(expiring.next().await.unwrap().errors.is_empty());
+    assert_eq!(rumble.active_subscriptions(), 2);
+    drop(stopped);
+    assert_eq!(rumble.active_subscriptions(), 1);
+    // queries through the same call are not subscriptions
+    let _ = rumble.execute_stream(rumble.session(Arc::new(())), "{ users { id } }").next().await;
+    assert_eq!(rumble.active_subscriptions(), 1);
+    let last = expiring.next().await.unwrap();
+    assert_eq!(serde_json::to_value(&last.errors).unwrap()[0]["extensions"]["code"], rumble::SUBSCRIPTION_EXPIRED);
+    assert!(expiring.next().await.is_none());
+    assert_eq!(rumble.active_subscriptions(), 0);
+}

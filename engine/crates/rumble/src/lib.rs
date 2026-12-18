@@ -89,6 +89,11 @@ pub struct Builder {
     pub pubsub: Option<Arc<dyn PubSubBackend>>,
     /// Tells AI callers apart (requests over MCP always are).
     pub ai_detect: Option<AiDetect>,
+    /// Ends subscriptions after this long (see [`Options`]).
+    pub max_subscription_lifetime: Option<std::time::Duration>,
+    /// Waits, for subscription lifetimes (default: tokio's timer; hosts
+    /// without one, like wasm, pass theirs).
+    pub sleep: Option<webhook::Sleep>,
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -119,6 +124,8 @@ impl Builder {
             http: HttpConfig::default(),
             pubsub: None,
             ai_detect: None,
+            max_subscription_lifetime: None,
+            sleep: default_sleep(),
         })
     }
 
@@ -179,7 +186,12 @@ impl Builder {
         if let Some(backend) = self.pubsub {
             listen(backend, Arc::downgrade(&inner), instance, errors.clone())?;
         }
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide })
+        let subscriptions = Arc::new(Subscriptions {
+            max_lifetime: self.max_subscription_lifetime,
+            sleep: self.sleep,
+            active: Default::default(),
+        });
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, subscriptions })
     }
 }
 
@@ -263,6 +275,51 @@ pub struct Rumble {
     http: Arc<HttpConfig>,
     /// What generated selections leave out for AI callers.
     ai_hide: Arc<rest::Hide>,
+    subscriptions: Arc<Subscriptions>,
+}
+
+/// Running subscriptions and their lifetime.
+struct Subscriptions {
+    max_lifetime: Option<std::time::Duration>,
+    sleep: Option<webhook::Sleep>,
+    active: std::sync::atomic::AtomicUsize,
+}
+
+/// Counts a subscription while it runs.
+struct Active(Arc<Subscriptions>);
+
+impl Active {
+    fn new(s: &Arc<Subscriptions>) -> Self {
+        s.active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(s.clone())
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_sleep() -> Option<webhook::Sleep> {
+    Some(Arc::new(|d| Box::pin(tokio::time::sleep(d))))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn default_sleep() -> Option<webhook::Sleep> {
+    None
+}
+
+/// The error a subscription ends with when it reached its lifetime.
+pub const SUBSCRIPTION_EXPIRED: &str = "SUBSCRIPTION_EXPIRED";
+
+fn expired() -> async_graphql::Response {
+    let mut error = async_graphql::ServerError::new("The subscription reached its lifetime; subscribe again.", None);
+    let mut ext = async_graphql::ErrorExtensionValues::default();
+    ext.set("code", SUBSCRIPTION_EXPIRED);
+    error.extensions = Some(ext);
+    async_graphql::Response::from_errors(vec![error])
 }
 
 impl Rumble {
@@ -346,7 +403,9 @@ impl Rumble {
         let trace = session.errors.clone();
         let request = request.into();
         let mut span = self.operation_span(&session, &request, true);
+        let subscription = http::operation(&request) == Some(async_graphql::parser::types::OperationType::Subscription);
         let stream = self.schema.execute_stream(request.data(session));
+        let stream = if subscription { self.limited(stream) } else { stream.boxed() };
         let mut last: Option<async_graphql::Response> = None;
         stream
             .filter_map(move |mut response| {
@@ -367,6 +426,44 @@ impl Rumble {
                 async move { out }
             })
             .boxed()
+    }
+
+    /// A subscription counted while it runs, ended after the lifetime.
+    fn limited(
+        &self,
+        stream: impl futures_util::Stream<Item = async_graphql::Response> + Send + 'static,
+    ) -> futures_util::stream::BoxStream<'static, async_graphql::Response> {
+        use futures_util::StreamExt;
+        let active = Active::new(&self.subscriptions);
+        let s = &self.subscriptions;
+        let stream = match (s.max_lifetime, &s.sleep) {
+            (Some(max), Some(sleep)) => {
+                let timer = futures_util::FutureExt::shared(sleep(max));
+                let end = timer.clone();
+                stream
+                    .take_until(timer)
+                    .chain(futures_util::stream::once(end).map(|_| expired()))
+                    .boxed()
+            }
+            _ => stream.boxed(),
+        };
+        // counted until the stream ends or is dropped
+        futures_util::stream::unfold((stream, Some(active)), |(mut stream, mut active)| async move {
+            match stream.next().await {
+                Some(r) => Some((r, (stream, active))),
+                None => {
+                    active.take();
+                    None
+                }
+            }
+        })
+        .boxed()
+    }
+
+    /// Subscriptions running now (live queries and subscription fields, on
+    /// every transport), e.g. to watch for leaks.
+    pub fn active_subscriptions(&self) -> usize {
+        self.subscriptions.active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Error semantics and masking for one response.

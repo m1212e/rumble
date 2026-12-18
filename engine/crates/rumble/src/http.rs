@@ -258,7 +258,7 @@ impl Rumble {
 }
 
 /// The type of the operation a request runs, if it names a valid one.
-fn operation(req: &async_graphql::Request) -> Option<OperationType> {
+pub(crate) fn operation(req: &async_graphql::Request) -> Option<OperationType> {
     let doc = async_graphql::parser::parse_query(&req.query).ok()?;
     doc.operations
         .iter()

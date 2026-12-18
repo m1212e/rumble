@@ -1,0 +1,118 @@
+import { describe, expect, test } from "bun:test";
+import { rumble } from "../src";
+import { makeSeededDBInstanceForTest } from "./db/db";
+
+const tick = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function setup(
+  options: { maxSubscriptionLifetimeSeconds?: number } = {},
+) {
+  const { db, data } = await makeSeededDBInstanceForTest();
+  const r = await rumble({ db, ...options });
+  r.abilityBuilder.comments.allow("read");
+  r.implementObject({ table: "comments", refName: "Comment" });
+  r.implementQuery({ table: "comments" });
+  let stopped = 0;
+  r.subscriptionField("waiting", {
+    type: "Int!",
+    // waits for an event that never comes, until the client stops
+    subscribe: async function* (_args, _ctx, _tools, signal) {
+      try {
+        yield 1;
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve),
+        );
+      } finally {
+        stopped++;
+      }
+    },
+  });
+  return { r, data, stopped: () => stopped };
+}
+
+describe("subscriptions leave nothing behind", () => {
+  test("stopped subscriptions are gone, on every transport", async () => {
+    const { r, data } = await setup();
+    const query = `subscription { comment(id: "${data.comments[0]!.id}") { text } }`;
+
+    const direct = Array.from({ length: 20 }, () => r.subscribe({ query }, {}));
+    await Promise.all(direct.map((s) => s.next()));
+
+    const sse = await r.handle(
+      new Request("http://localhost/graphql", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "text/event-stream",
+        },
+        body: JSON.stringify({ query }),
+      }),
+    );
+    const reader = sse.body!.getReader();
+    await reader.read();
+
+    const sent: string[] = [];
+    const ws = r.websocket({ send: (d) => sent.push(d), close: () => {} });
+    ws.message(JSON.stringify({ type: "connection_init" }));
+    ws.message(
+      JSON.stringify({ type: "subscribe", id: "1", payload: { query } }),
+    );
+    while (sent.length < 2) await tick(10);
+
+    expect(r.activeSubscriptions()).toBe(22);
+    await Promise.all(direct.map((s) => s.return!()));
+    await reader.cancel();
+    ws.close();
+    await tick();
+    expect(r.activeSubscriptions()).toBe(0);
+  });
+
+  test("a subscription field waiting forever stops with the client", async () => {
+    const { r, stopped } = await setup();
+    const sub = r.subscribe({ query: "subscription { waiting }" }, {});
+    await sub.next();
+    expect(r.activeSubscriptions()).toBe(1);
+    await sub.return!();
+    await tick();
+    expect(stopped()).toBe(1);
+    expect(r.activeSubscriptions()).toBe(0);
+  });
+
+  test("an iterator nobody reads any more is collected, and its subscription stops", async () => {
+    const { r, data } = await setup();
+    await (async () => {
+      const sub = r.subscribe(
+        {
+          query: `subscription { comment(id: "${data.comments[0]!.id}") { text } }`,
+        },
+        {},
+      );
+      await sub.next();
+    })();
+    expect(r.activeSubscriptions()).toBe(1);
+    for (let i = 0; i < 100 && r.activeSubscriptions() > 0; i++) {
+      Bun.gc(true);
+      await tick(20);
+    }
+    expect(r.activeSubscriptions()).toBe(0);
+  });
+
+  test("subscriptions end after the max lifetime, asking to resubscribe", async () => {
+    const { r, data } = await setup({ maxSubscriptionLifetimeSeconds: 0.2 });
+    const sub = r.subscribe(
+      {
+        query: `subscription { comment(id: "${data.comments[0]!.id}") { text } }`,
+      },
+      {},
+    );
+    const first = await sub.next();
+    expect((first.value as any).errors).toBeUndefined();
+    const last = await sub.next();
+    expect((last.value as any).errors[0].extensions.code).toBe(
+      "SUBSCRIPTION_EXPIRED",
+    );
+    expect((await sub.next()).done).toBe(true);
+    await tick();
+    expect(r.activeSubscriptions()).toBe(0);
+  });
+});

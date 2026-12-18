@@ -280,22 +280,38 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
     })
 }
 
-/// A JS async iterator as a stream; dropping the stream calls its `return()`.
-struct JsIterator(JsValue);
+/// A JS async iterator as a stream. Dropping the stream aborts the
+/// subscription's signal (so a pending `await` in a generator can give up)
+/// and calls the iterator's `return()`.
+struct JsIterator(JsValue, Option<JsValue>);
 
 impl Drop for JsIterator {
     fn drop(&mut self) {
+        if let Some(controller) = &self.1 {
+            if let Ok(abort) = Reflect::get(controller, &JsValue::from_str("abort")).and_then(|f| f.dyn_into::<Function>()) {
+                let _ = abort.call0(controller);
+            }
+        }
         if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>()) {
-            let _ = f.call0(&self.0);
+            if let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>()) {
+                // a generator stuck in an await rejects or never settles: fine
+                runtime::ignore(p);
+            }
         }
     }
 }
 
-fn js_stream(iterable: JsValue) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, rumble::Error>> {
+/// A new `AbortController`, where the runtime has one.
+fn abort_controller() -> Option<JsValue> {
+    let ctor: Function = Reflect::get(&js_sys::global(), &JsValue::from_str("AbortController")).ok()?.dyn_into().ok()?;
+    Reflect::construct(&ctor, &Array::new()).ok()
+}
+
+fn js_stream(iterable: JsValue, controller: Option<JsValue>) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, rumble::Error>> {
     let start = || -> Result<JsIterator, JsValue> {
         let symbol = js_sys::Symbol::async_iterator();
         let method: Function = Reflect::get(&iterable, &symbol)?.dyn_into()?;
-        Ok(JsIterator(method.call0(&iterable)?))
+        Ok(JsIterator(method.call0(&iterable)?, controller))
     };
     let iterator = match start() {
         Ok(it) => it,
@@ -310,7 +326,7 @@ fn js_stream(iterable: JsValue) -> futures_util::stream::BoxStream<'static, Resu
             let next: Function = Reflect::get(&iterator.0, &JsValue::from_str("next"))?.dyn_into()?;
             let result = next.call0(&iterator.0)?;
             let result = match result.dyn_into::<Promise>() {
-                Ok(p) => runtime::await_js(p).await?,
+                Ok(p) => runtime::await_js_idle(p).await?,
                 Err(v) => v,
             };
             if Reflect::get(&result, &JsValue::from_str("done"))?.is_truthy() {
@@ -327,21 +343,26 @@ fn js_stream(iterable: JsValue) -> futures_util::stream::BoxStream<'static, Resu
     SendWrapper::new(events).boxed()
 }
 
-/// A subscription field: `subscribe(args, ctx, session)` returns an async
-/// iterable of events.
+/// A subscription field: `subscribe(args, ctx, session, signal)` returns an
+/// async iterable of events; `signal` aborts when the subscription stops.
 fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::SubscriptionDef, JsValue> {
     let field = custom_field(b, def)?;
     let subscribe: Function = Reflect::get(def, &JsValue::from_str("subscribe"))?.dyn_into()?;
     let subscribe = SendWrapper::new(subscribe);
     let subscriber: rumble::Subscriber = Arc::new(move |params: ResolveParams| {
+        let controller = abort_controller();
+        let signal = controller
+            .as_ref()
+            .and_then(|c| Reflect::get(c, &JsValue::from_str("signal")).ok())
+            .unwrap_or(JsValue::UNDEFINED);
         let started = (|| {
             let args = json_to_js(&params.args)?;
             let session = JsValue::from(Session { inner: params.session.clone() });
             let ctx = ctx_js(&params.session.ctx());
-            subscribe.apply(&JsValue::UNDEFINED, &Array::of3(&args, &ctx, &session))
+            subscribe.apply(&JsValue::UNDEFINED, &Array::of4(&args, &ctx, &session, &signal))
         })();
         match started {
-            Ok(iterable) => js_stream(iterable),
+            Ok(iterable) => js_stream(iterable, controller),
             Err(e) => {
                 let e = js_error(e);
                 futures_util::stream::once(async move { Err(e) }).boxed()
@@ -591,6 +612,24 @@ impl EngineBuilder {
         })
     }
 
+    /// `sleep(ms)` resolves after `ms`: the timer subscription lifetimes use.
+    pub fn timers(&self, sleep: Function) -> Result<(), JsValue> {
+        let sleep = Arc::new(SendWrapper::new(sleep));
+        with(self, |b| {
+            b.sleep = Some(Arc::new(move |d: std::time::Duration| {
+                let sleep = sleep.clone();
+                Box::pin(SendWrapper::new(async move {
+                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64)) {
+                        if let Ok(p) = p.dyn_into::<Promise>() {
+                            let _ = runtime::await_js_idle(p).await;
+                        }
+                    }
+                }))
+            }));
+            Ok(())
+        })
+    }
+
     /// `report(message)` sees every internal error.
     #[wasm_bindgen(js_name = onError)]
     pub fn on_error(&self, report: Function) -> Result<(), JsValue> {
@@ -672,7 +711,11 @@ impl EngineBuilder {
             sleep: Arc::new(move |d: std::time::Duration| {
                 let sleep = sleep.clone();
                 Box::pin(SendWrapper::new(async move {
-                    let _ = call_js(&sleep, &Array::of1(&JsValue::from_f64(d.as_millis() as f64))).await;
+                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64)) {
+                        if let Ok(p) = p.dyn_into::<Promise>() {
+                            let _ = runtime::await_js_idle(p).await;
+                        }
+                    }
                 }))
             }),
             new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),
@@ -915,6 +958,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Subscriptions running now, e.g. to watch for leaks.
+    #[wasm_bindgen(js_name = activeSubscriptions)]
+    pub fn active_subscriptions(&self) -> usize {
+        self.inner.active_subscriptions()
+    }
+
     /// Delivers a change another instance announced.
     pub fn notify(&self, table: &str) {
         self.inner.notify(table);
@@ -1132,6 +1181,24 @@ impl Listener {
             abort.abort();
             runtime::pump();
         }
+    }
+}
+
+impl Drop for Listener {
+    /// A listener JS let go of (garbage collected) stops its stream.
+    fn drop(&mut self) {
+        if let Some(abort) = self.abort.get_mut().take() {
+            abort.abort();
+            runtime::pump();
+        }
+    }
+}
+
+impl Drop for WsConnection {
+    fn drop(&mut self) {
+        self.tx.close_channel();
+        self.abort.abort();
+        runtime::pump();
     }
 }
 

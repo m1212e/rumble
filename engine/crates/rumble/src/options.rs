@@ -70,6 +70,12 @@ pub struct Options {
     /// callers over MCP are AI callers.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub mcp: Option<Toggle<McpConfig>>,
+    /// Ends every subscription (live queries and subscription fields) after
+    /// this many seconds with the error code `SUBSCRIPTION_EXPIRED`, so a
+    /// client resubscribes and nothing outlives a forgotten or broken
+    /// client. Off by default.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub max_subscription_lifetime_seconds: Option<f64>,
 }
 
 impl Builder {
@@ -80,6 +86,10 @@ impl Builder {
         self.schema.search = options.search.and_then(Toggle::options);
         self.schema.limits = if api_docs { Limits::development() } else { options.limits.unwrap_or_default() };
         self.schema.errors.mask = !api_docs;
+        self.max_subscription_lifetime = options
+            .max_subscription_lifetime_seconds
+            .filter(|s| *s > 0.0)
+            .map(std::time::Duration::from_secs_f64);
         let webhooks = self.http.rest.as_mut().and_then(|r| r.webhooks.take());
         self.http = HttpConfig {
             cors: options.cors,

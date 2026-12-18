@@ -65,6 +65,9 @@ pub async fn rumble<D: Driver>(
     pubsub: Option<Arc<dyn PubSubBackend>>,
     /// Spans for operations, ability checks and filters.
     telemetry: Option<TelemetryConfig>,
+    /// Ends every subscription after this long with the error code
+    /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
+    max_subscription_lifetime: Option<std::time::Duration>,
 ) -> Result<Builder, Error> {
     let mut db = toasty::Db::builder();
     db.models(models);
@@ -78,6 +81,7 @@ pub async fn rumble<D: Driver>(
         cors,
         rest: rest.map(Toggle::With),
         mcp: mcp.map(Toggle::With),
+        max_subscription_lifetime_seconds: max_subscription_lifetime.map(|d| d.as_secs_f64()),
     });
     b.schema.errors.report = Some(on_error.unwrap_or_else(|| Arc::new(|e: &Error| eprintln!("rumble: {e}"))));
     b.pubsub = pubsub;

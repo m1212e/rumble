@@ -184,6 +184,45 @@ function grantedColumns(
 
 type AnyOptions = RumbleOptions<any, any, any>;
 
+/**
+ * The responses of a running subscription, waiting to be read. Built
+ * apart from the listener: the engine holds `push` and `end`, and they
+ * must not keep the listener alive, so an iterator nobody reads any more
+ * is collected and its subscription stops.
+ */
+function responseInbox() {
+  const queue: GraphQLResponse[] = [];
+  let done = false;
+  let wake: (() => void) | undefined;
+  return {
+    push: (json: string) => {
+      queue.push(JSON.parse(json));
+      wake?.();
+    },
+    end: () => {
+      done = true;
+      wake?.();
+    },
+    ended: () => done,
+    next: async (): Promise<IteratorResult<GraphQLResponse>> => {
+      while (queue.length === 0 && !done)
+        await new Promise<void>((r) => (wake = r));
+      wake = undefined;
+      const value = queue.shift();
+      return value ? { value, done: false } : { value: undefined, done: true };
+    },
+  };
+}
+
+/** Resolves after `ms` without keeping the process alive (any length). */
+function sleep(ms: number): Promise<void> {
+  const max = 2 ** 31 - 1; // setTimeout's limit
+  return new Promise<void>((resolve) => {
+    const timer: any = setTimeout(resolve, Math.min(ms, max));
+    timer?.unref?.();
+  }).then(() => (ms > max ? sleep(ms - max) : undefined));
+}
+
 /** The engine's part of the `rest` option, and the webhooks TS delivers. */
 function splitRest(option: AnyOptions["rest"]) {
   if (typeof option !== "object") return [option, undefined] as const;
@@ -204,7 +243,9 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     cors: options.cors,
     rest,
     mcp: options.mcp,
+    maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
   });
+  builder.timers(sleep);
   if (webhooks) configureWebhooks(builder, webhooks);
   const onError =
     options.onError ?? ((message: string) => console.error("rumble:", message));
@@ -239,11 +280,7 @@ function configureWebhooks(
   const seconds = hooks.maxSubscriptionWebhookLifetimeSeconds;
   builder.webhooks(
     hooks.send ?? postJson,
-    (ms: number) =>
-      new Promise<void>((resolve) => {
-        const timer: any = setTimeout(resolve, ms);
-        timer?.unref?.();
-      }),
+    sleep,
     () => crypto.randomUUID(),
     seconds !== undefined ? seconds * 1000 : undefined,
     hooks.terminationMessage,
@@ -520,8 +557,12 @@ export async function rumble<
         name,
         config as unknown as FieldConfig<any, any, any, Ctx, DB, Action>,
       ),
-      subscribe: (args: ArgsOf<A>, ctx: Ctx, session: Session) =>
-        config.subscribe(args, ctx, requestTools(session)),
+      subscribe: (
+        args: ArgsOf<A>,
+        ctx: Ctx,
+        session: Session,
+        signal: AbortSignal,
+      ) => config.subscribe(args, ctx, requestTools(session), signal),
     });
   }
 
@@ -693,39 +734,16 @@ export async function rumble<
       request.variables ? JSON.stringify(request.variables) : undefined,
       request.operationName ?? undefined,
     );
-    const queue: GraphQLResponse[] = [];
-    let done = false;
-    let wake: (() => void) | undefined;
-    listener.start(
-      (json: string) => {
-        queue.push(JSON.parse(json));
-        wake?.();
-      },
-      () => {
-        done = true;
-        wake?.();
-      },
-    );
-    const stop = () => {
-      if (!done) listener.close();
-      done = true;
-      wake?.();
-    };
+    const inbox = responseInbox();
+    listener.start(inbox.push, inbox.end);
     return {
       [Symbol.asyncIterator]() {
         return this;
       },
-      async next() {
-        while (queue.length === 0 && !done)
-          await new Promise<void>((r) => (wake = r));
-        wake = undefined;
-        const value = queue.shift();
-        return value
-          ? { value, done: false }
-          : { value: undefined, done: true };
-      },
+      next: inbox.next,
       async return() {
-        stop();
+        if (!inbox.ended()) listener.close();
+        inbox.end();
         return { value: undefined, done: true };
       },
     };
@@ -811,6 +829,11 @@ export async function rumble<
      */
     updated: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "update", ids),
+    /**
+     * Subscriptions running now (live queries and subscription fields, on
+     * every transport): watch it to spot clients that never stop.
+     */
+    activeSubscriptions: () => build().activeSubscriptions(),
     /** Announces new rows: live queries they may enter run again. */
     inserted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "insert", ids),

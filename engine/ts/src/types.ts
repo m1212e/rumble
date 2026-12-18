@@ -188,13 +188,15 @@ export type SubscriptionFieldConfig<
   /**
    * The field's events, e.g. an async generator. Each value is read like a
    * resolver's result: rows of an object type through the caller's
-   * abilities, resolved again for every event. Ends when the client stops;
-   * a thrown error ends it with that error.
+   * abilities, resolved again for every event. Ends when the client stops
+   * (then `signal` aborts, so a pending `await` can give up, and the
+   * generator returns); a thrown error ends it with that error.
    */
   subscribe: (
     args: ArgsOf<A>,
     ctx: Ctx,
     tools: RequestTools<DB, Action>,
+    signal: AbortSignal,
   ) => AsyncIterable<unknown>;
 };
 

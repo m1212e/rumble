@@ -26,6 +26,7 @@ thread_local! {
         IN_FLIGHT.with(|n| n.set(n.get() - 1));
         pump();
     });
+    static ON_IDLE_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| pump());
 }
 
 /// Runs ready tasks until nothing can progress without JS.
@@ -66,6 +67,25 @@ pub fn await_js(promise: Promise) -> JsFuture {
         let _ = promise.then2(cb, cb);
     });
     future
+}
+
+/// Like [`await_js`] for a promise that may take long or never settle (a
+/// timer, an event source): not counted as work in flight, so waiting on it
+/// never holds up the pump, and a promise that never settles leaves
+/// nothing behind.
+pub fn await_js_idle(promise: Promise) -> JsFuture {
+    let future = JsFuture::from(promise.clone());
+    ON_IDLE_SETTLE.with(|cb| {
+        let _ = promise.then2(cb, cb);
+    });
+    future
+}
+
+/// Lets a promise settle unobserved, without an unhandled rejection.
+pub fn ignore(promise: Promise) {
+    ON_IDLE_SETTLE.with(|cb| {
+        let _ = promise.then2(cb, cb);
+    });
 }
 
 /// Spawns a Rust future on the runtime and hands JS a promise for its result.
