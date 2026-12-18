@@ -477,6 +477,16 @@ impl EngineBuilder {
         })
     }
 
+    /// An enum type; resolvers and arguments see its values as strings.
+    #[wasm_bindgen(js_name = enumType)]
+    pub fn enum_type(&self, name: String, description: Option<String>, values: Vec<String>) -> Result<(), JsValue> {
+        with(self, |b| {
+            let e = rumble::types::EnumType { name: name.clone(), description, values };
+            b.schema.types.enums.insert(name, e);
+            Ok(())
+        })
+    }
+
     /// Masks internal error messages; `report(message)` sees each of them.
     /// Reports spans: `start(parent, name, attributes) => id`,
     /// `set(id, attributes)`, `end(id, error)`.
@@ -1152,4 +1162,33 @@ impl rumble::Telemetry for JsTelemetry {
         let error = error.map(JsValue::from_str).unwrap_or(JsValue::NULL);
         let _ = self.end.call2(&JsValue::NULL, &JsValue::from_f64(span as f64), &error);
     }
+}
+
+fn scalar_err(e: rumble::Error) -> JsValue {
+    err(e.message())
+}
+
+/// Validates an email address and lowercases it, as the `EmailAddress` scalar does.
+#[wasm_bindgen(js_name = scalarEmailAddress)]
+pub fn normalize_email_address(value: JsValue) -> Result<String, JsValue> {
+    rumble::scalars::normalize_email_address(&js_to_json(&value)?).map_err(scalar_err)
+}
+
+/// Validates a phone number and returns its E.164 form, as the `PhoneNumber` scalar does.
+#[wasm_bindgen(js_name = scalarPhoneNumber)]
+pub fn normalize_phone_number(value: JsValue) -> Result<String, JsValue> {
+    rumble::scalars::normalize_phone_number(&js_to_json(&value)?).map_err(scalar_err)
+}
+
+/// Normalizes and validates a person's name, as the `PersonName` scalar does.
+#[wasm_bindgen(js_name = scalarPersonName)]
+pub fn normalize_person_name(value: JsValue) -> Result<String, JsValue> {
+    rumble::scalars::normalize_person_name(&js_to_json(&value)?).map_err(scalar_err)
+}
+
+/// Normalizes and validates an address, as the `AddressInput` type does.
+#[wasm_bindgen(js_name = scalarAddressInput)]
+pub fn parse_address_input(value: JsValue) -> Result<JsValue, JsValue> {
+    let address = rumble::scalars::parse_address_input(&js_to_json(&value)?).map_err(scalar_err)?;
+    json_to_js(&serde_json::to_value(address).map_err(err)?)
 }

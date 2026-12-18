@@ -1,12 +1,12 @@
 //! Types the host adds to the schema besides its models: scalars with their
 //! own parsing (e.g. `EmailAddress`), input objects with validation (e.g.
-//! `AddressInput`) and plain object types (e.g. `Address`). Custom fields
+//! `AddressInput`), plain object types (e.g. `Address`) and enums. Custom fields
 //! use them by name in their argument and output types.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
+use async_graphql::dynamic::{Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
 use async_graphql::Value as Gql;
 use serde_json::Value as Json;
 
@@ -44,12 +44,21 @@ pub struct ObjectType {
     pub fields: Vec<(String, String)>,
 }
 
+/// An enum: resolvers return and arguments receive its values as strings.
+#[derive(Clone)]
+pub struct EnumType {
+    pub name: String,
+    pub description: Option<String>,
+    pub values: Vec<String>,
+}
+
 /// The host's types by name.
 #[derive(Clone, Default)]
 pub struct Types {
     pub scalars: HashMap<String, ScalarType>,
     pub inputs: HashMap<String, InputType>,
     pub objects: HashMap<String, ObjectType>,
+    pub enums: HashMap<String, EnumType>,
 }
 
 /// A GraphQL type string split into its shape.
@@ -128,6 +137,14 @@ impl Types {
                 if self.objects.contains_key(name) {
                     return Ok(Some(FieldValue::owned_any(ObjectValue(value))));
                 }
+                if let Some(e) = self.enums.get(name) {
+                    return match value {
+                        Json::String(v) if e.values.contains(&v) => {
+                            Ok(Some(FieldValue::value(Gql::Enum(async_graphql::Name::new(v)))))
+                        }
+                        other => Err(Error::new(format!("`{other}` is not a value of `{name}`"))),
+                    };
+                }
                 let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
                     Some(serialize) => serialize(value)?,
                     None => value,
@@ -140,7 +157,7 @@ impl Types {
     }
 
     /// The schema types for the host's types.
-    pub(crate) fn schema_types(self: &Arc<Self>) -> (Vec<Scalar>, Vec<InputObject>, Vec<Object>) {
+    pub(crate) fn schema_types(self: &Arc<Self>) -> (Vec<Scalar>, Vec<InputObject>, Vec<Object>, Vec<Enum>) {
         let scalars = self
             .scalars
             .values()
@@ -194,7 +211,21 @@ impl Types {
                 object
             })
             .collect();
-        (scalars, inputs, objects)
+        let enums = self
+            .enums
+            .values()
+            .map(|e| {
+                let mut gql = Enum::new(&e.name);
+                for v in &e.values {
+                    gql = gql.item(v.clone());
+                }
+                if let Some(d) = &e.description {
+                    gql = gql.description(d.clone());
+                }
+                gql
+            })
+            .collect();
+        (scalars, inputs, objects, enums)
     }
 }
 

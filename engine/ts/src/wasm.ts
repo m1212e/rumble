@@ -8,4 +8,8 @@ export {
   GrantAnswer,
   Listener,
   Session,
+  scalarAddressInput,
+  scalarEmailAddress,
+  scalarPersonName,
+  scalarPhoneNumber,
 } from "../wasm/node/rumble_wasm.js";

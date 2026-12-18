@@ -20,7 +20,7 @@
 //! `String`, `bool`, `i32` (`Int`), `i64` (`BigInt`), `f64` (`Float`),
 //! [`Id`] (`ID`), `serde_json::Value` (`JSON`), `Option<T>` (nullable) and
 //! `Vec<T>` (lists) are built in; `#[derive(rumble::Input)]` makes input
-//! objects. Without arguments use `()`; for hand-written signatures
+//! objects, `#[derive(rumble::Enum)]` enums. Without arguments use `()`; for hand-written signatures
 //! (`.arg(...)`, `.returns(...)`) use [`Raw`].
 
 use serde_json::Value as Json;

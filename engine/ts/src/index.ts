@@ -9,11 +9,11 @@ import {
   type Session,
 } from "#wasm";
 import { catalogFromDrizzle } from "./catalog";
+import { customTypes } from "./customTypes";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
 import type { PubSub } from "./pubsub";
-import { registerBuiltInTypes } from "./scalars";
 import {
   type LoggerOptions,
   type OtelOptions,
@@ -39,6 +39,7 @@ export { and, Filter, not, or } from "./filters";
 export { type PubSub, postgresPubSub, redisPubSub } from "./pubsub";
 export {
   type AddressShape,
+  type NormalizedAddress,
   normalizeEmailAddress,
   normalizePersonName,
   normalizePhoneNumber,
@@ -237,7 +238,6 @@ type AnyOptions = RumbleOptions<any, any, any>;
 /** Applies the engine-wide options to the builder. */
 async function configure(builder: EngineBuilder, options: AnyOptions) {
   builder.defaultLimit(options.defaultLimit ?? undefined);
-  registerBuiltInTypes(builder);
   configureSearch(builder, options.search);
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
@@ -877,6 +877,7 @@ export async function rumble<
     implementCount,
     queryField,
     mutationField,
+    ...customTypes(builder, ensureNotBuilt),
     build: () => {
       build();
     },

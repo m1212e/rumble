@@ -23,6 +23,7 @@ pub mod pubsub;
 mod plan;
 pub mod webhook;
 pub mod rest;
+pub mod scalars;
 mod session;
 pub mod setup;
 pub mod types;
@@ -43,7 +44,7 @@ pub use async_graphql;
 pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
 pub use catalog::Catalog;
 pub use fields::{Args, Id, InputType, OutputType, Raw};
-pub use rumble_derive::{Args, Input, Output};
+pub use rumble_derive::{Args, Enum, Input, Output};
 pub use serde_json::{Map as JsonMap, Value as Json};
 pub use error::Error;
 pub use graphql::{
@@ -104,7 +105,11 @@ impl Builder {
             db,
             meta: Arc::new(meta),
             abilities: Registry::default(),
-            schema: SchemaConfig::default(),
+            schema: {
+                let mut schema = SchemaConfig::default();
+                scalars::register(&mut schema.types);
+                schema
+            },
             default_limit: None,
             read_action: "read".into(),
             on_change: None,

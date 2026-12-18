@@ -1,0 +1,158 @@
+//! The scalars and types every rumble schema has besides its models:
+//! `EmailAddress`, `PhoneNumber`, `PersonName`, and `Address` with its
+//! validated input `AddressInput`. The checks are exported for values that
+//! do not arrive through GraphQL, e.g. OIDC claims.
+
+mod address;
+mod name;
+
+use std::sync::Arc;
+
+use serde_json::Value as Json;
+
+pub use address::{parse_address_input, NormalizedAddress};
+pub use name::normalize_person_name;
+
+use crate::types::{Codec, InputType, ObjectType, ScalarType, Types};
+use crate::Error;
+
+/// How JS shows a non-string value in a message.
+fn shown(value: &Json) -> String {
+    match value {
+        Json::String(s) => s.clone(),
+        Json::Object(_) => "[object Object]".into(),
+        Json::Array(items) => items.iter().map(shown).collect::<Vec<_>>().join(","),
+        other => other.to_string(),
+    }
+}
+
+/// Validates an email address as the HTML standard defines it and lowercases
+/// it, exactly as the `EmailAddress` scalar does.
+pub fn normalize_email_address(value: &Json) -> Result<String, Error> {
+    let Json::String(s) = value else {
+        return Err(Error::new(format!("Email address is not a string: {}", shown(value))));
+    };
+    if !valid_email(s) {
+        return Err(Error::new(format!("Invalid email address: {s}")));
+    }
+    Ok(s.to_lowercase())
+}
+
+/// The HTML living standard's valid e-mail address.
+fn valid_email(s: &str) -> bool {
+    let Some((local, domain)) = s.split_once('@') else { return false };
+    let local_ok = !local.is_empty()
+        && local.chars().all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
+    let label_ok = |l: &str| {
+        let b = l.as_bytes();
+        !b.is_empty()
+            && b.len() <= 63
+            && b[0].is_ascii_alphanumeric()
+            && b[b.len() - 1].is_ascii_alphanumeric()
+            && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+    };
+    local_ok && domain.split('.').all(label_ok)
+}
+
+/// Validates a phone number with libphonenumber's rules (real per-country
+/// rules, not just the E.164 shape) and returns its E.164 form, as the
+/// `PhoneNumber` scalar does.
+pub fn normalize_phone_number(value: &Json) -> Result<String, Error> {
+    let Json::String(s) = value else {
+        return Err(Error::new(format!("Phone number value is not a string: {}", shown(value))));
+    };
+    let invalid = || {
+        Error::new(format!(
+            "Invalid phone number: {s}. Please provide a valid phone number including its country calling code, e.g. +4915123456789."
+        ))
+    };
+    let number = phonenumber::parse(None, s).map_err(|_| invalid())?;
+    if !phonenumber::is_valid(&number) {
+        return Err(invalid());
+    }
+    Ok(number.format().mode(phonenumber::Mode::E164).to_string())
+}
+
+const ADDRESS_FIELDS: [&str; 5] = ["streetAddress", "locality", "region", "postalCode", "countryCode"];
+
+fn codec(f: fn(&Json) -> Result<String, Error>) -> Option<Codec> {
+    Some(Arc::new(move |v: Json| f(&v).map(Json::String)))
+}
+
+/// Adds the built-in scalars and types.
+pub(crate) fn register(types: &mut Types) {
+    let scalars = [
+        (
+            "EmailAddress",
+            "An email address as the HTML standard defines it (https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address). Lowercased.",
+            normalize_email_address as fn(&Json) -> Result<String, Error>,
+        ),
+        (
+            "PhoneNumber",
+            "A phone number, validated with real per-country rules and sent as E.164 (https://en.wikipedia.org/wiki/E.164), e.g. +4915123456789. The country calling code is required.",
+            normalize_phone_number,
+        ),
+        (
+            "PersonName",
+            "A person's name. Unicode letters from any script, with space, apostrophe, hyphen and period between name parts. NFC normalized, invisible characters stripped, whitespace collapsed, typographic apostrophes and dashes corrected.",
+            normalize_person_name,
+        ),
+    ];
+    for (name, description, f) in scalars {
+        types.scalars.insert(
+            name.into(),
+            ScalarType { name: name.into(), description: Some(description.into()), parse: codec(f), serialize: codec(f) },
+        );
+    }
+    types.objects.insert(
+        "Address".into(),
+        ObjectType {
+            name: "Address".into(),
+            description: Some(
+                "A postal address, modeled after the OIDC `address` claim and schema.org's PostalAddress.".into(),
+            ),
+            fields: ADDRESS_FIELDS.iter().map(|f| (f.to_string(), "String".to_string())).collect(),
+        },
+    );
+    types.inputs.insert(
+        "AddressInput".into(),
+        InputType {
+            name: "AddressInput".into(),
+            description: Some(
+                "Input counterpart of Address, validated and normalized with Google's libaddressinput metadata (offline). countryCode and streetAddress are required, the other fields depend on the country.".into(),
+            ),
+            fields: ADDRESS_FIELDS
+                .iter()
+                .map(|f| {
+                    let required = *f == "countryCode" || *f == "streetAddress";
+                    (f.to_string(), if required { "String!" } else { "String" }.to_string())
+                })
+                .collect(),
+            validate: Some(Arc::new(|v: Json| {
+                parse_address_input(&v).and_then(|a| serde_json::to_value(a).map_err(|e| Error::new(e.to_string())))
+            })),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn emails() {
+        assert_eq!(normalize_email_address(&json!("Ada@Example.ORG")).unwrap(), "ada@example.org");
+        for bad in ["a@", "@b.c", "a b@c.d", "a@-b.c", "a@b..c"] {
+            assert!(normalize_email_address(&json!(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn phones() {
+        assert_eq!(normalize_phone_number(&json!("+49 (151) 234-56789")).unwrap(), "+4915123456789");
+        for bad in [json!(12345), json!("015123456789"), json!("+491"), json!("not a phone")] {
+            assert!(normalize_phone_number(&bad).is_err(), "{bad}");
+        }
+    }
+}

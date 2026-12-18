@@ -39,11 +39,12 @@ async function makeInstance(hideNotes = false) {
   const r = await rumble({
     db,
     mcp: { mutations: true, instructions: "People and their notes." },
-    isAI: (ctx) => ctx.agent,
     context: (req, { mcp }) => ({
       agent: req.headers.get("x-agent") === "1",
       viaMcp: mcp ?? false,
     }),
+    // after `context`, so TypeScript knows the context type here
+    isAI: (ctx) => ctx.agent,
   });
   r.abilityBuilder.person.allow("read");
   r.abilityBuilder.note.allow("read");

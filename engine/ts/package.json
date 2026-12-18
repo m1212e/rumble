@@ -31,7 +31,6 @@
     "workerd": "^1.20261214.1"
   },
   "dependencies": {
-    "libphonenumber-js": "^1",
     "pg-types": "^2"
   },
   "imports": {

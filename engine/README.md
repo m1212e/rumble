@@ -98,6 +98,16 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `hideFromAI()` without columns hides the table. Callers over MCP are AI
   callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
   GraphQL). MCP offers no tools or fields for what is hidden.
+- **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
+  `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
+  and `r.objectType("Point", { fields })` return their name as a typed
+  string: use it (or `r.nonNull(Mood)`, `r.list(...)`) in `args` and `type`,
+  and the resolver's arguments are typed from it.
+- **Built-in scalars:** `EmailAddress`, `PhoneNumber` (E.164, real
+  per-country rules), `PersonName`, `Address` and the validated
+  `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
+  `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
+  run the same checks on values from elsewhere (OIDC claims).
 - **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
@@ -183,10 +193,12 @@ let app = axum::Router::new().nest(
 
 Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
 arguments, `#[derive(rumble::Output)]` and `#[derive(rumble::Input)]` for
-object and input types; `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
+object and input types, `#[derive(rumble::Enum)]` for enums (values in
+SCREAMING_SNAKE_CASE, `#[rumble(name = "...")]` renames); `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
 `rumble::Id`, `Option<T>` and `Vec<T>` are built in, and field names become
 camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
-signature by hand. Actions can be strings or your own enum
+signature by hand. The built-in scalars are in `rumble::scalars`
+(`normalize_email_address`, `parse_address_input`, ...). Actions can be strings or your own enum
 (`impl rumble::Action`). Feature `opentelemetry` adds
 `telemetry::OtelTelemetry`. Setup option `.mcp(McpConfig::default())` serves MCP; `b.hide_columns_from_ai::<User>(["email"])`,
 `b.hide_from_ai::<Payment>()` and `b.is_ai(|me: &Me| me.agent)` keep data from

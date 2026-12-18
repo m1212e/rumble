@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addressData } from "../src/scalars/addressData";
-import {
-  checkPostalCode,
-  findRegionCode,
-  normalizeAddress,
-  parseAddressInput,
-  validateAddress,
-} from "../src/scalars/addressValidation";
+import { parseAddressInput, RumbleError } from "../src";
 
 const californiaAddress = {
   streetAddress: "1 Infinite Loop",
@@ -17,51 +10,38 @@ const californiaAddress = {
 };
 
 describe("address validation exports", () => {
-  test("normalizeAddress and validateAddress work standalone", () => {
-    const address = normalizeAddress(californiaAddress);
+  test("normalizes region names and country codes", () => {
+    const address = parseAddressInput(californiaAddress);
 
     expect(address.region).toBe("CA");
     expect(address.countryCode).toBe("US");
-    expect(validateAddress(address)).toEqual([]);
   });
 
-  test("validateAddress reports unknown countries", () => {
-    const address = normalizeAddress({
-      streetAddress: "somewhere",
-      countryCode: "ZZ",
-    });
-
-    expect(validateAddress(address)).toEqual([
-      { path: "countryCode", message: "Unknown country code: ZZ" },
-    ]);
+  test("reports unknown countries", () => {
+    expect(() =>
+      parseAddressInput({ streetAddress: "somewhere", countryCode: "ZZ" }),
+    ).toThrow("countryCode: Unknown country code: ZZ");
   });
 
-  test("findRegionCode resolves names and returns undefined for unknown ones", () => {
-    expect(findRegionCode({ countryCode: "US", region: "New York" })).toBe(
-      "NY",
-    );
+  test("resolves region names and rejects unknown ones", () => {
     expect(
-      findRegionCode({ countryCode: "US", region: "Atlantis" }),
-    ).toBeUndefined();
-    expect(
-      findRegionCode({ countryCode: "DE", region: "Bayern" }),
-    ).toBeUndefined();
+      parseAddressInput({
+        ...californiaAddress,
+        region: "New York",
+        postalCode: "10001",
+      }).region,
+    ).toBe("NY");
+    expect(() =>
+      parseAddressInput({ ...californiaAddress, region: "Atlantis" }),
+    ).toThrow(/^region: /);
   });
 
-  test("single checks can be used on their own", () => {
-    const address = normalizeAddress({ ...californiaAddress, postalCode: "X" });
-
-    expect(
-      checkPostalCode({ address, rules: addressData.US! }).map(
-        (issue) => issue.path,
-      ),
-    ).toEqual(["postalCode"]);
-  });
-
-  test("parseAddressInput normalizes and reports issues per field", () => {
-    expect(parseAddressInput(californiaAddress).region).toBe("CA");
+  test("reports issues per field as RumbleError", () => {
     expect(() =>
       parseAddressInput({ ...californiaAddress, postalCode: "X" }),
     ).toThrow(/^postalCode: /);
+    expect(() =>
+      parseAddressInput({ ...californiaAddress, postalCode: "X" }),
+    ).toThrow(RumbleError);
   });
 });

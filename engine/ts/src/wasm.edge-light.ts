@@ -12,4 +12,8 @@ export {
   GrantAnswer,
   Listener,
   Session,
+  scalarAddressInput,
+  scalarEmailAddress,
+  scalarPersonName,
+  scalarPhoneNumber,
 } from "../wasm/web/rumble_wasm.js";

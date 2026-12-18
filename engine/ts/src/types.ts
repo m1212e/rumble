@@ -84,17 +84,29 @@ type Scalars = {
   EmailAddress: string;
   PhoneNumber: string;
   PersonName: string;
-  AddressInput: import("./scalars/addressValidation").NormalizedAddress;
+  AddressInput: import("./scalars").NormalizedAddress;
 };
 
 type Scalar<S extends string> = S extends keyof Scalars ? Scalars[S] : unknown;
 
+declare const valueType: unique symbol;
+
+/**
+ * A GraphQL type string that knows the TypeScript type of its values, as
+ * `r.scalar`, `r.enumType`, `r.inputType` and `r.objectType` return it.
+ */
+export type TypeRef<N extends string, T> = N & { readonly [valueType]: T };
+
 /** The TypeScript type of a GraphQL type string, e.g. `"[Int!]"` -> `number[] | null | undefined`. */
-export type ArgType<S extends string> = S extends `${infer Inner}!`
-  ? NonNullable<ArgType<Inner>>
-  : S extends `[${infer Inner}]`
-    ? ArgType<Inner>[] | null | undefined
-    : Scalar<S> | null | undefined;
+export type ArgType<S extends string> = S extends {
+  readonly [valueType]: infer T;
+}
+  ? T
+  : S extends `${infer Inner}!`
+    ? NonNullable<ArgType<Inner>>
+    : S extends `[${infer Inner}]`
+      ? ArgType<Inner>[] | null | undefined
+      : Scalar<S> | null | undefined;
 
 export type ArgsOf<A extends Record<string, string>> = {
   [K in keyof A]: ArgType<A[K]>;

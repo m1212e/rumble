@@ -1,11 +1,12 @@
-//! `#[derive(Output)]`, `#[derive(Input)]` and `#[derive(Args)]` for rumble's
-//! custom fields: the GraphQL types come from the Rust types, so the
+//! `#[derive(Output)]`, `#[derive(Input)]`, `#[derive(Args)]` and
+//! `#[derive(Enum)]` for rumble's custom fields: the GraphQL types come from the Rust types, so the
 //! compiler checks resolvers against the schema.
 //!
 //! Field names become camelCase (`first_name` is `firstName`); rename one
 //! with `#[rumble(name = "...")]`. A type's name is the struct's name unless
-//! `#[rumble(name = "...")]` is on the struct. Doc comments become
-//! descriptions.
+//! `#[rumble(name = "...")]` is on the struct. Enum values become
+//! SCREAMING_SNAKE_CASE (`InProgress` is `IN_PROGRESS`), also renamed with
+//! `#[rumble(name = "...")]`. Doc comments become descriptions.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
@@ -210,5 +211,78 @@ pub fn derive_args(input: TokenStream) -> TokenStream {
                 }
             }
         })
+    })
+}
+
+fn screaming_snake(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.trim_start_matches("r#").chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.extend(c.to_uppercase());
+    }
+    out
+}
+
+/// A GraphQL enum from a Rust enum with unit variants, usable as argument
+/// and as return value.
+#[proc_macro_derive(Enum, attributes(rumble))]
+pub fn derive_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive_enum_impl(&input).unwrap_or_else(|e| e.to_compile_error()).into()
+}
+
+fn derive_enum_impl(input: &DeriveInput) -> syn::Result<Tokens> {
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new_spanned(&input.ident, "only enums can derive `Enum`"));
+    };
+    let ident = &input.ident;
+    let name = rename(&input.attrs)?.unwrap_or_else(|| ident.to_string());
+    let description = doc(&input.attrs);
+    let mut variants = Vec::new();
+    let mut values = Vec::new();
+    for v in &data.variants {
+        if !matches!(v.fields, Fields::Unit) {
+            return Err(syn::Error::new_spanned(v, "enum values can't hold data"));
+        }
+        variants.push(&v.ident);
+        values.push(rename(&v.attrs)?.unwrap_or_else(|| screaming_snake(&v.ident.to_string())));
+    }
+    Ok(quote! {
+        impl ::rumble::OutputType for #ident {
+            fn type_ref() -> ::std::string::String {
+                ::std::format!("{}!", #name)
+            }
+            fn register(types: &mut ::rumble::types::Types) {
+                if types.enums.contains_key(#name) {
+                    return;
+                }
+                types.enums.insert(#name.to_string(), ::rumble::types::EnumType {
+                    name: #name.to_string(),
+                    description: #description,
+                    values: ::std::vec![#(#values.to_string()),*],
+                });
+            }
+            fn into_json(self) -> ::core::result::Result<::rumble::Json, ::rumble::Error> {
+                ::core::result::Result::Ok(::rumble::Json::String(match self {
+                    #(Self::#variants => #values,)*
+                }.to_string()))
+            }
+        }
+        impl ::rumble::InputType for #ident {
+            fn type_ref() -> ::std::string::String {
+                <Self as ::rumble::OutputType>::type_ref()
+            }
+            fn register(types: &mut ::rumble::types::Types) {
+                <Self as ::rumble::OutputType>::register(types)
+            }
+            fn from_json(value: ::rumble::Json) -> ::core::result::Result<Self, ::rumble::Error> {
+                match value.as_str() {
+                    #(::core::option::Option::Some(#values) => ::core::result::Result::Ok(Self::#variants),)*
+                    _ => ::core::result::Result::Err(::rumble::Error::new(::std::format!("`{}` is not a value of `{}`", value, #name))),
+                }
+            }
+        }
     })
 }

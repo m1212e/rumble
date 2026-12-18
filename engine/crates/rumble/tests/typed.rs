@@ -192,6 +192,19 @@ async fn custom_fields() {
         #[rumble(name = "by")]
         author: rumble::Id,
         tags: Vec<String>,
+        mood: Mood,
+    }
+    /// How the greeter feels.
+    #[derive(rumble::Enum)]
+    enum Mood {
+        Happy,
+        RatherTired,
+        #[rumble(name = "MEH")]
+        SoSo,
+    }
+    #[derive(rumble::Args)]
+    struct Feel {
+        moods: Vec<Mood>,
     }
     #[derive(serde::Deserialize)]
     struct Row {
@@ -212,7 +225,13 @@ async fn custom_fields() {
         }
         text.push_str(&style.suffix_text.unwrap_or_default());
         let word_count = text.split_whitespace().count() as i32;
-        Ok(Greeting { text, word_count, meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()] } })
+        Ok(Greeting { text, word_count, meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()], mood: Mood::RatherTired } })
+    });
+    b.query_field("feel").resolve(|r: rumble::Resolve<Me, Feel>| async move {
+        Ok(r.args.moods.into_iter().map(|m| match m {
+            Mood::SoSo => Mood::Happy,
+            other => other,
+        }).collect::<Vec<_>>())
     });
     b.field::<User>("shout").resolve(|r: rumble::Resolve<Me, ()>| async move {
         Ok(Some(r.parent::<Row>()?.name.to_uppercase()))
@@ -229,16 +248,17 @@ async fn custom_fields() {
     let res = rumble
         .execute(
             rumble.session(Arc::new(Me { id: "u2".into() })),
-            r#"{ greet(name: "Ada", style: { loud: true, suffixText: "!" }) { text wordCount meta { by tags } }
-                 user(id: "u1") { shout } echo(value: 7) allPosts { id title } }"#,
+            r#"{ greet(name: "Ada", style: { loud: true, suffixText: "!" }) { text wordCount meta { by tags mood } }
+                 user(id: "u1") { shout } echo(value: 7) allPosts { id title } feel(moods: [MEH, RATHER_TIRED]) }"#,
         )
         .await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
     let json = serde_json::to_value(&res.data).unwrap();
     assert_eq!(
         json["greet"],
-        serde_json::json!({ "text": "HI ADA, I AM U2!", "wordCount": 5, "meta": { "by": "u2", "tags": ["warm"] } })
+        serde_json::json!({ "text": "HI ADA, I AM U2!", "wordCount": 5, "meta": { "by": "u2", "tags": ["warm"], "mood": "RATHER_TIRED" } })
     );
+    assert_eq!(json["feel"], serde_json::json!(["HAPPY", "RATHER_TIRED"]));
     assert_eq!(json["echo"], 7);
     let sdl = rumble.sdl();
     for line in [
@@ -249,6 +269,8 @@ async fn custom_fields() {
         "meta: GreetingMeta!",
         "input Style",
         "suffixText: String",
+        "feel(moods: [Mood!]!): [Mood!]!",
+        "\"\"\"\nHow the greeter feels.\n\"\"\"\nenum Mood {\n\tHAPPY\n\tRATHER_TIRED\n\tMEH\n}",
     ] {
         assert!(sdl.contains(line), "missing `{line}` in\n{sdl}");
     }

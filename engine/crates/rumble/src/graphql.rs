@@ -698,7 +698,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         search: search_columns(&meta, config)?,
         types_host: Arc::new(config.types.clone()),
     };
-    let (scalars, inputs, objects) = names.types_host.schema_types();
+    let (scalars, inputs, objects, enums) = names.types_host.schema_types();
 
     let mut query = Object::new("Query");
     let has_mutation = !config.mutation_fields.is_empty();
@@ -723,6 +723,9 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         builder = builder.register(t);
     }
     for t in objects {
+        builder = builder.register(t);
+    }
+    for t in enums {
         builder = builder.register(t);
     }
     for e in &meta.enums {
