@@ -367,7 +367,7 @@ impl FieldBuilder<'_> {
         let resolve: crate::Resolver = Arc::new(move |p: crate::ResolveParams| {
             let f = f.clone();
             Box::pin(async move {
-                let ctx = p.session.ctx.clone().downcast::<C>().map_err(|_| {
+                let ctx = p.session.ctx().downcast::<C>().map_err(|_| {
                     Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
                 })?;
                 let args = A::from_args(p.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
@@ -398,6 +398,81 @@ impl FieldBuilder<'_> {
     }
 }
 
+/// Adds a custom subscription field; finish it with
+/// [`stream`](Self::stream). Arguments and type come from the stream's
+/// types, as for [`FieldBuilder`].
+pub struct SubscriptionBuilder<'a>(FieldBuilder<'a>);
+
+impl SubscriptionBuilder<'_> {
+    pub fn arg(self, name: &str, ty: &str) -> Self {
+        Self(self.0.arg(name, ty))
+    }
+
+    pub fn description(self, text: &str) -> Self {
+        Self(self.0.description(text))
+    }
+
+    pub fn returns(self, ty: &str) -> Self {
+        Self(self.0.returns(ty))
+    }
+
+    /// Each event is a row of `M` (or its key), read through the caller's
+    /// abilities as they are at that event.
+    pub fn returns_one<M: toasty::schema::Model>(self, nullable: bool) -> Self {
+        Self(self.0.returns_one::<M>(nullable))
+    }
+
+    pub fn returns_many<M: toasty::schema::Model>(self) -> Self {
+        Self(self.0.returns_many::<M>())
+    }
+
+    /// Streams the field's events: `f` gets the context `C` and the
+    /// arguments `A` and returns a stream of [`OutputType`](crate::OutputType)
+    /// values. Before each event after the first, the caller's context and
+    /// abilities are resolved again; an error ends the subscription.
+    pub fn stream<C, A, O, S>(self, f: impl Fn(Resolve<C, A>) -> S + Send + Sync + 'static)
+    where
+        C: Send + Sync + 'static,
+        A: crate::Args + Send + 'static,
+        O: crate::OutputType,
+        S: futures_util::Stream<Item = Result<O, Error>> + Send + 'static,
+    {
+        use futures_util::StreamExt;
+        let f = Arc::new(f);
+        let subscribe: crate::Subscriber = Arc::new(move |p: crate::ResolveParams| {
+            let ctx = match p.session.ctx().downcast::<C>() {
+                Ok(ctx) => ctx,
+                Err(_) => {
+                    let e = Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()));
+                    return futures_util::stream::once(async move { Err(e) }).boxed();
+                }
+            };
+            let args = match A::from_args(p.args) {
+                Ok(args) => args,
+                Err(e) => {
+                    let e = Error::new(format!("invalid arguments: {}", e.message()));
+                    return futures_util::stream::once(async move { Err(e) }).boxed();
+                }
+            };
+            f(Resolve { ctx, args, parent: None, session: p.session })
+                .map(|item| item.and_then(crate::OutputType::into_json))
+                .boxed()
+        });
+        let FieldBuilder { schema, name, output, args: mut field_args, description, .. } = self.0;
+        let output = output.unwrap_or_else(|| {
+            O::register(&mut schema.types);
+            crate::Output::Type(O::type_ref())
+        });
+        A::register(&mut schema.types);
+        for (name, ty) in A::args() {
+            if !field_args.iter().any(|(n, _)| *n == name) {
+                field_args.push((name, ty));
+            }
+        }
+        schema.subscription_fields.push(crate::SubscriptionDef { name, output, args: field_args, description, subscribe });
+    }
+}
+
 impl Builder {
     fn field_builder(&mut self, place: Place, name: &str) -> FieldBuilder<'_> {
         FieldBuilder { schema: &mut self.schema, place, name: name.into(), output: None, args: vec![], description: None }
@@ -411,6 +486,11 @@ impl Builder {
     /// A custom mutation field.
     pub fn mutation_field(&mut self, name: &str) -> FieldBuilder<'_> {
         self.field_builder(Place::Mutation, name)
+    }
+
+    /// A custom subscription field with its own stream of events.
+    pub fn subscription_field(&mut self, name: &str) -> SubscriptionBuilder<'_> {
+        SubscriptionBuilder(self.field_builder(Place::Query, name))
     }
 
     /// A custom field on the object type of `M` (add the object first).

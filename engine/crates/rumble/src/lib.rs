@@ -49,7 +49,7 @@ pub use rumble_derive::{Args, Enum, Input, Output};
 pub use serde_json::{Map as JsonMap, Value as Json};
 pub use error::Error;
 pub use graphql::{
-    CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
+    CountConfig, CustomField, SubscriptionDef, Subscriber, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
 pub use rest::RestConfig;
@@ -59,7 +59,7 @@ pub use setup::{rumble, ErrorReport, Setup};
 pub use pubsub::PubSubBackend;
 pub use webhook::{Termination, WebhookConfig};
 pub use telemetry::{Telemetry, TelemetryConfig};
-pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder};
+pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder, SubscriptionBuilder};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;
@@ -213,11 +213,11 @@ fn forward(
     let Some(backend) = backend else { return on_change };
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return on_change };
     let (instance, report) = (instance.to_owned(), errors.report.clone());
-    Some(Arc::new(move |table: &str| {
+    Some(Arc::new(move |change: &str| {
         if let Some(f) = &on_change {
-            f(table);
+            f(change);
         }
-        let (backend, report, message) = (backend.clone(), report.clone(), format!("{instance}:{table}"));
+        let (backend, report, message) = (backend.clone(), report.clone(), format!("{instance}:{change}"));
         handle.spawn(async move {
             if let (Err(e), Some(report)) = (backend.publish(message).await, report) {
                 report(&e);
@@ -239,7 +239,7 @@ fn listen(
     let deliver = Arc::new(move |message: &str| {
         let Some(inner) = inner.upgrade() else { return };
         match message.split_once(':') {
-            Some((_, table)) if !message.starts_with(&own) => inner.pubsub.notify(table),
+            Some((_, change)) if !message.starts_with(&own) => inner.pubsub.notify(pubsub::Change::decode(change)),
             _ => {}
         }
     });
@@ -292,7 +292,14 @@ impl Rumble {
     /// Starts a request that arrived through `transport` (reported as
     /// `rumble.transport` in traces).
     pub fn session_via(&self, ctx: Ctx, transport: &'static str) -> Arc<Session> {
-        Arc::new(Session::new(self.inner.clone(), ctx, transport))
+        Arc::new(Session::new(self.inner.clone(), ctx, transport, None))
+    }
+
+    /// A session whose live queries build the context again with `refresh`
+    /// before each run, so they follow the caller's current rights (a
+    /// revoked token ends them). WebSocket and SSE subscriptions get one.
+    pub fn session_refreshing(&self, ctx: Ctx, transport: &'static str, refresh: session::Refresh) -> Arc<Session> {
+        Arc::new(Session::new(self.inner.clone(), ctx, transport, Some(refresh)))
     }
 
     fn operation_span(&self, session: &Session, request: &async_graphql::Request, stream: bool) -> telemetry::Span {
@@ -388,10 +395,41 @@ impl Rumble {
     }
 
     /// Announces that rows of `table` changed outside the engine, e.g. by raw
-    /// SQL, so subscriptions reading it run again. Forwarded like the
-    /// engine's own writes.
+    /// SQL, so every live query reading it runs again. Forwarded like the
+    /// engine's own writes. When you know the rows, [`Rumble::updated`],
+    /// [`Rumble::inserted`] and [`Rumble::deleted`] re-run only the live
+    /// queries they concern.
     pub fn changed(&self, table: &str) {
-        self.inner.pubsub.publish(&self.model_name(table));
+        self.inner.pubsub.publish(pubsub::Change::any(self.model_name(table)));
+    }
+
+    /// Announces updates of these rows (by primary key; an array of values
+    /// for composite keys): live queries holding one of them run again, and
+    /// list queries they may now enter.
+    pub fn updated<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
+        self.changed_rows(table, pubsub::ChangeKind::Update, keys);
+    }
+
+    /// Announces new rows: live queries they may enter run again.
+    pub fn inserted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
+        self.changed_rows(table, pubsub::ChangeKind::Insert, keys);
+    }
+
+    /// Announces deleted rows: live queries holding one of them run again.
+    pub fn deleted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
+        self.changed_rows(table, pubsub::ChangeKind::Delete, keys);
+    }
+
+    /// Announces a change of these rows of `table`.
+    pub fn changed_rows<K: Into<Json>>(&self, table: &str, kind: pubsub::ChangeKind, keys: impl IntoIterator<Item = K>) {
+        let keys = keys
+            .into_iter()
+            .map(|k| match k.into() {
+                Json::Array(values) => pubsub::key_text(&values),
+                single => pubsub::key_text(&[single]),
+            })
+            .collect();
+        self.inner.pubsub.publish(pubsub::Change { model: self.model_name(table), rows: Some((kind, keys)) });
     }
 
     /// The model a database table (or model name) belongs to, so changes
@@ -408,9 +446,10 @@ impl Rumble {
             .map_or_else(|| table.to_owned(), |m| m.name.clone())
     }
 
-    /// Delivers a change another instance announced (see [`pubsub`]).
-    pub fn notify(&self, table: &str) {
-        self.inner.pubsub.notify(table);
+    /// Delivers a change another instance announced, as its message (see
+    /// [`pubsub`]).
+    pub fn notify(&self, message: &str) {
+        self.inner.pubsub.notify(pubsub::Change::decode(message));
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).

@@ -173,7 +173,8 @@ async fn live_queries_follow_changes() {
         .unwrap();
     let second = next(&mut stream).await.expect("result after update");
     assert_eq!(serde_json::to_value(&second.data).unwrap()["user"]["posts"][0]["title"], "changed");
-    assert_eq!(forwarded.lock().unwrap().as_slice(), ["posts"]);
+    // with the rows it wrote, so other instances re-run only what holds them
+    assert_eq!(forwarded.lock().unwrap().as_slice(), [r#"posts;update;["p1"]"#]);
 
     // writes that leave the result alone emit nothing
     rumble.notify("posts");
@@ -184,6 +185,29 @@ async fn live_queries_follow_changes() {
     rumble.changed("users");
     let third = next(&mut stream).await.expect("result after raw write");
     assert_eq!(serde_json::to_value(&third.data).unwrap()["user"]["firstName"], "Ada L");
+
+    // a filtered list: an update that lets a row in shows up, one that
+    // concerns no row of it does not
+    let mut list = rumble.execute_stream(
+        rumble.session(Arc::new(())),
+        r#"subscription { posts(where: {title: {eq: "picked"}}, orderBy: {id: asc}) { id } }"#,
+    );
+    let empty = next(&mut list).await.expect("initial list");
+    assert_eq!(serde_json::to_value(&empty.data).unwrap()["posts"], serde_json::json!([]));
+    rumble.raw("update posts set title = 'picked' where id = 'p2'").await.unwrap();
+    rumble.updated("posts", ["p2"]);
+    let entered = next(&mut list).await.expect("the row entered");
+    assert_eq!(serde_json::to_value(&entered.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }]));
+    rumble.raw("update posts set title = 'picked' where id = 'p3'").await.unwrap();
+    rumble.deleted("posts", ["p3"]); // not held: nothing to do
+    assert!(next(&mut list).await.is_none());
+    rumble.updated("posts", ["p3"]); // now it can enter
+    let more = next(&mut list).await.expect("the second row entered");
+    assert_eq!(serde_json::to_value(&more.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }, { "id": "p3" }]));
+    rumble.raw("update posts set title = 'gone' where id = 'p2'").await.unwrap();
+    rumble.updated("posts", ["p2"]); // held: runs again, and the row leaves
+    let left = next(&mut list).await.expect("the row left");
+    assert_eq!(serde_json::to_value(&left.data).unwrap()["posts"], serde_json::json!([{ "id": "p3" }]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -221,8 +245,17 @@ async fn subscriptions_over_sse_and_websocket() {
 
     // WebSocket
     let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
-    let mut out = rumble.websocket(rx, |payload| async move {
-        if payload["token"] == "secret" { Ok(Arc::new(()) as rumble::Ctx) } else { Err(rumble::Error::new("no")) }
+    let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r = revoked.clone();
+    let mut out = rumble.websocket(rx, move |payload| {
+        let revoked = r.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if payload["token"] == "secret" && !revoked {
+                Ok(Arc::new(()) as rumble::Ctx)
+            } else {
+                Err(rumble::Error::new("token revoked"))
+            }
+        }
     });
     async fn recv(s: &mut futures_util::stream::BoxStream<'static, WsOutput>) -> serde_json::Value {
         match tokio::time::timeout(Duration::from_millis(1000), s.next()).await.unwrap().unwrap() {
@@ -251,6 +284,13 @@ async fn subscriptions_over_sse_and_websocket() {
     tx.unbounded_send(r#"{"type":"complete","id":"1"}"#.into()).unwrap();
     rumble.changed("users");
     assert!(tokio::time::timeout(Duration::from_millis(300), out.next()).await.is_err());
+    // the context is built again before each run: a revoked token ends it
+    tx.unbounded_send(format!(r#"{{"type":"subscribe","id":"4","payload":{query}}}"#)).unwrap();
+    assert_eq!(recv(&mut out).await["type"], "next");
+    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    rumble.changed("users");
+    let ended = recv(&mut out).await;
+    assert_eq!((ended["type"].as_str(), ended["id"].as_str()), (Some("error"), Some("4")), "{ended}");
     drop(tx);
     assert!(out.next().await.is_none());
 

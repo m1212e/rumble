@@ -179,6 +179,25 @@ export type FieldConfig<
   ) => unknown;
 };
 
+export type SubscriptionFieldConfig<
+  A extends Record<string, string>,
+  Ctx,
+  DB = any,
+  Action extends string = string,
+> = Omit<FieldConfig<null, A, unknown, Ctx, DB, Action>, "resolve"> & {
+  /**
+   * The field's events, e.g. an async generator. Each value is read like a
+   * resolver's result: rows of an object type through the caller's
+   * abilities, resolved again for every event. Ends when the client stops;
+   * a thrown error ends it with that error.
+   */
+  subscribe: (
+    args: ArgsOf<A>,
+    ctx: Ctx,
+    tools: RequestTools<DB, Action>,
+  ) => AsyncIterable<unknown>;
+};
+
 export type AppFilterFn<Ctx, Row, Prefetched> = (p: {
   context: Ctx;
   entities: Row[];

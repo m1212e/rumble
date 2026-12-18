@@ -244,7 +244,35 @@ async fn custom_fields() {
     b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, ()>| async move {
         Ok(rumble::Raw(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }])))
     });
+    #[derive(rumble::Args)]
+    struct Countdown {
+        from: i32,
+    }
+    b.subscription_field("countdown").stream(|r: rumble::Resolve<Me, Countdown>| {
+        futures_util::stream::iter((1..=r.args.from).rev().map(Ok))
+    });
+    // events naming posts: each is read through the caller's abilities
+    b.subscription_field("postEvents").returns_many::<Post>().stream(|_r: rumble::Resolve<Me, ()>| {
+        futures_util::stream::iter([Ok(rumble::Raw(serde_json::json!(["p1", "p3"])))])
+    });
     let rumble = b.finish().unwrap();
+    {
+        use futures_util::StreamExt;
+        let me = || rumble.session(Arc::new(Me { id: "u2".into() }));
+        let counts: Vec<_> = rumble
+            .execute_stream(me(), "subscription { countdown(from: 3) }")
+            .map(|r| serde_json::to_value(&r.data).unwrap()["countdown"].clone())
+            .collect()
+            .await;
+        assert_eq!(counts, [3, 2, 1]);
+        let events: Vec<_> = rumble
+            .execute_stream(me(), "subscription { postEvents { id title } }")
+            .map(|r| serde_json::to_value(&r.data).unwrap()["postEvents"].clone())
+            .collect()
+            .await;
+        assert_eq!(events, [serde_json::json!([{ "id": "p3", "title": "B1" }])]);
+        assert!(rumble.sdl().contains("countdown(from: Int!): Int!"), "{}", rumble.sdl());
+    }
     let res = rumble
         .execute(
             rumble.session(Arc::new(Me { id: "u2".into() })),

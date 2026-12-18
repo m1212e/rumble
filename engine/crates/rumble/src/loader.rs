@@ -263,6 +263,11 @@ pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Optio
     ability
 }
 
+/// A key as changes name it (see [`crate::pubsub::key_text`]).
+pub fn key_text(values: &[Value]) -> String {
+    crate::pubsub::key_text(&values.iter().map(crate::value::to_json).collect::<Vec<_>>())
+}
+
 /// Toasty values are not `Hash`; keys are compared by their debug form.
 pub fn hkey(values: &[Value]) -> String {
     format!("{values:?}")
@@ -352,9 +357,13 @@ impl Session {
         })
     }
 
-    /// Announces a write to `model` to subscriptions.
-    pub(crate) fn changed(&self, model: ModelId) {
-        self.inner.pubsub.publish(&self.inner.meta.model(model).name);
+    /// Announces a write of these rows of `model` to live queries.
+    pub(crate) fn changed(&self, model: ModelId, kind: crate::pubsub::ChangeKind, keys: &[Vec<Value>]) {
+        let keys = keys.iter().map(|k| key_text(k)).collect();
+        self.inner.pubsub.publish(crate::pubsub::Change {
+            model: self.inner.meta.model(model).name.clone(),
+            rows: Some((kind, keys)),
+        });
     }
 
     /// Counts the rows matching `filter` that the caller may read.
@@ -472,7 +481,7 @@ impl Session {
         );
         let entities: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json(self.meta())).collect();
         let answers = futures_util::future::join_all(
-            filters.iter().map(|f| f(self.ctx.clone(), entities.clone())),
+            filters.iter().map(|f| f(self.ctx(), entities.clone())),
         )
         .await;
         let mut keep = vec![false; rows.len()];
@@ -714,7 +723,6 @@ impl Session {
             returning: Some(stmt::Returning::Model { include: vec![] }),
         };
         let inserted = self.exec(Statement::Insert(insert)).await?;
-        self.changed(model);
         let keys: Vec<Vec<Value>> = inserted
             .into_iter()
             .map(|v| match v {
@@ -722,6 +730,7 @@ impl Session {
                 other => Err(Error::new(format!("expected a record, got {other:?}"))),
             })
             .collect::<Result<_, _>>()?;
+        self.changed(model, crate::pubsub::ChangeKind::Insert, &keys);
         let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
         let matching = self.select(model, allowed, &[], None, None).await?;
         if matching.len() != keys.len() {
@@ -746,9 +755,9 @@ impl Session {
         }
         let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
         let before = self.find_by_keys_json(model, keys.clone()).await?;
-        let delete = Query::new_select(model, key_filter(model, &pk, keys)).delete();
+        let delete = Query::new_select(model, key_filter(model, &pk, keys.clone())).delete();
         self.exec(Statement::Delete(delete)).await?;
-        self.changed(model);
+        self.changed(model, crate::pubsub::ChangeKind::Delete, &keys);
         Ok(before)
     }
 
@@ -787,7 +796,7 @@ impl Session {
             );
         }
         self.exec(Statement::Update(update)).await?;
-        self.changed(model);
+        self.changed(model, crate::pubsub::ChangeKind::Update, &keys);
         self.find_by_keys_json(model, keys).await
     }
 

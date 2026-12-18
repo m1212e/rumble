@@ -33,6 +33,7 @@ import type {
   ObjectRef,
   RequestTools,
   RowOf,
+  SubscriptionFieldConfig,
   TableKeys,
 } from "./types";
 
@@ -508,6 +509,22 @@ export async function rumble<
     builder.queryField(fieldDef(name, config));
   }
 
+  /** A subscription field with its own events, e.g. from an async generator. */
+  function subscriptionField<const A extends Record<string, string>>(
+    name: string,
+    config: SubscriptionFieldConfig<A, Ctx, DB, Action>,
+  ) {
+    ensureNotBuilt("subscriptionField()");
+    builder.subscriptionField({
+      ...fieldDef(
+        name,
+        config as unknown as FieldConfig<any, any, any, Ctx, DB, Action>,
+      ),
+      subscribe: (args: ArgsOf<A>, ctx: Ctx, session: Session) =>
+        config.subscribe(args, ctx, requestTools(session)),
+    });
+  }
+
   function mutationField<const A extends Record<string, string>>(
     name: string,
     config: FieldConfig<null, A, any, Ctx, DB, Action>,
@@ -770,6 +787,7 @@ export async function rumble<
     implementCount,
     queryField,
     mutationField,
+    subscriptionField,
     ...customTypes(builder, ensureNotBuilt),
     build: () => {
       build();
@@ -781,10 +799,24 @@ export async function rumble<
     handleWebSocket,
     /**
      * Announces that rows of `table` changed outside rumble (raw SQL, another
-     * service), so live queries reading it run again. rumble's own writes
-     * announce themselves.
+     * service), so every live query reading it runs again. rumble's own
+     * writes announce themselves, with their rows. When you know the rows,
+     * `updated`, `inserted` and `deleted` re-run only what they concern.
      */
     changed: (table: Tables) => build().changed(table),
+    /**
+     * Announces updates of these rows (primary keys; arrays for composite
+     * keys): live queries holding one of them run again, and list queries
+     * they may now enter. Shared with other instances through `pubsub`.
+     */
+    updated: (table: Tables, ids: readonly unknown[]) =>
+      build().changedRows(table, "update", ids),
+    /** Announces new rows: live queries they may enter run again. */
+    inserted: (table: Tables, ids: readonly unknown[]) =>
+      build().changedRows(table, "insert", ids),
+    /** Announces deleted rows: live queries holding one of them run again. */
+    deleted: (table: Tables, ids: readonly unknown[]) =>
+      build().changedRows(table, "delete", ids),
     /** The schema in SDL. */
     sdl: () => build().sdl(),
     /** An OpenAPI 3 description of the REST routes (see the `rest` option). */

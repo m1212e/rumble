@@ -24,12 +24,17 @@ pub(crate) struct Inner {
     pub ai_detect: Option<crate::AiDetect>,
 }
 
+/// Builds the caller's context again, for live queries that outlast the
+/// request (see [`crate::Rumble::session_refreshing`]).
+pub type Refresh = Arc<dyn Fn() -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
+
 /// One request against the engine. Host resolvers receive it to read and
 /// write through the caller's abilities.
 pub struct Session {
     pub(crate) inner: Arc<Inner>,
-    pub ctx: Ctx,
-    abilities: RequestAbilities,
+    ctx: std::sync::RwLock<Ctx>,
+    abilities: std::sync::RwLock<Arc<RequestAbilities>>,
+    refresh: Option<Refresh>,
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
     /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
     pub(crate) transport: &'static str,
@@ -38,17 +43,45 @@ pub struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str) -> Self {
-        let ai = transport == "mcp" || inner.ai_detect.as_ref().is_some_and(|f| f(&ctx));
-        let abilities = RequestAbilities::new(inner.abilities.clone(), ai);
+    pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str, refresh: Option<Refresh>) -> Self {
+        let abilities = Self::abilities_for(&inner, &ctx, transport);
         Self {
             inner,
-            ctx,
-            abilities,
+            ctx: std::sync::RwLock::new(ctx),
+            abilities: std::sync::RwLock::new(abilities),
+            refresh,
             errors: Default::default(),
             transport,
             span: Default::default(),
         }
+    }
+
+    fn abilities_for(inner: &Arc<Inner>, ctx: &Ctx, transport: &str) -> Arc<RequestAbilities> {
+        let ai = transport == "mcp" || inner.ai_detect.as_ref().is_some_and(|f| f(ctx));
+        Arc::new(RequestAbilities::new(inner.abilities.clone(), ai))
+    }
+
+    /// The caller's context.
+    pub fn ctx(&self) -> Ctx {
+        self.ctx.read().unwrap().clone()
+    }
+
+    fn current_abilities(&self) -> Arc<RequestAbilities> {
+        self.abilities.read().unwrap().clone()
+    }
+
+    /// Before a live query runs again: builds the context again when the
+    /// session can, and resolves the abilities afresh either way. Fails
+    /// when the context can't be built any more (e.g. a revoked token).
+    pub(crate) async fn renew(&self) -> Result<(), Error> {
+        if let Some(refresh) = &self.refresh {
+            let ctx = refresh().await?;
+            *self.abilities.write().unwrap() = Self::abilities_for(&self.inner, &ctx, self.transport);
+            *self.ctx.write().unwrap() = ctx;
+        } else {
+            self.refresh_abilities();
+        }
+        Ok(())
     }
 
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn crate::telemetry::Telemetry>> {
@@ -70,19 +103,18 @@ impl Session {
     /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
     /// hidden from AI is not shown.
     pub fn is_ai(&self) -> bool {
-        self.abilities.ai()
+        self.current_abilities().ai()
     }
 
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
         let trace = self.telemetry().map(|t| (t, self.span()));
-        self.abilities
-            .get(&self.inner.meta, model, action, &self.ctx, trace)
-            .await
+        let ctx = self.ctx();
+        self.current_abilities().get(&self.inner.meta, model, action, &ctx, trace).await
     }
 
     /// Re-evaluates the caller's abilities on next use.
     pub fn refresh_abilities(&self) {
-        self.abilities.refresh();
+        self.current_abilities().refresh();
     }
 }

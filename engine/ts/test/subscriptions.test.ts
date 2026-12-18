@@ -141,6 +141,92 @@ describe("live queries", async () => {
     await sub2.return!();
   });
 
+  test("changes with ids re-run only the live queries they concern", async () => {
+    const { r, db, data, me } = await setup();
+    const [mine, other] = data.comments;
+    const single = r.subscribe(
+      { query: `subscription { comment(id: "${mine!.id}") { text } }` },
+      { userId: me.id },
+    );
+    await take(single, 1);
+    const list = r.subscribe(
+      {
+        query: `subscription { comments(where: { text: { eq: "picked" } }) { id } }`,
+      },
+      { userId: me.id },
+    );
+    const [empty] = (await take(list, 1)) as any[];
+    expect(empty.data.comments).toEqual([]);
+
+    // another row: the single query doesn't hold it, so it does not run
+    await db
+      .update(schema.comments)
+      .set({ text: "picked" })
+      .where(eq(schema.comments.id, other!.id));
+    r.updated("comments", [other!.id]);
+    expect(await yields(single)).toBe(false);
+    // but the row now passes the list's filter, so it enters
+    const [entered] = (await take(list, 1)) as any[];
+    expect(entered.data.comments).toEqual([{ id: other!.id }]);
+
+    // a deleted row nobody holds changes nothing
+    r.deleted("comments", ["not-there"]);
+    expect(await yields(list)).toBe(false);
+
+    await db
+      .update(schema.comments)
+      .set({ text: "mine" })
+      .where(eq(schema.comments.id, mine!.id));
+    r.updated("comments", [mine!.id]);
+    const [next] = (await take(single, 1)) as any[];
+    expect(next.data.comment.text).toBe("mine");
+    await single.return!();
+    await list.return!();
+  });
+
+  test("subscription fields stream their own events", async () => {
+    const { r, data, me } = await setup();
+    r.subscriptionField("countdown", {
+      type: "Int!",
+      args: { from: "Int!" },
+      subscribe: async function* ({ from }) {
+        for (let i = from; i > 0; i--) yield i;
+      },
+    });
+    const Comment = { table: "comments" as const, name: "Comment" };
+    let stopped = false;
+    r.subscriptionField("commentEvents", {
+      type: Comment,
+      subscribe: async function* () {
+        try {
+          // an event source; ends when the client stops
+          while (true) {
+            yield data.comments[0]!.id;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        } finally {
+          stopped = true;
+        }
+      },
+    });
+    const counts = r.subscribe(
+      { query: "subscription { countdown(from: 3) }" },
+      { userId: me.id },
+    );
+    const got = (await take(counts, 4).catch(() => [])) as any[];
+    expect(got.map((g) => g.data.countdown)).toEqual([3, 2, 1]);
+
+    const events = r.subscribe(
+      { query: "subscription { commentEvents { id text } }" },
+      { userId: me.id },
+    );
+    const [first] = (await take(events, 1)) as any[];
+    expect(first.data.commentEvents.id).toBe(data.comments[0]!.id);
+    await events.return!();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(stopped).toBe(true);
+  });
+
   test("abilities apply to every result, and relations are watched too", async () => {
     const { r, db, data, me } = await setup();
     const sub = r.subscribe(
@@ -199,11 +285,13 @@ describe("live queries", async () => {
   test("subscriptions over a WebSocket (graphql-transport-ws)", async () => {
     const { data, seeded } = await setup();
     const me = data.users[0]!;
-    // the context comes from the connection params
+    let revoked = false;
+    // the context comes from the connection params, and is built again
+    // before each run of a live query
     const r = await rumble({
       db: seeded.db,
       context: (_request, { connectionParams }) => {
-        if (connectionParams?.token !== "secret")
+        if (connectionParams?.token !== "secret" || revoked)
           throw new Error("who are you?");
         return { userId: me.id };
       },
@@ -270,10 +358,15 @@ describe("live queries", async () => {
       payload: { data: { comment: { text: "ws" } } },
     });
 
-    conn.message(JSON.stringify({ type: "complete", id: "a" }));
-    conn.message(JSON.stringify({ type: "ping" }));
+    // a revoked token ends the live query at its next run
+    revoked = true;
+    r.changed("comments");
     await until(4);
-    expect(sent[3]).toEqual({ type: "pong" });
+    expect(sent[3]).toMatchObject({ type: "error", id: "a" });
+
+    conn.message(JSON.stringify({ type: "ping" }));
+    await until(5);
+    expect(sent[4]).toEqual({ type: "pong" });
     conn.close();
 
     // a refused connection is closed with 4403

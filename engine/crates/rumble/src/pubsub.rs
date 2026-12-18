@@ -1,20 +1,98 @@
 //! Change notifications for subscriptions and live queries.
 //!
 //! The engine announces every write it makes as a change of the written
-//! table. Subscriptions re-run when a table they read changes. Writes made
-//! outside the engine are announced with [`crate::Rumble::changed`]. To share
+//! model, with the primary keys of the written rows. A live query runs
+//! again when a change concerns a row it holds; an insert, or an update of
+//! a row it does not hold, re-runs it only if the row can enter it (see
+//! `graphql::live`). A change without keys re-runs every live query that
+//! reads the model. Writes made outside the engine are announced with
+//! [`crate::Rumble::changed`] and [`crate::Rumble::changed_rows`]. To share
 //! changes between several server instances, a host forwards announcements
 //! (see [`crate::Builder::on_change`]) to a broker such as Redis or Postgres
 //! `NOTIFY`, and passes the ones it receives to [`crate::Rumble::notify`].
 
 use std::sync::Arc;
 
+use serde_json::Value as Json;
 use tokio::sync::broadcast;
 
 pub type Forward = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// What a write did to its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Insert,
+    Update,
+    Delete,
+}
+
+/// A change to rows of a model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub model: String,
+    /// The written rows' primary keys (see [`key_text`]); `None`: any row.
+    pub rows: Option<(ChangeKind, Vec<String>)>,
+}
+
+/// Longest message the backends carry (Postgres `NOTIFY` allows 8000
+/// bytes); a change with more keys goes out without them.
+const MAX_MESSAGE: usize = 7000;
+
+impl Change {
+    /// Any row of `model`.
+    pub fn any(model: impl Into<String>) -> Self {
+        Self { model: model.into(), rows: None }
+    }
+
+    /// The message carried between instances: `post`, or
+    /// `post;update;["p1","p2"]`.
+    pub fn encode(&self) -> String {
+        let Some((kind, keys)) = &self.rows else { return self.model.clone() };
+        let kind = match kind {
+            ChangeKind::Insert => "insert",
+            ChangeKind::Update => "update",
+            ChangeKind::Delete => "delete",
+        };
+        let message = format!("{};{kind};{}", self.model, Json::from(keys.clone()));
+        if message.len() > MAX_MESSAGE {
+            return self.model.clone();
+        }
+        message
+    }
+
+    pub fn decode(message: &str) -> Self {
+        let mut parts = message.splitn(3, ';');
+        let model = parts.next().unwrap_or_default().to_owned();
+        let kind = match parts.next() {
+            Some("insert") => ChangeKind::Insert,
+            Some("update") => ChangeKind::Update,
+            Some("delete") => ChangeKind::Delete,
+            _ => return Self::any(model),
+        };
+        match parts.next().and_then(|k| serde_json::from_str::<Vec<String>>(k).ok()) {
+            Some(keys) => Self { model, rows: Some((kind, keys)) },
+            None => Self::any(model),
+        }
+    }
+}
+
+/// A primary key as changes name it: the value's text (`"p1"`, `"42"`),
+/// a JSON array of them for composite keys.
+pub fn key_text(values: &[Json]) -> String {
+    fn one(v: &Json) -> String {
+        match v {
+            Json::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+    match values {
+        [single] => one(single),
+        many => Json::from(many.iter().map(one).collect::<Vec<_>>()).to_string(),
+    }
+}
+
 pub(crate) struct PubSub {
-    local: broadcast::Sender<Arc<str>>,
+    local: broadcast::Sender<Arc<Change>>,
     forward: Option<Forward>,
 }
 
@@ -25,19 +103,19 @@ impl PubSub {
     }
 
     /// A change made by this instance: delivered here and forwarded.
-    pub fn publish(&self, table: &str) {
-        self.notify(table);
+    pub fn publish(&self, change: Change) {
         if let Some(forward) = &self.forward {
-            forward(table);
+            forward(&change.encode());
         }
+        self.notify(change);
     }
 
     /// A change, wherever it was made: delivered to this instance only.
-    pub fn notify(&self, table: &str) {
-        let _ = self.local.send(Arc::from(table));
+    pub fn notify(&self, change: Change) {
+        let _ = self.local.send(Arc::new(change));
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Change>> {
         self.local.subscribe()
     }
 }
@@ -46,7 +124,7 @@ impl PubSub {
 pub type Deliver = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Carries change announcements between server instances. rumble publishes
-/// `"<instance>:<table>"` for each of its changes and ignores its own when
+/// `"<instance>:<change>"` for each of its changes (see [`Change::encode`]) and ignores its own when
 /// they come back. Built in: [`PostgresPubSub`] (feature `postgres`) and
 /// [`RedisPubSub`] (feature `redis`), speaking the same channel and format as
 /// the TS package, so Rust and TS servers can share one.

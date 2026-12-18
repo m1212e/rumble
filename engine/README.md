@@ -71,9 +71,22 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 ```
 
 - **Live queries.** Every query has a subscription twin that sends the
-  result again whenever a table it reads changes. rumble's own writes
-  announce themselves; call `r.changed("posts")` after raw SQL. With several
-  instances pass `pubsub: postgresPubSub(pool)` or `redisPubSub({ publisher, subscriber })`.
+  result again when it may have changed. Writes carry the keys of their
+  rows: a live query runs again when it holds one of them, when a new or
+  updated row passes its list filter (asked of Postgres with the row's key),
+  or when the row can join a relation it reads. rumble's own writes announce
+  themselves; after raw SQL call `r.updated("posts", [id])`,
+  `r.inserted(...)`, `r.deleted(...)`, or `r.changed("posts")` when you
+  don't know the rows. Each instance decides for its own live queries, so
+  with several instances pass `pubsub: postgresPubSub(pool)` or
+  `redisPubSub({ publisher, subscriber })`.
+- **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* (args, ctx, tools) {...} })`
+  streams your own events; object types are read through the caller's
+  abilities at every event.
+- **Context that follows the caller:** over WebSocket and SSE, live queries
+  and subscription fields build the context again (and re-resolve
+  abilities) before each run, so revoked rights apply at the next change
+  and a context that throws ends the subscription.
 - **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
   for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
   for handler style servers like Bun. The context gets the client's
@@ -131,7 +144,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve })`                      |
 | `createYoga()`                                   | `handle(request)`, a fetch handler                               |
 | `createSofa()`                                   | `rest: true`                                                     |
-| `pubsub({ table }).updated(id)` after writes     | nothing; `changed(table)` only after raw SQL                     |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL           |
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth            |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                           |
@@ -202,7 +215,9 @@ Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
 arguments, `#[derive(rumble::Output)]` and `#[derive(rumble::Input)]` for
 object and input types, `#[derive(rumble::Enum)]` for enums (values in
 SCREAMING_SNAKE_CASE, `#[rumble(name = "...")]` renames); `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
-`rumble::Id`, `Option<T>` and `Vec<T>` are built in, and field names become
+`rumble::Id`, `Option<T>` and `Vec<T>` are built in. `b.subscription_field("ticks").stream(|r: Resolve<Me, Args>| stream)`
+adds a subscription field, and `rumble.updated("posts", ["p1"])` (also
+`inserted`, `deleted`, `changed`) announces raw writes, and field names become
 camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
 signature by hand. The built-in scalars are in `rumble::scalars`
 (`normalize_email_address`, `parse_address_input`, ...). Actions can be strings or your own enum

@@ -96,7 +96,7 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
     let context = state.context.clone();
     let response = state
         .rumble
-        .handle(request, move |_| context(head))
+        .handle(request, move |_| context(head.clone()))
         .await;
     let mut out = match response.body {
         crate::Body::Bytes(bytes) => Response::new(Body::from(bytes)),
@@ -118,7 +118,7 @@ async fn serve_socket(state: AppState, head: RequestHead, socket: WebSocket) {
     let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
     let context = state.context.clone();
     let mut out = state.rumble.websocket(rx, move |params| {
-        let mut head = head;
+        let mut head = head.clone();
         head.connection_params = Some(params);
         context(head)
     });

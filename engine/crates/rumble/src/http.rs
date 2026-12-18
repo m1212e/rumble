@@ -5,6 +5,7 @@
 //! cookie session is never usable cross-site) and, with `graphiql`, serves
 //! the GraphiQL explorer to browsers.
 
+use std::sync::Arc;
 use std::future::Future;
 
 use async_graphql::parser::types::OperationType;
@@ -113,8 +114,8 @@ impl Rumble {
     /// context; it only runs for requests that execute an operation.
     pub async fn handle<F, Fut>(&self, request: HttpRequest, context: F) -> HttpResponse
     where
-        F: FnOnce(&HttpRequest) -> Fut,
-        Fut: Future<Output = Result<Ctx, Error>>,
+        F: Fn(&HttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
         let config = &*self.http_config_arc();
         let origin = request.header("origin").map(str::to_owned);
@@ -143,8 +144,8 @@ impl Rumble {
 
     async fn respond<F, Fut>(&self, config: &HttpConfig, request: &HttpRequest, context: F) -> HttpResponse
     where
-        F: FnOnce(&HttpRequest) -> Fut,
-        Fut: Future<Output = Result<Ctx, Error>>,
+        F: Fn(&HttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
         let gql = match request.method.to_ascii_uppercase().as_str() {
             "OPTIONS" => {
@@ -213,8 +214,11 @@ impl Rumble {
         };
         if subscription {
             // GraphQL over SSE, distinct connections mode
+            // live queries build the context again before each run
+            let (context, request) = (Arc::new(context), request.clone());
+            let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(&request)));
             let events = self
-                .execute_stream(self.session_via(ctx, "sse"), gql)
+                .execute_stream(self.session_refreshing(ctx, "sse", refresh), gql)
                 .map(|r| {
                     let data = serde_json::to_string(&r).unwrap_or_default();
                     format!("event: next\ndata: {data}\n\n").into_bytes()

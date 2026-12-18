@@ -3,6 +3,7 @@
 //! runtime: hosts feed the text messages they receive into
 //! [`Rumble::websocket`] and send out what it yields.
 
+use std::sync::Arc;
 use std::collections::HashMap;
 use std::future::Future;
 
@@ -38,7 +39,9 @@ enum Event {
 struct State<I, F> {
     rumble: Rumble,
     incoming: I,
-    context: Option<F>,
+    context: Arc<F>,
+    /// The `connection_init` payload, once the client sent it.
+    params: Option<Json>,
     ctx: Option<Ctx>,
     ops: SelectAll<BoxStream<'static, Event>>,
     running: HashMap<String, AbortHandle>,
@@ -52,19 +55,22 @@ fn text(message: Json) -> WsOutput {
 impl Rumble {
     /// Serves one WebSocket connection. `incoming` yields the client's text
     /// messages; `context` builds the request context from the payload of
-    /// the client's `connection_init` (e.g. a token) and may refuse it. The
+    /// the client's `connection_init` (e.g. a token) and may refuse it.
+    /// Live queries call it again before each run, so they follow the
+    /// caller's current rights; when it fails, they end. The
     /// returned stream yields what to send, ending when the socket should
     /// close.
     pub fn websocket<I, F, Fut>(&self, incoming: I, context: F) -> BoxStream<'static, WsOutput>
     where
         I: futures_util::Stream<Item = String> + Unpin + Send + 'static,
-        F: FnOnce(Json) -> Fut + Send + 'static,
+        F: Fn(Json) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
         let state = State {
             rumble: self.clone(),
             incoming,
-            context: Some(context),
+            context: Arc::new(context),
+            params: None,
             ctx: None,
             ops: SelectAll::new(),
             running: HashMap::new(),
@@ -123,8 +129,8 @@ impl Rumble {
 
 impl<I, F, Fut> State<I, F>
 where
-    F: FnOnce(Json) -> Fut,
-    Fut: Future<Output = Result<Ctx, Error>>,
+    F: Fn(Json) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
 {
     async fn receive(&mut self, message: &str) -> Option<WsOutput> {
         let Ok(message) = serde_json::from_str::<Json>(message) else {
@@ -133,11 +139,12 @@ where
         let kind = message.get("type").and_then(Json::as_str).unwrap_or("");
         match kind {
             "connection_init" => {
-                let Some(context) = self.context.take() else {
+                if self.params.is_some() {
                     return Some(WsOutput::Close(4429, "Too many initialisation requests".into()));
-                };
+                }
                 let payload = message.get("payload").cloned().unwrap_or(Json::Null);
-                match context(payload).await {
+                self.params = Some(payload.clone());
+                match (self.context)(payload).await {
                     Ok(ctx) => {
                         self.ctx = Some(ctx);
                         Some(text(json!({ "type": "connection_ack" })))
@@ -163,7 +170,10 @@ where
                     return Some(WsOutput::Close(4409, format!("Subscriber for {id} already exists")));
                 }
                 let (handle, registration) = AbortHandle::new_pair();
-                let responses = self.rumble.execute_stream(self.rumble.session_via(ctx, "websocket"), request);
+                let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
+                let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(params.clone())));
+                let session = self.rumble.session_refreshing(ctx, "websocket", refresh);
+                let responses = self.rumble.execute_stream(session, request);
                 let next_id = id.clone();
                 let op = Abortable::new(responses, registration)
                     .map(move |r| Event::Next(next_id.clone(), r))

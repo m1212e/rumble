@@ -253,7 +253,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
             ));
         }
     }
-    let resolve: Function = get("resolve")?.dyn_into()?;
+    let resolve: Function = get("resolve")?.dyn_into().unwrap_or_else(|_| Function::new_no_args("return null"));
     let resolve = SendWrapper::new(resolve);
     let resolver: rumble::Resolver = Arc::new(move |params: ResolveParams| {
         let resolve = resolve.clone();
@@ -264,7 +264,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
             };
             let args = json_to_js(&params.args).map_err(js_error)?;
             let session = JsValue::from(Session { inner: params.session.clone() });
-            let ctx = ctx_js(&params.session.ctx);
+            let ctx = ctx_js(&params.session.ctx());
             let result = call_js(&resolve, &Array::of4(&parent, &args, &ctx, &session))
                 .await
                 .map_err(js_error)?;
@@ -277,6 +277,83 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
         args,
         description: get("description")?.as_string(),
         resolve: resolver,
+    })
+}
+
+/// A JS async iterator as a stream; dropping the stream calls its `return()`.
+struct JsIterator(JsValue);
+
+impl Drop for JsIterator {
+    fn drop(&mut self) {
+        if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>()) {
+            let _ = f.call0(&self.0);
+        }
+    }
+}
+
+fn js_stream(iterable: JsValue) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, rumble::Error>> {
+    let start = || -> Result<JsIterator, JsValue> {
+        let symbol = js_sys::Symbol::async_iterator();
+        let method: Function = Reflect::get(&iterable, &symbol)?.dyn_into()?;
+        Ok(JsIterator(method.call0(&iterable)?))
+    };
+    let iterator = match start() {
+        Ok(it) => it,
+        Err(e) => {
+            let e = js_error(e);
+            return futures_util::stream::once(async move { Err(e) }).boxed();
+        }
+    };
+    let events = futures_util::stream::unfold(Some(iterator), |iterator| async move {
+        let iterator = iterator?;
+        let next = async {
+            let next: Function = Reflect::get(&iterator.0, &JsValue::from_str("next"))?.dyn_into()?;
+            let result = next.call0(&iterator.0)?;
+            let result = match result.dyn_into::<Promise>() {
+                Ok(p) => runtime::await_js(p).await?,
+                Err(v) => v,
+            };
+            if Reflect::get(&result, &JsValue::from_str("done"))?.is_truthy() {
+                return Ok(None);
+            }
+            js_to_json(&Reflect::get(&result, &JsValue::from_str("value"))?).map(Some)
+        };
+        match next.await {
+            Ok(Some(value)) => Some((Ok(value), Some(iterator))),
+            Ok(None) => None,
+            Err(e) => Some((Err(js_error(e)), None)),
+        }
+    });
+    SendWrapper::new(events).boxed()
+}
+
+/// A subscription field: `subscribe(args, ctx, session)` returns an async
+/// iterable of events.
+fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::SubscriptionDef, JsValue> {
+    let field = custom_field(b, def)?;
+    let subscribe: Function = Reflect::get(def, &JsValue::from_str("subscribe"))?.dyn_into()?;
+    let subscribe = SendWrapper::new(subscribe);
+    let subscriber: rumble::Subscriber = Arc::new(move |params: ResolveParams| {
+        let started = (|| {
+            let args = json_to_js(&params.args)?;
+            let session = JsValue::from(Session { inner: params.session.clone() });
+            let ctx = ctx_js(&params.session.ctx());
+            subscribe.apply(&JsValue::UNDEFINED, &Array::of3(&args, &ctx, &session))
+        })();
+        match started {
+            Ok(iterable) => js_stream(iterable),
+            Err(e) => {
+                let e = js_error(e);
+                futures_util::stream::once(async move { Err(e) }).boxed()
+            }
+        }
+    });
+    Ok(rumble::SubscriptionDef {
+        name: field.name,
+        output: field.output,
+        args: field.args,
+        description: field.description,
+        subscribe: subscriber,
     })
 }
 
@@ -691,6 +768,18 @@ impl EngineBuilder {
         Ok(())
     }
 
+    /// A subscription field: `def.subscribe(args, ctx, session)` returns
+    /// an async iterable of events, each read like a field's result.
+    #[wasm_bindgen(js_name = subscriptionField)]
+    pub fn subscription_field(&self, def: JsValue) -> Result<(), JsValue> {
+        let mut guard = self.inner.borrow_mut();
+        let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
+        let f = subscription_def(b, &def)?;
+        b.schema.subscription_fields.retain(|q| q.name != f.name);
+        b.schema.subscription_fields.push(f);
+        Ok(())
+    }
+
     #[wasm_bindgen(js_name = mutationField)]
     pub fn mutation_field(&self, def: JsValue) -> Result<(), JsValue> {
         let mut guard = self.inner.borrow_mut();
@@ -761,14 +850,18 @@ impl Engine {
                 headers: headers.chunks(2).map(|p| (p[0].clone(), p.get(1).cloned().unwrap_or_default())).collect(),
                 body: body.into_bytes(),
             };
+            let context = Arc::new(SendWrapper::new(context));
             let response = engine
-                .handle(request, |_| async move {
-                    let value = context.call0(&JsValue::NULL).map_err(js_error)?;
-                    let value = match value.dyn_into::<Promise>() {
-                        Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
-                        Err(v) => v,
-                    };
-                    Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+                .handle(request, move |_| {
+                    let context = context.clone();
+                    SendWrapper::new(async move {
+                        let value = context.call0(&JsValue::NULL).map_err(js_error)?;
+                        let value = match value.dyn_into::<Promise>() {
+                            Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
+                            Err(v) => v,
+                        };
+                        Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+                    })
                 })
                 .await;
             let out = js_sys::Object::new();
@@ -803,6 +896,25 @@ impl Engine {
         runtime::pump();
     }
 
+    /// Announces a change of these rows of `table` (`kind`: insert, update
+    /// or delete; `keys`: primary keys, arrays for composite ones).
+    #[wasm_bindgen(js_name = changedRows)]
+    pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
+        let kind = match kind {
+            "insert" => rumble::pubsub::ChangeKind::Insert,
+            "update" => rumble::pubsub::ChangeKind::Update,
+            "delete" => rumble::pubsub::ChangeKind::Delete,
+            other => return Err(err(format!("unknown change `{other}`"))),
+        };
+        let keys = match js_to_json(&keys)? {
+            serde_json::Value::Array(keys) => keys,
+            single => vec![single],
+        };
+        self.inner.changed_rows(table, kind, keys);
+        runtime::pump();
+        Ok(())
+    }
+
     /// Delivers a change another instance announced.
     pub fn notify(&self, table: &str) {
         self.inner.notify(table);
@@ -833,8 +945,9 @@ impl Engine {
     /// `close(code, reason)` act on the socket.
     pub fn websocket(&self, context: Function, send: Function, close: Function) -> WsConnection {
         let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
-        let context = SendWrapper::new(context);
+        let context = Arc::new(SendWrapper::new(context));
         let out = self.inner.websocket(rx, move |payload| {
+            let context = context.clone();
             SendWrapper::new(async move {
                 let payload = js_sys::JSON::parse(&payload.to_string()).unwrap_or(JsValue::NULL);
                 let value = context.call1(&JsValue::NULL, &payload).map_err(js_error)?;

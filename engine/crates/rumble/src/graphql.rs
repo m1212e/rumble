@@ -1,7 +1,7 @@
 //! The GraphQL schema: one object type per exposed model, list, single and
 //! count queries, where and order inputs, and the host's custom fields.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::dynamic::{
@@ -16,6 +16,7 @@ use toasty_core::schema::app::ModelId;
 use crate::abilities::{BoxFuture, Ctx};
 use crate::loader::{ListArgs, Related, Row};
 use crate::meta::{Meta, ModelMeta, RelationMeta, ScalarKind};
+use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
 use crate::Error;
 
@@ -48,6 +49,23 @@ pub struct ResolveParams {
 
 pub type Resolver =
     Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;
+
+/// Streams the values of a custom subscription field.
+pub type Subscriber = Arc<
+    dyn Fn(ResolveParams) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, Error>> + Send + Sync,
+>;
+
+/// A custom subscription field: its own stream of events, each read as
+/// [`Output`] like a custom field's result (rows through the caller's
+/// abilities, which are resolved again for every event).
+#[derive(Clone)]
+pub struct SubscriptionDef {
+    pub name: String,
+    pub output: Output,
+    pub args: Vec<(String, String)>,
+    pub description: Option<String>,
+    pub subscribe: Subscriber,
+}
 
 #[derive(Clone)]
 pub struct CustomField {
@@ -270,6 +288,7 @@ pub struct SchemaConfig {
     pub counts: Vec<CountConfig>,
     pub query_fields: Vec<CustomField>,
     pub mutation_fields: Vec<CustomField>,
+    pub subscription_fields: Vec<SubscriptionDef>,
     pub errors: ErrorConfig,
     /// Scalars, input and object types for custom fields.
     pub types: crate::types::Types,
@@ -515,6 +534,89 @@ fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {
     })
 }
 
+/// A custom field's arguments as JSON, each parsed by its type.
+fn custom_args(
+    args: &async_graphql::dynamic::ObjectAccessor<'_>,
+    arg_types: &[(String, String)],
+    types: &crate::types::Types,
+) -> Result<serde_json::Value, async_graphql::Error> {
+    let mut map = match Gql::Object(args.as_index_map().clone()).into_json()? {
+        serde_json::Value::Object(map) => map,
+        _ => Default::default(),
+    };
+    for (name, ty) in arg_types {
+        if let Some(v) = map.remove(name) {
+            map.insert(name.clone(), types.parse(ty, v).map_err(gql_err)?);
+        }
+    }
+    Ok(serde_json::Value::Object(map))
+}
+
+/// A host resolver's result as the field's value: a GraphQL type's value,
+/// or rows read again through the caller's abilities.
+async fn custom_output(
+    session: &Session,
+    output: &Output,
+    types: &crate::types::Types,
+    result: serde_json::Value,
+    field: SelectionField<'_>,
+) -> Result<Option<FieldValue<'static>>, async_graphql::Error> {
+    let (model, list) = match output {
+        Output::Type(ty) => return types.output(ty, result).map_err(gql_err),
+        Output::Model { model, list, .. } => (*model, *list),
+    };
+    let items: Vec<serde_json::Value> = match result {
+        serde_json::Value::Null => vec![],
+        serde_json::Value::Array(items) if list => items,
+        other => vec![other],
+    };
+    let keys = items
+        .iter()
+        .map(|i| session.key_of_json(model, i))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(gql_err)?;
+    let rows = session.read_by_keys(model, keys, Some(&field)).await.map_err(gql_err)?;
+    if list {
+        Ok(Some(rows_value(rows)))
+    } else {
+        Ok(rows.into_iter().next().map(|r| FieldValue::owned_any(RowRef(r))))
+    }
+}
+
+fn with_args<F: FieldLike>(mut field: F, args: &[(String, String)], description: &Option<String>) -> F {
+    for (name, ty) in args {
+        field = field.arg(InputValue::new(name.clone(), type_ref(ty)));
+    }
+    match description {
+        Some(d) => field.describe(d.clone()),
+        None => field,
+    }
+}
+
+/// Query and subscription fields alike.
+trait FieldLike: Sized {
+    fn arg(self, input: InputValue) -> Self;
+    fn describe(self, text: String) -> Self;
+}
+
+impl FieldLike for Field {
+    fn arg(self, input: InputValue) -> Self {
+        self.argument(input)
+    }
+    fn describe(self, text: String) -> Self {
+        self.description(text)
+    }
+}
+
+impl FieldLike for SubscriptionField {
+    fn arg(self, input: InputValue) -> Self {
+        self.argument(input)
+    }
+    fn describe(self, text: String) -> Self {
+        self.description(text)
+    }
+}
+
 /// Builds a field calling a host resolver.
 fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Field, Error> {
     let ty = output_type(&def.output, names)?;
@@ -522,72 +624,57 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
     let output = def.output.clone();
     let types = names.types_host.clone();
     let arg_types = def.args.clone();
-    let mut field = Field::new(def.name.clone(), ty, move |ctx| {
-        let resolve = resolve.clone();
-        let output = output.clone();
-        let types = types.clone();
-        let arg_types = arg_types.clone();
+    let field = Field::new(def.name.clone(), ty, move |ctx| {
+        let (resolve, output, types, arg_types) = (resolve.clone(), output.clone(), types.clone(), arg_types.clone());
         FieldFuture::new(async move {
             let session = session(&ctx)?.clone();
-            let parent = if on_object {
-                Some(row(&ctx)?.0.to_json(session.meta()))
-            } else {
-                None
-            };
-            let mut args = match Gql::Object(ctx.args.as_index_map().clone()).into_json()? {
-                serde_json::Value::Object(map) => map,
-                _ => Default::default(),
-            };
-            for (name, ty) in &arg_types {
-                if let Some(v) = args.remove(name) {
-                    args.insert(name.clone(), types.parse(ty, v).map_err(gql_err)?);
-                }
-            }
-            let args = serde_json::Value::Object(args);
-            let result = resolve(ResolveParams {
-                session: session.clone(),
-                parent,
-                args,
-            })
-            .await
-            .map_err(gql_err)?;
-            match output {
-                Output::Type(ty) => types.output(&ty, result).map_err(gql_err),
-                Output::Model { model, list, .. } => {
-                    let items: Vec<serde_json::Value> = match result {
-                        serde_json::Value::Null => vec![],
-                        serde_json::Value::Array(items) if list => items,
-                        other => vec![other],
-                    };
-                    let keys = items
-                        .iter()
-                        .map(|i| session.key_of_json(model, i))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(gql_err)?;
-                    let field = ctx.field();
-                    let rows = session
-                        .read_by_keys(model, keys, Some(&field))
-                        .await
-                        .map_err(gql_err)?;
-                    if list {
-                        Ok(Some(rows_value(rows)))
-                    } else {
-                        Ok(rows
-                            .into_iter()
-                            .next()
-                            .map(|r| FieldValue::owned_any(RowRef(r))))
-                    }
-                }
-            }
+            let parent = if on_object { Some(row(&ctx)?.0.to_json(session.meta())) } else { None };
+            let args = custom_args(&ctx.args, &arg_types, &types)?;
+            let result = resolve(ResolveParams { session: session.clone(), parent, args }).await.map_err(gql_err)?;
+            custom_output(&session, &output, &types, result, ctx.field()).await
         })
     });
-    for (name, ty) in &def.args {
-        field = field.argument(InputValue::new(name.clone(), type_ref(ty)));
-    }
-    if let Some(d) = &def.description {
-        field = field.description(d.clone());
-    }
-    Ok(field)
+    Ok(with_args(field, &def.args, &def.description))
+}
+
+/// Builds a subscription field streaming a host's events.
+fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<SubscriptionField, Error> {
+    let ty = output_type(&def.output, names)?;
+    let subscribe = def.subscribe.clone();
+    let output = Arc::new(def.output.clone());
+    let types = names.types_host.clone();
+    let arg_types = def.args.clone();
+    let field = SubscriptionField::new(def.name.clone(), ty, move |ctx| {
+        let (subscribe, output, types, arg_types) = (subscribe.clone(), output.clone(), types.clone(), arg_types.clone());
+        SubscriptionFieldFuture::new(async move {
+            use futures_util::StreamExt;
+            let session = session(&ctx)?.clone();
+            let field = ctx.ctx.field();
+            let args = custom_args(&ctx.args, &arg_types, &types)?;
+            let events = subscribe(ResolveParams { session: session.clone(), parent: None, args });
+            Ok(events
+                .enumerate()
+                .then(move |(index, event)| {
+                    let (session, output, types) = (session.clone(), output.clone(), types.clone());
+                    async move {
+                        if index > 0 {
+                            session.renew().await.map_err(gql_err)?;
+                        }
+                        let value = event.map_err(gql_err)?;
+                        Ok(custom_output(&session, &output, &types, value, field).await?.unwrap_or(FieldValue::NULL))
+                    }
+                })
+                // a failed event (a revoked context, too) ends the stream
+                .scan(false, |failed, item: Result<FieldValue<'_>, async_graphql::Error>| {
+                    let out = (!*failed).then_some(item);
+                    if let Some(Err(_)) = &out {
+                        *failed = true;
+                    }
+                    futures_util::future::ready(out)
+                }))
+        })
+    });
+    Ok(with_args(field, &def.args, &def.description))
 }
 
 fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &Names) -> Result<Object, Error> {
@@ -713,7 +800,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     let mut query = Object::new("Query");
     let has_mutation = !config.mutation_fields.is_empty();
     let mut subscription = Subscription::new("Subscription");
-    let has_subscription = !config.queries.is_empty();
+    let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
     let mut builder: SchemaBuilder = Schema::build(
         "Query",
         has_mutation.then_some("Mutation"),
@@ -800,11 +887,22 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
         let list_action = q.list_action.clone();
         let mut live_list = SubscriptionField::new(list_name.clone(), TypeRef::named_nn_list_nn(type_name), move |ctx| {
-            let action = list_action.clone();
-            live(ctx, model, move |session, field| {
+            let (action, ask_action) = (list_action.clone(), list_action.clone());
+            let run: Run = Arc::new(move |session, field| {
                 let action = action.clone();
-                Box::pin(async move { resolve_list(&session, model, field, action.as_deref()).await })
-            })
+                Box::pin(async move {
+                    let rows = read_list(&session, model, field, action.as_deref()).await?;
+                    Ok((rows_value(rows.clone()), rows))
+                })
+            });
+            let ask: Ask = Arc::new(move |session, field, keys| {
+                let action = ask_action.clone();
+                Box::pin(async move {
+                    // when unsure, run again
+                    may_enter(&session, model, field, action.as_deref(), &keys).await.unwrap_or(true)
+                })
+            });
+            live(ctx, model, None, run, Some(ask))
         });
         for input in list_inputs(type_name, true, searchable) {
             live_list = live_list.argument(input);
@@ -831,12 +929,15 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         let mut live_single = SubscriptionField::new(single_name.clone(), TypeRef::named_nn(type_name), move |ctx| {
             let (pk, not_found, action) = (pk.clone(), not_found.clone(), read_action.clone());
             let key = session(&ctx).and_then(|s| single_key(s, model, &pk, &ctx));
-            live(ctx, model, move |session, field| {
+            let watched = key.as_ref().ok().map(|k| crate::loader::key_text(k)).unwrap_or_default();
+            let run: Run = Arc::new(move |session, field| {
                 let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
                 Box::pin(async move {
-                    resolve_single(&session, model, key?, field, action.as_deref(), &not_found).await
+                    let row = read_single(&session, model, key?, field, action.as_deref(), &not_found).await?;
+                    Ok((FieldValue::owned_any(RowRef(row.clone())), vec![row]))
                 })
-            })
+            });
+            live(ctx, model, Some(watched), run, None)
         });
         for i in &m.primary_key {
             let name = m.column_by_index(*i).unwrap().name.clone();
@@ -862,7 +963,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
             FieldFuture::new(async move {
                 let session = session(&ctx)?;
                 if let Some(g) = guard {
-                    if !g(session.ctx.clone()).await.map_err(gql_err)? {
+                    if !g(session.ctx()).await.map_err(gql_err)? {
                         return Err(gql_err(Error::forbidden("Not allowed")));
                     }
                 }
@@ -893,6 +994,9 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         ));
     }
     builder = builder.register(query);
+    for def in &config.subscription_fields {
+        subscription = subscription.field(subscription_field(def, &names)?);
+    }
     if has_subscription {
         builder = builder.register(subscription);
     }
@@ -930,16 +1034,66 @@ async fn resolve_list<'a>(
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<FieldValue<'static>, async_graphql::Error> {
+    Ok(rows_value(read_list(session, model, field, action).await?))
+}
+
+async fn read_list<'a>(
+    session: &Session,
+    model: ModelId,
+    field: SelectionField<'a>,
+    action: Option<&str>,
+) -> Result<Vec<Arc<Row>>, async_graphql::Error> {
     let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
     let args = session
         .list_args(model, &field.arguments()?, Some(&action))
         .await
         .map_err(gql_err)?;
-    let rows = session
-        .read_as(model, args, false, Some(&field), &action)
-        .await
-        .map_err(gql_err)?;
-    Ok(rows_value(rows))
+    session.read_as(model, args, false, Some(&field), &action).await.map_err(gql_err)
+}
+
+/// Whether a row of `model` with one of `keys` passes the list query's
+/// filter and the caller's abilities, so it can enter the list.
+async fn may_enter(
+    session: &Session,
+    model: ModelId,
+    field: SelectionField<'_>,
+    action: Option<&str>,
+    keys: &[String],
+) -> Result<bool, Error> {
+    let m = session.meta().model(model);
+    let keys: Vec<Vec<toasty_core::stmt::Value>> = keys.iter().filter_map(|k| parse_key(m, k)).collect();
+    if keys.is_empty() {
+        return Ok(true);
+    }
+    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
+    let arguments = field.arguments().map_err(|e| Error::new(e.message))?;
+    let args = session.list_args(model, &arguments, Some(&action)).await?;
+    let filter = crate::filter::and(vec![
+        args.filter.unwrap_or_else(crate::filter::always),
+        crate::loader::key_filter(model, &m.primary_key, keys),
+    ]);
+    Ok(session.count(model, Some(filter), Some(&action)).await? > 0)
+}
+
+/// A key as changes name it (see [`crate::pubsub::key_text`]), as values.
+fn parse_key(m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
+    let parts: Vec<String> = if m.primary_key.len() == 1 {
+        vec![key.to_owned()]
+    } else {
+        serde_json::from_str(key).ok()?
+    };
+    if parts.len() != m.primary_key.len() {
+        return None;
+    }
+    m.primary_key
+        .iter()
+        .zip(parts)
+        .map(|(i, part)| {
+            let c = m.column_by_index(*i)?;
+            let text = serde_json::Value::String(part.clone());
+            c.from_json(&text).ok().or_else(|| c.from_json(&serde_json::from_str(&part).ok()?).ok())
+        })
+        .collect()
 }
 
 fn single_key(
@@ -964,6 +1118,18 @@ async fn resolve_single<'a>(
     action: Option<&str>,
     not_found: &str,
 ) -> Result<FieldValue<'static>, async_graphql::Error> {
+    let row = read_single(session, model, key, field, action, not_found).await?;
+    Ok(FieldValue::owned_any(RowRef(row)))
+}
+
+async fn read_single<'a>(
+    session: &Session,
+    model: ModelId,
+    key: Vec<toasty_core::stmt::Value>,
+    field: SelectionField<'a>,
+    action: Option<&str>,
+    not_found: &str,
+) -> Result<Arc<Row>, async_graphql::Error> {
     let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
     let pk_fields = session.meta().model(model).primary_key.clone();
     let rows = session
@@ -979,86 +1145,266 @@ async fn resolve_single<'a>(
         )
         .await
         .map_err(gql_err)?;
-    let row = rows
-        .into_iter()
-        .next()
-        .ok_or_else(|| gql_err(Error::not_found(not_found)))?;
-    Ok(FieldValue::owned_any(RowRef(row)))
+    rows.into_iter().next().ok_or_else(|| gql_err(Error::not_found(not_found)))
 }
 
-/// The models a selection reads, starting at `model`.
-fn watched(meta: &Meta, model: ModelId, field: SelectionField<'_>, into: &mut std::collections::HashSet<String>) {
-    let m = meta.model(model);
-    into.insert(m.name.clone());
-    for child in field.selection_set() {
-        if let Some(relation) = m.relation(child.name()) {
-            watched(meta, relation.target, child, into);
+/// What a live query reads, to tell which changes concern it.
+#[derive(Default)]
+struct Watch {
+    /// Every model the selection reads.
+    models: HashSet<String>,
+    /// Models read through a relation whose key is on the related rows
+    /// (has many, has one): a new or updated row there may join.
+    joinable: HashSet<String>,
+    /// The model of a root list: whether a row enters is asked of the
+    /// database (see [`may_enter`]).
+    list: Option<String>,
+    /// The row a single query asks for, even while it does not exist.
+    single: Option<(String, String)>,
+}
+
+impl Watch {
+    fn new(meta: &Meta, model: ModelId, field: SelectionField<'_>) -> Self {
+        let mut watch = Self::default();
+        watch.read(meta, model, field);
+        watch
+    }
+
+    fn read(&mut self, meta: &Meta, model: ModelId, field: SelectionField<'_>) {
+        let m = meta.model(model);
+        self.models.insert(m.name.clone());
+        for child in field.selection_set() {
+            if let Some(relation) = m.relation(child.name()) {
+                if relation.target_fields != meta.model(relation.target).primary_key {
+                    self.joinable.insert(meta.model(relation.target).name.clone());
+                }
+                self.read(meta, relation.target, child);
+            }
         }
     }
 }
 
+/// The rows a result holds, as `(model, key)`.
+fn held(meta: &Meta, rows: &[Arc<Row>], into: &mut HashSet<(String, String)>) {
+    for row in rows {
+        let m = meta.model(row.model);
+        into.insert((m.name.clone(), crate::loader::key_text(&row.key(&m.primary_key))));
+        for related in row.related.values() {
+            match related {
+                crate::loader::Related::One(Some(r)) => held(meta, std::slice::from_ref(r), into),
+                crate::loader::Related::One(None) => {}
+                crate::loader::Related::Many(rs) => held(meta, rs, into),
+            }
+        }
+    }
+}
+
+/// What to do about a change.
+enum Verdict {
+    Skip,
+    Run,
+    /// Run if one of these rows now passes the list's filter.
+    Ask(Vec<String>),
+}
+
+fn verdict(watch: &Watch, held: &HashSet<(String, String)>, change: &Change) -> Verdict {
+    if !watch.models.contains(&change.model) {
+        return Verdict::Skip;
+    }
+    let Some((kind, keys)) = &change.rows else { return Verdict::Run };
+    let holds = |k: &String| held.contains(&(change.model.clone(), k.clone()));
+    if keys.iter().any(holds) {
+        return Verdict::Run;
+    }
+    if *kind == ChangeKind::Delete {
+        return Verdict::Skip;
+    }
+    if watch.joinable.contains(&change.model)
+        || watch.single.as_ref().is_some_and(|(m, k)| *m == change.model && keys.contains(k))
+    {
+        return Verdict::Run;
+    }
+    if watch.list.as_deref() == Some(change.model.as_str()) {
+        return Verdict::Ask(keys.clone());
+    }
+    Verdict::Skip
+}
+
 type Run<'a> = Arc<
-    dyn Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<FieldValue<'a>, async_graphql::Error>>
+    dyn Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<(FieldValue<'a>, Vec<Arc<Row>>), async_graphql::Error>>
         + Send
         + Sync
         + 'a,
 >;
 
-/// A live query: runs once, then again after each change to a model the
-/// selection reads. Changes that arrive together cause one run.
-fn live<'a>(
-    ctx: ResolverContext<'a>,
-    model: ModelId,
-    run: impl Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<FieldValue<'a>, async_graphql::Error>>
-        + Send
-        + Sync
-        + 'a,
-) -> SubscriptionFieldFuture<'a> {
-    let run: Run<'a> = Arc::new(run);
+/// Asks whether one of the rows can enter a root list.
+type Ask<'a> = Arc<dyn Fn(Arc<Session>, SelectionField<'a>, Vec<String>) -> futures_util::future::BoxFuture<'a, bool> + Send + Sync + 'a>;
+
+struct LiveState<'a> {
+    session: Arc<Session>,
+    rx: tokio::sync::broadcast::Receiver<Arc<Change>>,
+    index: usize,
+    held: HashSet<(String, String)>,
+    watch: Arc<Watch>,
+    run: Run<'a>,
+    ask: Option<Ask<'a>>,
+    field: SelectionField<'a>,
+}
+
+impl<'a> LiveState<'a> {
+    /// Waits for a change that concerns the result; `false` when the
+    /// engine is gone. Changes that arrive together cause one run.
+    async fn next_change(&mut self) -> bool {
+        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        let mut asks = Vec::new();
+        loop {
+            let change = match self.rx.recv().await {
+                Ok(change) => change,
+                Err(RecvError::Lagged(_)) => return true,
+                Err(RecvError::Closed) => return false,
+            };
+            match verdict(&self.watch, &self.held, &change) {
+                Verdict::Skip => {}
+                Verdict::Run => break,
+                Verdict::Ask(keys) => asks.extend(keys),
+            }
+            if !asks.is_empty() && self.rx.is_empty() {
+                let ask = self.ask.clone().expect("lists ask");
+                if ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await {
+                    break;
+                }
+            }
+        }
+        loop {
+            match self.rx.try_recv() {
+                Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
+                Err(_) => return true,
+            }
+        }
+    }
+}
+
+/// A live query: runs once, then again after each change that concerns
+/// its result (see [`verdict`]).
+fn live<'a>(ctx: ResolverContext<'a>, model: ModelId, single: Option<String>, run: Run<'a>, ask: Option<Ask<'a>>) -> SubscriptionFieldFuture<'a> {
     SubscriptionFieldFuture::new(async move {
         let session = session(&ctx)?.clone();
         let field = ctx.ctx.field();
-        let mut tables = std::collections::HashSet::new();
-        watched(session.meta(), model, field, &mut tables);
-        let tables = Arc::new(tables);
+        let mut watch = Watch::new(session.meta(), model, field);
+        let name = session.meta().model(model).name.clone();
+        match single {
+            Some(key) => watch.single = Some((name, key)),
+            None => watch.list = Some(name),
+        }
         // subscribe before the first run so no change slips through
-        let rx = session.inner.pubsub.subscribe();
-        Ok(futures_util::stream::unfold((rx, 0usize), move |(mut rx, index)| {
-            let (session, run, tables) = (session.clone(), run.clone(), tables.clone());
-            async move {
-                use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-                if index > 0 {
-                    loop {
-                        match rx.recv().await {
-                            Ok(table) if tables.contains(&*table) => break,
-                            Ok(_) => continue,
-                            Err(RecvError::Lagged(_)) => break,
-                            Err(RecvError::Closed) => return None,
-                        }
-                    }
-                    loop {
-                        match rx.try_recv() {
-                            Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
-                            Err(_) => break,
-                        }
-                    }
-                    session.refresh_abilities();
-                }
-                let op = session.span();
-                let mut event = crate::telemetry::Span::start(
-                    session.telemetry(),
-                    op,
-                    "graphql.subscribe.event",
-                    crate::telemetry::attrs([("rumble.subscription.event_index", index.into())]),
-                );
-                session.set_span(event.id().or(op));
-                let item = run(session.clone(), field).await;
-                session.set_span(op);
-                if let Err(e) = &item {
-                    event.fail(e.message.clone());
-                }
-                Some((item, (rx, index + 1)))
+        let state = LiveState {
+            rx: session.inner.pubsub.subscribe(),
+            session,
+            index: 0,
+            held: HashSet::new(),
+            watch: Arc::new(watch),
+            run,
+            ask,
+            field,
+        };
+        Ok(futures_util::stream::unfold(state, |mut s| async move {
+            if s.index == usize::MAX {
+                return None;
             }
+            if s.index > 0 {
+                if !s.next_change().await {
+                    return None;
+                }
+                if let Err(e) = s.session.renew().await {
+                    // the caller lost its context: end with the reason
+                    s.index = usize::MAX;
+                    return Some((Err(gql_err(e)), s));
+                }
+            }
+            let op = s.session.span();
+            let mut event = crate::telemetry::Span::start(
+                s.session.telemetry(),
+                op,
+                "graphql.subscribe.event",
+                crate::telemetry::attrs([("rumble.subscription.event_index", s.index.into())]),
+            );
+            s.session.set_span(event.id().or(op));
+            let item = (s.run)(s.session.clone(), s.field).await;
+            s.session.set_span(op);
+            let item = match item {
+                Ok((value, rows)) => {
+                    s.held.clear();
+                    held(s.session.meta(), &rows, &mut s.held);
+                    Ok(value)
+                }
+                Err(e) => {
+                    event.fail(e.message.clone());
+                    Err(e)
+                }
+            };
+            s.index += 1;
+            Some((item, s))
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(model: &str, kind: ChangeKind, keys: &[&str]) -> Change {
+        Change { model: model.into(), rows: Some((kind, keys.iter().map(|k| k.to_string()).collect())) }
+    }
+
+    fn run(v: Verdict) -> &'static str {
+        match v {
+            Verdict::Skip => "skip",
+            Verdict::Run => "run",
+            Verdict::Ask(_) => "ask",
+        }
+    }
+
+    #[test]
+    fn verdicts() {
+        // users(…) { posts { … } author_of_something }: a list of users with their posts
+        let watch = Watch {
+            models: ["users", "posts", "orgs"].map(String::from).into(),
+            joinable: ["posts"].map(String::from).into(),
+            list: Some("users".into()),
+            single: None,
+        };
+        let held: HashSet<(String, String)> =
+            [("users", "u1"), ("posts", "p1"), ("orgs", "o1")].map(|(m, k)| (m.into(), k.into())).into();
+        let v = |c: Change| run(verdict(&watch, &held, &c));
+        assert_eq!(v(Change::any("users")), "run");
+        assert_eq!(v(Change::any("comments")), "skip");
+        assert_eq!(v(change("users", ChangeKind::Update, &["u1"])), "run");
+        assert_eq!(v(change("users", ChangeKind::Delete, &["u2"])), "skip");
+        assert_eq!(v(change("users", ChangeKind::Update, &["u2"])), "ask");
+        assert_eq!(v(change("users", ChangeKind::Insert, &["u3"])), "ask");
+        // a post can join a held user through its foreign key
+        assert_eq!(v(change("posts", ChangeKind::Insert, &["p9"])), "run");
+        assert_eq!(v(change("posts", ChangeKind::Delete, &["p9"])), "skip");
+        // a belongs-to target only changes through the held row pointing at it
+        assert_eq!(v(change("orgs", ChangeKind::Update, &["o2"])), "skip");
+        assert_eq!(v(change("orgs", ChangeKind::Update, &["o1"])), "run");
+
+        let single = Watch {
+            models: ["users"].map(String::from).into(),
+            single: Some(("users".into(), "u5".into())),
+            ..Default::default()
+        };
+        // not found yet, then created
+        assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u5"]))), "run");
+        assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u6"]))), "skip");
+    }
+
+    #[test]
+    fn change_messages() {
+        let c = change("posts", ChangeKind::Update, &["p1", "[\"a\",\"1\"]"]);
+        assert_eq!(Change::decode(&c.encode()), c);
+        assert_eq!(Change::decode("posts"), Change::any("posts"));
+        let many = Change { model: "posts".into(), rows: Some((ChangeKind::Delete, vec!["x".repeat(100); 100])) };
+        assert_eq!(many.encode(), "posts", "too long for NOTIFY: any row");
+    }
 }
