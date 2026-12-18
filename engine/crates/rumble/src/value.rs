@@ -12,6 +12,12 @@ use crate::Error;
 pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
     match (value, kind) {
         (Value::List(items), _) => Json::Array(items.iter().map(|v| to_json_as(v, kind)).collect()),
+        (Value::Null, _) => Json::Null,
+        (Value::String(s), ScalarKind::Id) => Json::String(s.clone()),
+        (other, ScalarKind::Id) => match to_json(other) {
+            Json::String(s) => Json::String(s),
+            json => Json::String(json.to_string()),
+        },
         (Value::String(s), ScalarKind::Json) => serde_json::from_str(s).unwrap_or_else(|_| Json::String(s.clone())),
         (Value::String(s), ScalarKind::Float | ScalarKind::Int | ScalarKind::BigInt) => s
             .parse::<f64>()
@@ -31,6 +37,11 @@ pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, E
             items.iter().map(|i| from_json_as(inner, kind, i)).collect::<Result<_, _>>()?,
         )),
         (Type::String, ScalarKind::Json, _) => Ok(Value::String(json.to_string())),
+        // ids arrive as strings, also for integer keys
+        (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String && *ty != Type::Uuid => {
+            let n: Json = s.parse::<i64>().map(Json::from).map_err(|_| Error::new(format!("`{s}` is not a valid id")))?;
+            from_json(ty, &n)
+        }
         _ => from_json(ty, json),
     }
 }

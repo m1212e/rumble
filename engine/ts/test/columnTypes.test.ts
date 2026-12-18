@@ -82,6 +82,7 @@ describe("column types", () => {
     const sdl = (await instance()).sdl();
     const type = sdl.match(/type Thing \{[^}]*\}/)![0];
     for (const [field, gql] of Object.entries({
+      id: "ID!",
       small: "Int",
       big: "BigInt",
       real: "Float",
@@ -181,7 +182,7 @@ describe("column types", () => {
         `{ things(where: ${where}, orderBy: { id: asc }) { id } }`,
         variables,
       )
-    ).things.map((t: any) => t.id);
+    ).things.map((t: any) => Number(t.id)); // keys are ID: strings
 
   test("filters compare in the column's type", async () => {
     expect(await ids(`{ big: { gt: 100 } }`)).toEqual([1]);

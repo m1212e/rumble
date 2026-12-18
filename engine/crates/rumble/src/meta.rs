@@ -25,6 +25,9 @@ pub enum ScalarKind {
     Date,
     /// One of [`Meta::enums`], by index.
     Enum(usize),
+    /// A primary or foreign key: `ID`, sent as a string whatever the
+    /// column's type.
+    Id,
 }
 
 impl ScalarKind {
@@ -61,7 +64,7 @@ impl ScalarKind {
 
     /// Supports `gt`, `lt` and friends.
     pub(crate) fn ordered(self) -> bool {
-        !matches!(self, ScalarKind::Boolean | ScalarKind::Json | ScalarKind::Enum(_))
+        !matches!(self, ScalarKind::Boolean | ScalarKind::Json | ScalarKind::Enum(_) | ScalarKind::Id)
     }
 }
 
@@ -262,6 +265,7 @@ impl Meta {
                 .map(|f| f.id.index)
                 .collect::<Vec<_>>();
             by_name.insert(name.clone(), id);
+            mark_keys(&mut columns, &relations);
             models.push(ModelMeta {
                 id,
                 name,
@@ -294,6 +298,7 @@ impl Meta {
             ScalarKind::DateTime => "DateTime",
             ScalarKind::Date => "Date",
             ScalarKind::Enum(i) => &self.enums[i].name,
+            ScalarKind::Id => "ID",
         }
     }
 
@@ -310,5 +315,19 @@ impl Meta {
 
     pub fn models(&self) -> impl Iterator<Item = &ModelMeta> {
         self.models.iter()
+    }
+}
+
+/// Primary and foreign keys of plain string or integer type become `ID`.
+fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
+    let foreign: Vec<usize> = relations
+        .iter()
+        .flat_map(|r| r.source_fields.iter().copied())
+        .collect();
+    for c in columns {
+        let key = c.primary_key || foreign.contains(&c.index);
+        if key && !c.list && matches!(c.kind, ScalarKind::String | ScalarKind::Int | ScalarKind::BigInt) {
+            c.kind = ScalarKind::Id;
+        }
     }
 }

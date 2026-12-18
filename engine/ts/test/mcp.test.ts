@@ -79,6 +79,12 @@ const rpc = async (
 };
 
 describe("mcp", () => {
+  test("keys are ID, foreign keys too", async () => {
+    const sdl = (await makeInstance()).sdl();
+    expect(sdl).toMatch(/type Note \{[^}]*id: ID!/);
+    expect(sdl).toMatch(/type Note \{[^}]*personId: ID!/);
+  });
+
   test("lists queries and mutations as tools", async () => {
     const r = await makeInstance();
     const init = await rpc(r, {
