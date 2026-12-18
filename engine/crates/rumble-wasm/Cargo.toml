@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rumble = { package = "rumble-rs", path = "../rumble" }
+rumble = { package = "rumble-rs", path = "../rumble", features = ["ts"] }
 toasty-core.workspace = true
 toasty-sql.workspace = true
 serde_json.workspace = true
@@ -24,3 +24,4 @@ send_wrapper = { version = "0.6", features = ["futures"] }
 console_error_panic_hook = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 futures-channel = "0.3"
+tsify = { version = "0.5", default-features = false, features = ["js"] }

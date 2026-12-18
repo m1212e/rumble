@@ -6,7 +6,10 @@ import {
   EngineBuilder,
   GrantAnswer,
   type Listener,
+  type Options,
+  type RestConfig,
   type Session,
+  type Toggle,
 } from "#wasm";
 import { catalogFromDrizzle } from "./catalog";
 import { customTypes } from "./customTypes";
@@ -33,6 +36,15 @@ import type {
   TableKeys,
 } from "./types";
 
+export type {
+  Cors,
+  Limits,
+  McpConfig,
+  Options,
+  RestConfig,
+  Search,
+  Toggle,
+} from "#wasm";
 export { type Driver, pgDriver } from "./driver";
 export { RumbleError } from "./error";
 export { and, Filter, not, or } from "./filters";
@@ -82,7 +94,15 @@ async function postJson(url: string, body: unknown) {
     );
 }
 
-export type RumbleOptions<DB, Ctx, Action extends string> = {
+/**
+ * The options of `rumble()`. Those that are data (`rest`, `mcp`, `cors`,
+ * `limits`, `search`, ...) are the engine's `Options`, typed from its Rust
+ * source; the rest are functions and types only TypeScript knows.
+ */
+export type RumbleOptions<DB, Ctx, Action extends string> = Omit<
+  Options,
+  "rest"
+> & {
   /** A drizzle instance created with `relations` (node-postgres). */
   db: DB;
   /**
@@ -105,93 +125,21 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
    */
   isAI?: (context: Ctx) => boolean;
   /**
-   * Serves the API as MCP tools for AI agents (Streamable HTTP, protocol
-   * 2026-07-28 and the versions before it), at `/mcp` with `true`. Every
-   * query is a tool, mutations with `mutations: true`. Calls run through
-   * the caller's abilities, built by `context` like any other request.
-   */
-  mcp?:
-    | boolean
-    | {
-        path?: string;
-        mutations?: boolean;
-        /** Levels of relations returned in full, then as keys (default 1). */
-        relationDepth?: number;
-        name?: string;
-        version?: string;
-        instructions?: string;
-        /** Browser origins allowed besides the CORS origins and the server's own. */
-        allowedOrigins?: string[];
-      };
-  /**
    * Shares changes with other instances of the server, so live queries see
    * writes made anywhere: `postgresPubSub(pool)`, `redisPubSub(...)` or your
    * own. Not needed for a single instance.
    */
   pubsub?: PubSub;
-  /** Caps list reads that ask for no limit. */
-  defaultLimit?: number | null;
   /** The actions abilities can grant. */
   actions?: readonly Action[];
-  /**
-   * Fuzzy search (Postgres pg_trgm): list queries and relations get a
-   * `search: { term, fields }` argument, results come closest first.
-   * `threshold` (0 to 1) is the similarity a row needs, Postgres uses 0.3.
-   */
-  search?: boolean | { enabled?: boolean; threshold?: number };
-  /**
-   * Discloses the API's structure: answers introspection, serves GraphiQL to
-   * browsers and lifts `limits`. Defaults to `NODE_ENV === "development"`.
-   */
-  apiDocs?: boolean;
-  /**
-   * Request limits while `apiDocs` is off; `null` lifts one. Defaults:
-   * depth 6 (counting every field), complexity 5000, 50 directives.
-   */
-  limits?: {
-    maxDepth?: number | null;
-    maxComplexity?: number | null;
-    maxDirectives?: number | null;
-  };
   /**
    * Sees every unexpected error (anything but a `RumbleError`: database
    * failures, bugs in resolvers). Clients get "Unexpected error." for them
    * unless `apiDocs` is on. Defaults to logging with `console.error`.
    */
   onError?: (message: string) => void;
-  /**
-   * Which other origins may call `handle`. Without it no CORS headers are
-   * sent, so a cookie session is never usable cross-site.
-   */
-  cors?: {
-    origin: string | string[];
-    credentials?: boolean;
-    allowedHeaders?: string[];
-    maxAge?: number;
-  };
-  /**
-   * Serves REST routes next to GraphQL, one per root field, described at
-   * `/api/openapi.json`. `true` uses `/api`.
-   *
-   * - Queries answer `QUERY` with the arguments as a JSON body, and `GET`
-   *   with them in the query string: `QUERY /api/users`, `GET /api/user/{id}`.
-   * - Mutations answer `POST`, or the verb their name starts with:
-   *   `deleteBook(id: ID!)` is `DELETE /api/deleteBook/{id}`, likewise for
-   *   `put`, `patch` and `post`.
-   * - Related rows come as their primary key (`"author": { "id": "a1" }`),
-   *   as in SOFA, after `relationDepth` levels returned in full (default 0).
-   * - `webhooks` delivers subscriptions to URLs, as SOFA did:
-   *   `POST /api/webhook` with `{ subscription, variables, url }` answers
-   *   `{ id }`; `POST /api/webhook/{id}` with `{ variables }` restarts it,
-   *   `DELETE /api/webhook/{id}` stops it.
-   */
-  rest?:
-    | boolean
-    | {
-        basePath?: string;
-        relationDepth?: number;
-        webhooks?: boolean | WebhookOptions;
-      };
+  /** As in `Options`, plus `webhooks`: subscriptions delivered to URLs, as SOFA did (`POST {basePath}/webhook`). */
+  rest?: Toggle<RestConfig & { webhooks?: boolean | WebhookOptions }>;
   /**
    * OpenTelemetry tracing: spans for operations (`graphql.execute`,
    * `graphql.subscribe`, `graphql.subscribe.event`), ability checks
@@ -235,16 +183,31 @@ function grantedColumns(
 
 type AnyOptions = RumbleOptions<any, any, any>;
 
+/** The engine's part of the `rest` option, and the webhooks TS delivers. */
+function splitRest(option: AnyOptions["rest"]) {
+  if (typeof option !== "object") return [option, undefined] as const;
+  const { webhooks, ...rest } = option;
+  return [rest, webhooks] as const;
+}
+
 /** Applies the engine-wide options to the builder. */
 async function configure(builder: EngineBuilder, options: AnyOptions) {
-  builder.defaultLimit(options.defaultLimit ?? undefined);
-  configureSearch(builder, options.search);
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
-  configureLimits(builder, options.limits, apiDocs);
+  const [rest, webhooks] = splitRest(options.rest);
+  builder.configure({
+    defaultLimit: options.defaultLimit,
+    search: options.search,
+    apiDocs,
+    limits: options.limits,
+    cors: options.cors,
+    rest,
+    mcp: options.mcp,
+  });
+  if (webhooks) configureWebhooks(builder, webhooks);
   const onError =
     options.onError ?? ((message: string) => console.error("rumble:", message));
-  builder.errors(!apiDocs, onError);
+  builder.onError(onError);
   const hooks = await telemetryHooks(options.otel, options.logger);
   if (hooks)
     builder.telemetry(
@@ -263,78 +226,8 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
       );
     });
   }
-  configureHttp(builder, options, apiDocs);
-  configureMcp(builder, options);
   if (options.isAI) builder.isAI(options.isAI);
   return { apiDocs, onError, instance };
-}
-
-function configureSearch(builder: EngineBuilder, option: AnyOptions["search"]) {
-  const search = typeof option === "object" ? option : { enabled: option };
-  if (search.enabled ?? typeof option === "object")
-    builder.search(search.threshold);
-}
-
-function configureLimits(
-  builder: EngineBuilder,
-  limits: AnyOptions["limits"],
-  apiDocs: boolean,
-) {
-  const limit = (value: number | null | undefined, fallback: number) =>
-    apiDocs || value === null ? undefined : (value ?? fallback);
-  builder.limits(
-    limit(limits?.maxDepth, 6),
-    limit(limits?.maxComplexity, 5000),
-    limit(limits?.maxDirectives, 50),
-    apiDocs,
-  );
-}
-
-function corsArgs(cors: AnyOptions["cors"]) {
-  if (!cors) return [undefined, false, undefined, undefined] as const;
-  return [
-    [cors.origin].flat() as string[],
-    cors.credentials ?? false,
-    cors.allowedHeaders,
-    cors.maxAge,
-  ] as const;
-}
-
-function configureHttp(
-  builder: EngineBuilder,
-  options: AnyOptions,
-  apiDocs: boolean,
-) {
-  const [origins, credentials, headers, maxAge] = corsArgs(options.cors);
-  const rest = options.rest === true ? {} : options.rest || undefined;
-  if (!rest) {
-    builder.http(origins, credentials, headers, maxAge, apiDocs);
-    return;
-  }
-  builder.http(
-    origins,
-    credentials,
-    headers,
-    maxAge,
-    apiDocs,
-    rest.basePath ?? "/api",
-    rest.relationDepth,
-  );
-  if (rest.webhooks) configureWebhooks(builder, rest.webhooks);
-}
-
-function configureMcp(builder: EngineBuilder, options: AnyOptions) {
-  if (!options.mcp) return;
-  const mcp = options.mcp === true ? {} : options.mcp;
-  builder.mcp(
-    mcp.path ?? "/mcp",
-    mcp.mutations ?? false,
-    mcp.relationDepth,
-    mcp.name,
-    mcp.version,
-    mcp.instructions,
-    mcp.allowedOrigins,
-  );
 }
 
 function configureWebhooks(

@@ -109,6 +109,12 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
   run the same checks on values from elsewhere (OIDC claims).
 - **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
+- **One source for the options:** the options that are data (`rest`, `mcp`,
+  `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
+  in Rust; their TypeScript types, docs included, are generated from it
+  with tsify into the wasm package's `.d.ts`. Only function options
+  (`context`, `isAI`, `onError`, `pubsub`, `otel`, webhook `send`) are
+  written in TypeScript.
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
   errors reach clients as "Unexpected error." and `onError`.
@@ -128,6 +134,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `pubsub({ table }).updated(id)` after writes     | nothing; `changed(table)` only after raw SQL                     |
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth            |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
+| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                           |
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options              |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name |
 | client generation                                | not ported yet                                                   |

@@ -24,9 +24,12 @@ use serde_json::{json, Map, Value as Json};
 use crate::http::{query_params, HttpRequest, HttpResponse};
 use crate::Rumble;
 
-/// Serves REST routes under `base_path` (e.g. `/api`).
-#[derive(Clone, Debug)]
+/// REST routes next to GraphQL, one per root field.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
 pub struct RestConfig {
+    /// Where the routes live (default `/api`).
     pub base_path: String,
     /// How many levels of relations are returned in full before related
     /// rows come as their primary key only. `0` (the default, as in SOFA):
@@ -34,6 +37,7 @@ pub struct RestConfig {
     /// with its own relations as keys.
     pub relation_depth: usize,
     /// Subscriptions delivered to webhooks (`{base}/webhook`).
+    #[serde(skip)]
     pub webhooks: Option<crate::webhook::WebhookConfig>,
 }
 

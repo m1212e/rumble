@@ -24,7 +24,7 @@ use toasty_core::driver::Driver;
 
 use crate::pubsub::PubSubBackend;
 use crate::telemetry::TelemetryConfig;
-use crate::{Builder, Cors, Error, HttpConfig, Limits, RestConfig, Search};
+use crate::{Builder, Cors, Error, Limits, Options, RestConfig, Search, Toggle};
 
 /// Sees internal errors (see [`Setup::on_error`]).
 pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
@@ -70,12 +70,16 @@ pub async fn rumble<D: Driver>(
     db.models(models);
     let db = db.build(crate::sql_bridge::Bridge(driver)).await?;
     let mut b = Builder::new(db, &Default::default())?;
-    b.default_limit = default_limit;
-    b.schema.search = search;
-    b.schema.limits = if api_docs { Limits::development() } else { limits.unwrap_or_default() };
-    b.schema.errors.mask = !api_docs;
+    b.configure(Options {
+        default_limit,
+        search: search.map(Toggle::With),
+        api_docs: Some(api_docs),
+        limits,
+        cors,
+        rest: rest.map(Toggle::With),
+        mcp: mcp.map(Toggle::With),
+    });
     b.schema.errors.report = Some(on_error.unwrap_or_else(|| Arc::new(|e: &Error| eprintln!("rumble: {e}"))));
-    b.http = HttpConfig { cors, graphiql: api_docs, rest, mcp };
     b.pubsub = pubsub;
     b.telemetry = telemetry;
     Ok(b)

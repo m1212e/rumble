@@ -14,15 +14,19 @@ use futures_util::StreamExt;
 use crate::{Ctx, Error, Rumble};
 
 /// Which other origins may call the API.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
 pub struct Cors {
     /// Allowed origins, `*` for any (never combined with credentials).
     pub origins: Vec<String>,
     /// Lets the browser send cookies and authorization headers.
     pub credentials: bool,
     /// Request headers the browser may send (default: whatever it asks for).
+    #[cfg_attr(feature = "ts", tsify(optional))]
     pub allowed_headers: Option<Vec<String>>,
     /// Seconds a preflight answer may be cached.
+    #[cfg_attr(feature = "ts", tsify(optional))]
     pub max_age: Option<u32>,
 }
 

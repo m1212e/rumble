@@ -18,6 +18,7 @@ pub mod graphql;
 pub mod http;
 pub mod loader;
 pub mod mcp;
+pub mod options;
 pub mod meta;
 pub mod pubsub;
 mod plan;
@@ -53,6 +54,7 @@ pub use graphql::{
 };
 pub use rest::RestConfig;
 pub use mcp::McpConfig;
+pub use options::{Options, Toggle};
 pub use setup::{rumble, ErrorReport, Setup};
 pub use pubsub::PubSubBackend;
 pub use webhook::{Termination, WebhookConfig};

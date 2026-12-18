@@ -54,7 +54,7 @@ async function makeInstance({
   authorColumns,
 }: Options = {}) {
   const db = await makeDBForTest(DDL, relations);
-  const r = await rumble({ db, search: { enabled: true } });
+  const r = await rumble({ db, search: {} });
   if (authorColumns)
     r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
   else r.abilityBuilder.author.allow("read");

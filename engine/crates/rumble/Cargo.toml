@@ -32,6 +32,8 @@ unicode-normalization = "0.1"
 regex-lite = "0.1"
 tokio-postgres = { version = "0.7", optional = true }
 redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
+tsify = { version = "0.5", default-features = false, features = ["js"], optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["time"] }
@@ -42,6 +44,8 @@ opentelemetry = ["dep:opentelemetry"]
 axum = ["dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["dep:tokio-postgres"]
 redis = ["dep:redis"]
+# TypeScript types of the options (tsify), for the wasm package
+ts = ["dep:tsify", "dep:wasm-bindgen"]
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true

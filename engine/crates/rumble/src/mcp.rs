@@ -27,7 +27,9 @@ const LEGACY: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 
 /// The MCP endpoint.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
 pub struct McpConfig {
     /// Where the endpoint is served (default `/mcp`).
     pub path: String,
@@ -41,6 +43,7 @@ pub struct McpConfig {
     /// The server version agents see.
     pub version: String,
     /// Tells agents how to use the tools.
+    #[cfg_attr(feature = "ts", tsify(optional))]
     pub instructions: Option<String>,
     /// Browser origins that may call the endpoint, besides the CORS origins
     /// and the server's own.

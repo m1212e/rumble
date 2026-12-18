@@ -10,7 +10,6 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 async function makeAddressTestInstance(db: any, userId: string) {
   const r = await rumble({
     db,
-    defaultLimit: null,
     context: () => ({ userId }),
   });
   r.queryField("ping", { type: "String", resolve: () => "pong" });

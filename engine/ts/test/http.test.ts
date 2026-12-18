@@ -56,7 +56,7 @@ describe("cors", () => {
 
   test("honours an explicit cors option", async () => {
     const { r } = await instance({
-      cors: { origin: [ORIGIN], credentials: true },
+      cors: { origins: [ORIGIN], credentials: true },
     });
     const response = await preflight(r);
     expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
@@ -69,7 +69,9 @@ describe("cors", () => {
   });
 
   test("other origins get no CORS headers", async () => {
-    const { r } = await instance({ cors: { origin: "https://app.example" } });
+    const { r } = await instance({
+      cors: { origins: ["https://app.example"] },
+    });
     const response = await preflight(r);
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
   });

@@ -112,9 +112,12 @@ pub enum SearchColumns {
 }
 
 /// Fuzzy search with pg_trgm on list queries and relations.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
 pub struct Search {
     /// The similarity (0 to 1) a row needs to match; Postgres defaults to 0.3.
+    #[cfg_attr(feature = "ts", tsify(optional))]
     pub threshold: Option<f64>,
 }
 
@@ -284,18 +287,25 @@ pub struct ErrorConfig {
     pub report: Option<Arc<dyn Fn(&Error) + Send + Sync>>,
 }
 
-/// Protects the API from expensive requests. The default suits production:
-/// the limits of graphql-armor and no introspection. [`Limits::development`]
+/// Protects the API from expensive requests; `null` lifts a limit. The
+/// defaults suit production, as graphql-armor's: depth 6 (counting every
+/// field), complexity 5000, 50 directives, no introspection. API docs mode
 /// lifts all of them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
 pub struct Limits {
     /// Deepest allowed selection, counting every field (leaves included).
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_depth: Option<usize>,
     /// Highest allowed complexity (one point per field).
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_complexity: Option<usize>,
     /// Most directives allowed on one field.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_directives: Option<usize>,
     /// Answers introspection queries (the schema, for tools and explorers).
+    #[serde(skip)]
     pub introspection: bool,
 }
 

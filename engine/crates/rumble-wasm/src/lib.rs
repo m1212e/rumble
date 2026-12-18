@@ -425,22 +425,6 @@ impl EngineBuilder {
         })
     }
 
-    #[wasm_bindgen(js_name = defaultLimit)]
-    pub fn default_limit(&self, limit: Option<f64>) -> Result<(), JsValue> {
-        with(self, |b| {
-            b.default_limit = limit.map(|l| l as i64);
-            Ok(())
-        })
-    }
-
-    /// Turns on fuzzy search (pg_trgm).
-    pub fn search(&self, threshold: Option<f64>) -> Result<(), JsValue> {
-        with(self, |b| {
-            b.schema.search = Some(rumble::Search { threshold });
-            Ok(())
-        })
-    }
-
     /// A scalar; `parse` and `serialize` check and normalize values (throw to reject).
     pub fn scalar(&self, name: String, description: Option<String>, parse: JsValue, serialize: JsValue) -> Result<(), JsValue> {
         with(self, |b| {
@@ -521,89 +505,25 @@ impl EngineBuilder {
         })
     }
 
-    pub fn errors(&self, mask: bool, report: JsValue) -> Result<(), JsValue> {
-        let report = report.dyn_into::<Function>().ok().map(SendWrapper::new);
+    /// The engine-wide options that are data (see `rumble::Options`).
+    pub fn configure(&self, options: tsify::Ts<rumble::Options>) -> Result<(), JsValue> {
+        let options = options.to_rust().map_err(err)?;
         with(self, |b| {
-            b.schema.errors = rumble::ErrorConfig {
-                mask,
-                report: report.map(|f| {
-                    Arc::new(move |e: &rumble::Error| {
-                        let _ = f.call1(&JsValue::NULL, &JsValue::from_str(e.message()));
-                    }) as Arc<dyn Fn(&rumble::Error) + Send + Sync>
-                }),
-            };
+            b.configure(options);
             Ok(())
         })
     }
 
-    /// Request limits; `None` lifts one.
-    pub fn limits(
-        &self,
-        max_depth: Option<u32>,
-        max_complexity: Option<u32>,
-        max_directives: Option<u32>,
-        introspection: bool,
-    ) -> Result<(), JsValue> {
+    /// `report(message)` sees every internal error.
+    #[wasm_bindgen(js_name = onError)]
+    pub fn on_error(&self, report: Function) -> Result<(), JsValue> {
+        let f = SendWrapper::new(report);
         with(self, |b| {
-            b.schema.limits = rumble::Limits {
-                max_depth: max_depth.map(|n| n as usize),
-                max_complexity: max_complexity.map(|n| n as usize),
-                max_directives: max_directives.map(|n| n as usize),
-                introspection,
-            };
+            b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
+                let _ = f.call1(&JsValue::NULL, &JsValue::from_str(e.message()));
+            }));
             Ok(())
         })
-    }
-
-    /// HTTP serving: CORS (`origins` undefined sends no CORS headers) and GraphiQL.
-    pub fn http(
-        &self,
-        origins: Option<Vec<String>>,
-        credentials: bool,
-        allowed_headers: Option<Vec<String>>,
-        max_age: Option<u32>,
-        graphiql: bool,
-        rest_base_path: Option<String>,
-        relation_depth: Option<u32>,
-    ) {
-        let mut guard = self.inner.borrow_mut();
-        let Some(b) = guard.as_mut() else { return };
-        b.http = rumble::HttpConfig {
-            cors: origins.map(|origins| rumble::Cors { origins, credentials, allowed_headers, max_age }),
-            graphiql,
-            rest: rest_base_path.map(|base_path| rumble::RestConfig {
-                base_path,
-                relation_depth: relation_depth.unwrap_or(0) as usize,
-                webhooks: None,
-            }),
-            mcp: None,
-        };
-    }
-
-    /// Serves the API as MCP tools at `path` (call after `http`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn mcp(
-        &self,
-        path: String,
-        mutations: bool,
-        relation_depth: Option<u32>,
-        name: Option<String>,
-        version: Option<String>,
-        instructions: Option<String>,
-        allowed_origins: Option<Vec<String>>,
-    ) {
-        let mut guard = self.inner.borrow_mut();
-        let Some(b) = guard.as_mut() else { return };
-        let defaults = rumble::McpConfig::default();
-        b.http.mcp = Some(rumble::McpConfig {
-            path,
-            mutations,
-            relation_depth: relation_depth.map_or(defaults.relation_depth, |d| d as usize),
-            name: name.unwrap_or(defaults.name),
-            version: version.unwrap_or(defaults.version),
-            instructions,
-            allowed_origins: allowed_origins.unwrap_or_default(),
-        });
     }
 
     /// Hides `columns` of a model, or the whole model without them, from AI callers.
@@ -630,7 +550,7 @@ impl EngineBuilder {
     }
 
     /// Delivers subscriptions to webhooks under the REST base path (call
-    /// after `http`). `send(url, body)` POSTs JSON and rejects on failure;
+    /// after `configure`). `send(url, body)` POSTs JSON and rejects on failure;
     /// `sleep(ms)` and `newId()` back the lifetime and ids. `termination`:
     /// `undefined`/`false` none, `true` the reason, a string, or a function
     /// of the reason.
