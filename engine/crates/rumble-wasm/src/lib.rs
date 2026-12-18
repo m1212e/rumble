@@ -612,7 +612,8 @@ impl EngineBuilder {
         })
     }
 
-    /// `sleep(ms)` resolves after `ms`: the timer subscription lifetimes use.
+    /// `sleep(ms)` resolves after `ms`: the timer for subscription lifetimes
+    /// and live query windows. Also lets live queries share runs.
     pub fn timers(&self, sleep: Function) -> Result<(), JsValue> {
         let sleep = Arc::new(SendWrapper::new(sleep));
         with(self, |b| {
@@ -626,6 +627,8 @@ impl EngineBuilder {
                     }
                 }))
             }));
+            // shared live queries run as background tasks of the runtime
+            b.spawn = Some(Arc::new(|f| runtime::spawn_detached(f)));
             Ok(())
         })
     }
@@ -964,6 +967,12 @@ impl Engine {
         self.inner.active_subscriptions()
     }
 
+    /// Groups of equal live queries sharing their runs now.
+    #[wasm_bindgen(js_name = sharedSubscriptionGroups)]
+    pub fn shared_subscription_groups(&self) -> usize {
+        self.inner.shared_subscription_groups()
+    }
+
     /// Delivers a change another instance announced.
     pub fn notify(&self, table: &str) {
         self.inner.notify(table);
@@ -1266,6 +1275,13 @@ impl rumble::Telemetry for JsTelemetry {
 
 fn scalar_err(e: rumble::Error) -> JsValue {
     err(e.message())
+}
+
+/// Packs change announcements into as few broker messages as fit:
+/// `<instance>:<change>\n<change>…`, same model changes merged.
+#[wasm_bindgen(js_name = packChanges)]
+pub fn pack_changes(instance: &str, changes: Vec<String>) -> Vec<String> {
+    rumble::pubsub::pack(instance, changes)
 }
 
 /// Validates an email address and lowercases it, as the `EmailAddress` scalar does.

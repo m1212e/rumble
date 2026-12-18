@@ -19,6 +19,8 @@ pub mod http;
 pub mod loader;
 pub mod mcp;
 pub mod options;
+mod multiplex;
+pub mod change_feed;
 pub mod meta;
 pub mod pubsub;
 mod plan;
@@ -91,9 +93,19 @@ pub struct Builder {
     pub ai_detect: Option<AiDetect>,
     /// Ends subscriptions after this long (see [`Options`]).
     pub max_subscription_lifetime: Option<std::time::Duration>,
-    /// Waits, for subscription lifetimes (default: tokio's timer; hosts
-    /// without one, like wasm, pass theirs).
+    /// Waits, for subscription lifetimes and live query windows (default:
+    /// tokio's timer; hosts without one, like wasm, pass theirs).
     pub sleep: Option<webhook::Sleep>,
+    /// Runs shared live queries in the background (default: `tokio::spawn`).
+    pub spawn: Option<webhook::Spawn>,
+    /// Lets equal live queries share their runs (default on).
+    pub multiplex_live_queries: bool,
+    /// Follows writes made outside rumble through Postgres logical decoding
+    /// (see [`change_feed`]).
+    pub change_feed: Option<change_feed::ChangeFeed>,
+    /// Collects the changes that arrive within this window into one run of
+    /// a live query (default 100 ms).
+    pub live_query_debounce: Option<std::time::Duration>,
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -126,6 +138,10 @@ impl Builder {
             ai_detect: None,
             max_subscription_lifetime: None,
             sleep: default_sleep(),
+            spawn: default_spawn(),
+            multiplex_live_queries: true,
+            change_feed: None,
+            live_query_debounce: Some(std::time::Duration::from_millis(100)),
         })
     }
 
@@ -180,16 +196,24 @@ impl Builder {
             pubsub: pubsub::PubSub::new(forward(self.on_change, self.pubsub.clone(), &instance, &errors)),
             telemetry: self.telemetry,
             ai_detect: self.ai_detect,
+            sleep: self.sleep.clone(),
+            debounce: self.live_query_debounce,
         });
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));
         if let Some(backend) = self.pubsub {
             listen(backend, Arc::downgrade(&inner), instance, errors.clone())?;
         }
+        if let (Some(feed), Some(spawn), Some(sleep)) = (self.change_feed, &self.spawn, &self.sleep) {
+            change_feed::start(&inner, feed, spawn, sleep.clone(), errors.report.clone());
+        }
         let subscriptions = Arc::new(Subscriptions {
             max_lifetime: self.max_subscription_lifetime,
             sleep: self.sleep,
             active: Default::default(),
+            spawn: self.spawn,
+            multiplex: self.multiplex_live_queries,
+            groups: Default::default(),
         });
         Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, subscriptions })
     }
@@ -225,16 +249,26 @@ fn forward(
     let Some(backend) = backend else { return on_change };
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return on_change };
     let (instance, report) = (instance.to_owned(), errors.report.clone());
+    // changes made while a publish is under way go out together next
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    handle.spawn(async move {
+        while let Some(first) = rx.recv().await {
+            let mut batch = vec![first];
+            while let Ok(more) = rx.try_recv() {
+                batch.push(more);
+            }
+            for message in pubsub::pack(&instance, batch) {
+                if let (Err(e), Some(report)) = (backend.publish(message).await, &report) {
+                    report(&e);
+                }
+            }
+        }
+    });
     Some(Arc::new(move |change: &str| {
         if let Some(f) = &on_change {
             f(change);
         }
-        let (backend, report, message) = (backend.clone(), report.clone(), format!("{instance}:{change}"));
-        handle.spawn(async move {
-            if let (Err(e), Some(report)) = (backend.publish(message).await, report) {
-                report(&e);
-            }
-        });
+        let _ = tx.send(change.to_owned());
     }))
 }
 
@@ -251,7 +285,11 @@ fn listen(
     let deliver = Arc::new(move |message: &str| {
         let Some(inner) = inner.upgrade() else { return };
         match message.split_once(':') {
-            Some((_, change)) if !message.starts_with(&own) => inner.pubsub.notify(pubsub::Change::decode(change)),
+            Some((_, changes)) if !message.starts_with(&own) => {
+                for change in pubsub::unpack(changes) {
+                    inner.pubsub.notify(change);
+                }
+            }
             _ => {}
         }
     });
@@ -278,11 +316,14 @@ pub struct Rumble {
     subscriptions: Arc<Subscriptions>,
 }
 
-/// Running subscriptions and their lifetime.
+/// Running subscriptions, their lifetime and their sharing.
 struct Subscriptions {
     max_lifetime: Option<std::time::Duration>,
     sleep: Option<webhook::Sleep>,
     active: std::sync::atomic::AtomicUsize,
+    spawn: Option<webhook::Spawn>,
+    multiplex: bool,
+    groups: multiplex::Groups,
 }
 
 /// Counts a subscription while it runs.
@@ -308,6 +349,18 @@ fn default_sleep() -> Option<webhook::Sleep> {
 
 #[cfg(target_arch = "wasm32")]
 fn default_sleep() -> Option<webhook::Sleep> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_spawn() -> Option<webhook::Spawn> {
+    Some(Arc::new(|f| {
+        tokio::spawn(f);
+    }))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn default_spawn() -> Option<webhook::Spawn> {
     None
 }
 
@@ -359,7 +412,7 @@ impl Rumble {
         Arc::new(Session::new(self.inner.clone(), ctx, transport, Some(refresh)))
     }
 
-    fn operation_span(&self, session: &Session, request: &async_graphql::Request, stream: bool) -> telemetry::Span {
+    pub(crate) fn operation_span(&self, session: &Session, request: &async_graphql::Request, stream: bool) -> telemetry::Span {
         let Some(config) = &self.inner.telemetry else {
             return telemetry::Span::none();
         };
@@ -404,8 +457,11 @@ impl Rumble {
         let request = request.into();
         let mut span = self.operation_span(&session, &request, true);
         let subscription = http::operation(&request) == Some(async_graphql::parser::types::OperationType::Subscription);
-        let stream = self.schema.execute_stream(request.data(session));
-        let stream = if subscription { self.limited(stream) } else { stream.boxed() };
+        let stream = if subscription {
+            self.limited(self.shared(session, multiplex::Spec::of(&request)))
+        } else {
+            self.schema.execute_stream(request.data(session)).boxed()
+        };
         let mut last: Option<async_graphql::Response> = None;
         stream
             .filter_map(move |mut response| {
@@ -458,6 +514,11 @@ impl Rumble {
             }
         })
         .boxed()
+    }
+
+    /// Groups of subscriptions sharing their runs now.
+    pub fn shared_subscription_groups(&self) -> usize {
+        self.subscriptions.groups.len()
     }
 
     /// Subscriptions running now (live queries and subscription fields, on
@@ -546,7 +607,9 @@ impl Rumble {
     /// Delivers a change another instance announced, as its message (see
     /// [`pubsub`]).
     pub fn notify(&self, message: &str) {
-        self.inner.pubsub.notify(pubsub::Change::decode(message));
+        for change in pubsub::unpack(message) {
+            self.inner.pubsub.notify(change);
+        }
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).
@@ -556,7 +619,7 @@ impl Rumble {
     }
 }
 
-fn clone_response(r: &async_graphql::Response) -> async_graphql::Response {
+pub(crate) fn clone_response(r: &async_graphql::Response) -> async_graphql::Response {
     let mut out = async_graphql::Response::new(r.data.clone());
     out.errors = r.errors.clone();
     out

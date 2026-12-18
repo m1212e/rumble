@@ -1,8 +1,10 @@
 // Shares changes between server instances so live queries on one instance
 // see writes made on another. A single instance needs none of this.
 
+import { packChanges } from "#wasm";
+
 /**
- * Carries change announcements (table names) between instances. `publish`
+ * Carries change announcements between instances. `publish`
  * sends one, `subscribe` delivers the ones of every instance, its own
  * included (rumble skips those) and returns a function that stops it.
  */
@@ -97,5 +99,38 @@ export function redisPubSub(options: {
         subscriber.unsubscribe(channel);
       };
     },
+  };
+}
+
+/**
+ * Sends this instance's change announcements to `pubsub`. Changes made
+ * while a publish is under way go out together next, merged per model and
+ * packed into as few messages as fit (Postgres NOTIFY carries 8000 bytes).
+ */
+export function batchedPublish(
+  pubsub: PubSub,
+  instance: string,
+  onError: (message: string) => void,
+) {
+  let queue: string[] = [];
+  let sending = false;
+  const flush = async () => {
+    sending = true;
+    // the changes of this tick go out together
+    await Promise.resolve();
+    while (queue.length > 0) {
+      const batch = queue;
+      queue = [];
+      for (const message of packChanges(instance, batch)) {
+        await Promise.resolve(pubsub.publish(message)).catch((e) =>
+          onError(`pubsub publish failed: ${e}`),
+        );
+      }
+    }
+    sending = false;
+  };
+  return (change: string) => {
+    queue.push(change);
+    if (!sending) void flush();
   };
 }

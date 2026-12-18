@@ -198,6 +198,10 @@ async fn live_queries_follow_changes() {
     rumble.updated("posts", ["p2"]);
     let entered = next(&mut list).await.expect("the row entered");
     assert_eq!(serde_json::to_value(&entered.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }]));
+    // equal live queries share one run per change; a run still waiting
+    // out its debounce window settles first
+    assert_eq!(rumble.shared_subscription_groups(), 2); // the user and the list
+    tokio::time::sleep(Duration::from_millis(300)).await;
     rumble.raw("update posts set title = 'picked' where id = 'p3'").await.unwrap();
     rumble.deleted("posts", ["p3"]); // not held: nothing to do
     assert!(next(&mut list).await.is_none());
@@ -513,4 +517,99 @@ async fn rest_methods_and_relation_depth() {
     assert_eq!(doc["openapi"], "3.2.0");
     assert!(doc["paths"]["/api/posts"]["query"]["requestBody"].is_object());
     assert!(doc["paths"]["/api/posts"]["get"]["parameters"].is_array());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equal_live_queries_share_runs() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    let Some(mut b) = setup("multiplex").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    // each caller sees its own user: the context decides the filter
+    let r = b.abilities.allow(users, vec!["read".into()]);
+    let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
+    b.abilities.set(
+        r,
+        Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
+            let id = ctx.downcast_ref::<String>().cloned().unwrap_or_default();
+            let p = p.clone();
+            Box::pin(async move { Ok(filter::compare(p, filter::Op::Eq, rumble::Value::String(id)).into()) })
+        })),
+    );
+    let rumble = b.finish().unwrap();
+    let query = r#"subscription { users(orderBy: {id: asc}) { id firstName } }"#;
+    let as_user = |id: &str| rumble.execute_stream(rumble.session(Arc::new(id.to_string())), query);
+    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<serde_json::Value> {
+        let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        Some(serde_json::to_value(&r.data).unwrap())
+    }
+    let (mut a1, mut a2, mut b1) = (as_user("u1"), as_user("u1"), as_user("u2"));
+    for s in [&mut a1, &mut a2, &mut b1] {
+        next(s).await.expect("initial result");
+    }
+    // two callers with the same abilities share one group, the third has its own
+    assert_eq!(rumble.shared_subscription_groups(), 2);
+
+    // changes within the debounce window cause one run
+    rumble.raw("update users set first_name = 'Ann' where id = 'u1'").await.unwrap();
+    rumble.updated("users", ["u1"]);
+    rumble.raw("update users set first_name = 'Ana' where id = 'u1'").await.unwrap();
+    rumble.updated("users", ["u1"]);
+    for s in [&mut a1, &mut a2] {
+        assert_eq!(next(s).await.unwrap()["users"], serde_json::json!([{ "id": "u1", "firstName": "Ana" }]));
+        assert!(next(s).await.is_none(), "one run for both changes");
+    }
+    // the other caller's result didn't change
+    assert!(next(&mut b1).await.is_none());
+
+    // groups end with their last member
+    drop(a1);
+    assert_eq!(rumble.shared_subscription_groups(), 2);
+    drop(a2);
+    drop(b1);
+    assert_eq!(rumble.shared_subscription_groups(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_feed_follows_writes_from_elsewhere() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    let Ok(url) = std::env::var("DATABASE_URL") else { return };
+    let psql = |url: &str, sql: &str| std::process::Command::new("psql").arg(url).arg("-tAc").arg(sql).output().unwrap();
+    let wal = String::from_utf8(psql(&url, "show wal_level").stdout).unwrap();
+    if wal.trim() != "logical" {
+        eprintln!("skipped: wal_level is not logical");
+        return;
+    }
+    let slot = "rumble_rs_test_feed";
+    psql(&url, &format!("select pg_drop_replication_slot('{slot}') from pg_replication_slots where slot_name = '{slot}'"));
+    let Some(mut b) = setup("feed").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.change_feed = Some(rumble::change_feed::ChangeFeed { slot: slot.into(), interval_ms: 50.0, ..Default::default() });
+    let rumble = b.finish().unwrap();
+    let mut stream = rumble.execute_stream(
+        rumble.session(Arc::new(())),
+        r#"subscription { user(id: "u2") { firstName } }"#,
+    );
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&first.data).unwrap()["user"]["firstName"], "Bob");
+    // wait for the slot, then write from another connection, unannounced
+    for _ in 0..50 {
+        let n = String::from_utf8(psql(&url, &format!("select count(*) from pg_replication_slots where slot_name = '{slot}'")).stdout).unwrap();
+        if n.trim() == "1" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    psql(&replace_db(&url, "rumble_rs_test_feed"), "update users set first_name = 'Robert' where id = 'u2'");
+    let next = tokio::time::timeout(Duration::from_secs(3), stream.next()).await.expect("the feed announced it").unwrap();
+    assert_eq!(serde_json::to_value(&next.data).unwrap()["user"]["firstName"], "Robert");
+    drop(stream);
+    drop(rumble);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    psql(&url, &format!("select pg_drop_replication_slot('{slot}')"));
 }

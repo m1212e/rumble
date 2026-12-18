@@ -34,6 +34,56 @@ pub struct Change {
     pub rows: Option<(ChangeKind, Vec<String>)>,
 }
 
+/// Packs announcements into as few messages as fit the limit, for a
+/// broker: `<instance>:<change>\n<change>…`. Changes of the same model and
+/// kind merge their keys; a change without keys takes in every other change
+/// of its model. [`crate::Rumble::notify`] takes a message's part after the
+/// instance.
+pub fn pack(instance: &str, changes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut merged: Vec<Change> = Vec::new();
+    for change in changes.into_iter().map(|c| Change::decode(&c)) {
+        merge(&mut merged, change);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for change in merged.iter().map(Change::encode) {
+        match out.last_mut() {
+            Some(last) if last.len() + 1 + change.len() <= MAX_MESSAGE => {
+                last.push('\n');
+                last.push_str(&change);
+            }
+            _ => out.push(format!("{instance}:{change}")),
+        }
+    }
+    out
+}
+
+fn merge(merged: &mut Vec<Change>, change: Change) {
+    let same_model = |c: &Change| c.model == change.model;
+    if merged.iter().any(|c| same_model(c) && c.rows.is_none()) {
+        return;
+    }
+    let Some((kind, keys)) = change.rows else {
+        merged.retain(|c| !same_model(c));
+        merged.push(change);
+        return;
+    };
+    match merged.iter_mut().find(|c| same_model(c) && c.rows.as_ref().is_some_and(|(k, _)| *k == kind)) {
+        Some(Change { rows: Some((_, held)), .. }) => {
+            for key in keys {
+                if !held.contains(&key) {
+                    held.push(key);
+                }
+            }
+        }
+        _ => merged.push(Change { model: change.model, rows: Some((kind, keys)) }),
+    }
+}
+
+/// The changes of a message [`pack`] made, without its instance.
+pub fn unpack(message: &str) -> impl Iterator<Item = Change> + '_ {
+    message.split('\n').filter(|c| !c.is_empty()).map(Change::decode)
+}
+
 /// Longest message the backends carry (Postgres `NOTIFY` allows 8000
 /// bytes); a change with more keys goes out without them.
 const MAX_MESSAGE: usize = 7000;

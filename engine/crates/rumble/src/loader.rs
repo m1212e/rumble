@@ -469,6 +469,7 @@ impl Session {
         let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
             return Ok(None);
         };
+        self.context_dependent();
         let mut span = crate::telemetry::Span::start(
             self.telemetry(),
             self.span(),

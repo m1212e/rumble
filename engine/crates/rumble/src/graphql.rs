@@ -630,6 +630,7 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
             let session = session(&ctx)?.clone();
             let parent = if on_object { Some(row(&ctx)?.0.to_json(session.meta())) } else { None };
             let args = custom_args(&ctx.args, &arg_types, &types)?;
+            session.context_dependent();
             let result = resolve(ResolveParams { session: session.clone(), parent, args }).await.map_err(gql_err)?;
             custom_output(&session, &output, &types, result, ctx.field()).await
         })
@@ -651,6 +652,7 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
             let session = session(&ctx)?.clone();
             let field = ctx.ctx.field();
             let args = custom_args(&ctx.args, &arg_types, &types)?;
+            session.context_dependent();
             let events = subscribe(ResolveParams { session: session.clone(), parent: None, args });
             Ok(events
                 .enumerate()
@@ -1253,32 +1255,59 @@ struct LiveState<'a> {
 
 impl<'a> LiveState<'a> {
     /// Waits for a change that concerns the result; `false` when the
-    /// engine is gone. Changes that arrive together cause one run.
+    /// engine is gone. The changes arriving within the debounce window
+    /// after the first one cause one run, and list probes for their rows
+    /// go to Postgres as one query.
     async fn next_change(&mut self) -> bool {
-        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+        use tokio::sync::broadcast::error::RecvError;
         let mut asks = Vec::new();
         loop {
-            let change = match self.rx.recv().await {
-                Ok(change) => change,
+            let first = match self.rx.recv().await {
+                Ok(change) => self.judge(&change, &mut asks),
                 Err(RecvError::Lagged(_)) => return true,
                 Err(RecvError::Closed) => return false,
             };
-            match verdict(&self.watch, &self.held, &change) {
-                Verdict::Skip => {}
-                Verdict::Run => break,
-                Verdict::Ask(keys) => asks.extend(keys),
+            if first == Some(false) {
+                continue;
             }
-            if !asks.is_empty() && self.rx.is_empty() {
-                let ask = self.ask.clone().expect("lists ask");
-                if ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await {
-                    break;
-                }
+            let gathered = self.gather(&mut asks).await;
+            let run = first == Some(true) || gathered;
+            if run {
+                return true;
+            }
+            let ask = self.ask.clone().expect("lists ask");
+            if ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await {
+                return true;
             }
         }
+    }
+
+    /// `Some(true)` when the change needs a run, `Some(false)` when it
+    /// doesn't concern the result, `None` when its rows went to `asks`.
+    fn judge(&self, change: &Change, asks: &mut Vec<String>) -> Option<bool> {
+        match verdict(&self.watch, &self.held, change) {
+            Verdict::Skip => Some(false),
+            Verdict::Run => Some(true),
+            Verdict::Ask(keys) => {
+                asks.extend(keys);
+                None
+            }
+        }
+    }
+
+    /// Waits out the debounce window and takes in what arrived meanwhile;
+    /// `true` when one of those changes needs a run.
+    async fn gather(&mut self, asks: &mut Vec<String>) -> bool {
+        use tokio::sync::broadcast::error::TryRecvError;
+        if let (Some(window), Some(sleep)) = (self.session.inner.debounce, &self.session.inner.sleep) {
+            sleep(window).await;
+        }
+        let mut run = false;
         loop {
             match self.rx.try_recv() {
-                Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
-                Err(_) => return true,
+                Ok(change) => run |= self.judge(&change, asks) == Some(true),
+                Err(TryRecvError::Lagged(_)) => run = true,
+                Err(_) => return run,
             }
         }
     }
@@ -1362,6 +1391,21 @@ mod tests {
             Verdict::Run => "run",
             Verdict::Ask(_) => "ask",
         }
+    }
+
+    #[test]
+    fn packs_changes() {
+        use crate::pubsub::{pack, unpack, Change};
+        let changes = ["posts;update;[\"p1\"]", "posts;update;[\"p2\",\"p1\"]", "users", "users;update;[\"u1\"]", "posts;delete;[\"p3\"]"];
+        let messages = pack("i", changes.map(String::from));
+        assert_eq!(messages, ["i:posts;update;[\"p1\",\"p2\"]\nusers\nposts;delete;[\"p3\"]"]);
+        let back: Vec<Change> = unpack(messages[0].split_once(':').unwrap().1).collect();
+        assert_eq!(back.len(), 3);
+        // large batches split at the message limit
+        let many = (0..2000).map(|i| format!("m{i}"));
+        let messages = pack("i", many);
+        assert!(messages.len() > 1 && messages.iter().all(|m| m.len() <= 7000));
+        assert_eq!(messages.iter().map(|m| unpack(m.split_once(':').unwrap().1).count()).sum::<usize>(), 2000);
     }
 
     #[test]

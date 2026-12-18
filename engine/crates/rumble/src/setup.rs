@@ -68,6 +68,14 @@ pub async fn rumble<D: Driver>(
     /// Ends every subscription after this long with the error code
     /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
     max_subscription_lifetime: Option<std::time::Duration>,
+    /// Collects the changes arriving within this window into one live
+    /// query run (default 100 ms; zero runs at once).
+    live_query_debounce: Option<std::time::Duration>,
+    /// Lets equal live queries share their runs (default true).
+    multiplex_live_queries: Option<bool>,
+    /// Follows writes made outside rumble through Postgres logical
+    /// decoding (needs `wal_level = logical`).
+    change_feed: Option<crate::change_feed::ChangeFeed>,
 ) -> Result<Builder, Error> {
     let mut db = toasty::Db::builder();
     db.models(models);
@@ -82,6 +90,9 @@ pub async fn rumble<D: Driver>(
         rest: rest.map(Toggle::With),
         mcp: mcp.map(Toggle::With),
         max_subscription_lifetime_seconds: max_subscription_lifetime.map(|d| d.as_secs_f64()),
+        live_query_debounce_ms: live_query_debounce.map(|d| d.as_secs_f64() * 1000.0),
+        multiplex_live_queries,
+        change_feed: change_feed.map(Toggle::With),
     });
     b.schema.errors.report = Some(on_error.unwrap_or_else(|| Arc::new(|e: &Error| eprintln!("rumble: {e}"))));
     b.pubsub = pubsub;

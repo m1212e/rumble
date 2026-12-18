@@ -76,6 +76,22 @@ pub struct Options {
     /// client. Off by default.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub max_subscription_lifetime_seconds: Option<f64>,
+    /// How long a live query waits after a change before it runs again,
+    /// collecting the changes that arrive meanwhile into one run (default
+    /// 100). 0 runs at once.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub live_query_debounce_ms: Option<f64>,
+    /// Lets live queries that can't differ (same query, variables and
+    /// resolved abilities, no host code reading the context) share one
+    /// run per change (default true).
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub multiplex_live_queries: Option<bool>,
+    /// Follows writes made outside rumble (other services, migrations,
+    /// psql) through Postgres logical decoding, so live queries see them
+    /// without announcing them by hand. Needs `wal_level = logical`. Off by
+    /// default.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub change_feed: Option<Toggle<crate::change_feed::ChangeFeed>>,
 }
 
 impl Builder {
@@ -90,6 +106,13 @@ impl Builder {
             .max_subscription_lifetime_seconds
             .filter(|s| *s > 0.0)
             .map(std::time::Duration::from_secs_f64);
+        self.live_query_debounce = match options.live_query_debounce_ms {
+            Some(ms) if ms <= 0.0 => None,
+            Some(ms) => Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
+            None => Some(std::time::Duration::from_millis(100)),
+        };
+        self.multiplex_live_queries = options.multiplex_live_queries.unwrap_or(true);
+        self.change_feed = options.change_feed.and_then(Toggle::options);
         let webhooks = self.http.rest.as_mut().and_then(|r| r.webhooks.take());
         self.http = HttpConfig {
             cors: options.cors,

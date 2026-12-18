@@ -22,6 +22,9 @@ pub(crate) struct Inner {
     pub telemetry: Option<crate::telemetry::TelemetryConfig>,
     /// Tells AI callers apart, besides requests over MCP.
     pub ai_detect: Option<crate::AiDetect>,
+    pub sleep: Option<crate::webhook::Sleep>,
+    /// The window collecting changes into one live query run.
+    pub debounce: Option<std::time::Duration>,
 }
 
 /// Builds the caller's context again, for live queries that outlast the
@@ -40,6 +43,18 @@ pub struct Session {
     pub(crate) transport: &'static str,
     /// The span the request's work reports under.
     span: std::sync::Mutex<Option<u64>>,
+    /// What the request's results depend on, to share live query reads.
+    touched: std::sync::Mutex<Touched>,
+}
+
+/// What a request's results depended on so far.
+#[derive(Default, Clone)]
+pub(crate) struct Touched {
+    /// The abilities it resolved: `(model, action)`.
+    pub abilities: std::collections::BTreeSet<(usize, String)>,
+    /// Ran host code that sees the context (custom fields, app filters):
+    /// its results may differ between callers with equal abilities.
+    pub context_dependent: bool,
 }
 
 impl Session {
@@ -53,6 +68,7 @@ impl Session {
             errors: Default::default(),
             transport,
             span: Default::default(),
+            touched: Default::default(),
         }
     }
 
@@ -109,8 +125,39 @@ impl Session {
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
         let trace = self.telemetry().map(|t| (t, self.span()));
+        self.touched.lock().unwrap().abilities.insert((model.0, action.to_owned()));
         let ctx = self.ctx();
         self.current_abilities().get(&self.inner.meta, model, action, &ctx, trace).await
+    }
+
+    /// Marks the results as depending on host code that sees the context.
+    pub(crate) fn context_dependent(&self) {
+        self.touched.lock().unwrap().context_dependent = true;
+    }
+
+    pub(crate) fn touched(&self) -> Touched {
+        self.touched.lock().unwrap().clone()
+    }
+
+    /// A key equal for callers whose results so far can't differ: the same
+    /// resolved abilities on everything read, and the same AI flag. `None`
+    /// when host code saw the context.
+    pub(crate) async fn fingerprint(&self) -> Option<String> {
+        use std::fmt::Write;
+        let touched = self.touched();
+        if touched.context_dependent {
+            return None;
+        }
+        let mut key = format!("ai={};", self.is_ai());
+        for (model, action) in &touched.abilities {
+            let id = ModelId(*model);
+            if self.inner.abilities.app_filters.contains_key(&(id, action.clone())) {
+                return None;
+            }
+            let resolved = self.ability(id, action).await.ok()?;
+            let _ = write!(key, "{model}:{action}={:?};", resolved);
+        }
+        Some(key)
     }
 
     /// Re-evaluates the caller's abilities on next use.

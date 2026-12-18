@@ -6,7 +6,10 @@
 //! - `graphql.execute`, `graphql.subscribe` (a whole subscription) and
 //!   `graphql.subscribe.event` (one result of it), with
 //!   `graphql.operation.name`, `graphql.operation.type`, `rumble.transport`
-//!   and optionally `graphql.document` and `graphql.variables.<name>`;
+//!   and optionally `graphql.document` and `graphql.variables.<name>`. A
+//!   live query sharing its runs with equal ones reports its first event
+//!   under its own span and later runs under the group's `graphql.subscribe`
+//!   span (`rumble.transport` `live`);
 //! - `rumble.abilities.prepare`, resolving the caller's abilities on a table
 //!   for an action (`rumble.table`, `rumble.action`, `rumble.abilities.*`);
 //! - `rumble.filters.apply`, running application level filters

@@ -89,6 +89,19 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
   after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
   resubscribe. `r.activeSubscriptions()` counts what runs.
+- **Scaling live queries:** equal live queries (same query and variables,
+  callers whose abilities resolve the same, no custom code reading the
+  context) share one run per change (`multiplexLiveQueries`, default on;
+  `r.sharedSubscriptionGroups()` counts the groups). Changes arriving
+  within `liveQueryDebounceMs` (default 100) cause one run, with one
+  Postgres probe for all rows that may enter a list. Changes made while a
+  pubsub publish is under way go out together, merged per table. NOTIFY
+  is fine for a few instances; prefer Redis for many instances or heavy
+  write traffic.
+- **Writes from elsewhere** (experimental): `changeFeed: true` (or
+  `{ slot, intervalMs, schema }`) follows writes made outside rumble
+  through Postgres logical decoding (needs `wal_level = logical`; drop the
+  slot when you turn it off).
 - **Context that follows the caller:** over WebSocket and SSE, live queries
   and subscription fields build the context again (and re-resolve
   abilities) before each run, so revoked rights apply at the next change

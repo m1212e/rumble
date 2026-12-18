@@ -153,12 +153,20 @@ describe("telemetry", () => {
     await sub.next();
     await r.execute({ query: "{ users(limit: 1) { id } }" }, {});
     await sub.return!();
-    const events = spans().filter((s) => s.name === "graphql.subscribe.event");
+    // shared runs of equal live queries report under a span of their own
+    const op = spans().find(
+      (s) =>
+        s.name === "graphql.subscribe" &&
+        s.attributes["rumble.transport"] !== "live",
+    )!;
+    expect(op.attributes["graphql.operation.type"]).toBe("subscription");
+    const events = spans().filter(
+      (s) =>
+        s.name === "graphql.subscribe.event" &&
+        s.parentSpanContext?.spanId === op.spanContext().spanId,
+    );
     expect(events.length).toBe(1);
     expect(events[0]!.attributes["rumble.subscription.event_index"]).toBe(0);
-    const op = spans().find((s) => s.name === "graphql.subscribe")!;
-    expect(op.attributes["graphql.operation.type"]).toBe("subscription");
-    expect(events[0]!.parentSpanContext?.spanId).toBe(op.spanContext().spanId);
   });
 
   test("nothing is reported without otel and logger", async () => {

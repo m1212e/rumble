@@ -16,7 +16,7 @@ import { customTypes } from "./customTypes";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
-import type { PubSub } from "./pubsub";
+import { batchedPublish, type PubSub } from "./pubsub";
 import {
   type LoggerOptions,
   type OtelOptions,
@@ -244,6 +244,9 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     rest,
     mcp: options.mcp,
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
+    liveQueryDebounceMs: options.liveQueryDebounceMs,
+    multiplexLiveQueries: options.multiplexLiveQueries,
+    changeFeed: options.changeFeed,
   });
   builder.timers(sleep);
   if (webhooks) configureWebhooks(builder, webhooks);
@@ -262,11 +265,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
   const instance = crypto.randomUUID();
   const pubsub = options.pubsub;
   if (pubsub) {
-    builder.onChange((table: string) => {
-      Promise.resolve(pubsub.publish(`${instance}:${table}`)).catch((e) =>
-        onError(`pubsub publish failed: ${e}`),
-      );
-    });
+    builder.onChange(batchedPublish(pubsub, instance, onError));
   }
   if (options.isAI) builder.isAI(options.isAI);
   return { apiDocs, onError, instance };
@@ -834,6 +833,11 @@ export async function rumble<
      * every transport): watch it to spot clients that never stop.
      */
     activeSubscriptions: () => build().activeSubscriptions(),
+    /**
+     * Groups of live queries sharing one run per change: equal queries and
+     * variables whose callers resolved the same abilities.
+     */
+    sharedSubscriptionGroups: () => build().sharedSubscriptionGroups(),
     /** Announces new rows: live queries they may enter run again. */
     inserted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "insert", ids),

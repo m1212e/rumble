@@ -11,6 +11,7 @@ const url =
 
 async function setup(
   options: {
+    changeFeed?: { slot: string; intervalMs: number };
     pubsub?: PubSub;
     db?: Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>;
   } = {},
@@ -22,6 +23,7 @@ async function setup(
     db,
     context: () => ({ userId: me.id }),
     pubsub: options.pubsub,
+    changeFeed: options.changeFeed,
   });
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.comments.allow(["read", "update", "create", "delete"]);
@@ -183,6 +185,88 @@ describe("live queries", async () => {
     await single.return!();
     await list.return!();
   });
+
+  test("equal live queries share one run per change", async () => {
+    const { r, db, data, me } = await setup();
+    const other = data.users.find(
+      (u) => u.id !== me.id && data.posts.some((p) => p.ownerId === u.id),
+    )!;
+    const mine = data.posts.find((p) => p.ownerId === me.id)!;
+    const query = { query: "subscription { posts { id title } }" };
+    // the same caller twice, and someone whose abilities resolve differently
+    const subs = [
+      r.subscribe(query, { userId: me.id }),
+      r.subscribe(query, { userId: me.id }),
+      r.subscribe(query, { userId: other.id }),
+    ];
+    for (const s of subs) await take(s, 1);
+    expect(r.sharedSubscriptionGroups()).toBe(2);
+
+    // two changes within the debounce window: one run, one result each
+    for (const title of ["first", "second"]) {
+      await db
+        .update(schema.posts)
+        .set({ title })
+        .where(eq(schema.posts.id, mine.id));
+      r.updated("posts", [mine.id]);
+    }
+    for (const s of subs.slice(0, 2)) {
+      const [next] = (await take(s, 1)) as any[];
+      expect(next.data.posts.find((p: any) => p.id === mine.id).title).toBe(
+        "second",
+      );
+      expect(await yields(s)).toBe(false);
+    }
+    expect(await yields(subs[2]!)).toBe(false);
+    for (const s of subs) await s.return!();
+    expect(r.sharedSubscriptionGroups()).toBe(0);
+  });
+
+  test("the change feed follows writes made outside rumble", async () => {
+    const pool = new Pool({ connectionString: url, max: 1 });
+    const wal = await pool.query("show wal_level");
+    if (wal.rows[0].wal_level !== "logical") {
+      await pool.end();
+      return; // needs wal_level = logical
+    }
+    const slot = `rumble_ts_feed_${process.pid}`;
+    const { r, db, data, me } = await setup({
+      changeFeed: { slot, intervalMs: 50 },
+    });
+    const comment = data.comments[0]!;
+    const sub = r.subscribe(
+      { query: `subscription { comment(id: "${comment.id}") { text } }` },
+      { userId: me.id },
+    );
+    await take(sub, 1);
+    // the feed set up its slot (creating one waits for open transactions)
+    for (let i = 0; i < 200; i++) {
+      const found = await pool.query(
+        "select 1 from pg_replication_slots where slot_name = $1 and confirmed_flush_lsn is not null",
+        [slot],
+      );
+      if (found.rowCount) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // written past rumble and not announced
+    await db
+      .update(schema.comments)
+      .set({ text: "from elsewhere" })
+      .where(eq(schema.comments.id, comment.id));
+    const [next] = (await take(sub, 1)) as any[];
+    expect(next.data.comment.text).toBe("from elsewhere");
+    await sub.return!();
+    // the feed may be reading it right now
+    for (let i = 0; i < 20; i++) {
+      const dropped = await pool
+        .query("select pg_drop_replication_slot($1)", [slot])
+        .then(() => true)
+        .catch(() => false);
+      if (dropped) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await pool.end();
+  }, 20_000);
 
   test("subscription fields stream their own events", async () => {
     const { r, data, me } = await setup();
