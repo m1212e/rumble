@@ -35,6 +35,8 @@ import {
   defaultExecute,
   defaultSubscribe,
 } from "./helpers/tracing";
+import type { YogaLike } from "./mcp/execute";
+import type { RumbleMcpOptions } from "./mcp/server";
 import { createObjectImplementer } from "./object";
 import { createPubSubInstance } from "./pubsub";
 import { createQueryImplementer } from "./query";
@@ -533,6 +535,28 @@ export const r = rumble({
     );
   };
 
+  const createMcp = async <Principal>(
+    args: Omit<RumbleMcpOptions<Principal, RequestEvent>, "yoga"> & {
+      /**
+       * The yoga instance the tools run operations through. Defaults to a new
+       * `createYoga()`; pass your own when it carries plugins (error masking,
+       * locale) the assistant's operations should go through as well.
+       */
+      yoga?: YogaLike<RequestEvent>;
+    },
+  ) => {
+    if (!rumbleInput.mcp?.enabled) {
+      throw new RumbleError(
+        "createMcp is experimental and off by default. Enable it with `mcp: { enabled: true }` when initializing rumble.",
+      );
+    }
+    const { createRumbleMcp } = await import("./mcp/server");
+    return createRumbleMcp<Principal, RequestEvent>({
+      ...args,
+      yoga: args.yoga ?? createYoga(),
+    });
+  };
+
   const clientCreator = clientCreatorImplementer<
     UserContext,
     DB,
@@ -615,6 +639,36 @@ export const r = rumble({
      * ```
      */
     createWs,
+    /**
+     * Experimental, behind `mcp: { enabled: true }`: creates an MCP server for
+     * AI assistants. They act with the rights of whoever connects them (OAuth),
+     * run read-only queries, call only mutations opted in with `mcpTool(...)`,
+     * and see personal data redacted per the data policy. See
+     * `@m1212e/rumble/mcp` for the helpers and the README for a walkthrough.
+     *
+     * @example
+     *
+     * ```ts
+     * const mcp = await r.createMcp({
+     *   name: "my-app",
+     *   version: "1.0.0",
+     *   instructions: "What the app is and how to work with it.",
+     *   auth: {
+     *     resource: "https://app.example.org/mcp",
+     *     resourceName: "My App",
+     *     discoveryUrl: "https://auth.example.org/.well-known/openid-configuration",
+     *     principalOf: ({ sub }) => ({ userId: sub }),
+     *   },
+     *   graphqlContext: ({ request, principal }) => ({ request, principal }), // your RequestEvent
+     *   whoami: async (principal) => principal,
+     *   reportError: (message, error) => console.error(message, error),
+     * });
+     * // routes: `mcp.handle(request)` on the endpoint, `mcp.preflight()` for
+     * // OPTIONS, and the two well-known metadata documents
+     * // (`protectedResourceMetadata`, `authorizationServerMetadata`)
+     * ```
+     */
+    createMcp,
     /**
      * A function for creating default objects for your schema
      */

@@ -205,6 +205,18 @@ export type RumbleInput<
         ) => Record<string, unknown> | undefined);
   };
   /**
+   * Experimental: an MCP server for AI assistants (`createMcp`). Off by default; while it is off,
+   * `createMcp` throws. Needs the optional peer dependencies `@modelcontextprotocol/server` and
+   * `jose`. Helpers for opting mutations in (`mcpTool`), data policies and manual tools come from
+   * `@m1212e/rumble/mcp`.
+   */
+  mcp?: {
+    /**
+     * Whether `createMcp` may be used.
+     */
+    enabled?: boolean;
+  };
+  /**
    * Configures `@pothos/plugin-validation`, which rumble installs by default to power
    * `Address`/`AddressInput`'s country-aware validation (see `implementDefaultAddressTypes`).
    */
