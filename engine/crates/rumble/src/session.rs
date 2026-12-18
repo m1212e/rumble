@@ -20,6 +20,8 @@ pub(crate) struct Inner {
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
     pub telemetry: Option<crate::telemetry::TelemetryConfig>,
+    /// Tells AI callers apart, besides requests over MCP.
+    pub ai_detect: Option<crate::AiDetect>,
 }
 
 /// One request against the engine. Host resolvers receive it to read and
@@ -37,7 +39,8 @@ pub struct Session {
 
 impl Session {
     pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str) -> Self {
-        let abilities = RequestAbilities::new(inner.abilities.clone());
+        let ai = transport == "mcp" || inner.ai_detect.as_ref().is_some_and(|f| f(&ctx));
+        let abilities = RequestAbilities::new(inner.abilities.clone(), ai);
         Self {
             inner,
             ctx,
@@ -62,6 +65,12 @@ impl Session {
 
     pub fn meta(&self) -> &Meta {
         &self.inner.meta
+    }
+
+    /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
+    /// hidden from AI is not shown.
+    pub fn is_ai(&self) -> bool {
+        self.abilities.ai()
     }
 
     /// The caller's abilities on `model` for `action`.

@@ -100,6 +100,7 @@ pub type AppFilter =
 pub struct Registry {
     rules: Vec<(ModelId, Vec<String>, Rule)>,
     app_filters: Vec<(ModelId, Vec<String>, AppFilter)>,
+    ai_hidden: Vec<(ModelId, Option<Vec<String>>)>,
 }
 
 impl Registry {
@@ -119,6 +120,43 @@ impl Registry {
     /// Registers an application level filter for reads of `actions`.
     pub fn app_filter(&mut self, model: ModelId, actions: Vec<String>, filter: AppFilter) {
         self.app_filters.push((model, actions, filter));
+    }
+
+    /// Hides `columns` of a model (or, with `None`, the whole model) from
+    /// AI callers, whatever their other rules grant.
+    pub fn hide_from_ai(&mut self, model: ModelId, columns: Option<Vec<String>>) {
+        self.ai_hidden.push((model, columns));
+    }
+
+    /// What AI callers may not see, per model: `None` the whole model.
+    pub(crate) fn compile_ai_hidden(&self, meta: &Meta) -> Result<HashMap<ModelId, Option<Vec<usize>>>, Error> {
+        let mut out: HashMap<ModelId, Option<Vec<usize>>> = HashMap::new();
+        for (model, columns) in &self.ai_hidden {
+            let m = meta.model(*model);
+            let Some(columns) = columns else {
+                out.insert(*model, None);
+                continue;
+            };
+            let mut indices = Vec::new();
+            for name in columns {
+                let c = m
+                    .column(name)
+                    .ok_or_else(|| Error::new(format!("unknown column `{name}` hidden from AI on `{}`", m.name)))?;
+                if m.primary_key.contains(&c.index) {
+                    return Err(Error::new(format!(
+                        "`{name}` is the primary key of `{}`: hide the whole model from AI instead",
+                        m.name
+                    )));
+                }
+                indices.push(c.index);
+            }
+            if let Some(Some(existing)) = out.get_mut(model) {
+                existing.extend(indices);
+            } else if !out.contains_key(model) {
+                out.insert(*model, Some(indices));
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn compile_app_filters(&self) -> HashMap<(ModelId, String), Vec<AppFilter>> {
@@ -216,6 +254,8 @@ impl Resolved {
 pub(crate) struct Compiled {
     pub access: HashMap<(ModelId, String), Access>,
     pub app_filters: HashMap<(ModelId, String), Vec<AppFilter>>,
+    /// Hidden from AI callers: whole models (`None`) or columns.
+    pub ai_hidden: HashMap<ModelId, Option<Vec<usize>>>,
 }
 
 impl Compiled {
@@ -344,13 +384,16 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
 pub(crate) struct RequestAbilities {
     compiled: Arc<Compiled>,
     cache: Mutex<HashMap<(ModelId, String), Arc<OnceCell<Arc<Resolved>>>>>,
+    /// The caller is an AI: what is hidden from AI is taken away.
+    ai: bool,
 }
 
 impl RequestAbilities {
-    pub fn new(compiled: Arc<Compiled>) -> Self {
+    pub fn new(compiled: Arc<Compiled>, ai: bool) -> Self {
         Self {
             compiled,
             cache: Mutex::default(),
+            ai,
         }
     }
 
@@ -391,7 +434,12 @@ impl RequestAbilities {
                     ("rumble.abilities.static", (total - dynamic).into()),
                 ]));
             }
-            let resolved = self.compiled.resolve(meta, model, action, ctx).await;
+            let mut resolved = self.compiled.resolve(meta, model, action, ctx).await;
+            if self.ai {
+                if let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model)) {
+                    resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
+                }
+            }
             match &resolved {
                 Ok(r) => span.set(attrs([("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" }.into())])),
                 Err(e) => span.fail(e.message()),
@@ -402,8 +450,40 @@ impl RequestAbilities {
         .cloned()
     }
 
+    pub fn ai(&self) -> bool {
+        self.ai
+    }
+
     /// Forgets resolved abilities, e.g. between subscription events.
     pub fn refresh(&self) {
         self.cache.lock().unwrap().clear();
     }
+}
+
+/// Takes away what is hidden from AI callers: the whole model (`None`) or
+/// columns, on every row.
+fn hide(meta: &Meta, model: ModelId, resolved: Resolved, columns: Option<&[usize]>) -> Resolved {
+    let Some(columns) = columns else { return Resolved::blocked() };
+    if resolved.blocked {
+        return resolved;
+    }
+    let m = meta.model(model);
+    let mut mask = match &resolved.columns {
+        ColumnAccess::All => {
+            let mut guaranteed = vec![false; m.field_count];
+            for c in &m.columns {
+                guaranteed[c.index] = true;
+            }
+            Mask { guaranteed, groups: vec![] }
+        }
+        ColumnAccess::Masked(mask) => (**mask).clone(),
+    };
+    for c in columns {
+        mask.guaranteed[*c] = false;
+    }
+    for (_, cols) in &mut mask.groups {
+        cols.retain(|c| !columns.contains(c));
+    }
+    mask.groups.retain(|(_, cols)| !cols.is_empty());
+    Resolved { columns: ColumnAccess::Masked(Arc::new(mask)), ..resolved }
 }

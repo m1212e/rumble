@@ -32,6 +32,9 @@ pub struct RequestHead {
     pub headers: HeaderMap,
     /// The payload of the WebSocket `connection_init` message.
     pub connection_params: Option<serde_json::Value>,
+    /// The request came over MCP: an AI agent calls. Put it into your
+    /// context if your rules should treat agents differently.
+    pub mcp: bool,
 }
 
 type ContextFn = Arc<dyn Fn(RequestHead) -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
@@ -65,6 +68,7 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
         uri: parts.uri.clone(),
         headers: parts.headers.clone(),
         connection_params: None,
+        mcp: state.rumble.http_config().mcp.as_ref().is_some_and(|m| crate::mcp::is_mcp_path(m, &parts.uri.to_string())),
     };
     let wants_ws = ws::accepts(parts.headers.get("sec-websocket-protocol").and_then(|v| v.to_str().ok()));
     if wants_ws {

@@ -34,6 +34,8 @@ pub struct HttpConfig {
     pub graphiql: bool,
     /// Serves REST routes (see [`crate::rest`]) next to GraphQL.
     pub rest: Option<crate::rest::RestConfig>,
+    /// Serves the API as MCP tools for AI agents (see [`crate::mcp`]).
+    pub mcp: Option<crate::mcp::McpConfig>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,6 +114,15 @@ impl Rumble {
     {
         let config = &*self.http_config_arc();
         let origin = request.header("origin").map(str::to_owned);
+        if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url)) {
+            if !request.method.eq_ignore_ascii_case("OPTIONS") {
+                let mut response = self.mcp(mcp, &request, context(&request)).await;
+                if let (Some(cors), Some(origin)) = (&config.cors, origin) {
+                    cors_headers(cors, &origin, &request, &mut response);
+                }
+                return response;
+            }
+        }
         let rest = config
             .rest
             .as_ref()

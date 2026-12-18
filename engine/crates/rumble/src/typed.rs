@@ -200,6 +200,30 @@ impl Builder {
         RuleBuilder { builder: self, id }
     }
 
+    /// Hides the whole model from AI callers: their reads find nothing, and
+    /// MCP offers no tools or fields for it.
+    pub fn hide_from_ai<M: toasty::schema::Model>(&mut self) -> &mut Self {
+        self.abilities.hide_from_ai(M::id(), None);
+        self
+    }
+
+    /// Hides columns of `M` from AI callers on every row, whatever their
+    /// rules grant: `b.hide_columns_from_ai::<User>(["email", "iban"])`.
+    pub fn hide_columns_from_ai<M: toasty::schema::Model>(
+        &mut self,
+        columns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> &mut Self {
+        self.abilities.hide_from_ai(M::id(), Some(columns.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// Tells AI callers apart by their context, e.g. an agent's token on the
+    /// GraphQL endpoint. Requests over MCP are always AI callers.
+    pub fn is_ai<C: Send + Sync + 'static>(&mut self, is_ai: impl Fn(&C) -> bool + Send + Sync + 'static) -> &mut Self {
+        self.ai_detect = Some(Arc::new(move |ctx: &Ctx| ctx.downcast_ref::<C>().is_some_and(&is_ai)));
+        self
+    }
+
     /// Keeps only the rows `keep` approves after a read for `actions`:
     /// `keep(ctx, rows)` returns the indices of the rows to keep. For checks
     /// a query cannot express, e.g. asking another service.

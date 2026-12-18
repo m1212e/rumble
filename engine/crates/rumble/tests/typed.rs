@@ -302,3 +302,107 @@ async fn redis_pubsub() {
     let (a, b) = (RedisPubSub::connect(&redis).await.unwrap(), RedisPubSub::connect(&redis).await.unwrap());
     shares_changes(&url, a, b).await;
 }
+
+/// Agents over MCP: tools from the schema, through abilities, with what is
+/// hidden from AI left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_tools_and_ai_privacy() {
+    use rumble::{Body, HttpRequest, McpConfig};
+    struct Caller {
+        id: String,
+        agent: bool,
+    }
+    let Some(url) = database("mcp") else { return };
+    async fn engine(url: &str, hide_posts: bool) -> rumble::Rumble {
+        let mut b = rumble::rumble()
+            .models(toasty::models!(User, Post))
+            .driver(PostgreSQL::new(url).unwrap())
+            .mcp(McpConfig::default().mutations())
+            .build()
+            .await
+            .unwrap();
+        b.allow::<User>("read");
+        b.allow::<Post>("read").when(|c: &Caller| Post::fields().owner_id().eq(&c.id));
+        b.hide_columns_from_ai::<User>(["name"]);
+        if hide_posts {
+            b.hide_from_ai::<Post>();
+        }
+        b.is_ai(|c: &Caller| c.agent);
+        b.implement_object::<User>();
+        b.implement_object::<Post>();
+        b.implement_query::<User>();
+        b.implement_query::<Post>();
+        b.finish().unwrap()
+    }
+    async fn rpc(r: &rumble::Rumble, headers: &[(&str, &str)], body: serde_json::Value) -> (u16, serde_json::Value) {
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: "/mcp".into(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: body.to_string().into_bytes(),
+        };
+        let res = r.handle(req, |_| async { Ok(Arc::new(Caller { id: "u1".into(), agent: false }) as rumble::Ctx) }).await;
+        let Body::Bytes(bytes) = res.body else { panic!("stream") };
+        (res.status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+    let r = engine(&url, false).await;
+
+    // the initialize handshake of older clients
+    let (status, init) = rpc(&r, &[], serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+    })).await;
+    assert_eq!((status, init["result"]["protocolVersion"].as_str()), (200, Some("2025-06-18")), "{init}");
+    let (status, _) = rpc(&r, &[], serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+    assert_eq!(status, 202);
+
+    let (_, list) = rpc(&r, &[], serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"posts") && names.contains(&"user"), "{names:?}");
+    let posts = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "posts").unwrap();
+    assert_eq!(posts["annotations"]["readOnlyHint"], true);
+    assert!(posts["inputSchema"]["$defs"]["PostWhereInputArgument"].is_object(), "{posts}");
+
+    // a call runs through the caller's abilities; the name is hidden from AI
+    let (_, call) = rpc(&r, &[], serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "users", "arguments": { "orderBy": { "id": "asc" } } }
+    })).await;
+    let users = &call["result"]["structuredContent"]["result"];
+    assert_eq!(users[0]["id"], "u1", "{call}");
+    assert!(users[0].get("name").is_none(), "{call}");
+    assert_eq!(users[0]["posts"].as_array().unwrap().len(), 2, "only u1's own posts: {call}");
+    assert_eq!(users[1]["posts"], serde_json::json!([]));
+
+    // the stateless protocol: headers must match the body
+    let modern = |id: i64| serde_json::json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": "post", "arguments": { "id": "p1" }, "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
+    });
+    let headers = [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/call"), ("mcp-name", "post")];
+    let (status, ok) = rpc(&r, &headers, modern(4)).await;
+    assert_eq!(status, 200, "{ok}");
+    assert_eq!(ok["result"]["structuredContent"]["result"]["title"], "A1");
+    assert_eq!(ok["result"]["resultType"], "complete");
+    assert_eq!(ok["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "rumble");
+    let (status, bad) = rpc(&r, &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/call"), ("mcp-name", "posts")], modern(5)).await;
+    assert_eq!((status, bad["error"]["code"].as_i64()), (400, Some(-32020)));
+    let (status, _) = rpc(&r, &[("origin", "https://evil.example"), ("host", "api.example")], modern(6)).await;
+    assert_eq!(status, 403);
+
+    // GraphQL: people see the name, agents (by context) do not
+    let human = r.execute(r.session(Arc::new(Caller { id: "u1".into(), agent: false })), r#"{ user(id: "u1") { name } }"#).await;
+    assert_eq!(human.data.into_json().unwrap()["user"]["name"], "Ada");
+    let agent = r.execute(r.session(Arc::new(Caller { id: "u1".into(), agent: true })), r#"{ user(id: "u1") { name } }"#).await;
+    assert!(!agent.errors.is_empty(), "{:?}", agent.data);
+
+    // a model hidden from AI has no tools and no fields for agents
+    let hidden = engine(&url, true).await;
+    let (_, list) = rpc(&hidden, &[], serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" })).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("post")), "{names:?}");
+    let (_, call) = rpc(&hidden, &[], serde_json::json!({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "user", "arguments": { "id": "u1" } }
+    })).await;
+    assert!(call["result"]["structuredContent"]["result"].get("posts").is_none(), "{call}");
+}

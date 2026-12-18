@@ -17,6 +17,7 @@ pub mod filter;
 pub mod graphql;
 pub mod http;
 pub mod loader;
+pub mod mcp;
 pub mod meta;
 pub mod pubsub;
 mod plan;
@@ -50,6 +51,7 @@ pub use graphql::{
     SchemaConfig,
 };
 pub use rest::RestConfig;
+pub use mcp::McpConfig;
 pub use setup::{rumble, ErrorReport, Setup};
 pub use pubsub::PubSubBackend;
 pub use webhook::{Termination, WebhookConfig};
@@ -82,7 +84,12 @@ pub struct Builder {
     pub http: HttpConfig,
     /// Shares changes with other instances.
     pub pubsub: Option<Arc<dyn PubSubBackend>>,
+    /// Tells AI callers apart (requests over MCP always are).
+    pub ai_detect: Option<AiDetect>,
 }
+
+/// Decides from the request context whether the caller is an AI.
+pub type AiDetect = Arc<dyn Fn(&Ctx) -> bool + Send + Sync>;
 
 impl Builder {
     /// Starts from a connected Toasty database. `names` overrides the names
@@ -104,6 +111,7 @@ impl Builder {
             telemetry: None,
             http: HttpConfig::default(),
             pubsub: None,
+            ai_detect: None,
         })
     }
 
@@ -139,6 +147,8 @@ impl Builder {
                 return Err(Error::new("the search threshold must be between 0 and 1"));
             }
         }
+        let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
+        let ai_hide = Arc::new(ai_hide(&self.meta, &self.schema, &ai_hidden));
         let instance = pubsub::instance_id();
         let inner = Arc::new(Inner {
             db: self.db,
@@ -146,6 +156,7 @@ impl Builder {
             abilities: Arc::new(Compiled {
                 access: self.abilities.compile(),
                 app_filters: self.abilities.compile_app_filters(),
+                ai_hidden,
             }),
             default_limit: self.default_limit,
             read_action: self.read_action,
@@ -154,14 +165,35 @@ impl Builder {
             search_ready: Default::default(),
             pubsub: pubsub::PubSub::new(forward(self.on_change, self.pubsub.clone(), &instance, &errors)),
             telemetry: self.telemetry,
+            ai_detect: self.ai_detect,
         });
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));
         if let Some(backend) = self.pubsub {
             listen(backend, Arc::downgrade(&inner), instance, errors.clone())?;
         }
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http) })
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide })
     }
+}
+
+/// The GraphQL types and fields hidden from AI callers.
+fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, Option<Vec<usize>>>) -> rest::Hide {
+    let mut hide = rest::Hide::default();
+    for object in &schema.objects {
+        match hidden.get(&object.model) {
+            Some(None) => {
+                hide.types.insert(object.type_name.clone());
+            }
+            Some(Some(columns)) => {
+                let m = meta.model(object.model);
+                for c in m.columns.iter().filter(|c| columns.contains(&c.index)) {
+                    hide.fields.insert((object.type_name.clone(), c.name.clone()));
+                }
+            }
+            None => {}
+        }
+    }
+    hide
 }
 
 /// Sends this instance's changes to `on_change` and the pubsub backend.
@@ -222,6 +254,8 @@ pub struct Rumble {
     keys: Arc<rest::Keys>,
     webhooks: webhook::Hooks,
     http: Arc<HttpConfig>,
+    /// What generated selections leave out for AI callers.
+    ai_hide: Arc<rest::Hide>,
 }
 
 impl Rumble {

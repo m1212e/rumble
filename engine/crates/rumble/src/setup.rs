@@ -56,6 +56,9 @@ pub async fn rumble<D: Driver>(
     cors: Option<Cors>,
     /// REST routes next to GraphQL, one per root field.
     rest: Option<RestConfig>,
+    /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
+    /// are AI callers (see [`Builder::hide_from_ai`]).
+    mcp: Option<crate::McpConfig>,
     /// Shares changes with other instances so their live queries see them:
     /// [`crate::pubsub::PostgresPubSub`], [`crate::pubsub::RedisPubSub`] or your own.
     #[builder(with = |p: impl PubSubBackend| Arc::new(p) as Arc<dyn PubSubBackend>)]
@@ -72,7 +75,7 @@ pub async fn rumble<D: Driver>(
     b.schema.limits = if api_docs { Limits::development() } else { limits.unwrap_or_default() };
     b.schema.errors.mask = !api_docs;
     b.schema.errors.report = Some(on_error.unwrap_or_else(|| Arc::new(|e: &Error| eprintln!("rumble: {e}"))));
-    b.http = HttpConfig { cors, graphiql: api_docs, rest };
+    b.http = HttpConfig { cors, graphiql: api_docs, rest, mcp };
     b.pubsub = pubsub;
     b.telemetry = telemetry;
     Ok(b)

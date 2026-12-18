@@ -566,7 +566,57 @@ impl EngineBuilder {
                 relation_depth: relation_depth.unwrap_or(0) as usize,
                 webhooks: None,
             }),
+            mcp: None,
         };
+    }
+
+    /// Serves the API as MCP tools at `path` (call after `http`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mcp(
+        &self,
+        path: String,
+        mutations: bool,
+        relation_depth: Option<u32>,
+        name: Option<String>,
+        version: Option<String>,
+        instructions: Option<String>,
+        allowed_origins: Option<Vec<String>>,
+    ) {
+        let mut guard = self.inner.borrow_mut();
+        let Some(b) = guard.as_mut() else { return };
+        let defaults = rumble::McpConfig::default();
+        b.http.mcp = Some(rumble::McpConfig {
+            path,
+            mutations,
+            relation_depth: relation_depth.map_or(defaults.relation_depth, |d| d as usize),
+            name: name.unwrap_or(defaults.name),
+            version: version.unwrap_or(defaults.version),
+            instructions,
+            allowed_origins: allowed_origins.unwrap_or_default(),
+        });
+    }
+
+    /// Hides `columns` of a model, or the whole model without them, from AI callers.
+    #[wasm_bindgen(js_name = hideFromAI)]
+    pub fn hide_from_ai(&self, model: &str, columns: Option<Vec<String>>) -> Result<(), JsValue> {
+        with(self, |b| {
+            let id = b.model(model)?;
+            b.abilities.hide_from_ai(id, columns);
+            Ok(())
+        })
+    }
+
+    /// `isAI(ctx)` tells AI callers apart; requests over MCP always are.
+    #[wasm_bindgen(js_name = isAI)]
+    pub fn is_ai(&self, f: Function) -> Result<(), JsValue> {
+        let f = SendWrapper::new(f);
+        let f: rumble::AiDetect = Arc::new(move |ctx: &rumble::Ctx| {
+            f.call1(&JsValue::NULL, &ctx_js(ctx)).map(|v| v.is_truthy()).unwrap_or(false)
+        });
+        with(self, |b| {
+            b.ai_detect = Some(f);
+            Ok(())
+        })
     }
 
     /// Delivers subscriptions to webhooks under the REST base path (call
@@ -749,6 +799,12 @@ impl Engine {
 
     pub fn sdl(&self) -> String {
         self.inner.sdl()
+    }
+
+    /// Whether a URL addresses the MCP endpoint.
+    #[wasm_bindgen(js_name = isMcpUrl)]
+    pub fn is_mcp_url(&self, url: &str) -> bool {
+        self.inner.http_config().mcp.as_ref().is_some_and(|m| rumble::mcp::is_mcp_path(m, url))
     }
 
     /// Starts a request for the caller described by `ctx`.

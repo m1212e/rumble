@@ -91,8 +91,37 @@ export type RumbleOptions<DB, Ctx, Action extends string> = {
    */
   context?: (
     request: Request,
-    extra: { connectionParams?: Record<string, unknown> },
+    extra: {
+      connectionParams?: Record<string, unknown>;
+      /** The request came over MCP: an AI agent calls. */
+      mcp?: boolean;
+    },
   ) => Ctx | Promise<Ctx>;
+  /**
+   * Tells AI callers apart by their context, e.g. an agent's token on the
+   * GraphQL endpoint. Requests over MCP always are AI callers. AI callers
+   * never see what `abilityBuilder.<table>.hideFromAI()` hides.
+   */
+  isAI?: (context: Ctx) => boolean;
+  /**
+   * Serves the API as MCP tools for AI agents (Streamable HTTP, protocol
+   * 2026-07-28 and the versions before it), at `/mcp` with `true`. Every
+   * query is a tool, mutations with `mutations: true`. Calls run through
+   * the caller's abilities, built by `context` like any other request.
+   */
+  mcp?:
+    | boolean
+    | {
+        path?: string;
+        mutations?: boolean;
+        /** Levels of relations returned in full, then as keys (default 1). */
+        relationDepth?: number;
+        name?: string;
+        version?: string;
+        instructions?: string;
+        /** Browser origins allowed besides the CORS origins and the server's own. */
+        allowedOrigins?: string[];
+      };
   /**
    * Shares changes with other instances of the server, so live queries see
    * writes made anywhere: `postgresPubSub(pool)`, `redisPubSub(...)` or your
@@ -235,6 +264,8 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     });
   }
   configureHttp(builder, options, apiDocs);
+  configureMcp(builder, options);
+  if (options.isAI) builder.isAI(options.isAI);
   return { apiDocs, onError, instance };
 }
 
@@ -290,6 +321,20 @@ function configureHttp(
     rest.relationDepth,
   );
   if (rest.webhooks) configureWebhooks(builder, rest.webhooks);
+}
+
+function configureMcp(builder: EngineBuilder, options: AnyOptions) {
+  if (!options.mcp) return;
+  const mcp = options.mcp === true ? {} : options.mcp;
+  builder.mcp(
+    mcp.path ?? "/mcp",
+    mcp.mutations ?? false,
+    mcp.relationDepth,
+    mcp.name,
+    mcp.version,
+    mcp.instructions,
+    mcp.allowedOrigins,
+  );
 }
 
 function configureWebhooks(
@@ -411,6 +456,15 @@ export async function rumble<
         ...register(),
       };
     },
+    /**
+     * Hides columns from AI callers on every row, whatever their rules
+     * grant; without columns the whole table. MCP offers no tools or fields
+     * for what is hidden.
+     */
+    hideFromAI(hidden?: readonly string[]) {
+      ensureNotBuilt("hideFromAI()");
+      builder.hideFromAI(table, hidden ? [...hidden] : undefined);
+    },
     allow(action: Action | readonly Action[]) {
       ensureNotBuilt("allow()");
       const actions = (Array.isArray(action) ? action : [action]) as string[];
@@ -460,6 +514,8 @@ export async function rumble<
       filter(
         action: Action | readonly Action[],
       ): AppFilterBuilder<Ctx, RowOf<DB, T>>;
+      /** Hides these columns (or, without any, the whole table) from AI callers. */
+      hideFromAI(columns?: readonly (keyof RowOf<DB, T> & string)[]): void;
     };
   };
 
@@ -673,7 +729,8 @@ export async function rumble<
       request.method === "GET" || request.method === "HEAD"
         ? ""
         : await request.text();
-    const context = () => makeContext(request, {});
+    const mcp = e.isMcpUrl(request.url);
+    const context = () => makeContext(request, mcp ? { mcp } : {});
     const res = await e.handle(
       request.method,
       request.url,
@@ -707,7 +764,7 @@ export async function rumble<
 
   const makeContext = (
     request: Request,
-    extra: { connectionParams?: Record<string, unknown> },
+    extra: { connectionParams?: Record<string, unknown>; mcp?: boolean },
   ) => (options.context ? options.context(request, extra) : ({} as Ctx));
 
   /**

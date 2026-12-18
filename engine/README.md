@@ -88,6 +88,16 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   subscriptions to URLs like SOFA did (`POST /api/webhook`,
   `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
   `terminationMessage`). OpenAPI 3.2 at `/api/openapi.json`.
+- **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
+  `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
+  the `initialize` based versions). Every query is a tool, mutations with
+  `mutations: true`; calls run through the caller's abilities, with the
+  context built as for any request (`extra.mcp` is `true`).
+- **Privacy from AI:** `r.abilityBuilder.users.hideFromAI(["email", "iban"])`
+  hides columns from AI callers on every row, whatever their rules grant;
+  `hideFromAI()` without columns hides the table. Callers over MCP are AI
+  callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
+  GraphQL). MCP offers no tools or fields for what is hidden.
 - **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
@@ -178,7 +188,9 @@ object and input types; `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
 camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
 signature by hand. Actions can be strings or your own enum
 (`impl rumble::Action`). Feature `opentelemetry` adds
-`telemetry::OtelTelemetry`. Features `postgres` and `redis` add
+`telemetry::OtelTelemetry`. Setup option `.mcp(McpConfig::default())` serves MCP; `b.hide_columns_from_ai::<User>(["email"])`,
+`b.hide_from_ai::<Payment>()` and `b.is_ai(|me: &Me| me.agent)` keep data from
+AI callers. Features `postgres` and `redis` add
 `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share the TS
 package's channel and message format, so Rust and TS servers can mix.
 

@@ -55,11 +55,11 @@ pub(crate) enum Kind {
 pub(crate) struct Route {
     pub(crate) kind: Kind,
     pub(crate) field: String,
-    description: Option<String>,
+    pub(crate) description: Option<String>,
     /// Path segments after the field name, by argument name.
     path_args: Vec<String>,
-    args: Vec<(String, String)>,
-    ty: String,
+    pub(crate) args: Vec<(String, String)>,
+    pub(crate) ty: String,
     /// The HTTP method of a mutation.
     method: &'static str,
 }
@@ -67,6 +67,18 @@ pub(crate) struct Route {
 impl Route {
     /// The GraphQL operation for this route with the given variables.
     pub(crate) fn operation(&self, registry: &Registry, keys: &Keys, config: &RestConfig, variables: &Map<String, Json>) -> String {
+        self.operation_hiding(registry, keys, config.relation_depth, variables, &Hide::default())
+    }
+
+    /// The operation, leaving out what `hide` names.
+    pub(crate) fn operation_hiding(
+        &self,
+        registry: &Registry,
+        keys: &Keys,
+        relation_depth: usize,
+        variables: &Map<String, Json>,
+        hide: &Hide,
+    ) -> String {
         // required arguments are always passed, so a missing one is reported
         let given: Vec<&(String, String)> =
             self.args.iter().filter(|(n, t)| variables.contains_key(n) || t.ends_with('!')).collect();
@@ -82,13 +94,27 @@ impl Route {
             if decls.is_empty() { String::new() } else { format!("({}) ", decls.join(", ")) },
             self.field,
             if pass.is_empty() { String::new() } else { format!("({})", pass.join(", ")) },
-            selection(registry, keys, &self.ty, 0, config.relation_depth),
+            selection(registry, keys, &self.ty, 0, relation_depth, hide),
         )
     }
 }
 
+/// Fields left out of generated selections: those of hidden types, and
+/// single fields by `(type, field)`. Used for AI callers.
+#[derive(Default, Debug)]
+pub(crate) struct Hide {
+    pub(crate) types: std::collections::HashSet<String>,
+    pub(crate) fields: std::collections::HashSet<(String, String)>,
+}
+
+impl Hide {
+    pub(crate) fn field(&self, parent: &str, f: &async_graphql::registry::MetaField) -> bool {
+        self.types.contains(named(&f.ty)) || self.fields.contains(&(parent.to_string(), f.name.clone()))
+    }
+}
+
 /// The named type of a type reference like `[User!]!`.
-fn named(ty: &str) -> &str {
+pub(crate) fn named(ty: &str) -> &str {
     ty.trim_matches(|c| c == '[' || c == ']' || c == '!')
 }
 
@@ -135,18 +161,18 @@ fn shape<'a>(registry: &Registry, keys: &'a Keys, f: &async_graphql::registry::M
 }
 
 /// What a route selects of a type (see the module docs).
-fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize) -> String {
+fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize, hide: &Hide) -> String {
     let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) else {
         return String::new();
     };
     let mut out = Vec::new();
-    for f in fields.values() {
+    for f in fields.values().filter(|f| !hide.field(named(ty), f)) {
         match shape(registry, keys, f, depth, relations) {
             Shape::Leaf => out.push(f.name.clone()),
             Shape::Keys(key) => out.push(format!("{} {{ {} }}", f.name, key.join(" "))),
             Shape::Expand => {
                 let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
-                let inner = selection(registry, keys, &f.ty, depth + 1, relations);
+                let inner = selection(registry, keys, &f.ty, depth + 1, relations, hide);
                 if !inner.is_empty() {
                     out.push(format!("{} {inner}", f.name));
                 }
@@ -237,7 +263,7 @@ fn arg_value(registry: &Registry, ty: &str, raw: &str) -> Result<Json, String> {
     }
 }
 
-fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
+pub(crate) fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
     let code = |e: &async_graphql::ServerError| {
         e.extensions
             .as_ref()
@@ -403,7 +429,7 @@ impl Rumble {
                     required.push(Json::String(name.clone()));
                 }
             }
-            let output = output_schema(registry, &self.keys, &r.ty, 0, config.relation_depth, &mut used);
+            let output = output_schema(registry, &self.keys, &r.ty, 0, config.relation_depth, &mut used, &Hide::default());
             let op = |id: String, parameters: Vec<Json>, with_body: bool| {
                 let mut op = json!({
                     "operationId": id,
@@ -518,7 +544,7 @@ fn scalar_schema(name: &str) -> Option<Json> {
 
 /// The schema of an input type reference; input objects and enums become
 /// components.
-fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>) -> Json {
+pub(crate) fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>) -> Json {
     if let Some(inner) = ty.trim_end_matches('!').strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         return json!({ "type": "array", "items": type_schema(registry, inner, used) });
     }
@@ -538,7 +564,7 @@ fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>) -> Json {
     }
 }
 
-fn named_schema(registry: &Registry, name: &str, used: &mut Vec<String>) -> Option<Json> {
+pub(crate) fn named_schema(registry: &Registry, name: &str, used: &mut Vec<String>) -> Option<Json> {
     match registry.types.get(name)? {
         MetaType::Enum { enum_values, description, .. } => Some(json!({
             "type": "string",
@@ -575,15 +601,15 @@ fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<St
 }
 
 /// The schema of a route's response: the fields [`selection`] picks.
-fn output_schema(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize, used: &mut Vec<String>) -> Json {
+pub(crate) fn output_schema(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize, used: &mut Vec<String>, hide: &Hide) -> Json {
     if let Some(inner) = ty.trim_end_matches('!').strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        return json!({ "type": "array", "items": output_schema(registry, keys, inner, depth, relations, used) });
+        return json!({ "type": "array", "items": output_schema(registry, keys, inner, depth, relations, used, hide) });
     }
     let Some(MetaType::Object { fields, description, .. }) = registry.types.get(named(ty)) else {
         return type_schema(registry, ty, used);
     };
     let mut props = Map::new();
-    for f in fields.values() {
+    for f in fields.values().filter(|f| !hide.field(named(ty), f)) {
         let schema = match shape(registry, keys, f, depth, relations) {
             Shape::Leaf => type_schema(registry, &f.ty, used),
             Shape::Keys(key) => {
@@ -599,7 +625,7 @@ fn output_schema(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relat
             }
             Shape::Expand => {
                 let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
-                output_schema(registry, keys, &f.ty, depth + 1, relations, used)
+                output_schema(registry, keys, &f.ty, depth + 1, relations, used, hide)
             }
             Shape::Skip => continue,
         };
