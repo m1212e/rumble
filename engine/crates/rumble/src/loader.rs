@@ -416,17 +416,14 @@ impl Session {
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
+        // covers the level by level read when the planner can't
+        let mut _fallback = None;
         if let Some(selection) = selection {
             match self.read_planned(model, &args, single, selection, action).await {
                 Ok(rows) => return Ok(rows.into_iter().map(Arc::new).collect()),
                 Err(crate::plan::PlanError::Failed(e)) => return Err(e),
                 Err(crate::plan::PlanError::Unsupported(why)) => {
-                    crate::telemetry::Span::start(
-                        self.telemetry(),
-                        self.span(),
-                        "rumble.plan.fallback",
-                        crate::telemetry::attrs([("rumble.plan.reason", why.into())]),
-                    );
+                    _fallback = Some(crate::telemetry::span!("rumble.plan.fallback", rumble.plan.reason = %why));
                 }
             }
         }
@@ -470,31 +467,29 @@ impl Session {
             return Ok(None);
         };
         self.context_dependent();
-        let mut span = crate::telemetry::Span::start(
-            self.telemetry(),
-            self.span(),
+        let span = crate::telemetry::span!(
             "rumble.filters.apply",
-            crate::telemetry::attrs([
-                ("rumble.table", self.meta().model(model).name.as_str().into()),
-                ("rumble.action", action.into()),
-                ("rumble.filters.total", rows.len().into()),
-            ]),
+            rumble.table = self.meta().model(model).name.as_str(),
+            rumble.action = action,
+            rumble.filters.total = rows.len(),
+            rumble.filters.allowed = tracing::field::Empty,
         );
         let entities: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json(self.meta())).collect();
-        let answers = futures_util::future::join_all(
-            filters.iter().map(|f| f(self.ctx(), entities.clone())),
+        let answers = tracing::Instrument::instrument(
+            futures_util::future::join_all(filters.iter().map(|f| f(self.ctx(), entities.clone()))),
+            span.clone(),
         )
         .await;
         let mut keep = vec![false; rows.len()];
         for answer in answers {
-            let answer = answer.inspect_err(|e| span.fail(e.message()))?;
+            let answer = answer.inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;
             for i in answer {
                 if let Some(k) = keep.get_mut(i) {
                     *k = true;
                 }
             }
         }
-        span.set(crate::telemetry::attrs([("rumble.filters.allowed", keep.iter().filter(|k| **k).count().into())]));
+        span.record("rumble.filters.allowed", keep.iter().filter(|k| **k).count());
         Ok(Some(keep))
     }
 

@@ -22,7 +22,7 @@ indexmap = "2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 async-trait.workspace = true
 pluralizer = "0.6"
-opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
+tracing = "0.1"
 axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
 futures-channel = { version = "0.3", optional = true }
 bon = "3.10"
@@ -43,7 +43,6 @@ uuid = { version = "1", features = ["v4"] }
 default = ["ui"]
 # GraphiQL and the API reference compiled in (about 2 MB), served with the API docs
 ui = []
-opentelemetry = ["dep:opentelemetry"]
 axum = ["dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["dep:tokio-postgres"]
 redis = ["dep:redis"]
@@ -57,4 +56,5 @@ futures-util = { version = "0.3", features = ["std"] }
 futures-channel = "0.3"
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.28"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 axum = { version = "0.8", features = ["ws"] }

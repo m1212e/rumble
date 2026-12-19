@@ -251,10 +251,19 @@ impl Rumble {
             Hook { url: url.clone(), field, generation, abort },
         );
         let send = config.send.clone();
+        let (instance, hook_id) = (self.inner.instance.clone(), id.clone());
         let deliver = async move {
             while let Some(response) = stream.next().await {
                 let body = serde_json::to_value(&response).unwrap_or(Json::Null);
-                if send(url.clone(), body).await.is_err() {
+                let span = crate::telemetry::span!(
+                    parent: None,
+                    "rumble.webhook.deliver",
+                    rumble.instance = instance.as_str(),
+                    rumble.webhook.id = hook_id.as_str(),
+                    server.address = host(&url),
+                );
+                if let Err(e) = tracing::Instrument::instrument(send(url.clone(), body), span.clone()).await {
+                    crate::telemetry::fail(&span, e.message());
                     return DELIVERY;
                 }
             }
@@ -283,4 +292,11 @@ impl Rumble {
         }));
         Ok(())
     }
+}
+
+/// The host of a webhook URL, without credentials or path.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit_once('@').map_or(authority, |(_, h)| h)
 }

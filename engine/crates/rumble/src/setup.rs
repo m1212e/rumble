@@ -48,8 +48,9 @@ pub async fn rumble<D: Driver>(
     /// Request limits while `api_docs` is off. Defaults: depth 6, complexity
     /// 5000, 50 directives.
     limits: Option<Limits>,
-    /// Sees every internal error; clients get "Unexpected error." unless
-    /// `api_docs` is on. Defaults to printing to stderr.
+    /// Sees every internal error, inside the operation's span; clients get
+    /// "Unexpected error." unless `api_docs` is on. Internal errors are also
+    /// logged as `tracing` error events.
     #[builder(with = |f: impl Fn(&Error) + Send + Sync + 'static| Arc::new(f) as ErrorReport)]
     on_error: Option<ErrorReport>,
     /// Which other origins may call the API; without it no CORS headers are sent.
@@ -63,7 +64,7 @@ pub async fn rumble<D: Driver>(
     /// [`crate::pubsub::PostgresPubSub`], [`crate::pubsub::RedisPubSub`] or your own.
     #[builder(with = |p: impl PubSubBackend| Arc::new(p) as Arc<dyn PubSubBackend>)]
     pubsub: Option<Arc<dyn PubSubBackend>>,
-    /// Spans for operations, ability checks and filters.
+    /// What operation spans carry (see [`crate::telemetry`]).
     telemetry: Option<TelemetryConfig>,
     /// Ends every subscription after this long with the error code
     /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
@@ -94,9 +95,9 @@ pub async fn rumble<D: Driver>(
         multiplex_live_queries,
         change_feed: change_feed.map(Toggle::With),
     });
-    b.schema.errors.report = Some(on_error.unwrap_or_else(|| Arc::new(|e: &Error| eprintln!("rumble: {e}"))));
+    b.schema.errors.report = on_error;
     b.pubsub = pubsub;
-    b.telemetry = telemetry;
+    b.telemetry = telemetry.unwrap_or_default();
     Ok(b)
 }
 

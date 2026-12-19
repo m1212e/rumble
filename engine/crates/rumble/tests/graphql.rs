@@ -306,29 +306,91 @@ async fn subscriptions_over_sse_and_websocket() {
     assert!(out.next().await.is_none());
 }
 
-#[derive(Default)]
-struct Recorder {
-    spans: std::sync::Mutex<Vec<(u64, Option<u64>, &'static str, rumble::telemetry::Attrs, Option<Option<String>>)>>,
-}
+/// Records every span of the process (the global subscriber), so a test
+/// picks its operation's tree out by name.
+mod recorder {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+    use tracing_subscriber::registry::LookupSpan;
 
-impl rumble::Telemetry for Recorder {
-    fn start(&self, parent: Option<u64>, name: &'static str, attrs: rumble::telemetry::Attrs) -> u64 {
-        let mut spans = self.spans.lock().unwrap();
-        let id = spans.len() as u64 + 1;
-        spans.push((id, parent, name, attrs, None));
-        id
+    #[derive(Debug, Clone)]
+    pub struct Span {
+        pub seq: u64,
+        pub parent: Option<u64>,
+        pub name: &'static str,
+        pub fields: HashMap<String, String>,
+        pub closed: bool,
     }
-    fn set(&self, span: u64, attrs: rumble::telemetry::Attrs) {
-        self.spans.lock().unwrap()[span as usize - 1].3.extend(attrs);
+
+    #[derive(Default, Clone)]
+    pub struct Recorder(Arc<Mutex<Vec<Span>>>);
+    struct Seq(u64);
+    struct Fields<'a>(&'a mut HashMap<String, String>);
+
+    impl Visit for Fields<'_> {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().into(), value.into());
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().into(), format!("{value:?}"));
+        }
     }
-    fn end(&self, span: u64, error: Option<&str>) {
-        self.spans.lock().unwrap()[span as usize - 1].4 = Some(error.map(str::to_string));
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Recorder {
+        fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+            let span = ctx.span(id).unwrap();
+            let parent = span.parent().and_then(|p| p.extensions().get::<Seq>().map(|s| s.0));
+            let mut spans = self.0.lock().unwrap();
+            let seq = spans.len() as u64;
+            let mut fields = HashMap::new();
+            attrs.record(&mut Fields(&mut fields));
+            spans.push(Span { seq, parent, name: attrs.metadata().name(), fields, closed: false });
+            span.extensions_mut().insert(Seq(seq));
+        }
+        fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+            let seq = ctx.span(id).unwrap().extensions().get::<Seq>().unwrap().0;
+            values.record(&mut Fields(&mut self.0.lock().unwrap()[seq as usize].fields));
+        }
+        fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+            let seq = ctx.span(&id).unwrap().extensions().get::<Seq>().unwrap().0;
+            self.0.lock().unwrap()[seq as usize].closed = true;
+        }
+    }
+
+    pub fn global() -> &'static Recorder {
+        static RECORDER: OnceLock<Recorder> = OnceLock::new();
+        RECORDER.get_or_init(|| {
+            let recorder = Recorder::default();
+            let subscriber = tracing_subscriber::registry().with(recorder.clone());
+            tracing::subscriber::set_global_default(subscriber).unwrap();
+            recorder
+        })
+    }
+
+    impl Recorder {
+        /// The span with this field value and everything below it.
+        pub fn tree(&self, field: &str, value: &str) -> Vec<Span> {
+            let spans = self.0.lock().unwrap();
+            let Some(root) = spans.iter().rev().find(|s| s.fields.get(field).map(String::as_str) == Some(value)) else {
+                return vec![];
+            };
+            let mut out = vec![root.clone()];
+            for s in spans.iter().skip(root.seq as usize + 1) {
+                if s.parent.is_some_and(|p| out.iter().any(|o| o.seq == p)) {
+                    out.push(s.clone());
+                }
+            }
+            out
+        }
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_spans() {
-    use rumble::telemetry::Attr;
+    let recorder = recorder::global();
     let Some(mut b) = setup("telemetry").await else { return };
     expose(&mut b);
     let users = b.model("users").unwrap();
@@ -338,43 +400,61 @@ async fn reports_spans() {
     b.abilities.app_filter(posts, vec!["read".into()], Arc::new(|_ctx, rows: Vec<serde_json::Value>| {
         Box::pin(async move { Ok((0..rows.len()).filter(|i| i % 2 == 0).collect()) })
     }));
-    let recorder = Arc::new(Recorder::default());
-    let mut config = rumble::TelemetryConfig::new(recorder.clone());
-    config.redact = Some(Arc::new(|mut v: serde_json::Value| {
+    b.telemetry = rumble::TelemetryConfig::default().redact(|mut v| {
         v.as_object_mut()?.remove("secret");
         Some(v)
+    });
+    // reports run inside the operation's span (e.g. to read its trace id)
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = reported.clone();
+    b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
+        let span = tracing::Span::current();
+        seen.lock().unwrap().push((e.message().to_owned(), span.metadata().map(|m| m.name())));
     }));
-    b.telemetry = Some(config);
+    b.schema.errors.mask = true;
+    b.query_field("boom").returns("String").resolve(|_r: rumble::Resolve<(), rumble::Raw>| async move {
+        Err::<serde_json::Value, _>(rumble::Error::internal("disk on fire"))
+    });
     let rumble = b.finish().unwrap();
     let request = async_graphql::Request::new("query Named($id: ID!, $secret: String) { user(id: $id) { posts(where: { title: { ne: $secret } }) { id } } }")
         .variables(async_graphql::Variables::from_json(serde_json::json!({ "id": "u1", "secret": "x" })));
     let res = rumble.execute(rumble.session(Arc::new(())), request).await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
 
-    let spans = recorder.spans.lock().unwrap().clone();
-    let names: Vec<_> = spans.iter().map(|s| s.2).collect();
-    assert_eq!(names, ["graphql.execute", "rumble.abilities.prepare", "rumble.abilities.prepare", "rumble.filters.apply"]);
+    let spans = recorder.tree("graphql.operation.name", "Named");
     let op = &spans[0];
-    let attr = |s: &(u64, Option<u64>, &str, rumble::telemetry::Attrs, Option<Option<String>>), k: &str| {
-        s.3.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
-    };
-    assert_eq!(attr(op, "graphql.operation.name"), Some(Attr::from("Named")));
-    assert_eq!(attr(op, "graphql.operation.type"), Some(Attr::from("query")));
-    assert_eq!(attr(op, "rumble.transport"), Some(Attr::from("direct")));
-    assert_eq!(attr(op, "graphql.variables.id"), Some(Attr::from("u1")));
-    assert_eq!(attr(op, "graphql.variables.secret"), None);
-    assert!(spans[1..].iter().all(|s| s.1 == Some(op.0)), "children of the operation");
-    assert_eq!(attr(&spans[1], "rumble.table"), Some(Attr::from("users")));
-    assert_eq!(attr(&spans[2], "rumble.abilities.status"), Some(Attr::from("granted")));
-    assert_eq!(attr(&spans[3], "rumble.filters.total"), Some(Attr::Int(2)));
-    assert_eq!(attr(&spans[3], "rumble.filters.allowed"), Some(Attr::Int(1)));
-    assert!(spans.iter().all(|s| s.4 == Some(None)), "all ended without error");
-    drop(spans);
+    assert_eq!(op.name, "graphql.execute");
+    let field = |s: &recorder::Span, k: &str| s.fields.get(k).cloned();
+    assert_eq!(field(op, "graphql.operation.type").as_deref(), Some("query"));
+    assert_eq!(field(op, "rumble.transport").as_deref(), Some("direct"));
+    assert_eq!(field(op, "graphql.variables").as_deref(), Some(r#"{"id":"u1"}"#));
+    let named = |n: &str| spans.iter().filter(|s| s.name == n).collect::<Vec<_>>();
+    let abilities = named("rumble.abilities.prepare");
+    assert_eq!(abilities.len(), 2);
+    assert!(abilities.iter().all(|s| s.parent == Some(op.seq)), "children of the operation");
+    assert_eq!(field(abilities[0], "rumble.table").as_deref(), Some("users"));
+    assert_eq!(field(abilities[1], "rumble.abilities.status").as_deref(), Some("granted"));
+    let filters = named("rumble.filters.apply")[0];
+    assert_eq!(field(filters, "rumble.filters.total").as_deref(), Some("2"));
+    assert_eq!(field(filters, "rumble.filters.allowed").as_deref(), Some("1"));
+    let queries = named("db.query");
+    assert!(!queries.is_empty(), "SQL statements report below the operation");
+    assert!(queries.iter().all(|q| field(q, "db.system.name").as_deref() == Some("postgresql")));
+    assert_eq!(field(queries[0], "otel.name").as_deref(), Some("SELECT"));
+    assert!(field(queries[0], "db.query.text").is_some_and(|t| t.contains("posts")));
+    assert!(spans.iter().all(|s| s.closed && !s.fields.contains_key("otel.status_code")), "all ended without error");
 
-    // failures mark the operation span
-    recorder.spans.lock().unwrap().clear();
-    let _ = rumble.execute(rumble.session(Arc::new(())), r#"{ user(id: "nope") { id } }"#).await;
-    assert_eq!(recorder.spans.lock().unwrap()[0].4, Some(Some("user not found".into())));
+    // failures mark the operation span with the real message
+    let _ = rumble.execute(rumble.session(Arc::new(())), r#"query Missing { user(id: "nope") { id } }"#).await;
+    let op = &recorder.tree("graphql.operation.name", "Missing")[0];
+    assert_eq!(field(op, "otel.status_code").as_deref(), Some("ERROR"));
+    assert_eq!(field(op, "otel.status_message").as_deref(), Some("user not found"));
+
+    let res = rumble.execute(rumble.session(Arc::new(())), "query Boom { boom }").await;
+    assert_eq!(res.errors[0].message, "Unexpected error.");
+    let op = &recorder.tree("graphql.operation.name", "Boom")[0];
+    assert_eq!(field(op, "otel.status_message").as_deref(), Some("disk on fire"));
+    assert_eq!(*reported.lock().unwrap(), [("disk on fire".to_owned(), Some("graphql.execute"))]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

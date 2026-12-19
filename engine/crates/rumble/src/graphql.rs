@@ -1204,7 +1204,8 @@ fn held(meta: &Meta, rows: &[Arc<Row>], into: &mut HashSet<(String, String)>) {
 /// What to do about a change.
 enum Verdict {
     Skip,
-    Run,
+    /// Run, for this reason.
+    Run(&'static str),
     /// Run if one of these rows now passes the list's filter.
     Ask(Vec<String>),
 }
@@ -1213,18 +1214,19 @@ fn verdict(watch: &Watch, held: &HashSet<(String, String)>, change: &Change) -> 
     if !watch.models.contains(&change.model) {
         return Verdict::Skip;
     }
-    let Some((kind, keys)) = &change.rows else { return Verdict::Run };
+    let Some((kind, keys)) = &change.rows else { return Verdict::Run("rows unknown") };
     let holds = |k: &String| held.contains(&(change.model.clone(), k.clone()));
     if keys.iter().any(holds) {
-        return Verdict::Run;
+        return Verdict::Run("holds a changed row");
     }
     if *kind == ChangeKind::Delete {
         return Verdict::Skip;
     }
-    if watch.joinable.contains(&change.model)
-        || watch.single.as_ref().is_some_and(|(m, k)| *m == change.model && keys.contains(k))
-    {
-        return Verdict::Run;
+    if watch.joinable.contains(&change.model) {
+        return Verdict::Run("reaches the model through a relation");
+    }
+    if watch.single.as_ref().is_some_and(|(m, k)| *m == change.model && keys.contains(k)) {
+        return Verdict::Run("concerns the row it reads");
     }
     if watch.list.as_deref() == Some(change.model.as_str()) {
         return Verdict::Ask(keys.clone());
@@ -1276,7 +1278,9 @@ impl<'a> LiveState<'a> {
                 return true;
             }
             let ask = self.ask.clone().expect("lists ask");
-            if ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await {
+            let entered = ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await;
+            tracing::debug!(entered, "live query probed whether changed rows enter its list");
+            if entered {
                 return true;
             }
         }
@@ -1287,7 +1291,10 @@ impl<'a> LiveState<'a> {
     fn judge(&self, change: &Change, asks: &mut Vec<String>) -> Option<bool> {
         match verdict(&self.watch, &self.held, change) {
             Verdict::Skip => Some(false),
-            Verdict::Run => Some(true),
+            Verdict::Run(reason) => {
+                tracing::debug!(model = %change.model, reason, "live query runs again");
+                Some(true)
+            }
             Verdict::Ask(keys) => {
                 asks.extend(keys);
                 None
@@ -1350,16 +1357,8 @@ fn live<'a>(ctx: ResolverContext<'a>, model: ModelId, single: Option<String>, ru
                     return Some((Err(gql_err(e)), s));
                 }
             }
-            let op = s.session.span();
-            let mut event = crate::telemetry::Span::start(
-                s.session.telemetry(),
-                op,
-                "graphql.subscribe.event",
-                crate::telemetry::attrs([("rumble.subscription.event_index", s.index.into())]),
-            );
-            s.session.set_span(event.id().or(op));
-            let item = (s.run)(s.session.clone(), s.field).await;
-            s.session.set_span(op);
+            let event = crate::telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = s.index);
+            let item = tracing::Instrument::instrument((s.run)(s.session.clone(), s.field), event.clone()).await;
             let item = match item {
                 Ok((value, rows)) => {
                     s.held.clear();
@@ -1367,7 +1366,7 @@ fn live<'a>(ctx: ResolverContext<'a>, model: ModelId, single: Option<String>, ru
                     Ok(value)
                 }
                 Err(e) => {
-                    event.fail(e.message.clone());
+                    crate::telemetry::fail(&event, &e.message);
                     Err(e)
                 }
             };
@@ -1388,7 +1387,7 @@ mod tests {
     fn run(v: Verdict) -> &'static str {
         match v {
             Verdict::Skip => "skip",
-            Verdict::Run => "run",
+            Verdict::Run(_) => "run",
             Verdict::Ask(_) => "ask",
         }
     }

@@ -147,19 +147,18 @@ impl Rumble {
         let runner = self.session_via(session.ctx(), "live");
         let trace = runner.errors.clone();
         // the group's runs report under a `graphql.subscribe` span of its own
-        // (transport `live`), not under the span of the member that began it
-        let span = self.operation_span(&runner, &spec.request(), true);
-        let mut results = self.schema.execute_stream(spec.request().data(runner));
+        // (transport `live`), a trace that follows from the member that began
+        // it, which may end first
+        let span = self.operation_span(&runner, &spec.request(), true, true);
+        tracing::debug!(groups = groups.len() + 1, "live query group starts");
+        let mut results = crate::telemetry::in_span(span.clone(), self.schema.execute_stream(spec.request().data(runner)));
         let (tx, rx) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
         let this = self.clone();
         let task = futures_util::future::Abortable::new(
             async move {
-                let mut span = span;
                 while let Some(mut response) = results.next().await {
-                    if let Some(message) = this.finish(&trace, span.id(), &mut response) {
-                        span.fail(message);
-                    }
+                    span.in_scope(|| this.finish(&trace, &span, &mut response));
                     *trace.lock().unwrap() = Default::default();
                     if tx.send(Some(Arc::new(response))).is_err() {
                         break;

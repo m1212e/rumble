@@ -56,10 +56,17 @@ describe("telemetry", () => {
     );
     const byName = Object.fromEntries(spans().map((s) => [s.name, s]));
     expect(Object.keys(byName).sort()).toEqual([
+      "SELECT",
       "graphql.execute",
       "rumble.abilities.prepare",
       "rumble.filters.apply",
     ]);
+    // one statement for the whole selection, with the database conventions
+    expect(byName.SELECT!.attributes).toMatchObject({
+      "db.system.name": "postgresql",
+      "db.operation.name": "SELECT",
+    });
+    expect(byName.SELECT!.attributes["db.query.text"]).toContain("posts");
     const op = byName["graphql.execute"]!;
     expect(op.attributes).toMatchObject({
       "graphql.operation.name": "Me",
@@ -190,6 +197,32 @@ describe("telemetry", () => {
       ["disk on fire", { traceId: op.spanContext().traceId }],
     ]);
     expect(op.status.message).toBe("disk on fire");
+  });
+
+  test("MCP requests report under a span of their own", async () => {
+    const { r, data, spans } = await setup({ mcp: true });
+    const res = await r.handle(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: { name: "user", arguments: { id: data.users[0]!.id } },
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const call = spans().find((s) => s.name === "tools/call user")!;
+    expect(call.attributes).toMatchObject({
+      "mcp.method.name": "tools/call",
+      "gen_ai.tool.name": "user",
+      "jsonrpc.request.id": "7",
+    });
+    const op = spans().find((s) => s.name === "graphql.execute")!;
+    expect(op.attributes["rumble.transport"]).toBe("mcp");
+    expect(op.parentSpanContext?.spanId).toBe(call.spanContext().spanId);
   });
 
   test("nothing is reported without otel and logger", async () => {

@@ -80,6 +80,7 @@ impl Feed {
     /// Reads the slot until the engine is gone.
     pub async fn run(self, inner: Weak<Inner>) {
         let report = |_: &Inner, e: Error| {
+            tracing::error!(error = %e, "change feed failed");
             if let Some(report) = &self.report {
                 report(&Error::new(format!("change feed: {}", e.message())));
             }
@@ -98,9 +99,17 @@ impl Feed {
                     }
                 }
             }
-            match self.read(&engine).await {
+            let span = crate::telemetry::span!(
+                parent: None,
+                "rumble.change_feed.read",
+                rumble.instance = engine.instance.as_str(),
+                rumble.change_feed.changes = tracing::field::Empty,
+            );
+            match tracing::Instrument::instrument(self.read(&engine), span.clone()).await {
                 Ok(lines) => {
-                    for change in self.changes(schema.as_deref().unwrap_or_default(), &lines) {
+                    let changes = self.changes(schema.as_deref().unwrap_or_default(), &lines);
+                    span.record("rumble.change_feed.changes", changes.len());
+                    for change in changes {
                         engine.pubsub.publish(change);
                     }
                 }

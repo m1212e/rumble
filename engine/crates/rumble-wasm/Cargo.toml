@@ -25,3 +25,5 @@ console_error_panic_hook = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 futures-channel = "0.3"
 tsify = { version = "0.5", default-features = false, features = ["js"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

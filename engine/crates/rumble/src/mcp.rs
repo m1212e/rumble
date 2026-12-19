@@ -169,13 +169,15 @@ impl Rumble {
             Ok(call) => call,
             Err(fail) => return rpc_error(&id, fail),
         };
+        let span = self.mcp_span(&call, &id);
         if call.method == "subscriptions/listen" && call.modern {
-            return match self.listen(config, &id, &call.params, ctx).await {
+            let listened = tracing::Instrument::instrument(self.listen(config, &id, &call.params, ctx), span.clone()).await;
+            return match listened {
                 Ok(res) => res,
-                Err(fail) => rpc_error(&id, fail),
+                Err(fail) => failed(&span, &id, fail),
             };
         }
-        match self.dispatch(config, &call, ctx).await {
+        match tracing::Instrument::instrument(self.dispatch(config, &call, ctx), span.clone()).await {
             Ok(mut result) => {
                 result.insert("resultType".into(), "complete".into());
                 if call.modern {
@@ -184,8 +186,39 @@ impl Rumble {
                 }
                 json_rpc(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
             }
-            Err(fail) => rpc_error(&id, fail),
+            Err(fail) => failed(&span, &id, fail),
         }
+    }
+
+    /// The span of one MCP request (OpenTelemetry's MCP conventions), named
+    /// after the method and its target, e.g. `tools/call users`.
+    fn mcp_span(&self, call: &Call<'_>, id: &Json) -> tracing::Span {
+        use tracing::field::Empty;
+        let span = crate::telemetry::span!(
+            "mcp.request",
+            otel.name = Empty,
+            otel.kind = "server",
+            rumble.instance = self.inner.instance.as_str(),
+            mcp.method.name = call.method,
+            jsonrpc.request.id = %id,
+            gen_ai.tool.name = Empty,
+            mcp.resource.uri = Empty,
+            rpc.response.status_code = Empty,
+        );
+        let target = match call.method {
+            "tools/call" => call.params.get("name").and_then(Json::as_str).inspect(|n| {
+                span.record("gen_ai.tool.name", n);
+            }),
+            "resources/read" => call.params.get("uri").and_then(Json::as_str).inspect(|u| {
+                span.record("mcp.resource.uri", u);
+            }),
+            _ => None,
+        };
+        match target {
+            Some(t) => span.record("otel.name", format!("{} {t}", call.method)),
+            None => span.record("otel.name", call.method),
+        };
+        span
     }
 
     async fn dispatch(
@@ -404,6 +437,13 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 
 fn tool_error(message: &str) -> Json {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+/// Marks the request's span failed and answers the error.
+fn failed(span: &tracing::Span, id: &Json, fail: Fail) -> HttpResponse {
+    span.record("rpc.response.status_code", fail.code);
+    crate::telemetry::fail(span, &fail.message);
+    rpc_error(id, fail)
 }
 
 fn rpc_error(id: &Json, fail: Fail) -> HttpResponse {

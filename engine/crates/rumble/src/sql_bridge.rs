@@ -125,6 +125,40 @@ impl<D: Driver> Driver for Bridge<D> {
     }
 }
 
+/// The `db.query` span of one statement (OpenTelemetry's database client
+/// conventions), named after its operation, e.g. `SELECT`.
+fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
+    use tracing::field::Empty;
+    let span = crate::telemetry::span!(
+        "db.query",
+        otel.name = Empty,
+        otel.kind = "client",
+        db.system.name = "postgresql",
+        db.operation.name = Empty,
+        db.query.text = Empty,
+    );
+    if span.is_disabled() {
+        return span;
+    }
+    let text = match op {
+        Operation::QuerySql(q) => {
+            let statement = toasty_sql::Statement::from(q.stmt.clone());
+            toasty_sql::Serializer::postgresql(&schema.db).serialize(&statement)
+        }
+        Operation::RawSql(q) => q.sql.clone(),
+        op => {
+            span.record("otel.name", op.name());
+            span.record("db.operation.name", op.name());
+            return span;
+        }
+    };
+    let operation = text.split_whitespace().next().unwrap_or("").to_uppercase();
+    span.record("otel.name", operation.as_str());
+    span.record("db.operation.name", operation.as_str());
+    span.record("db.query.text", text.as_str());
+    span
+}
+
 #[derive(Debug)]
 struct BridgeConnection(Box<dyn Connection>);
 
@@ -145,7 +179,12 @@ impl Connection for BridgeConnection {
             }
             op => op,
         };
-        self.0.exec(schema, op).await
+        let span = query_span(schema, &op);
+        let result = tracing::Instrument::instrument(self.0.exec(schema, op), span.clone()).await;
+        if let Err(e) = &result {
+            crate::telemetry::fail(&span, &e.to_string());
+        }
+        result
     }
 
     fn is_valid(&self) -> bool {

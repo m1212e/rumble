@@ -19,7 +19,9 @@ pub(crate) struct Inner {
     pub search_threshold: Option<f64>,
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
-    pub telemetry: Option<crate::telemetry::TelemetryConfig>,
+    pub telemetry: crate::telemetry::TelemetryConfig,
+    /// This instance's id (see [`crate::Builder::instance`]).
+    pub instance: String,
     /// Tells AI callers apart, besides requests over MCP.
     pub ai_detect: Option<crate::AiDetect>,
     pub sleep: Option<crate::webhook::Sleep>,
@@ -41,8 +43,6 @@ pub struct Session {
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
     /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
     pub(crate) transport: &'static str,
-    /// The span the request's work reports under.
-    span: std::sync::Mutex<Option<u64>>,
     /// What the request's results depend on, to share live query reads.
     touched: std::sync::Mutex<Touched>,
 }
@@ -67,7 +67,6 @@ impl Session {
             refresh,
             errors: Default::default(),
             transport,
-            span: Default::default(),
             touched: Default::default(),
         }
     }
@@ -100,18 +99,6 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn telemetry(&self) -> Option<&Arc<dyn crate::telemetry::Telemetry>> {
-        self.inner.telemetry.as_ref().map(|t| &t.telemetry)
-    }
-
-    pub(crate) fn span(&self) -> Option<u64> {
-        *self.span.lock().unwrap()
-    }
-
-    pub(crate) fn set_span(&self, span: Option<u64>) {
-        *self.span.lock().unwrap() = span;
-    }
-
     pub fn meta(&self) -> &Meta {
         &self.inner.meta
     }
@@ -124,10 +111,9 @@ impl Session {
 
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
-        let trace = self.telemetry().map(|t| (t, self.span()));
         self.touched.lock().unwrap().abilities.insert((model.0, action.to_owned()));
         let ctx = self.ctx();
-        self.current_abilities().get(&self.inner.meta, model, action, &ctx, trace).await
+        self.current_abilities().get(&self.inner.meta, model, action, &ctx).await
     }
 
     /// Marks the results as depending on host code that sees the context.

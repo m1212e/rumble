@@ -168,6 +168,23 @@ impl PubSub {
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Change>> {
         self.local.subscribe()
     }
+
+    /// Passes on the changes of a message from another instance (the part
+    /// after `<instance>:`), under a `rumble.pubsub.receive` span.
+    pub(crate) fn receive(&self, instance: &str, changes: &str) {
+        let changes: Vec<_> = unpack(changes).collect();
+        let _span = crate::telemetry::span!(
+            parent: None,
+            "rumble.pubsub.receive",
+            rumble.instance = instance,
+            messaging.operation.type = "receive",
+            rumble.pubsub.changes = changes.len(),
+        )
+        .entered();
+        for change in changes {
+            self.notify(change);
+        }
+    }
 }
 
 /// Receives one message of the backend.

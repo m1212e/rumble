@@ -162,7 +162,16 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
   `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
   run the same checks on values from elsewhere (OIDC claims).
-- **Tracing and logs:** `otel: { tracer }` and `logger: { logger: pino() }`.
+- **Tracing and logs:** the engine reports its work as `tracing` spans with
+  OpenTelemetry's names: operations (`graphql.execute`, `graphql.subscribe`,
+  one `graphql.subscribe.event` per result), ability checks, app filters,
+  every SQL statement (`db.query`, named `SELECT`/`INSERT`/..., with
+  `db.query.text`), MCP requests (`tools/call user`), pubsub
+  publish/receive, webhook deliveries and change feed reads. In TS,
+  `otel: { tracer }` maps them to OpenTelemetry and `logger: { logger: pino() }`
+  logs operations. In Rust they go to your `tracing` subscriber (with
+  `tracing-opentelemetry` to OpenTelemetry), and operation spans become
+  children of your HTTP request span.
 - **One source for the options:** the options that are data (`rest`, `mcp`,
   `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
   in Rust; their TypeScript types, docs included, are generated from it
@@ -172,9 +181,10 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
   errors reach clients as "Unexpected error." and `onError`. With `otel`
-  on, `onError(message, { traceId })` names the failed operation's trace
-  (Rust: `Error::trace_id()`), and the operation span keeps the real
-  message, so log lines and traces find each other.
+  on, `onError(message, { traceId })` names the failed operation's trace,
+  and the operation span keeps the real message, so log lines and traces
+  find each other. In Rust, internal errors are `tracing` error events, and
+  `on_error` runs inside the operation span (`tracing::Span::current()`).
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine
   through the `workerd` and `edge-light` export conditions
   (`bun run test:workerd` checks Cloudflare's runtime against Postgres).
@@ -265,8 +275,8 @@ adds a subscription field, and `rumble.updated("posts", ["p1"])` (also
 camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
 signature by hand. The built-in scalars are in `rumble::scalars`
 (`normalize_email_address`, `parse_address_input`, ...). Actions can be strings or your own enum
-(`impl rumble::Action`). Feature `opentelemetry` adds
-`telemetry::OtelTelemetry`. Setup option `.mcp(McpConfig::default())` serves MCP; `b.hide_columns_from_ai::<User>(["email"])`,
+(`impl rumble::Action`). `.telemetry(TelemetryConfig::default().redact(..))`
+sets what operation spans carry (document, variables). Setup option `.mcp(McpConfig::default())` serves MCP; `b.hide_columns_from_ai::<User>(["email"])`,
 `b.hide_from_ai::<Payment>()` and `b.is_ai(|me: &Me| me.agent)` keep data from
 AI callers. Features `postgres` and `redis` add
 `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share the TS

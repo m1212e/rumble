@@ -403,7 +403,6 @@ impl RequestAbilities {
         model: ModelId,
         action: &str,
         ctx: &Ctx,
-        trace: Option<(&Arc<dyn crate::telemetry::Telemetry>, Option<u64>)>,
     ) -> Result<Arc<Resolved>, Error> {
         let cell = self
             .cache
@@ -413,14 +412,17 @@ impl RequestAbilities {
             .or_default()
             .clone();
         cell.get_or_try_init(|| async {
-            use crate::telemetry::{attrs, Span};
-            let mut span = Span::start(
-                trace.map(|t| t.0),
-                trace.and_then(|t| t.1),
+            use tracing::field::Empty;
+            let span = crate::telemetry::span!(
                 "rumble.abilities.prepare",
-                attrs([("rumble.table", meta.model(model).name.as_str().into()), ("rumble.action", action.into())]),
+                rumble.table = meta.model(model).name.as_str(),
+                rumble.action = action,
+                rumble.abilities.total = Empty,
+                rumble.abilities.dynamic = Empty,
+                rumble.abilities.static = Empty,
+                rumble.abilities.status = Empty,
             );
-            if span.id().is_some() {
+            if !span.is_disabled() {
                 let (total, dynamic) = match self.compiled.access.get(&(model, action.to_string())) {
                     Some(Access::Rules(rules)) => {
                         (rules.len(), rules.iter().filter(|r| matches!(r, Rule::Dynamic(_))).count())
@@ -428,21 +430,21 @@ impl RequestAbilities {
                     Some(Access::Unrestricted) => (1, 0),
                     None => (0, 0),
                 };
-                span.set(attrs([
-                    ("rumble.abilities.total", total.into()),
-                    ("rumble.abilities.dynamic", dynamic.into()),
-                    ("rumble.abilities.static", (total - dynamic).into()),
-                ]));
+                span.record("rumble.abilities.total", total);
+                span.record("rumble.abilities.dynamic", dynamic);
+                span.record("rumble.abilities.static", total - dynamic);
             }
-            let mut resolved = self.compiled.resolve(meta, model, action, ctx).await;
+            let mut resolved = tracing::Instrument::instrument(self.compiled.resolve(meta, model, action, ctx), span.clone()).await;
             if self.ai {
                 if let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model)) {
                     resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
                 }
             }
             match &resolved {
-                Ok(r) => span.set(attrs([("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" }.into())])),
-                Err(e) => span.fail(e.message()),
+                Ok(r) => {
+                    span.record("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" });
+                }
+                Err(e) => crate::telemetry::fail(&span, e.message()),
             }
             resolved.map(Arc::new)
         })

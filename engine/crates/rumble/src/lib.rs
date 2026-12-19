@@ -61,7 +61,7 @@ pub use options::{Options, Toggle};
 pub use setup::{rumble, ErrorReport, Setup};
 pub use pubsub::PubSubBackend;
 pub use webhook::{Termination, WebhookConfig};
-pub use telemetry::{Telemetry, TelemetryConfig};
+pub use telemetry::TelemetryConfig;
 pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder, SubscriptionBuilder};
 pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
@@ -84,8 +84,11 @@ pub struct Builder {
     /// Sees every change this instance makes, to share it with other
     /// instances (see [`pubsub`]).
     pub on_change: Option<pubsub::Forward>,
-    /// Receives spans of operations, ability checks and filters.
-    pub telemetry: Option<TelemetryConfig>,
+    /// What operation spans carry (see [`telemetry`]).
+    pub telemetry: TelemetryConfig,
+    /// The id other instances know this one by, in pubsub messages and as
+    /// `rumble.instance` on spans (default: random).
+    pub instance: String,
     /// CORS, GraphiQL and REST for the HTTP handlers.
     pub http: HttpConfig,
     /// Shares changes with other instances.
@@ -136,7 +139,8 @@ impl Builder {
             default_limit: None,
             read_action: "read".into(),
             on_change: None,
-            telemetry: None,
+            telemetry: TelemetryConfig::default(),
+            instance: pubsub::instance_id(),
             http: HttpConfig::default(),
             pubsub: None,
             ai_detect: None,
@@ -184,7 +188,7 @@ impl Builder {
         }
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
         let ai_hide = Arc::new(ai_hide(&self.meta, &self.schema, &ai_hidden));
-        let instance = pubsub::instance_id();
+        let instance = self.instance;
         let inner = Arc::new(Inner {
             db: self.db,
             meta: self.meta,
@@ -200,6 +204,7 @@ impl Builder {
             search_ready: Default::default(),
             pubsub: pubsub::PubSub::new(forward(self.on_change, self.pubsub.clone(), &instance, &errors)),
             telemetry: self.telemetry,
+            instance: instance.clone(),
             ai_detect: self.ai_detect,
             sleep: self.sleep.clone(),
             debounce: self.live_query_debounce,
@@ -263,8 +268,20 @@ fn forward(
                 batch.push(more);
             }
             for message in pubsub::pack(&instance, batch) {
-                if let (Err(e), Some(report)) = (backend.publish(message).await, &report) {
-                    report(&e);
+                let span = telemetry::span!(
+                    parent: None,
+                    "rumble.pubsub.publish",
+                    rumble.instance = instance.as_str(),
+                    messaging.operation.type = "send",
+                    rumble.pubsub.changes = message.lines().count(),
+                );
+                let sent = tracing::Instrument::instrument(backend.publish(message), span.clone()).await;
+                if let Err(e) = sent {
+                    telemetry::fail(&span, e.message());
+                    tracing::error!(parent: &span, error = %e, "pubsub publish failed");
+                    if let Some(report) = &report {
+                        report(&e);
+                    }
                 }
             }
         }
@@ -290,17 +307,16 @@ fn listen(
     let deliver = Arc::new(move |message: &str| {
         let Some(inner) = inner.upgrade() else { return };
         match message.split_once(':') {
-            Some((_, changes)) if !message.starts_with(&own) => {
-                for change in pubsub::unpack(changes) {
-                    inner.pubsub.notify(change);
-                }
-            }
+            Some((_, changes)) if !message.starts_with(&own) => inner.pubsub.receive(&instance, changes),
             _ => {}
         }
     });
     handle.spawn(async move {
-        if let (Err(e), Some(report)) = (backend.subscribe(deliver).await, errors.report) {
-            report(&e);
+        if let Err(e) = backend.subscribe(deliver).await {
+            tracing::error!(error = %e, "pubsub subscription failed");
+            if let Some(report) = errors.report {
+                report(&e);
+            }
         }
     });
     Ok(())
@@ -418,18 +434,8 @@ impl Rumble {
         Arc::new(Session::new(self.inner.clone(), ctx, transport, Some(refresh)))
     }
 
-    pub(crate) fn operation_span(&self, session: &Session, request: &async_graphql::Request, stream: bool) -> telemetry::Span {
-        let Some(config) = &self.inner.telemetry else {
-            return telemetry::Span::none();
-        };
-        let attrs = telemetry::operation_attrs(config, request, session.transport);
-        let subscription = attrs
-            .iter()
-            .any(|(k, v)| k == "graphql.operation.type" && *v == telemetry::Attr::from("subscription"));
-        let name = if stream && subscription { "graphql.subscribe" } else { "graphql.execute" };
-        let span = telemetry::Span::start(Some(&config.telemetry), None, name, attrs);
-        session.set_span(span.id());
-        span
+    pub(crate) fn operation_span(&self, session: &Session, request: &async_graphql::Request, subscribe: bool, root: bool) -> tracing::Span {
+        telemetry::operation_span(&self.inner.telemetry, request, session.transport, &self.inner.instance, subscribe, root)
     }
 
     /// Executes a GraphQL request.
@@ -438,13 +444,12 @@ impl Rumble {
         session: Arc<Session>,
         request: impl Into<async_graphql::Request>,
     ) -> async_graphql::Response {
+        use tracing::Instrument;
         let trace = session.errors.clone();
         let request = request.into();
-        let mut span = self.operation_span(&session, &request, false);
-        let mut response = self.schema.execute(request.data(session)).await;
-        if let Some(message) = self.finish(&trace, span.id(), &mut response) {
-            span.fail(message);
-        }
+        let span = self.operation_span(&session, &request, false, false);
+        let mut response = self.schema.execute(request.data(session)).instrument(span.clone()).await;
+        span.in_scope(|| self.finish(&trace, &span, &mut response));
         response
     }
 
@@ -460,19 +465,17 @@ impl Rumble {
         let this = self.clone();
         let trace = session.errors.clone();
         let request = request.into();
-        let mut span = self.operation_span(&session, &request, true);
         let subscription = http::operation(&request) == Some(async_graphql::parser::types::OperationType::Subscription);
+        let span = self.operation_span(&session, &request, subscription, false);
         let stream = if subscription {
             self.limited(self.shared(session, multiplex::Spec::of(&request)))
         } else {
             self.schema.execute_stream(request.data(session)).boxed()
         };
         let mut last: Option<async_graphql::Response> = None;
-        stream
+        telemetry::in_span(span.clone(), stream)
             .filter_map(move |mut response| {
-                if let Some(message) = this.finish(&trace, span.id(), &mut response) {
-                    span.fail(message);
-                }
+                span.in_scope(|| this.finish(&trace, &span, &mut response));
                 *trace.lock().unwrap() = Default::default();
                 let same = last.as_ref().is_some_and(|l| {
                     l.data == response.data && l.errors == response.errors
@@ -520,6 +523,11 @@ impl Rumble {
         .boxed()
     }
 
+    /// The id other instances know this one by (see [`Builder::instance`]).
+    pub fn instance(&self) -> &str {
+        &self.inner.instance
+    }
+
     /// Groups of subscriptions sharing their runs now.
     pub fn shared_subscription_groups(&self) -> usize {
         self.subscriptions.groups.len()
@@ -531,22 +539,19 @@ impl Rumble {
         self.subscriptions.active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Error semantics and masking for one response.
     /// Completes a response's errors: paths and null propagation, internal
-    /// errors reported (with the trace of `span`) and masked. Answers the
-    /// first error's real message, for the operation span.
+    /// errors logged, reported and masked. The operation `span` fails with
+    /// the first error's real message. Runs inside that span, so reports can
+    /// name its trace.
     fn finish(
         &self,
         trace: &std::sync::Mutex<errors_ext::ErrorTrace>,
-        span: Option<u64>,
+        span: &tracing::Span,
         response: &mut async_graphql::Response,
-    ) -> Option<String> {
-        let first = response.errors.first()?.message.clone();
+    ) {
+        let Some(first) = response.errors.first() else { return };
+        telemetry::fail(span, &first.message);
         errors_ext::propagate(trace, &mut response.data, &mut response.errors);
-        let trace_id = || {
-            let telemetry = &self.inner.telemetry.as_ref()?.telemetry;
-            telemetry.trace_id(span?)
-        };
         for e in &mut response.errors {
             let internal = match e.extensions.as_mut() {
                 Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
@@ -556,15 +561,15 @@ impl Rumble {
                 _ => false,
             };
             if internal {
+                tracing::error!(error = %e.message, "internal error");
                 if let Some(report) = &self.errors.report {
-                    report(&Error::internal(e.message.clone()).with_trace_id(trace_id()));
+                    report(&Error::internal(e.message.clone()));
                 }
                 if self.errors.mask {
                     e.message = "Unexpected error.".into();
                 }
             }
         }
-        Some(first)
     }
 
     /// Announces that rows of `table` changed outside the engine, e.g. by raw
@@ -622,9 +627,7 @@ impl Rumble {
     /// Delivers a change another instance announced, as its message (see
     /// [`pubsub`]).
     pub fn notify(&self, message: &str) {
-        for change in pubsub::unpack(message) {
-            self.inner.pubsub.notify(change);
-        }
+        self.inner.pubsub.receive(&self.inner.instance, message);
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).

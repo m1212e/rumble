@@ -7,6 +7,7 @@
 
 mod driver;
 mod runtime;
+mod tracing_js;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -580,9 +581,8 @@ impl EngineBuilder {
         })
     }
 
-    /// Masks internal error messages; `report(message)` sees each of them.
-    /// Reports spans: `start(parent, name, attributes) => id`,
-    /// `set(id, attributes)`, `end(id, error)`.
+    /// Reports the engine's spans: `start(parent, name, attributes) => id`,
+    /// `set(id, attributes)`, `end(id, error)`, `traceId(id)`.
     pub fn telemetry(
         &self,
         start: Function,
@@ -592,17 +592,16 @@ impl EngineBuilder {
         include_variables: bool,
         trace_id: Option<Function>,
     ) -> Result<(), JsValue> {
-        let telemetry = JsTelemetry {
+        let hooks = tracing_js::Hooks {
             start: SendWrapper::new(start),
             set: SendWrapper::new(set),
             end: SendWrapper::new(end),
             trace_id: trace_id.map(SendWrapper::new),
         };
         with(self, |b| {
-            let mut config = rumble::TelemetryConfig::new(Arc::new(telemetry));
-            config.include_document = include_document;
-            config.include_variables = include_variables;
-            b.telemetry = Some(config);
+            tracing_js::register(&b.instance, hooks);
+            b.telemetry.include_document = include_document;
+            b.telemetry.include_variables = include_variables;
             Ok(())
         })
     }
@@ -678,8 +677,9 @@ impl EngineBuilder {
         with(self, |b| {
             b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
                 let info = js_sys::Object::new();
-                if let Some(id) = e.trace_id() {
-                    let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(id));
+                // reports run inside the operation's span
+                if let Some(id) = tracing_js::current_trace_id() {
+                    let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
                 }
                 let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
             }));
@@ -892,6 +892,12 @@ impl EngineBuilder {
 #[wasm_bindgen]
 pub struct Engine {
     inner: rumble::Rumble,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        tracing_js::unregister(self.inner.instance());
+    }
 }
 
 #[wasm_bindgen]
@@ -1273,50 +1279,6 @@ impl WsConnection {
         self.tx.close_channel();
         self.abort.abort();
         runtime::pump();
-    }
-}
-
-struct JsTelemetry {
-    start: SendWrapper<Function>,
-    set: SendWrapper<Function>,
-    end: SendWrapper<Function>,
-    trace_id: Option<SendWrapper<Function>>,
-}
-
-fn js_attrs(attrs: rumble::telemetry::Attrs) -> JsValue {
-    let out = js_sys::Object::new();
-    for (k, v) in attrs {
-        let v = match v {
-            rumble::telemetry::Attr::Str(s) => JsValue::from_str(&s),
-            rumble::telemetry::Attr::Int(i) => JsValue::from_f64(i as f64),
-            rumble::telemetry::Attr::Bool(b) => JsValue::from_bool(b),
-        };
-        let _ = Reflect::set(&out, &JsValue::from_str(&k), &v);
-    }
-    out.into()
-}
-
-impl rumble::Telemetry for JsTelemetry {
-    fn trace_id(&self, span: u64) -> Option<String> {
-        self.trace_id.as_ref()?.call1(&JsValue::NULL, &JsValue::from_f64(span as f64)).ok()?.as_string()
-    }
-
-    fn start(&self, parent: Option<u64>, name: &'static str, attrs: rumble::telemetry::Attrs) -> u64 {
-        let parent = parent.map(|p| JsValue::from_f64(p as f64)).unwrap_or(JsValue::NULL);
-        self.start
-            .call3(&JsValue::NULL, &parent, &JsValue::from_str(name), &js_attrs(attrs))
-            .ok()
-            .and_then(|id| id.as_f64())
-            .unwrap_or(0.0) as u64
-    }
-
-    fn set(&self, span: u64, attrs: rumble::telemetry::Attrs) {
-        let _ = self.set.call2(&JsValue::NULL, &JsValue::from_f64(span as f64), &js_attrs(attrs));
-    }
-
-    fn end(&self, span: u64, error: Option<&str>) {
-        let error = error.map(JsValue::from_str).unwrap_or(JsValue::NULL);
-        let _ = self.end.call2(&JsValue::NULL, &JsValue::from_f64(span as f64), &error);
     }
 }
 

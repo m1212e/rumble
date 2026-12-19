@@ -8,13 +8,12 @@ pub struct Error {
     message: String,
     internal: bool,
     code: Option<&'static str>,
-    trace_id: Option<String>,
 }
 
 impl Error {
     /// An error meant for the client, e.g. a denied ability or invalid input.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: false, code: None, trace_id: None }
+        Self { message: msg.into(), internal: false, code: None }
     }
 
     /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).
@@ -76,7 +75,7 @@ impl Error {
 
     /// An error the client should not see the details of.
     pub fn internal(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: true, code: None, trace_id: None }
+        Self { message: msg.into(), internal: true, code: None }
     }
 
     pub fn message(&self) -> &str {
@@ -85,17 +84,6 @@ impl Error {
 
     pub fn is_internal(&self) -> bool {
         self.internal
-    }
-
-    /// The trace of the operation that failed (OpenTelemetry trace id), as
-    /// reported errors carry it when telemetry is on.
-    pub fn trace_id(&self) -> Option<&str> {
-        self.trace_id.as_deref()
-    }
-
-    pub(crate) fn with_trace_id(mut self, trace_id: Option<String>) -> Self {
-        self.trace_id = trace_id;
-        self
     }
 }
 
