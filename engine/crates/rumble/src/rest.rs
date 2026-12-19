@@ -61,7 +61,7 @@ pub(crate) struct Route {
     pub(crate) field: String,
     pub(crate) description: Option<String>,
     /// Path segments after the field name, by argument name.
-    path_args: Vec<String>,
+    pub(crate) path_args: Vec<String>,
     pub(crate) args: Vec<(String, String)>,
     pub(crate) ty: String,
     /// The HTTP method of a mutation.

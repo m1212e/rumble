@@ -11,8 +11,15 @@
 //!   ([`crate::Registry::hide_from_ai`]) is not shown, and tools and fields
 //!   of hidden models and columns are left out.
 //!
+//! - Every single-row query (`post(id)`) is a resource template
+//!   (`rumble://post/{id}`): `resources/read` returns the row as JSON, and
+//!   `subscriptions/listen` with `resourceSubscriptions` streams
+//!   `notifications/resources/updated` whenever a subscribed row changes
+//!   (a live query per URI, through the caller's abilities).
+//!
 //! Speaks protocol 2026-07-28 (stateless, `server/discover`) and the
-//! `initialize` based versions before it. Answers with JSON, never streams.
+//! `initialize` based versions before it. Answers with JSON; only
+//! `subscriptions/listen` (2026-07-28) streams, as server-sent events.
 
 use serde_json::{json, Map, Value as Json};
 
@@ -162,6 +169,12 @@ impl Rumble {
             Ok(call) => call,
             Err(fail) => return rpc_error(&id, fail),
         };
+        if call.method == "subscriptions/listen" && call.modern {
+            return match self.listen(config, &id, &call.params, ctx).await {
+                Ok(res) => res,
+                Err(fail) => rpc_error(&id, fail),
+            };
+        }
         match self.dispatch(config, &call, ctx).await {
             Ok(mut result) => {
                 result.insert("resultType".into(), "complete".into());
@@ -181,7 +194,11 @@ impl Rumble {
         call: &Call<'_>,
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
     ) -> Result<Map<String, Json>, Fail> {
-        let capabilities = json!({ "tools": { "listChanged": false } });
+        // updates of resources stream over `subscriptions/listen`, new in 2026-07-28
+        let capabilities = json!({
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": call.modern, "listChanged": false },
+        });
         let result = match call.method {
             "initialize" => {
                 let asked = call.params.get("protocolVersion").and_then(Json::as_str).unwrap_or("");
@@ -203,6 +220,11 @@ impl Rumble {
             }),
             "tools/list" => json!({ "tools": self.mcp_tools(config), "ttlMs": 60_000, "cacheScope": "public" }),
             "tools/call" => self.call_tool(config, &call.params, ctx).await?,
+            "resources/list" => json!({ "resources": [], "ttlMs": 60_000, "cacheScope": "public" }),
+            "resources/templates/list" => {
+                json!({ "resourceTemplates": self.resource_templates(), "ttlMs": 60_000, "cacheScope": "public" })
+            }
+            "resources/read" => self.read_resource(config, &call.params, ctx).await?,
             other => {
                 let status = if call.modern { 404 } else { 200 };
                 return Err(Fail::new(status, -32601, format!("unknown method `{other}`")));
@@ -288,10 +310,7 @@ impl Rumble {
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
             return Ok(tool_error(&format!("unknown argument `{k}`")));
         }
-        let ctx = ctx.await.map_err(|e| {
-            let (status, message) = self.context_failure(&e);
-            Fail::new(status, -32000, message)
-        })?;
+        let ctx = self.mcp_context(ctx).await?;
         let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
         let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
@@ -340,10 +359,14 @@ fn check<'a>(request: &HttpRequest, method: &'a str, params: Map<String, Json>) 
     if request.header("mcp-method") != Some(method) {
         return Err(mismatch("Mcp-Method does not match the method"));
     }
-    if method == "tools/call" {
-        let name = params.get("name").and_then(Json::as_str);
-        if request.header("mcp-name").map(decode_header) != name.map(str::to_owned) {
-            return Err(mismatch("Mcp-Name does not match the tool name"));
+    let named = match method {
+        "tools/call" => params.get("name"),
+        "resources/read" => params.get("uri"),
+        _ => None,
+    };
+    if let Some(name) = named.map(|n| n.as_str()) {
+        if request.header("mcp-name").map(decode_header).as_deref() != name {
+            return Err(mismatch("Mcp-Name does not match the request"));
         }
     }
     Ok(Call { method, params, modern: true })
@@ -393,4 +416,126 @@ fn rpc_error(id: &Json, fail: Fail) -> HttpResponse {
 
 fn json_rpc(status: u16, body: Json) -> HttpResponse {
     HttpResponse::new(status, "application/json", body.to_string())
+}
+
+/// The scheme of resource URIs.
+const SCHEME: &str = "rumble://";
+
+impl Rumble {
+    /// Single-row queries (with keys in their path), offered as resources.
+    fn resource_routes(&self) -> impl Iterator<Item = &Route> {
+        self.routes.iter().filter(|r| {
+            r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty))
+        })
+    }
+
+    fn resource_templates(&self) -> Vec<Json> {
+        self.resource_routes()
+            .map(|r| {
+                let keys: Vec<String> = r.path_args.iter().map(|a| format!("{{{a}}}")).collect();
+                json!({
+                    "uriTemplate": format!("{SCHEME}{}/{}", r.field, keys.join("/")),
+                    "name": r.field,
+                    "description": r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty))),
+                    "mimeType": "application/json",
+                })
+            })
+            .collect()
+    }
+
+    /// The route and arguments a resource URI names.
+    fn resource(&self, uri: &str) -> Option<(&Route, Map<String, Json>)> {
+        let mut parts = uri.strip_prefix(SCHEME)?.split('/');
+        let field = parts.next()?;
+        let route = self.resource_routes().find(|r| r.field == field)?;
+        let values: Vec<String> = parts.map(crate::http::decode).collect();
+        if values.len() != route.path_args.len() {
+            return None;
+        }
+        let args = route.path_args.iter().cloned().zip(values.into_iter().map(Json::String)).collect();
+        Some((route, args))
+    }
+
+    async fn read_resource(
+        &self,
+        config: &McpConfig,
+        params: &Map<String, Json>,
+        ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
+    ) -> Result<Json, Fail> {
+        let uri = params.get("uri").and_then(Json::as_str).unwrap_or("");
+        let not_found = || Fail::new(200, -32602, format!("Resource not found: {uri}"));
+        let (route, args) = self.resource(uri).ok_or_else(not_found)?;
+        let ctx = self.mcp_context(ctx).await?;
+        let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+        let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+        let response = self.execute(self.session_via(ctx, "mcp"), request).await;
+        let data = response.data.into_json().unwrap_or(Json::Null);
+        let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
+        if value.is_null() {
+            return Err(not_found());
+        }
+        Ok(json!({
+            "contents": [{ "uri": uri, "mimeType": "application/json", "text": value.to_string() }],
+            "ttlMs": 0,
+            "cacheScope": "private",
+        }))
+    }
+
+    async fn mcp_context(&self, ctx: impl std::future::Future<Output = Result<Ctx, Error>>) -> Result<Ctx, Fail> {
+        ctx.await.map_err(|e| {
+            let (status, message) = self.context_failure(&e);
+            Fail::new(status, -32000, message)
+        })
+    }
+
+    /// `subscriptions/listen`: acknowledges the resources it can follow,
+    /// then streams `notifications/resources/updated` for each change, as
+    /// server-sent events, until the client goes away or the live queries
+    /// end (e.g. at the subscription lifetime).
+    async fn listen(
+        &self,
+        config: &McpConfig,
+        id: &Json,
+        params: &Map<String, Json>,
+        ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
+    ) -> Result<HttpResponse, Fail> {
+        use futures_util::StreamExt;
+        let asked: Vec<String> = params
+            .get("notifications")
+            .and_then(|n| n.get("resourceSubscriptions"))
+            .and_then(Json::as_array)
+            .map(|uris| uris.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();
+        let ctx = self.mcp_context(ctx).await?;
+        let tag = json!({ "io.modelcontextprotocol/subscriptionId": id });
+        let ack = json!({ "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+            "params": { "notifications": { "resourceSubscriptions": followed }, "_meta": tag } });
+        let updates = followed.into_iter().map(|uri| {
+            let (route, args) = self.resource(&uri).expect("checked above");
+            let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+            let query = query.replacen("query", "subscription", 1);
+            let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+            let tag = tag.clone();
+            // the first result is the row as it is now: only later ones are updates
+            self.execute_stream(self.session_via(ctx.clone(), "mcp"), request).skip(1).map(move |_| {
+                json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated",
+                    "params": { "uri": uri, "_meta": tag } })
+            })
+        });
+        let closed = json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "_meta": tag } });
+        let events = futures_util::stream::once(async move { ack })
+            .chain(futures_util::stream::select_all(updates))
+            .chain(futures_util::stream::once(async move { closed }))
+            .map(|message| format!("data: {message}\n\n").into_bytes());
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "text/event-stream; charset=utf-8".into()),
+                ("cache-control".into(), "no-cache".into()),
+                ("x-accel-buffering".into(), "no".into()),
+            ],
+            body: crate::http::Body::Stream(events.boxed()),
+        })
+    }
 }

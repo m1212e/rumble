@@ -142,7 +142,11 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool, mutations with
   `mutations: true`; calls run through the caller's abilities, with the
-  context built as for any request (`extra.mcp` is `true`).
+  context built as for any request (`extra.mcp` is `true`). Single-row
+  queries are resources (`rumble://post/{id}`, `resources/read`), and
+  `subscriptions/listen` (2026-07-28) with `resourceSubscriptions` streams
+  `notifications/resources/updated` as server-sent events whenever a
+  subscribed row changes, through live queries and the caller's abilities.
 - **Privacy from AI:** `r.abilityBuilder.users.hideFromAI(["email", "iban"])`
   hides columns from AI callers on every row, whatever their rules grant;
   `hideFromAI()` without columns hides the table. Callers over MCP are AI

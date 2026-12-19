@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { defineRelations } from "drizzle-orm";
+import { defineRelations, eq } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../src";
 import { makeDBForTest } from "./db/db";
@@ -58,8 +58,38 @@ async function makeInstance(hideNotes = false) {
     type: "Boolean!",
     resolve: (_r, _a, ctx) => ctx.viaMcp,
   });
-  return r;
+  return Object.assign(r, { sqlDb: db });
 }
+
+/** A 2026-07-28 request with its headers. */
+const modern = (
+  r: Awaited<ReturnType<typeof makeInstance>>,
+  id: number,
+  method: string,
+  params: Record<string, unknown> = {},
+  name?: string,
+) =>
+  r.handle(
+    new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": method,
+        ...(name ? { "mcp-name": name } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: {
+          ...params,
+          _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+        },
+      }),
+    }),
+  );
 
 const rpc = async (
   r: Awaited<ReturnType<typeof makeInstance>>,
@@ -161,6 +191,90 @@ describe("mcp", () => {
       params: { name: "person", arguments: { id: "p1" } },
     });
     expect(call.body.result.structuredContent.result.notes).toBeUndefined();
+  });
+
+  test("single rows are resources", async () => {
+    const r = await makeInstance(true);
+    const templates = await (
+      await modern(r, 1, "resources/templates/list")
+    ).json();
+    expect(
+      templates.result.resourceTemplates.map((t: any) => t.uriTemplate),
+    ).toEqual(["rumble://person/{id}"]); // notes are hidden from AI
+    const read = await (
+      await modern(
+        r,
+        2,
+        "resources/read",
+        { uri: "rumble://person/p1" },
+        "rumble://person/p1",
+      )
+    ).json();
+    const row = JSON.parse(read.result.contents[0].text);
+    expect(row.name).toBe("Ada");
+    expect(row.iban).toBeUndefined(); // hidden from AI
+    const missing = await (
+      await modern(
+        r,
+        3,
+        "resources/read",
+        { uri: "rumble://person/nope" },
+        "rumble://person/nope",
+      )
+    ).json();
+    expect(missing.error.code).toBe(-32602);
+  });
+
+  test("subscriptions/listen streams updates of subscribed rows", async () => {
+    const r = await makeInstance();
+    const res = await modern(r, 9, "subscriptions/listen", {
+      notifications: {
+        resourceSubscriptions: ["rumble://person/p1", "rumble://nope/x"],
+      },
+    });
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const reader = res.body!.getReader();
+    let buffer = "";
+    const next = async () => {
+      while (!buffer.includes("\n\n")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("stream ended");
+        buffer += new TextDecoder().decode(value);
+      }
+      const [event, ...rest] = buffer.split("\n\n");
+      buffer = rest.join("\n\n");
+      return JSON.parse(event!.replace(/^data: /, ""));
+    };
+    const ack = await next();
+    expect(ack.method).toBe("notifications/subscriptions/acknowledged");
+    expect(ack.params.notifications).toEqual({
+      resourceSubscriptions: ["rumble://person/p1"],
+    });
+    expect(ack.params._meta["io.modelcontextprotocol/subscriptionId"]).toBe(9);
+    // a change of another row is no update; one of this row is
+    await r.sqlDb
+      .update(person)
+      .set({ name: "Bobby" })
+      .where(eq(person.id, "p2"));
+    r.updated("person", ["p2"]);
+    await r.sqlDb
+      .update(person)
+      .set({ name: "Ada L" })
+      .where(eq(person.id, "p1"));
+    r.updated("person", ["p1"]);
+    const update = await next();
+    expect(update).toEqual({
+      jsonrpc: "2.0",
+      method: "notifications/resources/updated",
+      params: {
+        uri: "rumble://person/p1",
+        _meta: { "io.modelcontextprotocol/subscriptionId": 9 },
+      },
+    });
+    await reader.cancel();
+    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++)
+      await new Promise((ok) => setTimeout(ok, 10));
+    expect(r.activeSubscriptions()).toBe(0);
   });
 
   test("the stateless protocol checks its headers", async () => {
