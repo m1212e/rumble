@@ -289,12 +289,8 @@ impl Rumble {
             return Ok(tool_error(&format!("unknown argument `{k}`")));
         }
         let ctx = ctx.await.map_err(|e| {
-            let status = match e.code() {
-                Some("UNAUTHENTICATED") => 401,
-                Some("FORBIDDEN") => 403,
-                _ => 500,
-            };
-            Fail::new(status, -32000, e.message().to_string())
+            let (status, message) = self.context_failure(&e);
+            Fail::new(status, -32000, message)
         })?;
         let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
         let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));

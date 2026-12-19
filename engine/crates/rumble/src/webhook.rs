@@ -176,7 +176,7 @@ impl Rumble {
                 };
                 let ctx = match ctx.await {
                     Ok(c) => c,
-                    Err(e) => return error(500, e.message()),
+                    Err(e) => return self.context_failed(&e),
                 };
                 let id = (config.new_id)();
                 match self.start_hook(rest, config, id.clone(), url, field, variables, ctx, 0) {
@@ -195,7 +195,7 @@ impl Rumble {
                 };
                 let ctx = match ctx.await {
                     Ok(c) => c,
-                    Err(e) => return error(500, e.message()),
+                    Err(e) => return self.context_failed(&e),
                 };
                 let Some(old) = self.webhooks.take(id, None) else {
                     return error(404, format!("no subscription `{id}`"));
@@ -207,8 +207,9 @@ impl Rumble {
                 }
             }
             ("DELETE", [id]) => {
+                // stopping is idempotent: a subscription that ended already is stopped
                 let Some(hook) = self.webhooks.take(id, None) else {
-                    return error(404, format!("no subscription `{id}`"));
+                    return json_response(200, &json!({ "id": id }));
                 };
                 hook.abort.abort();
                 if let Some(message) = config.termination_message(TERMINATED) {

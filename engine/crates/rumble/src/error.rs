@@ -27,6 +27,42 @@ impl Error {
         Self::new(msg).with_code("NOT_FOUND")
     }
 
+    /// The caller is not signed in, or its credentials are invalid
+    /// (`UNAUTHENTICATED`, HTTP 401 over REST and MCP).
+    pub fn unauthenticated(msg: impl Into<String>) -> Self {
+        Self::new(msg).with_code("UNAUTHENTICATED")
+    }
+
+    /// The request itself is wrong (`BAD_REQUEST`, HTTP 400).
+    pub fn bad_request(msg: impl Into<String>) -> Self {
+        Self::new(msg).with_code("BAD_REQUEST")
+    }
+
+    /// The code of this name, if rumble knows it (codes map to HTTP
+    /// statuses, so only these are kept).
+    pub fn known_code(code: &str) -> Option<&'static str> {
+        ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED", "BAD_REQUEST"].into_iter().find(|c| *c == code)
+    }
+
+    /// The HTTP status of a code (REST, MCP and context failures).
+    pub fn status_of_code(code: Option<&str>) -> Option<u16> {
+        match code? {
+            "BAD_REQUEST" => Some(400),
+            "UNAUTHENTICATED" => Some(401),
+            "FORBIDDEN" => Some(403),
+            "NOT_FOUND" => Some(404),
+            "INTERNAL_SERVER_ERROR" => Some(500),
+            _ => None,
+        }
+    }
+
+    /// The status answering a request whose context could not be built:
+    /// the code's, else 500 for internal errors and 401 for the rest (a
+    /// context that refuses a caller on purpose).
+    pub fn context_status(&self) -> u16 {
+        Self::status_of_code(self.code).unwrap_or(if self.internal { 500 } else { 401 })
+    }
+
     /// Sets `extensions.code` of the GraphQL error.
     pub fn with_code(mut self, code: &'static str) -> Self {
         self.code = Some(code);

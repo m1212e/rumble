@@ -38,13 +38,21 @@ const DDL = `
                           ('b3', 'Small Gods', 284, 'a2');
 `;
 
-async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
+async function makeInstance(
+  rest: Parameters<typeof rumble>[0]["rest"] = true,
+  apiDocs = false,
+) {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({
     db,
     rest,
     search: true,
-    context: (req) => ({ admin: req.headers.get("x-admin") === "1" }),
+    apiDocs,
+    context: (req) => {
+      if (req.headers.get("x-token") === "bad")
+        throw new RumbleError("Unknown token.");
+      return { admin: req.headers.get("x-admin") === "1" };
+    },
   });
   r.abilityBuilder.author.allow("read").when({ columns: ["id", "name"] });
   r.abilityBuilder.book.allow("read");
@@ -82,6 +90,12 @@ async function makeInstance(rest: Parameters<typeof rumble>[0]["rest"] = true) {
     type: "String",
     resolve: () => {
       throw new RumbleError("Nope.");
+    },
+  });
+  r.queryField("vault", {
+    type: "String",
+    resolve: () => {
+      throw new RumbleError("Admins only.", { code: "FORBIDDEN" });
     },
   });
   return r;
@@ -227,6 +241,21 @@ describe("REST", () => {
     expect((await get(r, "/api/books?limit=many")).status).toBe(400);
     expect((await get(r, "/api/books?nope=1")).status).toBe(400);
     expect((await get(r, "/api/nothing")).status).toBe(404);
+    // codes pick the status: from abilities, resolvers and the context
+    expect((await get(r, "/api/book/nope")).status).toBe(404);
+    const vault = await get(r, "/api/vault");
+    expect(vault.status).toBe(403);
+    expect(((await vault.json()) as any).errors[0].extensions.code).toBe(
+      "FORBIDDEN",
+    );
+    const refused = await get(r, "/api/books", {
+      headers: { "x-token": "bad" },
+    });
+    expect(refused.status).toBe(401);
+    expect(((await refused.json()) as any).errors[0]).toEqual({
+      message: "Unknown token.",
+      extensions: { code: "UNAUTHENTICATED" },
+    });
   });
 
   test("GraphQL keeps working beside it, and a custom base path", async () => {
@@ -282,6 +311,34 @@ describe("REST", () => {
     });
     expect(doc.components.schemas.BookWhereInputArgument.type).toBe("object");
     expect(r.openapi()).toEqual(doc);
+  });
+
+  test("groups the docs by entity", async () => {
+    const r = await makeInstance();
+    const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
+    expect(doc.tags.map((t: any) => t.name)).toEqual([
+      "Author",
+      "Book",
+      "Other",
+    ]);
+    expect(doc.paths["/api/books"].get.tags).toEqual(["Book"]);
+    expect(doc.paths["/api/book/{id}"].query.tags).toEqual(["Book"]);
+    // scalar results go with the query their name starts with
+    expect(doc.paths["/api/booksCount"].get.tags).toEqual(["Book"]);
+    expect(doc.paths["/api/fail"].get.tags).toEqual(["Other"]);
+  });
+
+  test("serves an explorer with the API docs", async () => {
+    const html = { headers: { accept: "text/html" } };
+    const dev = await makeInstance(true, true);
+    const page = await get(dev, "/api", html);
+    expect(page.status).toBe(200);
+    const text = await page.text();
+    expect(text).toContain("@scalar/api-reference");
+    expect(text).toContain('"/api/openapi.json"');
+    expect((await get(dev, "/api/docs", html)).status).toBe(200);
+    const prod = await makeInstance(true, false);
+    expect((await get(prod, "/api", html)).status).toBe(404);
   });
 
   test("is off unless enabled", async () => {
@@ -374,7 +431,8 @@ describe("webhooks", () => {
         webhook: { termination: { reason: "Subscription terminated" } },
       },
     });
-    expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(404);
+    // stopping again is fine
+    expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(200);
     hook.stop();
     r.close();
   });

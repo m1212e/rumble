@@ -210,7 +210,7 @@ impl Rumble {
         }
         let ctx = match context(request).await {
             Ok(c) => c,
-            Err(e) => return HttpResponse::error(500, e.message()),
+            Err(e) => return self.context_failed(&e),
         };
         if subscription {
             // GraphQL over SSE, distinct connections mode

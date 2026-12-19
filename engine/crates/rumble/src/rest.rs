@@ -22,7 +22,7 @@ use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use serde_json::{json, Map, Value as Json};
 
 use crate::http::{query_params, HttpRequest, HttpResponse};
-use crate::Rumble;
+use crate::{Error, Rumble};
 
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -279,12 +279,7 @@ pub(crate) fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
     };
     errors
         .iter()
-        .map(|e| match code(e).as_deref() {
-            Some("NOT_FOUND") => 404,
-            Some("FORBIDDEN") => 403,
-            Some("INTERNAL_SERVER_ERROR") => 500,
-            _ => 400,
-        })
+        .map(|e| Error::status_of_code(code(e).as_deref()).unwrap_or(400))
         .max()
         .unwrap_or(400)
 }
@@ -322,10 +317,16 @@ impl Rumble {
         if segments.len() == 1 && segments[0] == "openapi.json" && method == "GET" {
             return Some(json_response(200, &self.openapi_for(config)));
         }
+        // the explorer, with the API docs (development by default)
+        let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
+        if self.http.graphiql && method == "GET" && wants_html && (segments.is_empty() || segments == ["docs"]) {
+            let spec = format!("{}/openapi.json", config.base_path.trim_end_matches('/'));
+            return Some(HttpResponse::new(200, "text/html; charset=utf-8", explorer_page(&spec)));
+        }
         let Some(name) = segments.first() else {
             return Some(json_response(404, &json!({ "errors": [{ "message": "no such route" }] })));
         };
-        if segments[0] == "webhook" {
+        if segments[0] == "webhook" && self.has_subscriptions() {
             if let Some(webhooks) = &config.webhooks {
                 return Some(self.webhook(config, webhooks, &method, &segments[1..], request, ctx).await);
             }
@@ -380,7 +381,7 @@ impl Rumble {
         let query = route.operation(registry, &self.keys, config, &variables);
         let ctx = match ctx.await {
             Ok(c) => c,
-            Err(e) => return Some(json_response(500, &json!({ "errors": [{ "message": e.message() }] }))),
+            Err(e) => return Some(self.context_failed(&e)),
         };
         let gql = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
         let response = self.execute(self.session_via(ctx, "rest"), gql).await;
@@ -434,9 +435,11 @@ impl Rumble {
                 }
             }
             let output = output_schema(registry, &self.keys, &r.ty, 0, config.relation_depth, &mut used, &Hide::default());
+            let tag = entity(registry, &self.routes, r);
             let op = |id: String, parameters: Vec<Json>, with_body: bool| {
                 let mut op = json!({
                     "operationId": id,
+                    "tags": [tag],
                     "parameters": parameters,
                     "responses": {
                         "200": { "description": "", "content": { "application/json": { "schema": output } } },
@@ -474,12 +477,13 @@ impl Rumble {
             }
             i += 1;
         }
-        if config.webhooks.is_some() {
+        if config.webhooks.is_some() && self.has_subscriptions() {
             webhook_docs(&self.routes, base, &mut paths, &mut schemas);
         }
         json!({
             "openapi": "3.2.0",
             "info": { "title": "rumble API", "version": "1.0.0" },
+            "tags": tags(registry, &self.routes, config.webhooks.is_some() && self.has_subscriptions()),
             "paths": paths,
             "components": { "schemas": schemas },
         })
@@ -494,6 +498,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
         "schema": { "$ref": "#/components/schemas/WebhookDetailResponse" } } } } });
     paths.insert(format!("{base}/webhook"), json!({ "post": {
         "operationId": "webhook_create",
+        "tags": [WEBHOOKS],
         "description": "Starts a subscription; every event is POSTed to `url` as a GraphQL result.",
         "requestBody": { "required": true, "content": { "application/json": {
             "schema": { "$ref": "#/components/schemas/WebhookCreateBody" } } } },
@@ -502,6 +507,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
     paths.insert(format!("{base}/webhook/{{id}}"), json!({
         "post": {
             "operationId": "webhook_update",
+            "tags": [WEBHOOKS],
             "description": "Restarts a subscription with new variables.",
             "parameters": [id],
             "requestBody": { "required": true, "content": { "application/json": {
@@ -510,6 +516,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
         },
         "delete": {
             "operationId": "webhook_delete",
+            "tags": [WEBHOOKS],
             "description": "Stops a subscription.",
             "parameters": [id],
             "responses": answer,
@@ -636,4 +643,98 @@ pub(crate) fn output_schema(registry: &Registry, keys: &Keys, ty: &str, depth: u
         props.insert(f.name.clone(), schema);
     }
     json!({ "type": "object", "properties": props, "description": description })
+}
+
+impl Rumble {
+    /// The status and message answering a request whose context failed;
+    /// internal errors are reported and masked like any other.
+    pub(crate) fn context_failure(&self, e: &Error) -> (u16, String) {
+        if !e.is_internal() {
+            return (e.context_status(), e.message().to_owned());
+        }
+        if let Some(report) = &self.errors.report {
+            report(e);
+        }
+        let message = if self.errors.mask { "Unexpected error.".to_owned() } else { e.message().to_owned() };
+        (e.context_status(), message)
+    }
+
+    pub(crate) fn context_failed(&self, e: &Error) -> HttpResponse {
+        let (status, message) = self.context_failure(e);
+        json_response(status, &json!({ "errors": [{ "message": message, "extensions": { "code": e.code().unwrap_or(if status == 401 { "UNAUTHENTICATED" } else { "INTERNAL_SERVER_ERROR" }) } }] }))
+    }
+}
+
+const WEBHOOKS: &str = "Webhooks";
+const OTHER: &str = "Other";
+
+impl Rumble {
+    fn has_subscriptions(&self) -> bool {
+        self.routes.iter().any(|r| r.kind == Kind::Subscription)
+    }
+}
+
+/// The entity a route serves, to group the docs by: the object type it
+/// returns, or for scalar results (counts, custom fields) the type of a
+/// query its name starts with (`postsCount` -> `Post`).
+fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
+    let object = |ty: &str| matches!(registry.types.get(named(ty)), Some(MetaType::Object { .. })).then(|| named(ty).to_owned());
+    if let Some(name) = object(&route.ty) {
+        return name;
+    }
+    routes
+        .iter()
+        .filter(|r| r.kind == Kind::Query && r.field != route.field && route.field.starts_with(&r.field))
+        .max_by_key(|r| r.field.len())
+        .and_then(|r| object(&r.ty))
+        .unwrap_or_else(|| OTHER.to_owned())
+}
+
+/// One tag per entity, described by its type's description.
+fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
+    let mut names: Vec<String> =
+        routes.iter().filter(|r| r.kind != Kind::Subscription).map(|r| entity(registry, routes, r)).collect();
+    names.sort();
+    names.dedup();
+    // the catch-all last
+    names.sort_by_key(|n| n == OTHER);
+    let mut out: Vec<Json> = names
+        .into_iter()
+        .map(|name| {
+            let description = match registry.types.get(&name) {
+                Some(MetaType::Object { description: Some(d), .. }) => Some(d.clone()),
+                _ if name == OTHER => Some("Fields that serve no single entity.".to_owned()),
+                _ => None,
+            };
+            let mut tag = json!({ "name": name });
+            if let Some(d) = description {
+                tag["description"] = Json::String(d);
+            }
+            tag
+        })
+        .collect();
+    if webhooks {
+        out.push(json!({ "name": WEBHOOKS, "description": "Subscriptions delivered to your URL: every event is POSTed there as a GraphQL result." }));
+    }
+    out
+}
+
+/// The API explorer (Scalar) for the spec at `spec`.
+fn explorer_page(spec: &str) -> String {
+    let spec = serde_json::to_string(spec).unwrap_or_default();
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>API reference</title>
+</head>
+<body>
+<div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+<script>Scalar.createApiReference("#app", {{ url: {spec} }});</script>
+</body>
+</html>"##
+    )
 }

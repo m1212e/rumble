@@ -47,7 +47,7 @@ export type {
   Toggle,
 } from "#wasm";
 export { type Driver, pgDriver } from "./driver";
-export { RumbleError } from "./error";
+export { RumbleError, type RumbleErrorCode } from "./error";
 export { and, Filter, not, or } from "./filters";
 export { type PubSub, postgresPubSub, redisPubSub } from "./pubsub";
 export {

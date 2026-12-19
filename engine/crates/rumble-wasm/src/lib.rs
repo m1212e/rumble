@@ -409,6 +409,9 @@ fn rumble_err(e: rumble::Error) -> JsValue {
     if !e.is_internal() {
         error.set_name("RumbleError");
     }
+    if let Some(code) = e.code() {
+        let _ = Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(code));
+    }
     error.into()
 }
 
@@ -421,7 +424,15 @@ fn js_error(e: JsValue) -> rumble::Error {
     // a RumbleError is meant for the client, anything else is masked in production
     let safe = Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).as_deref()
         == Some("RumbleError");
-    if safe { rumble::Error::new(msg) } else { rumble::Error::internal(msg) }
+    if !safe {
+        return rumble::Error::internal(msg);
+    }
+    // `new RumbleError(message, { code: "NOT_FOUND" })` picks the HTTP status over REST
+    let code = Reflect::get(&e, &JsValue::from_str("code")).ok().and_then(|c| c.as_string());
+    match code.as_deref().and_then(rumble::Error::known_code) {
+        Some(code) => rumble::Error::new(msg).with_code(code),
+        None => rumble::Error::new(msg),
+    }
 }
 
 #[wasm_bindgen]

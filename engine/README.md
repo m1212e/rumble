@@ -119,7 +119,19 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `relationDepth` levels in full (default 0). `webhooks` delivers
   subscriptions to URLs like SOFA did (`POST /api/webhook`,
   `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
-  `terminationMessage`). OpenAPI 3.2 at `/api/openapi.json`.
+  `terminationMessage`; stopping twice is fine, and the routes exist only
+  with subscriptions). OpenAPI 3.2 at `/api/openapi.json`, grouped by
+  entity (one tag per object type, described by its docs; counts and other
+  scalar fields join the query their name starts with). With `apiDocs`
+  (development by default, like GraphiQL) `GET /api` in a browser serves a
+  [Scalar](https://scalar.com) explorer.
+- **Status codes:** errors carry a code that REST and MCP answer with:
+  `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
+  `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
+  400. Throw `new RumbleError("Admins only.", { code: "FORBIDDEN" })` from
+  resolvers (Rust: `Error::forbidden(...)`, `Error::not_found`,
+  `Error::unauthenticated`). A `context` that throws a `RumbleError`
+  answers 401 unless it has another code; any other error is 500.
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool, mutations with

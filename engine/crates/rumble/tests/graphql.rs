@@ -429,6 +429,8 @@ async fn rest_relations_and_webhooks() {
     let openapi = rumble.openapi();
     assert!(openapi["paths"]["/api/webhook"]["post"].is_object());
     assert!(openapi["paths"]["/api/webhook/{id}"]["delete"].is_object());
+    assert_eq!(openapi["paths"]["/api/webhook"]["post"]["tags"], serde_json::json!(["Webhooks"]));
+    assert!(openapi["tags"].as_array().unwrap().iter().any(|t| t["name"] == "User"));
 
     // start
     let (status, body) = call("POST", "/api/webhook", serde_json::json!({
@@ -453,7 +455,7 @@ async fn rest_relations_and_webhooks() {
     assert_eq!(status, 200);
     assert_eq!(next(&mut rx).await.1["extensions"]["webhook"]["termination"]["reason"], "Subscription terminated");
     let (status, _) = call("DELETE", &format!("/api/webhook/{id}"), serde_json::Value::Null).await;
-    assert_eq!(status, 404);
+    assert_eq!(status, 200); // stopping again is fine
     rumble.changed("users");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(rx.try_recv().is_err(), "a stopped webhook stays quiet");
@@ -466,7 +468,7 @@ async fn rest_relations_and_webhooks() {
     assert!(next(&mut rx).await.1["data"]["users"].is_array());
     let (_, last) = next(&mut rx).await;
     assert_eq!(last["extensions"]["webhook"]["termination"]["reason"], "Subscription stopped due to delivery error");
-    assert_eq!(call("DELETE", &format!("/api/webhook/{failed}"), serde_json::Value::Null).await.0, 404);
+    assert_eq!(call("DELETE", &format!("/api/webhook/{failed}"), serde_json::Value::Null).await.0, 200); // ended already: stopping is idempotent
 
     // unknown subscription
     let (status, _) = call("POST", "/api/webhook", serde_json::json!({ "subscription": "nope", "url": "http://x" })).await;
