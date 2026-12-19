@@ -51,6 +51,13 @@ impl Driver for JsDriver {
         }))
     }
 
+    /// The JS driver's `maxConnections`: how many statements may run at
+    /// once (a pool's size; 1 for a single connection).
+    fn max_connections(&self) -> Option<usize> {
+        let n = Reflect::get(&self.target, &"maxConnections".into()).ok().and_then(|n| n.as_f64());
+        Some(n.map_or(10, |n| (n as usize).max(1)))
+    }
+
     async fn reset_db(&self) -> toasty_core::Result<()> {
         Err(toasty_core::Error::unsupported_feature(
             "reset_db on the JS driver",

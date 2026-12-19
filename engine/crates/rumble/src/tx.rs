@@ -36,14 +36,51 @@ pub struct Transaction {
     done: bool,
 }
 
-type Shared = Arc<tokio::sync::Mutex<Box<dyn Connection>>>;
+/// The transaction's connection; taken out when it ends, so handles that
+/// outlive the transaction fail instead of running outside it.
+type Shared = Arc<tokio::sync::Mutex<Option<Box<dyn Connection>>>>;
+
+fn over() -> toasty_core::Error {
+    toasty_core::Error::invalid_statement("the transaction is over")
+}
+
+/// Connections kept for the next transaction, so each one does not open a
+/// connection of its own.
+#[derive(Default)]
+pub(crate) struct Idle(Mutex<Vec<Box<dyn Connection>>>);
+
+/// How many idle transaction connections stay open.
+const IDLE: usize = 8;
+
+impl Idle {
+    fn take(&self) -> Option<Box<dyn Connection>> {
+        let mut idle = self.0.lock().unwrap();
+        while let Some(conn) = idle.pop() {
+            if conn.is_valid() {
+                return Some(conn);
+            }
+        }
+        None
+    }
+
+    /// Keeps a connection whose transaction ended.
+    fn give_back(&self, conn: Box<dyn Connection>) {
+        let mut idle = self.0.lock().unwrap();
+        if conn.is_valid() && idle.len() < IDLE {
+            idle.push(conn);
+        }
+    }
+}
 
 impl Session {
     /// Opens a transaction on a new connection.
     pub async fn begin(&self) -> Result<Transaction, Error> {
-        let mut conn = self.inner.db.driver().connect(&ConnectContext::default()).await?;
+        let mut conn = match self.inner.tx_connections.take() {
+            Some(conn) => conn,
+            None => self.inner.db.driver().connect(&ConnectContext::default()).await?,
+        };
         conn.exec(self.inner.db.schema(), TxOp::start().into()).await?;
-        let shared: Shared = Arc::new(tokio::sync::Mutex::new(conn));
+        let shared: Shared = Arc::new(tokio::sync::Mutex::new(Some(conn)));
         let mut tx = self.transaction_on(shared.clone()).await?;
         tx.owned = Some(shared);
         Ok(tx)
@@ -55,7 +92,7 @@ impl Session {
     /// queries hear of the writes.
     pub async fn join(&self, driver: impl Driver) -> Result<Transaction, Error> {
         let conn = crate::sql_bridge::Bridge(driver).connect(&ConnectContext::default()).await?;
-        self.transaction_on(Arc::new(tokio::sync::Mutex::new(conn))).await
+        self.transaction_on(Arc::new(tokio::sync::Mutex::new(Some(conn)))).await
     }
 
     async fn transaction_on(&self, conn: Shared) -> Result<Transaction, Error> {
@@ -91,11 +128,10 @@ impl Transaction {
     /// Commits (when rumble opened the transaction), then announces the
     /// writes to live queries.
     pub async fn commit(mut self) -> Result<(), Error> {
-        if let Some(conn) = &self.owned {
-            let schema = self.state.db.schema().clone();
-            conn.lock().await.exec(&schema, TxOp::Commit.into()).await?;
-        }
         self.done = true;
+        if let Some(conn) = self.owned.take() {
+            self.end(conn, TxOp::Commit).await?;
+        }
         let pending = std::mem::take(&mut *self.state.pending.lock().unwrap());
         for change in pending {
             self.session.inner.pubsub.publish(change);
@@ -106,12 +142,25 @@ impl Transaction {
     /// Rolls back (when rumble opened the transaction) and forgets the writes.
     pub async fn rollback(mut self) -> Result<(), Error> {
         self.done = true;
-        if let Some(conn) = &self.owned {
-            let schema = self.state.db.schema().clone();
-            conn.lock().await.exec(&schema, TxOp::Rollback.into()).await?;
+        if let Some(conn) = self.owned.take() {
+            self.end(conn, TxOp::Rollback).await?;
         }
         Ok(())
     }
+
+    async fn end(&self, conn: Shared, op: TxOp) -> Result<(), Error> {
+        let schema = self.state.db.schema().clone();
+        let inner = self.session.inner.clone();
+        finish(conn, schema, op, inner).await
+    }
+}
+
+/// Ends an owned transaction and keeps its connection for the next one.
+async fn finish(conn: Shared, schema: Arc<Schema>, op: TxOp, inner: Arc<crate::session::Inner>) -> Result<(), Error> {
+    let Some(mut conn) = conn.lock().await.take() else { return Ok(()) };
+    conn.exec(&schema, op.into()).await?;
+    inner.tx_connections.give_back(conn);
+    Ok(())
 }
 
 impl Drop for Transaction {
@@ -119,8 +168,9 @@ impl Drop for Transaction {
         let Some(conn) = self.owned.take().filter(|_| !self.done) else { return };
         tracing::debug!("transaction dropped without commit: rolling back");
         let schema = self.state.db.schema().clone();
+        let inner = self.session.inner.clone();
         let rollback = async move {
-            let _ = conn.lock().await.exec(&schema, TxOp::Rollback.into()).await;
+            let _ = finish(conn, schema, TxOp::Rollback, inner).await;
         };
         // without a runtime the connection closes, which rolls back too
         #[cfg(not(target_arch = "wasm32"))]
@@ -171,7 +221,8 @@ const SAVEPOINT: &str = "rumble";
 #[async_trait]
 impl Connection for PinnedConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
-        let mut conn = self.0.lock().await;
+        let mut guard = self.0.lock().await;
+        let conn = guard.as_mut().ok_or_else(over)?;
         match op {
             Operation::Transaction(TxOp::Start { .. }) => {
                 conn.exec(schema, TxOp::Savepoint(SAVEPOINT.into()).into()).await

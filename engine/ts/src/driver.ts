@@ -16,6 +16,8 @@ export type Driver = {
    * may run on any connection of a pool.
    */
   begin?(): Promise<Driver & { release(failed: boolean): void }>;
+  /** How many statements may run at once (default 10). */
+  maxConnections?: number;
 };
 
 // Values the engine reads as text: dates and times keep their meaning (no
@@ -62,6 +64,7 @@ const types = {
 type PgLike = {
   connect?(): Promise<PgLike & { release(destroy?: boolean): void }>;
   totalCount?: number;
+  options?: { max?: number };
   query(q: {
     text: string;
     values: unknown[];
@@ -80,6 +83,8 @@ export function pgDriver(client: PgLike): Driver {
   // a pool spreads queries over its connections: a transaction takes one
   const pool = typeof client.totalCount === "number" && client.connect;
   return {
+    // a single connection runs one statement at a time
+    maxConnections: pool ? (client.options?.max ?? 10) : 1,
     begin: pool
       ? async () => {
           const connection = await (

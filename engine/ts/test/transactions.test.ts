@@ -185,4 +185,28 @@ describe("drizzle in custom resolvers", async () => {
       .filter(([, sql]) => !sql.includes("pg_sleep"));
     expect(new Set(inside.map(([tag]) => tag)).size).toBe(1);
   });
+
+  test("concurrent requests run their statements at once", async () => {
+    const { r, db, me } = await setup();
+    const pool = db.$client as any;
+    const query = pool.query.bind(pool);
+    let running = 0;
+    let most = 0;
+    pool.query = async (...args: any[]) => {
+      running++;
+      most = Math.max(most, running);
+      try {
+        await new Promise((done) => setTimeout(done, 20));
+        return await query(...args);
+      } finally {
+        running--;
+      }
+    };
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        r.execute({ query: "{ posts { id } }" }, { userId: me.id }),
+      ),
+    );
+    expect(most).toBeGreaterThan(1);
+  });
 });

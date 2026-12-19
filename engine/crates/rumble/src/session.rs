@@ -28,6 +28,8 @@ pub(crate) struct Inner {
     pub sleep: Option<crate::webhook::Sleep>,
     /// The window collecting changes into one live query run.
     pub debounce: Option<std::time::Duration>,
+    /// Idle connections for transactions rumble opens.
+    pub tx_connections: crate::tx::Idle,
 }
 
 /// Builds the caller's context again, for live queries that outlast the

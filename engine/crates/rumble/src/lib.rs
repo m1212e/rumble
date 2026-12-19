@@ -168,7 +168,8 @@ impl Builder {
             .pool_health_check_interval(None)
             .pool_wait_timeout(None)
             .pool_create_timeout(None)
-            .max_pool_size(1);
+            // the driver caps it (`Driver::max_connections`)
+            .max_pool_size(64);
         let db = builder.build(sql_bridge::Bridge(driver)).await?;
         Self::with_hints(db, &names, &hints)
     }
@@ -214,6 +215,7 @@ impl Builder {
             ai_detect: self.ai_detect,
             sleep: self.sleep.clone(),
             debounce: self.live_query_debounce,
+            tx_connections: Default::default(),
         });
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));

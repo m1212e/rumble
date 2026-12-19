@@ -152,6 +152,11 @@ async fn transactions_share_engine_and_toasty() {
     let ok = run(false).await;
     assert_eq!(ok["data"]["retitle"], 2, "{ok}");
     assert_eq!(titles().await, serde_json::json!([{ "title": "engine" }, { "title": "toasty" }]));
+
+    // later transactions reuse the connection
+    for _ in 0..3 {
+        assert_eq!(run(false).await["data"]["retitle"], 2);
+    }
 }
 
 #[cfg(feature = "tower")]
