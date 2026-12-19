@@ -15,6 +15,7 @@ import {
 } from "#wasm";
 import { readBody, tooLarge } from "./body";
 import { catalogFromDrizzle } from "./catalog";
+import type { generateFromSchema } from "./client/generate/generate";
 import { customTypes } from "./customTypes";
 import { pgDriver, toDriver } from "./driver";
 import { drizzleSql } from "./drizzleSql";
@@ -195,6 +196,8 @@ function grantedColumns(
   if (entries.length === 0) return [];
   return all.filter((c) => (columns as Record<string, boolean>)[c] !== false);
 }
+
+type ClientOptions = Parameters<typeof generateFromSchema>[0];
 
 type AnyOptions = RumbleOptions<any, any, any>;
 
@@ -865,6 +868,33 @@ export async function rumble<
     socket.addEventListener("close", () => conn.close());
   }
 
+  /**
+   * Writes a typed client (urql, graphcache, live queries) for this API to
+   * `outputPath`: `client.ts` and `schema.ts`. Run it in development, e.g.
+   * on server start; it only rewrites files whose content changed.
+   */
+  async function clientCreator(
+    config: Omit<ClientOptions, "schema" | "rumbleImportPath"> & {
+      /** Where the generated code imports the client runtime from. */
+      rumbleImportPath?: string;
+    },
+  ) {
+    if (globalThis.process?.env?.NODE_ENV !== "development") {
+      console.warn(
+        `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
+      );
+    }
+    const [{ buildSchema }, { generateFromSchema }] = await Promise.all([
+      import("graphql"),
+      import("./client/generate/generate"),
+    ]);
+    await generateFromSchema({
+      rumbleImportPath: "@m1212e/rumble-next/client",
+      ...config,
+      schema: buildSchema(build().sdl()),
+    });
+  }
+
   return {
     abilityBuilder,
     /** Filter builders per table, e.g. `fields.users.email.eq(x)`. */
@@ -883,6 +913,7 @@ export async function rumble<
     },
     execute,
     handle,
+    clientCreator,
     subscribe,
     websocket,
     handleWebSocket,

@@ -90,6 +90,10 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
       }),
   });
   ```
+- **Client generation.** `await r.clientCreator({ outputPath: "./src/generated", apiUrl })`
+  writes the same typed urql client as `@m1212e/rumble` (`client.query`,
+  `liveQuery`, `mutate`, `subscribe`, graphcache), importing its runtime from
+  `@m1212e/rumble-next/client`. Run it in development, e.g. on server start.
 - **Live queries.** Every query has a subscription twin that sends the
   result again when it may have changed. Writes carry the keys of their
   rows: a live query runs again when it holds one of them, when a new or
@@ -228,22 +232,22 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 
 ### Coming from `@m1212e/rumble`
 
-| Before (Pothos and Yoga)                         | Now                                                              |
-| ------------------------------------------------ | ---------------------------------------------------------------- |
-| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                  |
-| `where` objects in abilities                     | filter builders: `(p) => p.ownerId.eq(id)`                       |
-| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve })`                      |
-| `createYoga()`                                   | `handle(request)`, a fetch handler                               |
-| `createSofa()`                                   | `rest: true`                                                     |
-| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL           |
-| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`              |
-| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction   |
-| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth            |
-| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
-| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                           |
-| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options              |
-| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name |
-| client generation                                | not ported yet                                                   |
+| Before (Pothos and Yoga)                         | Now                                                                     |
+| ------------------------------------------------ | ----------------------------------------------------------------------- |
+| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                         |
+| `where` objects in abilities                     | filter builders: `(p) => p.ownerId.eq(id)`                              |
+| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve })`                             |
+| `createYoga()`                                   | `handle(request)`, a fetch handler                                      |
+| `createSofa()`                                   | `rest: true`                                                            |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                  |
+| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`                     |
+| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction          |
+| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                   |
+| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                               |
+| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                  |
+| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                     |
+| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name        |
+| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble-next/client` |
 
 ## Rust
 

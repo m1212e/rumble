@@ -40,6 +40,14 @@ const page = await r.handle(
   new Request("http://localhost/graphql/_assets/graphiql.js"),
 );
 if (page.status !== 200) throw new Error(`graphiql.js: ${page.status}`);
+// a typed client, importing its runtime from the package (checked by app.ts)
+await r.clientCreator({
+  outputPath: "./generated",
+  apiUrl: "http://localhost/graphql",
+});
+const runtime = await import("@m1212e/rumble-next/client");
+if (typeof runtime.makeLiveQuery !== "function")
+  throw new Error("client runtime");
 console.log("node ok", JSON.stringify(body));
 await pool.query("drop schema rumble_pack cascade");
 await pool.end();

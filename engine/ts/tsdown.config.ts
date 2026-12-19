@@ -7,6 +7,7 @@ import packagejson from "./package.json" with { type: "json" };
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    client: "src/client/index.ts",
     wasm: "src/wasm.ts",
     "wasm.workerd": "src/wasm.workerd.ts",
     "wasm.edge-light": "src/wasm.edge-light.ts",
