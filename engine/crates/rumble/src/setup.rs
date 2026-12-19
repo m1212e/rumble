@@ -63,6 +63,10 @@ pub async fn rumble<D: Driver>(
     /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
     /// are AI callers (see [`Builder::hide_from_ai`]).
     mcp: Option<crate::McpConfig>,
+    /// Sees every MCP tool call with the caller's context, e.g. for an
+    /// audit log of what agents did.
+    #[builder(with = |f: impl Fn(crate::McpCall, &crate::Ctx) + Send + Sync + 'static| Arc::new(f) as crate::McpCallHook)]
+    on_mcp_call: Option<crate::McpCallHook>,
     /// Shares changes with other instances so their live queries see them:
     /// [`crate::pubsub::PostgresPubSub`], [`crate::pubsub::RedisPubSub`] or your own.
     #[builder(with = |p: impl PubSubBackend| Arc::new(p) as Arc<dyn PubSubBackend>)]
@@ -100,6 +104,7 @@ pub async fn rumble<D: Driver>(
         change_feed: change_feed.map(Toggle::With),
     });
     b.schema.errors.report = on_error;
+    b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
     b.telemetry = telemetry.unwrap_or_default();
     Ok(b)

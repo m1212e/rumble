@@ -164,18 +164,28 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   answers 401 unless it has another code; any other error is 500.
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
-  the `initialize` based versions). Every query is a tool, mutations with
-  `mutations: true`; calls run through the caller's abilities, with the
+  the `initialize` based versions). Every query is a tool; mutations one by
+  one with `mcp: true` on the field (`mcp: { confirm: true }`: the first call
+  answers with a preview, the agent calls again with `confirm: true`), or all
+  with `mutations: true`. Calls run through the caller's abilities, with the
   context built as for any request (`extra.mcp` is `true`). Single-row
   queries are resources (`rumble://post/{id}`, `resources/read`), and
   `subscriptions/listen` (2026-07-28) with `resourceSubscriptions` streams
   `notifications/resources/updated` as server-sent events whenever a
   subscribed row changes, through live queries and the caller's abilities.
+  `oauth: { resource, authorizationServers }` makes the endpoint an OAuth
+  protected resource (RFC 9728 metadata at
+  `/.well-known/oauth-protected-resource/mcp`, 401 with `WWW-Authenticate`
+  without a token or when `context` throws an unauthenticated error); the
+  context function checks the token. `onMcpCall(call, ctx)` sees every tool
+  call (`tool`, `arguments`, `outcome`: done, preview or failed) for an
+  audit log.
 - **Privacy from AI:** `r.abilityBuilder.users.hideFromAI(["email", "iban"])`
   hides columns from AI callers on every row, whatever their rules grant;
   `hideFromAI()` without columns hides the table. Callers over MCP are AI
   callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
-  GraphQL). MCP offers no tools or fields for what is hidden.
+  GraphQL). MCP offers no tools or fields for what is hidden, and AI callers
+  can't filter or sort by a hidden column.
 - **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
   `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
   and `r.objectType("Point", { fields })` return their name as a typed

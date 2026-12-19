@@ -74,6 +74,14 @@ export type * from "./types";
 const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
 
 /** Webhook delivery for subscriptions (see the `rest` option). */
+/** One MCP tool call, as `onMcpCall` sees it. */
+export type McpCall = {
+  tool: string;
+  arguments: unknown;
+  outcome: "done" | "preview" | "failed";
+  error?: string;
+};
+
 /** What `onError` learns about an error besides its message. */
 export type ErrorInfo = {
   /** The OpenTelemetry trace of the failed operation, with `otel` on. */
@@ -157,6 +165,12 @@ export type RumbleOptions<
    * (with `otel` on), so the log line and the trace find each other.
    */
   onError?: (message: string, info: ErrorInfo) => void;
+  /**
+   * Sees every MCP tool call with the caller's context, e.g. for an audit
+   * log of what agents did. `outcome` is `done`, `preview` (a mutation with
+   * `mcp: { confirm: true }` that was not confirmed yet) or `failed`.
+   */
+  onMcpCall?: (call: McpCall, ctx: Ctx) => void;
   /** As in `Options`, plus `webhooks`: subscriptions delivered to URLs, as SOFA did (`POST {basePath}/webhook`). */
   rest?: Toggle<RestConfig & { webhooks?: boolean | WebhookOptions }>;
   /**
@@ -276,6 +290,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
   if (webhooks) configureWebhooks(builder, webhooks);
   const report = options.onError ?? logError;
   builder.onError(report);
+  if (options.onMcpCall) builder.onMcpCall(options.onMcpCall);
   const onError = (message: string) => report(message, {});
   await configureTelemetry(builder, options);
   const instance = crypto.randomUUID();
@@ -502,6 +517,7 @@ export async function rumble<
       name,
       description: config.description,
       args: Object.entries(config.args ?? {}),
+      mcp: config.mcp,
       resolve: resolver(config),
     };
     if (typeof type === "string") return { ...base, type };

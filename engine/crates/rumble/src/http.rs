@@ -130,9 +130,30 @@ impl Rumble {
         if let Some(refused) = self.refuse(&request) {
             return secure(refused);
         }
+        if let Some(mcp) = config.mcp.as_ref() {
+            if crate::mcp::is_metadata_path(mcp, &request.url) && request.method.eq_ignore_ascii_case("GET") {
+                let mut response = mcp.oauth.as_ref().expect("metadata path implies oauth").metadata();
+                // any client may read it, browsers included
+                response.headers.push(("access-control-allow-origin".into(), "*".into()));
+                return secure(response);
+            }
+        }
         if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url)) {
             if !request.method.eq_ignore_ascii_case("OPTIONS") {
-                let mut response = self.mcp(mcp, &request, context(&request)).await;
+                let mut response = match &mcp.oauth {
+                    // no token: tell the client where to sign in
+                    Some(oauth) if !crate::mcp::McpOAuth::has_bearer(&request) => {
+                        let mut res = HttpResponse::new(401, "application/json", r#"{"error":"sign in first"}"#);
+                        res.headers.push(oauth.challenge());
+                        res
+                    }
+                    _ => self.mcp(mcp, &request, context(&request)).await,
+                };
+                if let (Some(oauth), 401) = (&mcp.oauth, response.status) {
+                    if !response.headers.iter().any(|(k, _)| k == "www-authenticate") {
+                        response.headers.push(oauth.challenge());
+                    }
+                }
                 if let (Some(cors), Some(origin)) = (&config.cors, origin) {
                     cors_headers(cors, &origin, &request, &mut response);
                 }

@@ -551,6 +551,107 @@ async fn mcp_tools_and_ai_privacy() {
     assert!(call["result"]["structuredContent"]["result"].get("posts").is_none(), "{call}");
 }
 
+/// Letting an agent act for a person: OAuth sign-in, mutations offered one
+/// by one (confirmed ones preview first), hidden columns that can't be
+/// probed, and every call logged.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_confirmation_oauth_and_audit() {
+    use rumble::{Body, HttpRequest, McpConfig, McpOAuth};
+    use std::sync::Mutex;
+    #[derive(rumble::Args)]
+    struct Notify {
+        id: String,
+    }
+    let Some(url) = database("mcp_safety") else { return };
+    let log: Arc<Mutex<Vec<(String, &'static str)>>> = Default::default();
+    let sent: Arc<Mutex<Vec<String>>> = Default::default();
+    let oauth = McpOAuth {
+        resource: "https://app.example.org/mcp".into(),
+        authorization_servers: vec!["https://auth.example.org".into()],
+        ..Default::default()
+    };
+    let mut b = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .mcp(McpConfig { oauth: Some(oauth), ..Default::default() })
+        .on_mcp_call({
+            let log = log.clone();
+            move |call, _ctx| log.lock().unwrap().push((call.tool, call.outcome))
+        })
+        .build()
+        .await
+        .unwrap();
+    b.allow::<User>("read");
+    b.hide_columns_from_ai::<User>(["name"]);
+    b.implement_object::<User>();
+    b.implement_query::<User>();
+    let sent2 = sent.clone();
+    b.mutation_field("notify").mcp_tool_confirmed().resolve(move |r: rumble::Resolve<(), Notify>| {
+        let sent = sent2.clone();
+        async move {
+            sent.lock().unwrap().push(r.args.id.clone());
+            Ok(true)
+        }
+    });
+    b.mutation_field("wipe").resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
+    let r = b.finish().unwrap();
+
+    let request = |method: &str, url: &str, token: Option<&str>, body: serde_json::Value| HttpRequest {
+        method: method.into(),
+        url: url.into(),
+        headers: [("content-type".to_string(), "application/json".to_string())]
+            .into_iter()
+            .chain(token.map(|t| ("authorization".to_string(), format!("Bearer {t}"))))
+            .collect(),
+        body: body.to_string().into_bytes(),
+    };
+    let send = |req: HttpRequest| {
+        let r = r.clone();
+        async move {
+            let res = r.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
+            let challenge = res.headers.iter().find(|(k, _)| k == "www-authenticate").map(|(_, v)| v.clone());
+            let Body::Bytes(bytes) = res.body else { panic!("stream") };
+            (res.status, challenge, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
+        }
+    };
+    let tool = |name: &str, args: serde_json::Value| {
+        request("POST", "/mcp", Some("t"), serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args }
+        }))
+    };
+
+    // OAuth: the metadata, and a challenge for requests without a token
+    let (status, _, meta) = send(request("GET", "/.well-known/oauth-protected-resource/mcp", None, serde_json::json!(null))).await;
+    assert_eq!(status, 200);
+    assert_eq!(meta["authorization_servers"], serde_json::json!(["https://auth.example.org"]));
+    let (status, challenge, _) = send(request("POST", "/mcp", None, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))).await;
+    assert_eq!(status, 401);
+    assert_eq!(
+        challenge.as_deref(),
+        Some(r#"Bearer resource_metadata="https://app.example.org/.well-known/oauth-protected-resource/mcp""#)
+    );
+
+    // only the opted-in mutation is a tool; it previews until confirmed
+    let (_, _, list) = send(request("POST", "/mcp", Some("t"), serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"notify") && !names.contains(&"wipe"), "{names:?}");
+    let (_, _, preview) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
+    assert_eq!(preview["result"]["structuredContent"]["preview"], true, "{preview}");
+    assert!(sent.lock().unwrap().is_empty());
+    let (_, _, done) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": true }))).await;
+    assert_eq!(done["result"]["structuredContent"]["result"], true, "{done}");
+    assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string()]);
+
+    // a column hidden from AI can't be filtered by
+    let (_, _, probe) = send(tool("users", serde_json::json!({ "where": { "name": { "eq": "Ada" } } }))).await;
+    assert_eq!(probe["result"]["isError"], true, "{probe}");
+
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![("notify".to_string(), "preview"), ("notify".to_string(), "done"), ("users".to_string(), "failed")]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn subscriptions_end_and_are_counted() {
     use futures_util::StreamExt;

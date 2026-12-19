@@ -114,7 +114,15 @@ impl Session {
             };
             abilities.insert(m, self.ability(m, a).await?);
         }
-        let guard = where_input::Guard { abilities };
+        let mut hidden = HashMap::new();
+        if self.is_ai() {
+            for m in abilities.keys() {
+                if let Some(Some(columns)) = self.inner.abilities.ai_hidden.get(m) {
+                    hidden.insert(*m, columns.clone());
+                }
+            }
+        }
+        let guard = where_input::Guard { abilities, hidden };
         let m = meta.model(model);
         for (name, value) in args {
             if matches!(value, Gql::Null) {
@@ -134,6 +142,7 @@ impl Session {
                                 Gql::Null => continue,
                                 _ => Direction::Asc,
                             };
+                            guard.usable(model, &meta, c.index, "sort")?;
                             match guard.visible(model, c.index) {
                                 Expr::Value(Value::Bool(true)) => {
                                     out.order.push((Path::field(model, c.index).into_stmt(), dir))

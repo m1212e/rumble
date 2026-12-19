@@ -278,7 +278,20 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
         args,
         description: get("description")?.as_string(),
         resolve: resolver,
+        mcp: mcp_tool(get("mcp")?)?,
     })
+}
+
+/// `mcp: true` or `mcp: { confirm }` of a field.
+fn mcp_tool(value: JsValue) -> Result<Option<rumble::McpTool>, JsValue> {
+    if value.is_undefined() || value.is_null() || value == JsValue::FALSE {
+        return Ok(None);
+    }
+    if value == JsValue::TRUE {
+        return Ok(Some(rumble::McpTool::default()));
+    }
+    let confirm = Reflect::get(&value, &JsValue::from_str("confirm"))?.as_bool().unwrap_or(false);
+    Ok(Some(rumble::McpTool { confirm }))
 }
 
 /// A JS async iterator as a stream. Dropping the stream aborts the
@@ -682,6 +695,28 @@ impl EngineBuilder {
                     let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
                 }
                 let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
+            }));
+            Ok(())
+        })
+    }
+
+    /// `hook(call, ctx)` sees every MCP tool call.
+    #[wasm_bindgen(js_name = onMcpCall)]
+    pub fn on_mcp_call(&self, hook: Function) -> Result<(), JsValue> {
+        let f = SendWrapper::new(hook);
+        with(self, |b| {
+            b.on_mcp_call = Some(Arc::new(move |call: rumble::McpCall, ctx: &rumble::Ctx| {
+                let info = js_sys::Object::new();
+                let set = |k: &str, v: &JsValue| {
+                    let _ = Reflect::set(&info, &JsValue::from_str(k), v);
+                };
+                set("tool", &JsValue::from_str(&call.tool));
+                set("arguments", &json_to_js(&call.arguments).unwrap_or(JsValue::NULL));
+                set("outcome", &JsValue::from_str(call.outcome));
+                if let Some(e) = &call.error {
+                    set("error", &JsValue::from_str(e));
+                }
+                let _ = f.call2(&JsValue::NULL, &info, &ctx_js(ctx));
             }));
             Ok(())
         })

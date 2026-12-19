@@ -199,6 +199,14 @@ export type FieldConfig<
   nullable?: boolean;
   args?: A;
   description?: string;
+  /**
+   * Mutations only: offers this mutation to AI agents as an MCP tool,
+   * without turning on every mutation (`mcp: { mutations: true }`). With
+   * `confirm`, the first call answers with a preview and the agent has to
+   * call again with `confirm: true`: for changes that reach people or can't
+   * be undone.
+   */
+  mcp?: boolean | { confirm?: boolean };
   resolve: (
     parent: Parent,
     args: ArgsOf<A>,

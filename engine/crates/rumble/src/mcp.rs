@@ -2,7 +2,9 @@
 //! AI agents, generated from the schema like the REST routes.
 //!
 //! - Every root query field is a tool (`posts`, `post`, `postsCount`, your
-//!   own query fields); mutation fields only with [`McpConfig::mutations`].
+//!   own query fields); mutation fields with [`McpConfig::mutations`], or
+//!   one by one ([`crate::McpTool`], optionally confirmed: the first call
+//!   answers with a preview, the agent calls again with `confirm: true`).
 //! - Tool arguments are the field's arguments, as JSON Schema. A call runs
 //!   the field through the normal engine with the caller's context, so
 //!   abilities, masks and app filters apply. Related rows come in full for
@@ -55,6 +57,105 @@ pub struct McpConfig {
     /// Browser origins that may call the endpoint, besides the CORS origins
     /// and the server's own.
     pub allowed_origins: Vec<String>,
+    /// Sign-in with OAuth 2.1: the endpoint becomes a protected resource
+    /// (RFC 9728), so MCP clients find your authorization server and send
+    /// its access tokens. Checking a token stays in your context function:
+    /// fail it with an unauthenticated error and the client is asked to
+    /// sign in again.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub oauth: Option<McpOAuth>,
+}
+
+/// One tool call over MCP, for an audit log (see `Builder::on_mcp_call`).
+#[derive(Clone, Debug)]
+pub struct McpCall {
+    /// The tool, i.e. the root field.
+    pub tool: String,
+    /// The arguments as the agent sent them.
+    pub arguments: Json,
+    /// `done`, `preview` (a confirmed tool that was not confirmed yet) or
+    /// `failed`.
+    pub outcome: &'static str,
+    /// What failed, for `failed`.
+    pub error: Option<String>,
+}
+
+/// Sees every MCP tool call with the caller's context.
+pub type McpCallHook = std::sync::Arc<dyn Fn(McpCall, &Ctx) + Send + Sync>;
+
+/// The endpoint as an OAuth protected resource.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpOAuth {
+    /// The endpoint's public URL, which tokens must be issued for, e.g.
+    /// `https://app.example.org/mcp`.
+    pub resource: String,
+    /// Issuer URLs of the authorization servers that sign callers in.
+    pub authorization_servers: Vec<String>,
+    /// Scopes clients may ask for.
+    pub scopes_supported: Vec<String>,
+    /// A name for the resource that sign-in screens show.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub resource_name: Option<String>,
+}
+
+impl McpOAuth {
+    /// Where the metadata is served: the well-known prefix before the
+    /// resource's path (`/.well-known/oauth-protected-resource/mcp`).
+    pub fn metadata_path(&self) -> String {
+        format!("/.well-known/oauth-protected-resource{}", url_path(&self.resource).trim_end_matches('/'))
+    }
+
+    fn metadata_url(&self) -> String {
+        let origin = match self.resource.find("://") {
+            Some(i) => match self.resource[i + 3..].find('/') {
+                Some(j) => &self.resource[..i + 3 + j],
+                None => &self.resource,
+            },
+            None => "",
+        };
+        format!("{origin}{}", self.metadata_path())
+    }
+
+    /// The `WWW-Authenticate` header of a 401, pointing clients at the metadata.
+    pub(crate) fn challenge(&self) -> (String, String) {
+        ("www-authenticate".into(), format!("Bearer resource_metadata=\"{}\"", self.metadata_url()))
+    }
+
+    /// The protected resource metadata document.
+    pub(crate) fn metadata(&self) -> HttpResponse {
+        let mut doc = json!({
+            "resource": self.resource,
+            "authorization_servers": self.authorization_servers,
+            "bearer_methods_supported": ["header"],
+        });
+        if !self.scopes_supported.is_empty() {
+            doc["scopes_supported"] = json!(self.scopes_supported);
+        }
+        if let Some(name) = &self.resource_name {
+            doc["resource_name"] = json!(name);
+        }
+        let mut res = HttpResponse::new(200, "application/json", doc.to_string());
+        res.headers.push(("cache-control".into(), "max-age=3600".into()));
+        res
+    }
+
+    /// Whether a request carries a bearer token at all.
+    pub(crate) fn has_bearer(request: &HttpRequest) -> bool {
+        request
+            .header("authorization")
+            .is_some_and(|a| a.len() > 7 && a[..7].eq_ignore_ascii_case("bearer "))
+    }
+}
+
+/// The path of a URL, without query or fragment.
+fn url_path(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    match path.find("://") {
+        Some(i) => path[i + 3..].find('/').map(|j| &path[i + 3 + j..]).unwrap_or("/"),
+        None => path,
+    }
 }
 
 impl Default for McpConfig {
@@ -67,6 +168,7 @@ impl Default for McpConfig {
             version: "1.0.0".into(),
             instructions: None,
             allowed_origins: vec![],
+            oauth: None,
         }
     }
 }
@@ -107,12 +209,12 @@ impl McpConfig {
 
 /// Whether `url` addresses the MCP endpoint.
 pub fn is_mcp_path(config: &McpConfig, url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let path = match path.find("://") {
-        Some(i) => path[i + 3..].find('/').map(|j| &path[i + 3 + j..]).unwrap_or("/"),
-        None => path,
-    };
-    path.trim_end_matches('/') == config.path.trim_end_matches('/')
+    url_path(url).trim_end_matches('/') == config.path.trim_end_matches('/')
+}
+
+/// Whether `url` addresses the endpoint's OAuth metadata.
+pub fn is_metadata_path(config: &McpConfig, url: &str) -> bool {
+    config.oauth.as_ref().is_some_and(|o| url_path(url).trim_end_matches('/') == o.metadata_path())
 }
 
 /// A JSON-RPC error answer.
@@ -272,9 +374,14 @@ impl Rumble {
     fn tool_routes<'a>(&'a self, config: &'a McpConfig) -> impl Iterator<Item = &'a Route> {
         self.routes.iter().filter(move |r| match r.kind {
             Kind::Query => true,
-            Kind::Mutation => config.mutations,
+            Kind::Mutation => config.mutations || self.mcp_tools.contains_key(&r.field),
             Kind::Subscription => false,
         } && !self.ai_hide.types.contains(named(&r.ty)))
+    }
+
+    /// Whether `route` runs only once the agent confirms it.
+    fn confirms(&self, route: &Route) -> bool {
+        route.kind == Kind::Mutation && self.mcp_tools.get(&route.field).is_some_and(|t| t.confirm)
     }
 
     fn mcp_tools(&self, config: &McpConfig) -> Vec<Json> {
@@ -299,6 +406,16 @@ impl Rumble {
                     }
                     i += 1;
                 }
+                let confirm = self.confirms(r);
+                if confirm {
+                    props.insert(
+                        CONFIRM.into(),
+                        json!({
+                            "type": "boolean",
+                            "description": "Leave out to get a preview of what would happen; true to do it."
+                        }),
+                    );
+                }
                 let mut input = json!({ "type": "object", "properties": props, "required": required });
                 if !defs.is_empty() {
                     input["$defs"] = Json::Object(defs);
@@ -317,7 +434,7 @@ impl Rumble {
                     "annotations": {
                         "readOnlyHint": query,
                         "idempotentHint": query,
-                        "destructiveHint": !query && r.field.starts_with("delete"),
+                        "destructiveHint": !query && (confirm || r.field.starts_with("delete")),
                         "openWorldHint": false,
                     },
                 })
@@ -335,15 +452,29 @@ impl Rumble {
         let Some(route) = self.tool_routes(config).find(|r| r.field == name) else {
             return Err(Fail::new(200, -32602, format!("unknown tool `{name}`")));
         };
-        let args = match params.get("arguments") {
-            Some(Json::Object(a)) => a.clone(),
-            None | Some(Json::Null) => Map::new(),
-            Some(_) => return Ok(tool_error("send the arguments as an object")),
-        };
-        if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
-            return Ok(tool_error(&format!("unknown argument `{k}`")));
-        }
         let ctx = self.mcp_context(ctx).await?;
+        let sent = params.get("arguments").cloned().unwrap_or(Json::Null);
+        let (result, outcome, error) = self.run_tool(config, route, &sent, ctx.clone()).await;
+        if let Some(hook) = &self.mcp_call_hook {
+            hook(McpCall { tool: route.field.clone(), arguments: sent, outcome, error }, &ctx);
+        }
+        Ok(result)
+    }
+
+    /// A tool's result, its outcome and what failed.
+    async fn run_tool(&self, config: &McpConfig, route: &Route, sent: &Json, ctx: Ctx) -> (Json, &'static str, Option<String>) {
+        let failed = |message: String| (tool_error(&message), "failed", Some(message));
+        let mut args = match sent {
+            Json::Object(a) => a.clone(),
+            Json::Null => Map::new(),
+            _ => return failed("send the arguments as an object".into()),
+        };
+        if self.confirms(route) && args.remove(CONFIRM) != Some(Json::Bool(true)) {
+            return (preview(route, &args), "preview", None);
+        }
+        if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+            return failed(format!("unknown argument `{k}`"));
+        }
         let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
         let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
@@ -351,20 +482,20 @@ impl Rumble {
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
         let errors: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
         if !errors.is_empty() && value.is_null() {
-            return Ok(tool_error(&errors.join("\n")));
+            return failed(errors.join("\n"));
         }
         let mut text = serde_json::to_string(&value).unwrap_or_default();
         if !errors.is_empty() {
             text.push_str(&format!("\n\nSome fields could not be read: {}", errors.join("; ")));
         }
-        Ok(json!({
+        let result = json!({
             "content": [{ "type": "text", "text": text }],
             "structuredContent": { "result": value },
             "isError": false,
-        }))
+        });
+        (result, "done", None)
     }
 
-    /// Browsers may only call from allowed origins (DNS rebinding).
     fn origin_allowed(&self, config: &McpConfig, request: &HttpRequest) -> bool {
         let Some(origin) = request.header("origin") else { return true };
         let host = origin.split("://").nth(1).unwrap_or(origin);
@@ -433,6 +564,23 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// The argument a confirmed tool runs with.
+const CONFIRM: &str = "confirm";
+
+/// What a confirmed tool would do, instead of doing it.
+fn preview(route: &Route, args: &Map<String, Json>) -> Json {
+    let text = format!(
+        "Nothing happened yet. `{}` would run with {}. Show this to the user, and call the tool again with the same arguments and `\"confirm\": true` once they agree.",
+        route.field,
+        Json::Object(args.clone())
+    );
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": { "preview": true, "tool": route.field, "arguments": args },
+        "isError": false,
+    })
 }
 
 fn tool_error(message: &str) -> Json {

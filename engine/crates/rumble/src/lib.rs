@@ -57,11 +57,11 @@ pub use rumble_derive::{Args, Enum, Input, Output};
 pub use serde_json::{Map as JsonMap, Value as Json};
 pub use error::Error;
 pub use graphql::{
-    CountConfig, CustomField, SubscriptionDef, Subscriber, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
+    CountConfig, CustomField, McpTool, SubscriptionDef, Subscriber, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig,
 };
 pub use rest::RestConfig;
-pub use mcp::McpConfig;
+pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
 pub use options::{Options, Toggle};
 pub use setup::{rumble, ErrorReport, Setup};
 pub use pubsub::PubSubBackend;
@@ -119,6 +119,9 @@ pub struct Builder {
     /// Collects the changes that arrive within this window into one run of
     /// a live query (default 100 ms).
     pub live_query_debounce: Option<std::time::Duration>,
+    /// Sees every MCP tool call with the caller's context, e.g. for an
+    /// audit log of what agents did.
+    pub on_mcp_call: Option<mcp::McpCallHook>,
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -157,6 +160,7 @@ impl Builder {
             change_feed: None,
             ui_assets: ui::embedded(),
             live_query_debounce: Some(std::time::Duration::from_millis(100)),
+            on_mcp_call: None,
         })
     }
 
@@ -227,6 +231,9 @@ impl Builder {
         if let (Some(feed), Some(spawn), Some(sleep)) = (self.change_feed, &self.spawn, &self.sleep) {
             change_feed::start(&inner, feed, spawn, sleep.clone(), errors.report.clone());
         }
+        let mcp_tools = Arc::new(
+            self.schema.mutation_fields.iter().filter_map(|f| f.mcp.map(|t| (f.name.clone(), t))).collect(),
+        );
         let subscriptions = Arc::new(Subscriptions {
             max_lifetime: self.max_subscription_lifetime,
             sleep: self.sleep,
@@ -235,7 +242,7 @@ impl Builder {
             multiplex: self.multiplex_live_queries,
             groups: Default::default(),
         });
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, subscriptions, ui: self.ui_assets })
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, subscriptions, ui: self.ui_assets })
     }
 }
 
@@ -344,6 +351,10 @@ pub struct Rumble {
     http: Arc<HttpConfig>,
     /// What generated selections leave out for AI callers.
     ai_hide: Arc<rest::Hide>,
+    /// Sees every MCP tool call.
+    mcp_call_hook: Option<mcp::McpCallHook>,
+    /// Mutation fields offered as MCP tools one by one.
+    mcp_tools: Arc<std::collections::HashMap<String, McpTool>>,
     subscriptions: Arc<Subscriptions>,
     ui: Option<ui::Assets>,
 }

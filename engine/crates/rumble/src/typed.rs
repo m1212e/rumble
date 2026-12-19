@@ -322,9 +322,24 @@ pub struct FieldBuilder<'a> {
     output: Option<crate::Output>,
     args: Vec<(String, String)>,
     description: Option<String>,
+    mcp: Option<crate::McpTool>,
 }
 
 impl FieldBuilder<'_> {
+    /// Offers this mutation to AI agents as an MCP tool.
+    pub fn mcp_tool(mut self) -> Self {
+        self.mcp = Some(crate::McpTool::default());
+        self
+    }
+
+    /// Offers this mutation as an MCP tool that runs only when the agent
+    /// calls it a second time with `confirm: true`; the first call answers
+    /// with a preview.
+    pub fn mcp_tool_confirmed(mut self) -> Self {
+        self.mcp = Some(crate::McpTool { confirm: true });
+        self
+    }
+
     /// An argument and its GraphQL type, e.g. `.arg("id", "ID!")`, for
     /// [`Raw`](crate::Raw) arguments.
     pub fn arg(mut self, name: &str, ty: &str) -> Self {
@@ -394,7 +409,7 @@ impl FieldBuilder<'_> {
                 args.push((name, ty));
             }
         }
-        let field = crate::CustomField { name: self.name, output, args, description: self.description, resolve };
+        let field = crate::CustomField { name: self.name, output, args, description: self.description, resolve, mcp: self.mcp };
         match self.place {
             Place::Query => self.schema.query_fields.push(field),
             Place::Mutation => self.schema.mutation_fields.push(field),
@@ -480,7 +495,7 @@ impl SubscriptionBuilder<'_> {
 
 impl Builder {
     fn field_builder(&mut self, place: Place, name: &str) -> FieldBuilder<'_> {
-        FieldBuilder { schema: &mut self.schema, place, name: name.into(), output: None, args: vec![], description: None }
+        FieldBuilder { schema: &mut self.schema, place, name: name.into(), output: None, args: vec![], description: None, mcp: None }
     }
 
     /// A custom query field.

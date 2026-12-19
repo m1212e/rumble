@@ -23,9 +23,22 @@ use crate::Error;
 ///   needs the columns the relation joins on to be exposed
 pub struct Guard {
     pub abilities: HashMap<ModelId, Arc<Resolved>>,
+    /// Columns hidden from an AI caller: filtering or sorting by them is
+    /// refused, not just matched against nothing, so the caller learns why.
+    pub hidden: HashMap<ModelId, Vec<usize>>,
 }
 
 impl Guard {
+    /// An error if `index` of `model` is hidden from this caller.
+    pub fn usable(&self, model: ModelId, meta: &Meta, index: usize, what: &str) -> Result<(), Error> {
+        if self.hidden.get(&model).is_some_and(|h| h.contains(&index)) {
+            let m = meta.model(model);
+            let name = m.columns.iter().find(|c| c.index == index).map(|c| c.name.as_str()).unwrap_or("?");
+            return Err(Error::forbidden(format!("cannot {what} by `{name}` of `{}`: it is hidden from AI callers", m.name)));
+        }
+        Ok(())
+    }
+
     fn ability(&self, model: ModelId) -> Option<&Resolved> {
         self.abilities.get(&model).map(|a| &**a)
     }
@@ -111,6 +124,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
             "NOT" => operands.push(filter::not(to_guarded_expr(meta, model, value, guard)?)),
             _ => {
                 if let Some(column) = m.column(key) {
+                    guard.usable(model, meta, column.index, "filter")?;
                     let path = Path::field(model, column.index);
                     operands.push(filter::and(vec![
                         guard.visible(model, column.index),
