@@ -51,7 +51,8 @@ struct Table {
 
 pub(crate) struct Feed {
     config: ChangeFeed,
-    tables: HashMap<String, Table>,
+    /// By schema (none: the connection's) and table.
+    tables: HashMap<(Option<String>, String), Table>,
     sleep: crate::webhook::Sleep,
     report: Option<Report>,
 }
@@ -71,7 +72,8 @@ impl Feed {
                         _ => None,
                     })
                     .collect();
-                (schema.table_for(m.id).name.clone(), Table { model: m.name.clone(), keys })
+                let (in_schema, table) = crate::sql_bridge::split_table_name(&schema.table_for(m.id).name);
+                ((in_schema.map(str::to_string), table.to_string()), Table { model: m.name.clone(), keys })
             })
             .collect();
         Self { config, tables, sleep, report }
@@ -158,10 +160,12 @@ impl Feed {
     fn changes(&self, schema: &str, lines: &[String]) -> Vec<Change> {
         let changes = lines.iter().filter_map(|line| {
             let ((s, table), kind, tuples) = parse_line(line)?;
-            if s != schema {
-                return None;
-            }
-            let t = self.tables.get(table)?;
+            // tables without a schema are in the connection's
+            let t = match self.tables.get(&(Some(s.to_string()), table.to_string())) {
+                Some(t) => t,
+                None if s == schema => self.tables.get(&(None, table.to_string()))?,
+                None => return None,
+            };
             let Some(kind) = kind else { return Some(Change::any(t.model.clone())) };
             let key = |tuple: Vec<(&str, String)>| -> Option<String> {
                 let values: HashMap<&str, String> = tuple.into_iter().collect();

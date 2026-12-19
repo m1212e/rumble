@@ -30,6 +30,9 @@ pub struct CatalogModel {
     pub name: String,
     /// Database table, e.g. `posts`.
     pub table: String,
+    /// Postgres schema of the table; the connection's `search_path` without.
+    #[serde(default)]
+    pub schema: Option<String>,
     pub fields: Vec<CatalogField>,
 }
 
@@ -345,7 +348,7 @@ impl Catalog {
                         index: 0,
                     },
                 },
-                table_name: model.table.clone(),
+                table_name: crate::sql_bridge::table_name(model.schema.as_deref(), &model.table),
                 indices,
                 version_field: None,
             }));

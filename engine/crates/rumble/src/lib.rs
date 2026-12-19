@@ -646,7 +646,7 @@ impl Rumble {
         self.inner
             .meta
             .models()
-            .find(|m| schema.table_for(m.id).name == table)
+            .find(|m| sql_bridge::split_table_name(&schema.table_for(m.id).name).1 == table)
             .map_or_else(|| table.to_owned(), |m| m.name.clone())
     }
 

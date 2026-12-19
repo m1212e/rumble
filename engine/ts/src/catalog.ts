@@ -1,7 +1,13 @@
 // Turns a drizzle schema and its relations into the catalog the engine
 // builds its Toasty models from.
 
-import { getColumns, getTableName, is, View } from "drizzle-orm";
+import {
+  getColumns,
+  getTableName,
+  getTableSchema,
+  is,
+  View,
+} from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { RumbleError } from "./error";
 
@@ -21,6 +27,8 @@ type CatalogField = {
 type CatalogModel = {
   name: string;
   table: string;
+  /** Postgres schema (`pgSchema`); the connection's `search_path` without. */
+  schema?: string;
   fields: CatalogField[];
 };
 export type Catalog = { models: CatalogModel[] };
@@ -128,7 +136,12 @@ function tableModel(key: string, entry: any) {
     throw new RumbleError(`table "${key}" has no primary key`);
   }
   return {
-    model: { name: key, table: getTableName(entry.table), fields },
+    model: {
+      name: key,
+      table: getTableName(entry.table),
+      schema: getTableSchema(entry.table),
+      fields,
+    },
     info: { columns: Object.keys(cols), primaryKey },
   };
 }

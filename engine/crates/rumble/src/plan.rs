@@ -100,7 +100,10 @@ impl<'a> Compiler<'a> {
     }
 
     fn table(&self, model: ModelId) -> String {
-        quote(&self.schema.table_for(model).name)
+        match crate::sql_bridge::split_table_name(&self.schema.table_for(model).name) {
+            (Some(schema), table) => format!("{}.{}", quote(schema), quote(table)),
+            (None, table) => quote(table),
+        }
     }
 
     fn column(&self, model: ModelId, index: usize) -> Result<&'a db::Column> {
