@@ -621,18 +621,30 @@ impl Session {
         let params = std::mem::take(&mut c.params);
         drop(c);
 
-        let mut query = toasty::sql::query(sql).column_types([Type::String]);
-        for p in params {
-            query = query.bind_typed(p.value, p.ty);
-        }
-        let mut db = self.db();
-        let rows = query.exec(&mut db).await.map_err(Error::from)?;
-        let text = match rows.into_iter().next() {
-            Some(Value::Record(r)) => match r.fields.into_iter().next() {
-                Some(Value::String(s)) => s,
-                other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
-            },
-            other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
+        // outside transactions, equal statements at the same moment share
+        // one round trip (see `batch`)
+        let text = match &self.tx {
+            None => {
+                let window = match (&self.inner.sleep, self.transport) {
+                    (Some(sleep), "live") => Some((sleep, crate::batch::LIVE_WINDOW)),
+                    _ => None,
+                };
+                self.inner.batcher.read(&self.inner.db, sql, params, window).await?
+            }
+            Some(_) => {
+                let mut query = toasty::sql::query(sql).column_types([Type::String]);
+                for p in params {
+                    query = query.bind_typed(p.value, p.ty);
+                }
+                let rows = query.exec(&mut self.db()).await.map_err(Error::from)?;
+                match rows.into_iter().next() {
+                    Some(Value::Record(r)) => match r.fields.into_iter().next() {
+                        Some(Value::String(s)) => s,
+                        other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
+                    },
+                    other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
+                }
+            }
         };
         let json: Json = serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))?;
         let rows = self.decode_rows(&layout, json)?;

@@ -30,6 +30,8 @@ pub(crate) struct Inner {
     pub debounce: Option<std::time::Duration>,
     /// Idle connections for transactions rumble opens.
     pub tx_connections: crate::tx::Idle,
+    /// Collects equal planned reads into one statement.
+    pub batcher: crate::batch::Batcher,
 }
 
 /// Builds the caller's context again, for live queries that outlast the
@@ -49,7 +51,7 @@ pub struct Session {
     /// What the request's results depend on, to share live query reads.
     touched: std::sync::Mutex<Touched>,
     /// The transaction this session runs in.
-    tx: Option<Arc<crate::tx::TxState>>,
+    pub(crate) tx: Option<Arc<crate::tx::TxState>>,
 }
 
 /// What a request's results depended on so far.

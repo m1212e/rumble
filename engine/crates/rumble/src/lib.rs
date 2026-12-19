@@ -7,6 +7,7 @@
 //! query through Toasty.
 
 pub mod abilities;
+mod batch;
 #[cfg(feature = "axum")]
 pub mod axum;
 #[cfg(feature = "tower")]
@@ -216,6 +217,7 @@ impl Builder {
             sleep: self.sleep.clone(),
             debounce: self.live_query_debounce,
             tx_connections: Default::default(),
+            batcher: Default::default(),
         });
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));

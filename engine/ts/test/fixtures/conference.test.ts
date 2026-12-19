@@ -155,12 +155,44 @@ describe("a conference following one live query", async () => {
       ]);
     const reads = a.statements
       .slice(before)
-      .filter((s) => s.startsWith("SELECT coalesce(json_agg"));
+      .filter((s) => s.includes("json_agg"));
     console.log(
       `fan-out: ${delegates} delegates updated in ${ms.toFixed(0)} ms, ${reads.length} reads, ${a.r.sharedSubscriptionGroups()} groups`,
     );
     for (const s of subs) await s.return!();
   }, 30_000);
+});
+
+describe("live queries of several conferences at once", async () => {
+  const a = await app({ conferences: 3, perConference: 20 });
+
+  test("runs batched into one statement keep every caller's rows apart", async () => {
+    const query = "subscription { speakers { committeeId } }";
+    const people = ["user-0-10", "user-0-11", "user-1-10", "user-2-10"];
+    const subs = people.map((userId) => a.r.subscribe({ query }, { userId }));
+    for (const s of subs) await take(s, 1);
+
+    const before = a.statements.length;
+    // one speaker in each of the first two conferences, at once
+    await Promise.all(
+      ["0", "1"].map((c) =>
+        a.r.execute(
+          {
+            query: `mutation { addSpeaker(committeeId: "com-${c}-0", userId: "user-${c}-12") }`,
+          },
+          { userId: `user-${c}-1` },
+        ),
+      ),
+    );
+    const seen = (
+      await Promise.all(subs.slice(0, 3).map((s) => take(s, 1)))
+    ).map(([r]) => (r as any).data.speakers.map((x: any) => x.committeeId));
+    expect(seen).toEqual([["com-0-0"], ["com-0-0"], ["com-1-0"]]);
+    expect(
+      a.statements.slice(before).some((s) => s.includes("rumble_batch")),
+    ).toBe(true);
+    for (const s of subs) await s.return!();
+  });
 });
 
 describe("servers linked by live queries", async () => {
