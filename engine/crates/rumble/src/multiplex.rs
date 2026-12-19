@@ -56,8 +56,20 @@ impl Spec {
 pub(crate) struct Groups(Mutex<HashMap<String, Weak<Group>>>);
 
 pub(crate) struct Group {
-    results: watch::Receiver<Option<Arc<Response>>>,
+    results: watch::Receiver<Option<Arc<Run>>>,
     stop: AbortHandle,
+}
+
+/// A group's result, with the abilities it ran under (see
+/// [`Session::fingerprint`]): the group's session resolves them afresh
+/// before each run, with the context of the member that started it, so a
+/// member takes a result only when its own abilities still resolve alike.
+pub(crate) struct Run {
+    response: Response,
+    /// `None` when host code saw the context: nobody may take it.
+    fingerprint: Option<String>,
+    /// The abilities the run resolved, `(model, action)`.
+    abilities: std::collections::BTreeSet<(usize, String)>,
 }
 
 impl Drop for Group {
@@ -75,7 +87,7 @@ impl Groups {
 enum State {
     /// Running alone until its first result tells whether it may share.
     Alone { stream: BoxStream<'static, Response>, first: bool },
-    Member { group: Arc<Group>, results: watch::Receiver<Option<Arc<Response>>>, key: String },
+    Member { group: Arc<Group>, results: watch::Receiver<Option<Arc<Run>>> },
     Done,
 }
 
@@ -100,51 +112,59 @@ impl Rumble {
                     return Some((response, State::Alone { stream, first: false }));
                 }
                 let next = match self.join(session, spec).await {
-                    Some((group, key)) => {
+                    Some(group) => {
                         // unseen: the member gets the group's latest result
                         // (dropped later if it equals its own)
                         let results = group.results.clone();
-                        State::Member { group, results, key }
+                        State::Member { group, results }
                     }
                     None => State::Alone { stream, first: false },
                 };
                 Some((response, next))
             }
-            State::Member { group, mut results, key } => {
+            State::Member { group, mut results } => {
                 results.changed().await.ok()?;
-                let response = results.borrow_and_update().clone()?;
+                let run = results.borrow_and_update().clone()?;
                 if let Err(e) = session.renew().await {
                     let error = async_graphql::ServerError::new(e.message().to_owned(), None);
                     return Some((Response::from_errors(vec![error]), State::Done));
                 }
-                let current = session.fingerprint().await.map(|f| format!("{}\u{0}{f}", spec.key()));
-                if current.as_deref() != Some(key.as_str()) {
+                // the result must have run under the abilities this member
+                // has now: neither the member's nor the group's may have
+                // changed since it joined
+                let current = match (session.touched().context_dependent, &run.fingerprint) {
+                    (false, Some(_)) => session.fingerprint_of(&run.abilities).await,
+                    _ => None,
+                };
+                if current.is_none() || current != run.fingerprint {
                     // its abilities changed: run alone again, and maybe join another group
                     drop(group);
                     let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
                     return Box::pin(self.step(State::Alone { stream: alone, first: true }, session, spec)).await;
                 }
-                Some((clone_response(&response), State::Member { group, results, key }))
+                Some((clone_response(&run.response), State::Member { group, results }))
             }
         }
     }
 
     /// The group for this session's subscription, started if needed;
     /// `None` when it can't share or nothing can run a group here.
-    async fn join(&self, session: &Arc<Session>, spec: &Spec) -> Option<(Arc<Group>, String)> {
+    async fn join(&self, session: &Arc<Session>, spec: &Spec) -> Option<Arc<Group>> {
         let spawn = self.subscriptions.spawn.clone()?;
         if !self.subscriptions.multiplex {
             return None;
         }
-        let key = format!("{}\u{0}{}", spec.key(), session.fingerprint().await?);
+        let fingerprint = session.fingerprint().await?;
+        let key = format!("{}\u{0}{fingerprint}", spec.key());
         let mut groups = self.subscriptions.groups.0.lock().unwrap();
         if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
-            return Some((group, key));
+            return Some(group);
         }
         groups.retain(|_, g| g.strong_count() > 0);
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
         let runner = self.session_via(session.ctx(), "live");
+        let checker = runner.clone();
         let trace = runner.errors.clone();
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `live`), a trace that follows from the member that began
@@ -155,12 +175,20 @@ impl Rumble {
         let (tx, rx) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
         let this = self.clone();
+        let group_key = key.clone();
         let task = futures_util::future::Abortable::new(
             async move {
                 while let Some(mut response) = results.next().await {
                     span.in_scope(|| this.finish(&trace, &span, &mut response));
                     *trace.lock().unwrap() = Default::default();
-                    if tx.send(Some(Arc::new(response))).is_err() {
+                    let ran_under = checker.fingerprint().await;
+                    let abilities = checker.touched().abilities;
+                    if ran_under.as_deref() != Some(fingerprint.as_str()) {
+                        // its abilities changed: no new member may join it,
+                        // and members leave it with this result
+                        this.subscriptions.groups.0.lock().unwrap().remove(&group_key);
+                    }
+                    if tx.send(Some(Arc::new(Run { response, fingerprint: ran_under, abilities }))).is_err() {
                         break;
                     }
                 }
@@ -171,7 +199,7 @@ impl Rumble {
             let _ = task.await;
         }));
         let group = Arc::new(Group { results: rx, stop });
-        groups.insert(key.clone(), Arc::downgrade(&group));
-        Some((group, key))
+        groups.insert(key, Arc::downgrade(&group));
+        Some(group)
     }
 }

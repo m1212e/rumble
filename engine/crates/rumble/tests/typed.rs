@@ -397,6 +397,7 @@ async fn custom_fields() {
 }
 
 /// Two instances sharing changes: a live query on one sees a write on the other.
+#[cfg(any(feature = "postgres", feature = "redis"))]
 async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble::PubSubBackend) {
     use futures_util::StreamExt;
     async fn instance(url: &str, pubsub: impl rumble::PubSubBackend) -> rumble::Rumble {
@@ -426,6 +427,7 @@ async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble
     assert_eq!(next(&mut live).await.unwrap().data.into_json().unwrap()["post"]["title"], "Shared");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_pubsub() {
     use rumble::pubsub::PostgresPubSub;
@@ -434,6 +436,7 @@ async fn postgres_pubsub() {
     shares_changes(&url, a, b).await;
 }
 
+#[cfg(feature = "redis")]
 #[tokio::test(flavor = "multi_thread")]
 async fn redis_pubsub() {
     use rumble::pubsub::RedisPubSub;
@@ -638,9 +641,18 @@ async fn mcp_confirmation_oauth_and_audit() {
     let (_, _, preview) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
     assert_eq!(preview["result"]["structuredContent"]["preview"], true, "{preview}");
     assert!(sent.lock().unwrap().is_empty());
-    let (_, _, done) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": true }))).await;
+    // `confirm` must be the preview's token, for the same arguments, once
+    let token = preview["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
+    let (_, _, guessed) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": true }))).await;
+    assert_eq!(guessed["result"]["isError"], true, "{guessed}");
+    let (_, _, other) = send(tool("notify", serde_json::json!({ "id": "u2", "confirm": token }))).await;
+    assert_eq!(other["result"]["isError"], true, "{other}");
+    assert!(sent.lock().unwrap().is_empty());
+    let (_, _, done) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token }))).await;
     assert_eq!(done["result"]["structuredContent"]["result"], true, "{done}");
     assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string()]);
+    let (_, _, again) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token }))).await;
+    assert_eq!(again["result"]["isError"], true, "{again}");
 
     // a column hidden from AI can't be filtered by
     let (_, _, probe) = send(tool("users", serde_json::json!({ "where": { "name": { "eq": "Ada" } } }))).await;
@@ -648,7 +660,14 @@ async fn mcp_confirmation_oauth_and_audit() {
 
     assert_eq!(
         *log.lock().unwrap(),
-        vec![("notify".to_string(), "preview"), ("notify".to_string(), "done"), ("users".to_string(), "failed")]
+        vec![
+            ("notify".to_string(), "preview"),
+            ("notify".to_string(), "failed"),
+            ("notify".to_string(), "failed"),
+            ("notify".to_string(), "done"),
+            ("notify".to_string(), "failed"),
+            ("users".to_string(), "failed")
+        ]
     );
 }
 

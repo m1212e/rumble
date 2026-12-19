@@ -3,9 +3,10 @@
 //!
 //! When a change reaches many live queries at once (a whole conference
 //! following one speakers list), each group runs the same planned SQL, only
-//! with other parameters, the caller's id in a rule for instance. The first
-//! read of a statement waits a few scheduler turns for others; then equal
-//! parameter sets run once, and different ones run together as
+//! with other parameters, the caller's id in a rule for instance. Each read
+//! of a statement waits a few scheduler turns for others; the first done
+//! waiting runs what is queued: equal parameter sets once, different ones
+//! (of the same parameter types) together as
 //!
 //! ```sql
 //! SELECT (<statement, $n read from b.pn>) FROM (VALUES ($1, $2), ($3, $4)) b(p1, p2) ORDER BY b.i
@@ -55,24 +56,46 @@ impl Batcher {
         params: Vec<TypedValue>,
         window: Option<(&crate::webhook::Sleep, Duration)>,
     ) -> Result<String, Error> {
+        use futures_util::future::{select, Either};
         let (tx, rx) = oneshot::channel();
-        let first = {
-            let mut pending = self.pending.lock().unwrap();
-            let waiting = pending.entry(sql.clone()).or_default();
-            waiting.push((params, tx));
-            waiting.len() == 1
-        };
-        if first {
+        self.pending.lock().unwrap().entry(sql.clone()).or_default().push((params.clone(), tx));
+        // every caller waits, then runs whatever is queued for the statement
+        // by then; the first to get there answers the others. No caller
+        // depends on another one staying alive: a cancelled request (a
+        // client gone, a timeout) leaves its queue to the next.
+        let wait = Box::pin(async move {
             for _ in 0..TURNS {
                 YieldNow(false).await;
             }
             if let Some((sleep, duration)) = window {
                 sleep(duration).await;
             }
-            let batch = self.pending.lock().unwrap().remove(&sql).unwrap_or_default();
+        });
+        let rx = match select(rx, wait).await {
+            Either::Left((answer, _)) => return self.answer(db, &sql, params, answer).await,
+            Either::Right(((), rx)) => rx,
+        };
+        let batch = self.pending.lock().unwrap().remove(&sql).unwrap_or_default();
+        if !batch.is_empty() {
             run(db, &sql, batch).await;
         }
-        rx.await.unwrap_or_else(|_| Err(Error::new("a batched read was dropped")))
+        let answer = rx.await;
+        self.answer(db, &sql, params, answer).await
+    }
+
+    /// The answer of a batched read, or the read alone when the caller
+    /// running the batch went away before answering.
+    async fn answer(
+        &self,
+        db: &toasty::Db,
+        sql: &str,
+        params: Vec<TypedValue>,
+        answer: Result<Result<String, Error>, oneshot::error::RecvError>,
+    ) -> Result<String, Error> {
+        match answer {
+            Ok(result) => result,
+            Err(_) => one(db, sql, params).await,
+        }
     }
 }
 
@@ -90,27 +113,41 @@ async fn run(db: &toasty::Db, sql: &str, batch: Vec<(Vec<TypedValue>, Reply)>) {
             }
         }
     }
-    let per_set = sets.first().map(|(p, _)| p.len().max(1)).unwrap_or(1);
-    let mut sets = sets.into_iter().peekable();
-    while sets.peek().is_some() {
-        let chunk: Vec<_> = sets.by_ref().take((MAX_PARAMS / per_set).max(1)).collect();
-        let results = if chunk.len() == 1 {
-            one(db, sql, chunk[0].0.clone()).await.map(|r| vec![r])
-        } else {
-            many(db, sql, chunk.iter().map(|(p, _)| p.clone()).collect()).await
-        };
-        match results {
-            Ok(texts) => {
-                for ((_, replies), text) in chunk.into_iter().zip(texts) {
-                    for reply in replies {
-                        let _ = reply.send(Ok(text.clone()));
+    // one statement per parameter types: a VALUES column takes one type
+    // (a null typed as text next to integers would fail the statement)
+    let mut by_types: Vec<(String, Vec<(Vec<TypedValue>, Vec<Reply>)>)> = Vec::new();
+    for set in sets {
+        let types = format!("{:?}", set.0.iter().map(|p| &p.ty).collect::<Vec<_>>());
+        match by_types.iter_mut().find(|(t, _)| *t == types) {
+            Some((_, group)) => group.push(set),
+            None => by_types.push((types, vec![set])),
+        }
+    }
+    for (_, sets) in by_types {
+        let per_set = sets.first().map(|(p, _)| p.len().max(1)).unwrap_or(1);
+        let mut sets = sets.into_iter().peekable();
+        while sets.peek().is_some() {
+            let chunk: Vec<_> = sets.by_ref().take((MAX_PARAMS / per_set).max(1)).collect();
+            let results = match chunk.len() {
+                1 => None,
+                _ => many(db, sql, chunk.iter().map(|(p, _)| p.clone()).collect()).await.ok(),
+            };
+            match results {
+                Some(texts) => {
+                    for ((_, replies), text) in chunk.into_iter().zip(texts) {
+                        for reply in replies {
+                            let _ = reply.send(Ok(text.clone()));
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                for (_, replies) in chunk {
-                    for reply in replies {
-                        let _ = reply.send(Err(e.clone()));
+                // alone, or the batch failed: each set on its own, so one
+                // caller's failing read does not fail the others
+                None => {
+                    for (params, replies) in chunk {
+                        let result = one(db, sql, params).await;
+                        for reply in replies {
+                            let _ = reply.send(result.clone());
+                        }
                     }
                 }
             }

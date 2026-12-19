@@ -691,8 +691,8 @@ impl Session {
 
     /// Inserts rows the caller may `action` (usually `create`), returning
     /// them as the caller may read them. Each row must match the action's
-    /// filter and only set columns the action grants on every row; a row
-    /// that does not is removed again and the call fails.
+    /// filter and only set columns the action grants on every row; when a
+    /// row does not, nothing is inserted and the call fails.
     pub async fn insert(
         &self,
         model: ModelId,
@@ -721,31 +721,35 @@ impl Session {
         if records.is_empty() {
             return Ok(vec![]);
         }
-        let insert = stmt::Insert {
-            target: stmt::InsertTarget::Model(model),
-            source: Query::values(stmt::Values::new(records)),
-            upsert: None,
-            returning: Some(stmt::Returning::Model { include: vec![] }),
-        };
-        let inserted = self.exec(Statement::Insert(insert)).await?;
-        let keys: Vec<Vec<Value>> = inserted
-            .into_iter()
-            .map(|v| match v {
-                Value::Record(r) => Ok(m.primary_key.iter().map(|i| r.fields[*i].clone()).collect()),
-                other => Err(Error::new(format!("expected a record, got {other:?}"))),
+        let action = action.to_string();
+        self.atomically(move |s| {
+            Box::pin(async move {
+                let insert = stmt::Insert {
+                    target: stmt::InsertTarget::Model(model),
+                    source: Query::values(stmt::Values::new(records)),
+                    upsert: None,
+                    returning: Some(stmt::Returning::Model { include: vec![] }),
+                };
+                let inserted = s.exec(Statement::Insert(insert)).await?;
+                let keys: Vec<Vec<Value>> = inserted
+                    .into_iter()
+                    .map(|v| match v {
+                        Value::Record(r) => Ok(m.primary_key.iter().map(|i| r.fields[*i].clone()).collect()),
+                        other => Err(Error::new(format!("expected a record, got {other:?}"))),
+                    })
+                    .collect::<Result<_, _>>()?;
+                // the rows as inserted must be rows the caller may create
+                let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
+                let matching = s.select(model, allowed, &[], None, None).await?;
+                if matching.len() != keys.len() {
+                    return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
+                }
+                s.changed(model, crate::pubsub::ChangeKind::Insert, &keys);
+                let keys = matching.iter().map(|r| r.key(&m.primary_key)).collect();
+                s.find_by_keys_json(model, keys).await
             })
-            .collect::<Result<_, _>>()?;
-        self.changed(model, crate::pubsub::ChangeKind::Insert, &keys);
-        let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
-        let matching = self.select(model, allowed, &[], None, None).await?;
-        if matching.len() != keys.len() {
-            let mut db = self.db();
-            let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
-            db.exec_untyped(Statement::Delete(delete)).await?;
-            return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
-        }
-        let keys = matching.iter().map(|r| r.key(&m.primary_key)).collect();
-        self.find_by_keys_json(model, keys).await
+        })
+        .await
     }
 
     /// Deletes the rows matching `filter` the caller may `action` (usually
@@ -754,16 +758,23 @@ impl Session {
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![filter, ability.filter.clone()]);
         let pk = self.meta().model(model).primary_key.clone();
-        let targets = self.select(model, filter, &[], None, None).await?;
-        if targets.is_empty() {
-            return Ok(vec![]);
-        }
-        let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
-        let before = self.find_by_keys_json(model, keys.clone()).await?;
-        let delete = Query::new_select(model, key_filter(model, &pk, keys.clone())).delete();
-        self.exec(Statement::Delete(delete)).await?;
-        self.changed(model, crate::pubsub::ChangeKind::Delete, &keys);
-        Ok(before)
+        self.atomically(move |s| {
+            Box::pin(async move {
+                let targets = s.select(model, filter, &[], None, None).await?;
+                if targets.is_empty() {
+                    return Ok(vec![]);
+                }
+                let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
+                let before = s.find_by_keys_json(model, keys.clone()).await?;
+                // the ability once more: the rows may have changed since
+                let write = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
+                let delete = Query::new_select(model, write).delete();
+                s.exec(Statement::Delete(delete)).await?;
+                s.changed(model, crate::pubsub::ChangeKind::Delete, &keys);
+                Ok(before)
+            })
+        })
+        .await
     }
 
     /// Rows by primary key as the caller may read them, as JSON.
@@ -773,7 +784,10 @@ impl Session {
     }
 
     /// Updates the rows matching `filter` the caller may `action`, returning
-    /// them as the caller may read them.
+    /// them as the caller may read them. Like inserts, it may only set
+    /// columns the action grants on the rows it changes, and the rows must
+    /// still be rows the caller may `action` afterwards; otherwise nothing
+    /// changes and the call fails.
     pub async fn update(
         &self,
         model: ModelId,
@@ -782,27 +796,54 @@ impl Session {
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
         let ability = self.ability(model, action).await?;
-        let filter = filter::and(vec![filter, ability.filter.clone()]);
-        let pk = self.meta().model(model).primary_key.clone();
-        let targets = self.select(model, filter, &[], None, None).await?;
-        if targets.is_empty() {
-            return Ok(vec![]);
-        }
-        let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
         let m = self.meta().model(model).clone();
-        let mut update = Query::new_select(model, key_filter(model, &pk, keys.clone())).update();
+        let mut assignments = Vec::with_capacity(set.len());
+        let mut settable = Vec::with_capacity(set.len());
         for (name, value) in set {
-            let c = m.column(name).ok_or_else(|| {
-                Error::new(format!("unknown column `{name}` on `{}`", m.name))
-            })?;
-            update.assignments.set(
-                stmt::Projection::single(c.index),
-                Expr::Value(c.from_json(value)?),
-            );
+            let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+            match where_input::visible(&ability, c.index) {
+                Expr::Value(Value::Bool(true)) => {}
+                Expr::Value(Value::Bool(false)) => {
+                    return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
+                }
+                // granted on some rows: every changed row must be one of them
+                v => settable.push((name.clone(), v)),
+            }
+            assignments.push((c.index, Expr::Value(c.from_json(value)?)));
         }
-        self.exec(Statement::Update(update)).await?;
-        self.changed(model, crate::pubsub::ChangeKind::Update, &keys);
-        self.find_by_keys_json(model, keys).await
+        let filter = filter::and(vec![filter, ability.filter.clone()]);
+        let action = action.to_string();
+        self.atomically(move |s| {
+            Box::pin(async move {
+                let pk = m.primary_key.clone();
+                let targets = s.select(model, filter, &[], None, None).await?;
+                if targets.is_empty() {
+                    return Ok(vec![]);
+                }
+                let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
+                for (name, visible) in settable {
+                    let granted = filter::and(vec![key_filter(model, &pk, keys.clone()), visible]);
+                    if s.select(model, granted, &[], None, None).await?.len() != keys.len() {
+                        return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
+                    }
+                }
+                // the ability once more: the rows may have changed since
+                let write = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
+                let mut update = Query::new_select(model, write).update();
+                for (index, value) in assignments {
+                    update.assignments.set(stmt::Projection::single(index), value);
+                }
+                s.exec(Statement::Update(update)).await?;
+                // the rows as updated must still be rows the caller may change
+                let after = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
+                if s.select(model, after, &[], None, None).await?.len() != keys.len() {
+                    return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
+                }
+                s.changed(model, crate::pubsub::ChangeKind::Update, &keys);
+                s.find_by_keys_json(model, keys).await
+            })
+        })
+        .await
     }
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.

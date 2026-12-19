@@ -40,7 +40,9 @@ impl Rumble {
         let Some(origin) = origin else { return true };
         let own = host.is_some_and(|h| origin.split_once("://").is_some_and(|(_, o)| o.eq_ignore_ascii_case(h)));
         let cors = self.http_config().cors.as_ref();
-        own || cors.is_some_and(|c| c.origins.iter().any(|o| o == "*" || o == origin))
+        // `*` is for HTTP only: browsers send cookies with WebSockets
+        // whatever CORS says, so any site could subscribe as the user
+        own || cors.is_some_and(|c| c.origins.iter().any(|o| o == origin))
     }
 }
 

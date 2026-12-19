@@ -267,6 +267,16 @@ function splitRest(option: AnyOptions["rest"]) {
 }
 
 /** Applies the engine-wide options to the builder. */
+/** MCP confirmation tokens are signed with a random secret by default. */
+function withConfirmSecret(mcp: AnyOptions["mcp"]): AnyOptions["mcp"] {
+  if (!mcp) return mcp;
+  const config = mcp === true ? {} : mcp;
+  return {
+    ...config,
+    confirmSecret: config.confirmSecret ?? crypto.randomUUID(),
+  } as AnyOptions["mcp"];
+}
+
 async function configure(builder: EngineBuilder, options: AnyOptions) {
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
@@ -279,7 +289,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     cors: options.cors,
     compression: options.compression,
     rest,
-    mcp: options.mcp,
+    mcp: withConfirmSecret(options.mcp),
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
     liveQueryDebounceMs: options.liveQueryDebounceMs,
     multiplexLiveQueries: options.multiplexLiveQueries,
@@ -648,6 +658,19 @@ export async function rumble<
     return e;
   };
 
+  /**
+   * The rows a write changes. `where` is required: without one, a write
+   * would change every row the caller may change (`Filter.always()` says so).
+   */
+  const whereOf = (table: string, write: string, opts: any) => {
+    if (opts?.where === undefined)
+      throw new RumbleError(
+        `${write} on \`${table}\` needs \`where\` (\`where: Filter.always()\` for every row the caller may ${write})`,
+        { code: "BAD_REQUEST" },
+      );
+    return toFilter(table, opts.where) ?? Filter.always();
+  };
+
   /** Reads and writes through the caller's abilities. */
   const requestTools = (
     session: Session,
@@ -676,7 +699,7 @@ export async function rumble<
             JSON.parse(
               await session.update(
                 table,
-                toFilter(table, opts.where) ?? Filter.always(),
+                whereOf(table, "update", opts),
                 JSON.stringify(opts.set),
                 opts.action ?? "update",
               ),
@@ -696,7 +719,7 @@ export async function rumble<
             JSON.parse(
               await session.delete(
                 table,
-                toFilter(table, opts.where) ?? Filter.always(),
+                whereOf(table, "delete", opts),
                 opts.action ?? "delete",
               ),
             ),

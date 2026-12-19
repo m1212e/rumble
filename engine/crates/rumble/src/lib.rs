@@ -197,6 +197,13 @@ impl Builder {
                 return Err(Error::new("the search threshold must be between 0 and 1"));
             }
         }
+        if let Some(cors) = &self.http.cors {
+            if cors.credentials && cors.origins.iter().any(|o| o == "*") {
+                return Err(Error::new(
+                    "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
+                ));
+            }
+        }
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
         let ai_hide = Arc::new(ai_hide(&self.meta, &self.schema, &ai_hidden));
         let instance = self.instance;
@@ -242,7 +249,7 @@ impl Builder {
             multiplex: self.multiplex_live_queries,
             groups: Default::default(),
         });
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, subscriptions, ui: self.ui_assets })
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, mcp_secret: mcp::default_secret(), mcp_confirmed: Default::default(), subscriptions, ui: self.ui_assets })
     }
 }
 
@@ -355,6 +362,10 @@ pub struct Rumble {
     mcp_call_hook: Option<mcp::McpCallHook>,
     /// Mutation fields offered as MCP tools one by one.
     mcp_tools: Arc<std::collections::HashMap<String, McpTool>>,
+    /// Signs MCP confirmation tokens when the config sets no secret.
+    mcp_secret: String,
+    /// Confirmation tokens used on this instance (each works once).
+    mcp_confirmed: Arc<mcp::Used>,
     subscriptions: Arc<Subscriptions>,
     ui: Option<ui::Assets>,
 }

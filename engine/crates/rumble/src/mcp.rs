@@ -54,16 +54,26 @@ pub struct McpConfig {
     /// Tells agents how to use the tools.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub instructions: Option<String>,
-    /// Browser origins that may call the endpoint, besides the CORS origins
-    /// and the server's own.
+    /// Browser origins that may call the endpoint, besides the listed CORS
+    /// origins (`*` does not count). MCP clients that are programs send no
+    /// origin and need none.
     pub allowed_origins: Vec<String>,
     /// Sign-in with OAuth 2.1: the endpoint becomes a protected resource
     /// (RFC 9728), so MCP clients find your authorization server and send
     /// its access tokens. Checking a token stays in your context function:
     /// fail it with an unauthenticated error and the client is asked to
-    /// sign in again.
+    /// sign in again. Only requests to this endpoint count as AI callers
+    /// by themselves: a context function that accepts these tokens on the
+    /// GraphQL and REST endpoints too should check the token's audience,
+    /// or mark its callers with `isAI`, so what is hidden from AI stays
+    /// hidden there.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub oauth: Option<McpOAuth>,
+    /// Signs the tokens that confirm a tool call after its preview. Set the
+    /// same secret on every instance serving the endpoint, so a preview of
+    /// one instance confirms on another (default: a secret per instance).
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub confirm_secret: Option<String>,
 }
 
 /// One tool call over MCP, for an audit log (see `Builder::on_mcp_call`).
@@ -169,6 +179,7 @@ impl Default for McpConfig {
             instructions: None,
             allowed_origins: vec![],
             oauth: None,
+            confirm_secret: None,
         }
     }
 }
@@ -411,8 +422,8 @@ impl Rumble {
                     props.insert(
                         CONFIRM.into(),
                         json!({
-                            "type": "boolean",
-                            "description": "Leave out to get a preview of what would happen; true to do it."
+                            "type": "string",
+                            "description": "Leave out to get a preview of what would happen and a confirmation token; send that token, with the same arguments, once the user agreed."
                         }),
                     );
                 }
@@ -469,8 +480,19 @@ impl Rumble {
             Json::Null => Map::new(),
             _ => return failed("send the arguments as an object".into()),
         };
-        if self.confirms(route) && args.remove(CONFIRM) != Some(Json::Bool(true)) {
-            return (preview(route, &args), "preview", None);
+        if self.confirms(route) {
+            let token = confirm_token(&self.mcp_secret(config), &route.field, &args_without_confirm(&args));
+            match args.remove(CONFIRM) {
+                None => return (preview(route, &args, &token), "preview", None),
+                // each preview confirms once
+                Some(Json::String(sent)) if sent == token && self.mcp_confirmed.first_use(&token) => {}
+                Some(_) => {
+                    return failed(format!(
+                        "`{}` needs a confirmation token from a preview with the same arguments (each token works once): call it without `{CONFIRM}` for one",
+                        route.field
+                    ));
+                }
+            }
         }
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
             return failed(format!("unknown argument `{k}`"));
@@ -496,12 +518,18 @@ impl Rumble {
         (result, "done", None)
     }
 
+    /// MCP clients are programs, which send no `Origin`. A browser page may
+    /// call only from a listed origin: comparing with `Host` would not stop
+    /// DNS rebinding (a page whose name points at a local server has the
+    /// same host as the origin), and `*` lets every site in.
+    fn mcp_secret(&self, config: &McpConfig) -> String {
+        config.confirm_secret.clone().unwrap_or_else(|| self.mcp_secret.clone())
+    }
+
     fn origin_allowed(&self, config: &McpConfig, request: &HttpRequest) -> bool {
         let Some(origin) = request.header("origin") else { return true };
-        let host = origin.split("://").nth(1).unwrap_or(origin);
         let cors = self.http.cors.as_ref().map(|c| c.origins.as_slice()).unwrap_or_default();
-        request.header("host") == Some(host)
-            || config.allowed_origins.iter().chain(cors).any(|o| o == origin || o == "*")
+        config.allowed_origins.iter().chain(cors).any(|o| o == origin)
     }
 }
 
@@ -566,21 +594,82 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A secret of this instance, for confirmation tokens.
+pub(crate) fn default_secret() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        uuid::Uuid::new_v4().to_string()
+    }
+    // the TS host passes a secret from crypto.randomUUID()
+    #[cfg(target_arch = "wasm32")]
+    {
+        (0..4).map(|_| crate::pubsub::instance_id()).collect()
+    }
+}
+
+/// Confirmation tokens used already.
+#[derive(Default)]
+pub(crate) struct Used(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl Used {
+    /// Marks `token` used; false when it was.
+    pub(crate) fn first_use(&self, token: &str) -> bool {
+        let mut used = self.0.lock().unwrap();
+        if used.len() >= 10_000 {
+            used.clear();
+        }
+        used.insert(token.to_owned())
+    }
+}
+
 /// The argument a confirmed tool runs with.
 const CONFIRM: &str = "confirm";
 
 /// What a confirmed tool would do, instead of doing it.
-fn preview(route: &Route, args: &Map<String, Json>) -> Json {
+fn preview(route: &Route, args: &Map<String, Json>, token: &str) -> Json {
     let text = format!(
-        "Nothing happened yet. `{}` would run with {}. Show this to the user, and call the tool again with the same arguments and `\"confirm\": true` once they agree.",
+        "Nothing happened yet. `{}` would run with {}. Show this to the user, and once they agree call the tool again with the same arguments and `\"confirm\": \"{token}\"`.",
         route.field,
         Json::Object(args.clone())
     );
     json!({
         "content": [{ "type": "text", "text": text }],
-        "structuredContent": { "preview": true, "tool": route.field, "arguments": args },
+        "structuredContent": { "preview": true, "tool": route.field, "arguments": args, "confirm": token },
         "isError": false,
     })
+}
+
+fn args_without_confirm(args: &Map<String, Json>) -> Map<String, Json> {
+    let mut args = args.clone();
+    args.remove(CONFIRM);
+    args
+}
+
+/// JSON with object keys sorted, so equal arguments sign alike.
+fn canonical(value: &Json) -> String {
+    match value {
+        Json::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> =
+                keys.into_iter().map(|k| format!("{}:{}", Json::String(k.clone()), canonical(&map[k]))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Json::Array(items) => format!("[{}]", items.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
+/// The token confirming `tool` with `args`: an HMAC, so only a preview can
+/// hand it out. It shows the agent saw the preview; whether a person
+/// agreed is up to the agent and its client.
+fn confirm_token(secret: &str, tool: &str, args: &Map<String, Json>) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(secret.as_bytes()).expect("any key length");
+    mac.update(tool.as_bytes());
+    mac.update(&[0]);
+    mac.update(canonical(&Json::Object(args.clone())).as_bytes());
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn tool_error(message: &str) -> Json {
@@ -605,6 +694,9 @@ fn rpc_error(id: &Json, fail: Fail) -> HttpResponse {
 fn json_rpc(status: u16, body: Json) -> HttpResponse {
     HttpResponse::new(status, "application/json", body.to_string())
 }
+
+/// Resources one `subscriptions/listen` request may follow.
+const MAX_LISTENED: usize = 100;
 
 /// The scheme of resource URIs.
 const SCHEME: &str = "rumble://";
@@ -694,6 +786,13 @@ impl Rumble {
             .and_then(Json::as_array)
             .map(|uris| uris.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
+        if asked.len() > MAX_LISTENED {
+            return Err(Fail::new(
+                400,
+                -32602,
+                format!("listen to at most {MAX_LISTENED} resources per request (each is a live query)"),
+            ));
+        }
         let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();
         let ctx = self.mcp_context(ctx).await?;
         let tag = json!({ "io.modelcontextprotocol/subscriptionId": id });

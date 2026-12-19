@@ -167,13 +167,19 @@ impl Session {
     /// resolved abilities on everything read, and the same AI flag. `None`
     /// when host code saw the context.
     pub(crate) async fn fingerprint(&self) -> Option<String> {
-        use std::fmt::Write;
         let touched = self.touched();
         if touched.context_dependent {
             return None;
         }
+        self.fingerprint_of(&touched.abilities).await
+    }
+
+    /// The key of [`Session::fingerprint`] over the abilities another
+    /// session resolved (`(model, action)`), resolved for this caller.
+    pub(crate) async fn fingerprint_of(&self, abilities: &std::collections::BTreeSet<(usize, String)>) -> Option<String> {
+        use std::fmt::Write;
         let mut key = format!("ai={};", self.is_ai());
-        for (model, action) in &touched.abilities {
+        for (model, action) in abilities {
             let id = ModelId(*model);
             if self.inner.abilities.app_filters.contains_key(&(id, action.clone())) {
                 return None;

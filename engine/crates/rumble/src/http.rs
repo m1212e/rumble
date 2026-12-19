@@ -19,7 +19,10 @@ use crate::{Ctx, Error, Rumble};
 #[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Cors {
-    /// Allowed origins, `*` for any (never combined with credentials).
+    /// Allowed origins, `*` for any (never combined with credentials). `*`
+    /// covers HTTP requests only: WebSocket connections and the MCP
+    /// endpoint accept listed origins (and the server's own) only, since
+    /// browsers send cookies along with those whatever CORS says.
     pub origins: Vec<String>,
     /// Lets the browser send cookies and authorization headers.
     pub credentials: bool,
@@ -414,19 +417,20 @@ pub(crate) fn operation(req: &async_graphql::Request) -> Option<OperationType> {
 }
 
 fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut HttpResponse) {
-    let any = cors.origins.iter().any(|o| o == "*");
-    let allowed = any || cors.origins.iter().any(|o| o == origin);
-    if !allowed {
+    let listed = cors.origins.iter().any(|o| o == origin);
+    let any = !listed && cors.origins.iter().any(|o| o == "*");
+    if !listed && !any {
         return;
     }
     let h = &mut response.headers;
-    if any && !cors.credentials {
+    // `*` never goes with credentials (refused at setup, too)
+    if any {
         h.push(("access-control-allow-origin".into(), "*".into()));
     } else {
         h.push(("access-control-allow-origin".into(), origin.into()));
         h.push(("vary".into(), "Origin".into()));
     }
-    if cors.credentials {
+    if listed && cors.credentials {
         h.push(("access-control-allow-credentials".into(), "true".into()));
     }
     if request.method.eq_ignore_ascii_case("OPTIONS") {

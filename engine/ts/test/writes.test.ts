@@ -19,6 +19,11 @@ describe("writes through abilities", async () => {
     r.abilityBuilder.posts
       .allow("delete")
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+    // your own posts' titles and owners, and they must stay yours
+    r.abilityBuilder.posts.allow("update").when(({ userId }) => ({
+      where: (p) => p.ownerId.eq(userId),
+      columns: ["id", "title", "ownerId"],
+    }));
     r.implementObject({ table: "posts", refName: "Post" });
     r.implementObject({ table: "users", refName: "User" });
     r.implementQuery({ table: "posts" });
@@ -42,6 +47,26 @@ describe("writes through abilities", async () => {
       resolve: async (_root, args, _ctx, { db: tools }) =>
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) }))
           .length,
+    });
+    r.mutationField("updatePost", {
+      type: "String",
+      args: { id: "String!", title: "String", text: "String", owner: "String" },
+      resolve: async (_root, args, _ctx, { db: tools }) => {
+        const set: Record<string, unknown> = {};
+        if (args.title) set.title = args.title;
+        if (args.text) set.text = args.text;
+        if (args.owner) set.ownerId = args.owner;
+        const rows = await tools.posts.update({
+          where: (p) => p.id.eq(args.id),
+          set: set as any,
+        });
+        return JSON.stringify(rows);
+      },
+    });
+    r.mutationField("touchEverything", {
+      type: "Int!",
+      resolve: async (_root, _args, _ctx, { db: tools }) =>
+        (await (tools.posts.update as any)({ set: { title: "all" } })).length,
     });
     const run = (query: string) =>
       r.execute({ query }, { userId: me.id }) as Promise<any>;
@@ -88,5 +113,38 @@ describe("writes through abilities", async () => {
       (await run(`mutation { deletePosts(owner: "${me.id}") }`)).data
         .deletePosts,
     ).toBe(mine);
+  });
+
+  test("updates only granted columns, and rows stay the caller's", async () => {
+    const { run, me, data, db } = await setup();
+    const { posts } = await import("./db/schema");
+    const { eq } = await import("drizzle-orm");
+    const post = data.posts.find((p) => p.ownerId === me.id)!;
+    const other = data.users.find((u) => u.id !== me.id)!;
+    const ok = await run(
+      `mutation { updatePost(id: "${post.id}", title: "renamed") }`,
+    );
+    expect(ok.errors).toBeUndefined();
+    expect(JSON.parse(ok.data.updatePost)[0].title).toBe("renamed");
+
+    const text = await run(
+      `mutation { updatePost(id: "${post.id}", text: "secret") }`,
+    );
+    expect(text.errors[0].message).toMatch(/Not allowed to set `text`/);
+
+    // handing the post to someone else takes it out of the caller's rows
+    const moved = await run(
+      `mutation { updatePost(id: "${post.id}", owner: "${other.id}") }`,
+    );
+    expect(moved.errors[0].message).toMatch(/Not allowed to update/);
+    const [row] = await db.select().from(posts).where(eq(posts.id, post.id));
+    expect(row!.ownerId).toBe(me.id);
+    expect(row!.text).toBe(post.text);
+  });
+
+  test("updates need a where", async () => {
+    const { run } = await setup();
+    const res = await run("mutation { touchEverything }");
+    expect(res.errors[0].message).toMatch(/needs `where`/);
   });
 });

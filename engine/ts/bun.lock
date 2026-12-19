@@ -31,9 +31,12 @@
       "peerDependencies": {
         "@opentelemetry/api": "^1.9.0",
         "drizzle-orm": "1.0.0-rc.6",
+        "graphql": "^16 || ^17",
+        "svelte": "^5",
       },
       "optionalPeers": [
         "@opentelemetry/api",
+        "svelte",
       ],
     },
   },

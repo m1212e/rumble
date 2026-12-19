@@ -23,6 +23,60 @@ pub(crate) struct TxState {
     pub db: toasty::Db,
     /// Changes to announce once the transaction commits.
     pub pending: Mutex<Vec<Change>>,
+    /// The transaction's connection, for savepoints.
+    conn: Shared,
+}
+
+/// The savepoint a write inside a transaction runs in.
+const WRITE_SAVEPOINT: &str = "rumble_write";
+
+impl TxState {
+    async fn op(&self, op: TxOp) -> Result<(), Error> {
+        let mut guard = self.conn.lock().await;
+        let conn = guard.as_mut().ok_or_else(over)?;
+        conn.exec(self.db.schema(), op.into()).await?;
+        Ok(())
+    }
+}
+
+/// Where a write runs so that it happens entirely or not at all: a
+/// transaction of its own, or a savepoint of the caller's transaction.
+pub(crate) enum WriteScope<'s> {
+    Own(Transaction),
+    Savepoint(&'s Session, usize),
+}
+
+impl WriteScope<'_> {
+    pub fn session(&self) -> &Session {
+        match self {
+            WriteScope::Own(tx) => tx.session(),
+            WriteScope::Savepoint(session, _) => session,
+        }
+    }
+
+    /// Keeps the write (announced once the transaction commits).
+    pub async fn commit(self) -> Result<(), Error> {
+        match self {
+            WriteScope::Own(tx) => tx.commit().await,
+            WriteScope::Savepoint(session, _) => {
+                let tx = session.tx.as_ref().expect("a savepoint is in a transaction");
+                tx.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
+            }
+        }
+    }
+
+    /// Takes the write back, and the changes it announced.
+    pub async fn rollback(self) -> Result<(), Error> {
+        match self {
+            WriteScope::Own(tx) => tx.rollback().await,
+            WriteScope::Savepoint(session, pending) => {
+                let tx = session.tx.as_ref().expect("a savepoint is in a transaction");
+                tx.pending.lock().unwrap().truncate(pending);
+                tx.op(TxOp::RollbackToSavepoint(WRITE_SAVEPOINT.into())).await?;
+                tx.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
+            }
+        }
+    }
 }
 
 /// A transaction: read and write through [`Transaction::session`] (the
@@ -107,10 +161,47 @@ impl Session {
             .pool_wait_timeout(None)
             .pool_create_timeout(None)
             .max_pool_size(1);
+        let conn_handle = conn.clone();
         let db = builder.build(Pinned { conn, capability: self.inner.db.driver().capability() }).await?;
-        let state = Arc::new(TxState { db, pending: Mutex::new(vec![]) });
+        let state = Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle });
         let session = Arc::new(self.in_transaction(state.clone()));
         Ok(Transaction { session, state, owned: None, done: false })
+    }
+}
+
+impl Session {
+    /// A scope for one write: rolled back as a whole when a check after
+    /// the write fails.
+    pub(crate) async fn write_scope(&self) -> Result<WriteScope<'_>, Error> {
+        match &self.tx {
+            Some(tx) => {
+                let pending = tx.pending.lock().unwrap().len();
+                tx.op(TxOp::Savepoint(WRITE_SAVEPOINT.into())).await?;
+                Ok(WriteScope::Savepoint(self, pending))
+            }
+            None => Ok(WriteScope::Own(self.begin().await?)),
+        }
+    }
+
+    /// Runs one write in a [`WriteScope`]: kept when it succeeds, rolled
+    /// back when it fails.
+    pub(crate) async fn atomically<T>(
+        &self,
+        write: impl for<'a> FnOnce(&'a Session) -> futures_util::future::BoxFuture<'a, Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let scope = self.write_scope().await?;
+        match write(scope.session()).await {
+            Ok(value) => {
+                scope.commit().await?;
+                Ok(value)
+            }
+            Err(e) => {
+                if let Err(rollback) = scope.rollback().await {
+                    tracing::error!(error = %rollback, "rolling back a refused write failed");
+                }
+                Err(e)
+            }
+        }
     }
 }
 

@@ -108,36 +108,53 @@ describe("mcp safety", () => {
     expect(res.data.people).toEqual([{ id: "p1" }]);
   });
 
-  test("mutations are tools only when opted in, confirmed ones preview first", async () => {
+  test("mutations are tools only when opted in, confirmed ones need the preview's token", async () => {
     const { r, renamed, calls } = await makeInstance();
     const { body } = await call(r, "tools/list", {});
     const names = body.result.tools.map((t: any) => t.name);
     expect(names).toEqual(expect.arrayContaining(["rename", "sendLetter"]));
     expect(names).not.toContain("wipe");
     const letter = body.result.tools.find((t: any) => t.name === "sendLetter");
-    expect(letter.inputSchema.properties.confirm.type).toBe("boolean");
+    expect(letter.inputSchema.properties.confirm.type).toBe("string");
     expect(letter.annotations.destructiveHint).toBe(true);
 
     expect(
       (await tool(r, "rename", { id: "p1", name: "Ada L." })).isError,
     ).toBe(false);
     const preview = await tool(r, "sendLetter", { id: "p1" });
+    const token = preview.structuredContent.confirm;
     expect(preview.structuredContent).toEqual({
       preview: true,
       tool: "sendLetter",
       arguments: { id: "p1" },
+      confirm: expect.any(String),
     });
     expect(renamed).toEqual(["Ada L."]);
-    const sent = await tool(r, "sendLetter", { id: "p1", confirm: true });
+    // a made-up confirmation, or the token for other arguments, does nothing
+    expect(
+      (await tool(r, "sendLetter", { id: "p1", confirm: true })).isError,
+    ).toBe(true);
+    expect(
+      (await tool(r, "sendLetter", { id: "p2", confirm: token })).isError,
+    ).toBe(true);
+    expect(renamed).toEqual(["Ada L."]);
+    const sent = await tool(r, "sendLetter", { id: "p1", confirm: token });
     expect(sent.structuredContent.result).toBe(true);
     expect(renamed).toEqual(["Ada L.", "letter to p1"]);
+    // each token works once
+    expect(
+      (await tool(r, "sendLetter", { id: "p1", confirm: token })).isError,
+    ).toBe(true);
     expect((await tool(r, "wipe", {})) ?? "unknown").toBe("unknown");
 
     // every call is in the log, with the caller's context
     expect(calls.map(([c]) => [c.tool, c.outcome])).toEqual([
       ["rename", "done"],
       ["sendLetter", "preview"],
+      ["sendLetter", "failed"],
+      ["sendLetter", "failed"],
       ["sendLetter", "done"],
+      ["sendLetter", "failed"],
     ]);
     expect(calls[0]![1]).toEqual({ user: "anonymous" });
   });

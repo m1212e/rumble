@@ -695,3 +695,172 @@ async fn change_feed_follows_writes_from_elsewhere() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     psql(&url, &format!("select pg_drop_replication_slot('{slot}')"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_set_only_granted_columns_and_stay_in_scope() {
+    let Some(mut b) = setup("update_checks").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    // u1 may change the title of its own posts, and nothing else
+    let (owner, _) = filter::path(b.meta(), posts, &["ownerId"]).unwrap();
+    let own = filter::compare(owner, filter::Op::Eq, rumble::Value::String("u1".into()));
+    let r = b.abilities.allow(posts, vec!["update".into()]);
+    b.abilities.set(r, Rule::Static(Grant { filter: Some(own.clone()), columns: Some(vec!["id".into(), "title".into()]), ..Default::default() }));
+    // and may hand over drafts' published flag only on its unpublished posts
+    let (published, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+    let draft = filter::and(vec![own.clone(), filter::compare(published, filter::Op::Eq, rumble::Value::Bool(false))]);
+    let r = b.abilities.allow(posts, vec!["update".into()]);
+    b.abilities.set(r, Rule::Static(Grant { filter: Some(draft), columns: Some(vec!["id".into(), "published".into()]), ..Default::default() }));
+    // `move` may change the owner, but rows must stay u1's
+    let r = b.abilities.allow(posts, vec!["move".into()]);
+    b.abilities.set(r, Rule::Static(Grant { filter: Some(own), ..Default::default() }));
+    let rumble = b.finish().unwrap();
+    let s = rumble.session(Arc::new(()));
+    let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
+    let by_id = |v: &str| filter::compare(id.clone(), filter::Op::Eq, rumble::Value::String(v.into()));
+    let set = |pairs: &[(&str, serde_json::Value)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<serde_json::Map<_, _>>();
+    let owner_of = |id: &'static str| {
+        let rumble = rumble.clone();
+        async move {
+            let res = rumble.execute(rumble.session(Arc::new(())), format!(r#"{{ post(id: "{id}") {{ ownerId published title }} }}"#)).await;
+            serde_json::to_value(&res.data).unwrap()["post"].clone()
+        }
+    };
+
+    // a column no grant exposes
+    let err = s.update(posts, by_id("p1"), &set(&[("ownerId", "u2".into())]), "update").await.unwrap_err();
+    assert!(err.message().contains("Not allowed to set `ownerId`"), "{}", err.message());
+    assert_eq!(owner_of("p1").await["ownerId"], "u1");
+    // a granted column
+    let rows = s.update(posts, by_id("p1"), &set(&[("title", "T".into())]), "update").await.unwrap();
+    assert_eq!(rows[0]["title"], "T");
+    // a column granted on some rows only: p2 is a draft, p1 is not
+    s.update(posts, by_id("p2"), &set(&[("published", true.into())]), "update").await.unwrap();
+    let err = s.update(posts, by_id("p1"), &set(&[("published", false.into())]), "update").await.unwrap_err();
+    assert!(err.message().contains("Not allowed to set `published`"), "{}", err.message());
+    assert_eq!(owner_of("p1").await["published"], true);
+    // a change that takes the row out of the caller's rows is undone
+    let err = s.update(posts, by_id("p1"), &set(&[("ownerId", "u2".into())]), "move").await.unwrap_err();
+    assert!(err.message().contains("Not allowed to move"), "{}", err.message());
+    assert_eq!(owner_of("p1").await["ownerId"], "u1");
+    // inside a transaction, the refused write is undone and the rest stays
+    let tx = s.begin().await.unwrap();
+    tx.session().update(posts, by_id("p1"), &set(&[("title", "In tx".into())]), "update").await.unwrap();
+    assert!(tx.session().update(posts, by_id("p1"), &set(&[("ownerId", "u2".into())]), "move").await.is_err());
+    tx.commit().await.unwrap();
+    let p1 = owner_of("p1").await;
+    assert_eq!((p1["title"].as_str(), p1["ownerId"].as_str()), (Some("In tx"), Some("u1")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_read_does_not_hold_up_equal_reads() {
+    use std::future::Future;
+    use std::task::{Context, Poll};
+    let Some(mut b) = setup("batch_cancel").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    let rumble = b.finish().unwrap();
+    let query = "{ posts { id title } }";
+    // the first read of the statement goes away while it waits for others
+    for polls in 1..6 {
+        let mut first = Box::pin(rumble.execute(rumble.session(Arc::new(())), query));
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        for _ in 0..polls {
+            if let Poll::Ready(_) = first.as_mut().poll(&mut cx) {
+                break;
+            }
+        }
+        drop(first);
+        let next = rumble.execute(rumble.session(Arc::new(())), query);
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), next).await.expect("an equal read hung");
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_live_queries_follow_each_members_abilities() {
+    use futures_util::StreamExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let Some(mut b) = setup("multiplex_rights").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    // everybody reads published posts; an admin (looked up elsewhere, e.g.
+    // in another service) reads all of them
+    static ADMIN: AtomicBool = AtomicBool::new(false);
+    let (published, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+    let r = b.abilities.allow(posts, vec!["read".into()]);
+    b.abilities.set(
+        r,
+        Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
+            let admin = ctx.downcast_ref::<String>().is_some_and(|u| u == "u1") && ADMIN.load(Ordering::SeqCst);
+            let published = published.clone();
+            Box::pin(async move {
+                Ok(if admin {
+                    rumble::Outcome::Allow
+                } else {
+                    filter::compare(published, filter::Op::Eq, rumble::Value::Bool(true)).into()
+                })
+            })
+        })),
+    );
+    let rumble = b.finish().unwrap();
+    let query = r#"subscription { posts(orderBy: {id: asc}) { id } }"#;
+    let as_user = |id: &str| rumble.execute_stream(rumble.session(Arc::new(id.to_string())), query);
+    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<usize> {
+        let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        Some(serde_json::to_value(&r.data).unwrap()["posts"].as_array().unwrap().len())
+    }
+    // u1 starts the group, u2 joins it: same abilities
+    let mut first = as_user("u1");
+    assert_eq!(next(&mut first).await, Some(2));
+    let mut second = as_user("u2");
+    assert_eq!(next(&mut second).await, Some(2));
+    assert_eq!(rumble.shared_subscription_groups(), 1);
+
+    // u1 becomes an admin: the group runs with u1's context
+    ADMIN.store(true, Ordering::SeqCst);
+    rumble.raw("update posts set title = 'x' where id = 'p1'").await.unwrap();
+    rumble.updated("posts", ["p1"]);
+    let mut seen_by_second = vec![];
+    while let Some(n) = next(&mut second).await {
+        seen_by_second.push(n);
+    }
+    assert!(seen_by_second.iter().all(|n| *n == 2), "u2 saw another caller's rows: {seen_by_second:?}");
+    let mut seen_by_first = vec![];
+    while let Some(n) = next(&mut first).await {
+        seen_by_first.push(n);
+    }
+    assert_eq!(seen_by_first.last(), Some(&3));
+    ADMIN.store(false, Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn cors_any_origin_stays_without_credentials() {
+    let Some(mut b) = setup("cors_any").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.http.cors = Some(rumble::Cors::any().credentials());
+    let err = b.finish().err().expect("`*` with credentials is refused");
+    assert!(err.message().contains("credentials"), "{}", err.message());
+
+    let Some(mut b) = setup("cors_any2").await else { return };
+    expose(&mut b);
+    b.abilities.allow(users, vec!["read".into()]);
+    b.http.cors = Some(rumble::Cors::any());
+    let rumble = b.finish().unwrap();
+    // browsers send cookies with WebSockets whatever CORS says
+    assert!(!rumble.websocket_origin_allowed(Some("https://evil.example"), Some("api.example")));
+    assert!(rumble.websocket_origin_allowed(Some("https://api.example"), Some("api.example")));
+}
