@@ -1,4 +1,6 @@
 [test]
+# the engine (engine/) has its own suite, which needs its wasm build
+root = "test"
 coverage = true
 preload = ["./test/src/preload.test.ts"]
 coverageReporter = ["text", "lcov"]

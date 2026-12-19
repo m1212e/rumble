@@ -1,0 +1,71 @@
+[package]
+name = "rumble-rs"
+description = "GraphQL API with row and column level abilities, generated from your Toasty models"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rumble"
+
+[dependencies]
+toasty.workspace = true
+rumble-derive = { path = "../rumble-derive" }
+toasty-core.workspace = true
+toasty-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
+indexmap = "2"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+async-trait.workspace = true
+pluralizer = "0.6"
+tracing = "0.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
+futures-channel = { version = "0.3", optional = true }
+http = { version = "1", optional = true }
+http-body = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+tower-service = { version = "0.3", optional = true }
+bon = "3.10"
+phonenumber = { version = "0.3.10", default-features = false }
+unicode-general-category = "1.1"
+unicode-normalization = "0.1"
+regex-lite = "0.1"
+tokio-postgres = { version = "0.7", optional = true }
+redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
+tsify = { version = "0.5", default-features = false, features = ["js"], optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = ["ui"]
+# GraphiQL and the API reference compiled in (about 2 MB), served with the API docs
+ui = []
+# a tower::Service over plain http types
+tower = ["dep:http", "dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]
+axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
+postgres = ["dep:tokio-postgres"]
+redis = ["dep:redis"]
+# TypeScript types of the options (tsify), for the wasm package
+ts = ["dep:tsify", "dep:wasm-bindgen"]
+
+[dev-dependencies]
+toasty-driver-postgresql.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+futures-util = { version = "0.3", features = ["std"] }
+futures-channel = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tokio-tungstenite = "0.28"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+axum = { version = "0.8", features = ["ws"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"

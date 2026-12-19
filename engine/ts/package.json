@@ -1,0 +1,85 @@
+{
+  "name": "@m1212e/rumble-next",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "rumble on the shared Rust engine (wasm)",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "files": [
+    "dist",
+    "wasm/node/rumble_wasm.js",
+    "wasm/node/rumble_wasm.d.ts",
+    "wasm/node/rumble_wasm_bg.wasm",
+    "wasm/node/package.json",
+    "wasm/web/rumble_wasm.js",
+    "wasm/web/rumble_wasm.d.ts",
+    "wasm/web/rumble_wasm_bg.wasm",
+    "wasm/assets"
+  ],
+  "imports": {
+    "#wasm": {
+      "workerd": "./src/wasm.workerd.ts",
+      "edge-light": "./src/wasm.edge-light.ts",
+      "default": "./src/wasm.ts"
+    }
+  },
+  "scripts": {
+    "build:wasm": "../build-wasm.sh",
+    "build": "tsdown && bun scripts/dist-package.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p .",
+    "test:workerd": "test/workerd/run.sh",
+    "test:pack": "test/pack/run.sh"
+  },
+  "dependencies": {
+    "@urql/core": "^6.0.4",
+    "@urql/exchange-graphcache": "^9.0.3",
+    "@urql/introspection": "^1.2.1",
+    "es-toolkit": "^1.53.2",
+    "graphql-scalars": "^2.0.1",
+    "pg-types": "^2",
+    "wonka": "^6.3.6"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "1.0.0-rc.6",
+    "graphql": "^16 || ^17",
+    "@opentelemetry/api": "^1.9.0",
+    "svelte": "^5"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.1",
+    "@types/bun": "^1.4.5",
+    "@types/pg": "^8.23.1",
+    "binaryen": "^132.0.0",
+    "drizzle-orm": "1.0.0-rc.6",
+    "drizzle-seed": "1.0.0-rc.5",
+    "graphql": "^17.1.0",
+    "pg": "^8.23.1",
+    "svelte": "^5.60.2",
+    "tsdown": "^0.23.8",
+    "typescript": "^5.9.0",
+    "workerd": "^1.20261214.1"
+  }
+}

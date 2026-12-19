@@ -1,0 +1,89 @@
+import { describe, expect, test } from "bun:test";
+import { RumbleError, rumble } from "../src";
+import { makeSeededDBInstanceForTest } from "./db/db";
+
+describe("own types", async () => {
+  const { db } = await makeSeededDBInstanceForTest();
+  const r = await rumble({ db });
+
+  const Mood = r.enumType("Mood", {
+    values: ["HAPPY", "SAD"],
+    description: "How someone feels",
+  });
+  const Cents = r.scalar("Cents", {
+    parse: (v) => {
+      if (typeof v !== "number" || !Number.isInteger(v))
+        throw new RumbleError(`Cents must be an integer: ${v}`);
+      return v;
+    },
+  });
+  const Point = r.objectType("Point", {
+    fields: { x: "Float!", y: "Float!", mood: r.nonNull(Mood) },
+  });
+  const PointInput = r.inputType("PointInput", {
+    fields: { x: "Float!", y: "Float!" },
+    validate: (p) => {
+      if (p.x < 0) throw new RumbleError("x must not be negative");
+      return { ...p, length: Math.hypot(p.x, p.y) };
+    },
+  });
+
+  r.queryField("feel", {
+    type: r.list(r.nonNull(Mood)),
+    args: { mood: r.nonNull(Mood), price: Cents },
+    resolve: (_root, args) => {
+      // the arg types follow from the refs
+      const mood: "HAPPY" | "SAD" = args.mood;
+      const price: number | null | undefined = args.price;
+      return [mood, price ? "HAPPY" : "SAD"];
+    },
+  });
+  r.queryField("point", {
+    type: r.nonNull(Point),
+    args: { at: r.nonNull(PointInput) },
+    resolve: (_root, { at }) => ({
+      x: at.x,
+      y: at.length,
+      mood: "HAPPY",
+    }),
+  });
+  r.queryField("badMood", {
+    type: Mood,
+    resolve: () => "ANGRY",
+  });
+  const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
+
+  test("show up in the schema", () => {
+    const sdl = r.sdl();
+    expect(sdl).toContain('"""\nHow someone feels\n"""\nenum Mood');
+    expect(sdl).toContain("enum Mood {");
+    expect(sdl).toContain("scalar Cents");
+    expect(sdl).toContain("type Point {");
+    expect(sdl).toContain("input PointInput {");
+    expect(sdl).toContain("feel(mood: Mood!, price: Cents): [Mood!]");
+  });
+
+  test("enums and scalars arrive and leave as values", async () => {
+    const res = await run(`{ feel(mood: SAD, price: 5) }`);
+    expect(res.errors).toBeUndefined();
+    expect(res.data.feel).toEqual(["SAD", "HAPPY"]);
+  });
+
+  test("scalars reject with their message", async () => {
+    const res = await run(`{ feel(mood: SAD, price: 1.5) }`);
+    expect(res.errors[0].message).toContain("Cents must be an integer: 1.5");
+  });
+
+  test("input objects validate, object types read fields", async () => {
+    const res = await run(`{ point(at: { x: 3, y: 4 }) { x y mood } }`);
+    expect(res.errors).toBeUndefined();
+    expect(res.data.point).toEqual({ x: 3, y: 5, mood: "HAPPY" });
+    const bad = await run(`{ point(at: { x: -1, y: 0 }) { x } }`);
+    expect(bad.errors[0].message).toContain("x must not be negative");
+  });
+
+  test("unknown enum values from resolvers are errors", async () => {
+    const res = await run(`{ badMood }`);
+    expect(res.errors[0].message).toContain("is not a value of `Mood`");
+  });
+});
