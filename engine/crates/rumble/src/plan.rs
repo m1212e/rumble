@@ -2,7 +2,7 @@
 //!
 //! The root resolver of a query walks its selection and compiles it into a
 //! single Postgres query: every relation becomes a correlated subquery that
-//! aggregates its rows with `jsonb_agg`, so rows, relations and relations of
+//! aggregates its rows with `json_agg`, so rows, relations and relations of
 //! relations come back as one JSON document, in one round trip. Abilities
 //! stay in the database: the ability filter of each level is part of its
 //! `WHERE`, columns only some rows may show come back as `NULL` on the other
@@ -79,6 +79,14 @@ struct Child {
 }
 
 /// Builds the SQL text and its parameters.
+/// A column at the end of a belongs-to path, with the joins to reach it.
+struct Path {
+    from: String,
+    join: String,
+    column: String,
+    ty: db::Type,
+}
+
 struct Compiler<'a> {
     meta: &'a Meta,
     schema: &'a toasty_core::Schema,
@@ -212,6 +220,15 @@ impl<'a> Compiler<'a> {
                     BinaryOp::Le => "<=",
                     other => return unsupported(format!("operator {other:?}")),
                 };
+                match (b.lhs.as_ref(), b.rhs.as_ref()) {
+                    (Expr::Project(p), v @ Expr::Value(value)) if !value.is_null() => {
+                        return self.projected_compare(p, op, v, scopes);
+                    }
+                    (v @ Expr::Value(value), Expr::Project(p)) if !value.is_null() && matches!(op, "=" | "<>") => {
+                        return self.projected_compare(p, op, v, scopes);
+                    }
+                    _ => {}
+                }
                 let (lhs, rhs) = self.pair(&b.lhs, &b.rhs, scopes)?;
                 format!("({lhs} {op} {rhs})")
             }
@@ -335,6 +352,20 @@ impl<'a> Compiler<'a> {
 
     /// A column reached through single relations: `post.author.name`.
     fn projected(&mut self, p: &stmt::ExprProject, scopes: &[Scope]) -> Result<(String, Option<db::Type>)> {
+        let path = self.path(p, scopes)?;
+        let sql = format!("(SELECT {} FROM {} WHERE {} LIMIT 1)", path.column, path.from, path.join);
+        Ok((sql, Some(path.ty)))
+    }
+
+    /// `post.author.name = $1` as `EXISTS (...)`: Postgres turns it into a
+    /// semi-join, where the scalar subquery runs once per row.
+    fn projected_compare(&mut self, p: &stmt::ExprProject, op: &str, value: &Expr, scopes: &[Scope]) -> Result<String> {
+        let path = self.path(p, scopes)?;
+        let (v, _) = self.operand(value, scopes, Some(&path.ty))?;
+        Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {} {op} {v})", path.from, path.join, path.column))
+    }
+
+    fn path(&mut self, p: &stmt::ExprProject, scopes: &[Scope]) -> Result<Path> {
         let Expr::Reference(ExprReference::Field { nesting, index }) = p.base.as_ref() else {
             return unsupported("a projection of something else than a field");
         };
@@ -364,13 +395,12 @@ impl<'a> Compiler<'a> {
             current = next;
         }
         let column = self.column(current.model, *last)?;
-        let sql = format!(
-            "(SELECT {}.{} FROM {} WHERE {first_join} LIMIT 1)",
-            current.alias,
-            quote(&column.name),
-            from.join(" ")
-        );
-        Ok((sql, Some(column.storage_ty.clone())))
+        Ok(Path {
+            from: from.join(" "),
+            join: first_join,
+            column: format!("{}.{}", current.alias, quote(&column.name)),
+            ty: column.storage_ty.clone(),
+        })
     }
 
     /// `EXISTS` for "a related row matches": the relation field of the
@@ -471,17 +501,19 @@ fn decodable(ty: &Type) -> bool {
     }
 }
 
-/// `jsonb_build_array` takes at most 100 arguments: longer rows are built
+/// `json_build_array` takes at most 100 arguments: longer rows are built
 /// from pieces.
 fn json_array(items: &[String]) -> String {
     if items.is_empty() {
-        return "'[]'::jsonb".into();
+        return "'[]'::json".into();
     }
-    items
-        .chunks(90)
-        .map(|c| format!("jsonb_build_array({})", c.join(", ")))
-        .collect::<Vec<_>>()
-        .join(" || ")
+    // json, not jsonb: Postgres builds json as text, several times faster
+    if items.len() <= 90 {
+        return format!("json_build_array({})", items.join(", "));
+    }
+    let parts =
+        items.chunks(90).map(|c| format!("jsonb_build_array({})", c.join(", "))).collect::<Vec<_>>().join(" || ");
+    format!("({parts})::json")
 }
 
 /// One level of a read: what to select and how.
@@ -556,7 +588,7 @@ impl Session {
         };
         let scope = Scope { model, alias: c.alias() };
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, &scope, &[], None)).await?;
-        let sql = format!("SELECT coalesce(jsonb_agg(t.r ORDER BY t.o), '[]'::jsonb)::text FROM ({rows_sql}) t");
+        let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
         let params = std::mem::take(&mut c.params);
         drop(c);
 
@@ -660,7 +692,7 @@ impl Session {
                 let (rows_sql, layout) =
                     Box::pin(self.level(c, child_level, &child_scope, &scopes, Some((scope, &relation, &level.ability)))).await?;
                 let item = if relation.many {
-                    format!("(SELECT coalesce(jsonb_agg(t.r ORDER BY t.o), '[]'::jsonb) FROM ({rows_sql}) t)")
+                    format!("(SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json) FROM ({rows_sql}) t)")
                 } else {
                     format!("(SELECT t.r FROM ({rows_sql}) t)")
                 };
@@ -690,9 +722,10 @@ impl Session {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut sql = format!(
-            "SELECT {} AS r, row_number() OVER ({}) AS o FROM {} {} WHERE {}",
+            "SELECT {} AS r, {} AS o FROM {} {} WHERE {}",
             json_array(&items),
-            if order.is_empty() { String::new() } else { format!("ORDER BY {}", order.join(", ")) },
+            // without an order there is nothing to keep: skip the window
+            if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {})", order.join(", ")) },
             c.table(level.model),
             scope.alias,
             conditions.join(" AND ")

@@ -726,23 +726,24 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
         let index = column.index;
         let kind = column.kind;
         let nullable = column.nullable;
-        let denied = format!("Not allowed to read `{}` of this {}", column.name, config.type_name);
+        let denied: Arc<str> = format!("Not allowed to read `{}` of this {}", column.name, config.type_name).into();
         object = object.field(Field::new(
             column.name.clone(),
             column_type(meta, column),
             move |ctx| {
-                let denied = denied.clone();
-                FieldFuture::new(async move {
-                    let row = &row(&ctx)?.0;
-                    if row.is_hidden(index) {
-                        if nullable {
-                            return Ok(None::<FieldValue>);
-                        }
-                        return Err(gql_err(Error::forbidden(denied)));
-                    }
-                    let json = crate::value::to_json_as(&row.values[index], kind);
-                    Ok(Some(FieldValue::value(Gql::from_json(json).unwrap_or(Gql::Null))))
-                })
+                // synchronous: column values are already in the row
+                let row = match row(&ctx) {
+                    Ok(r) => &r.0,
+                    Err(e) => return FieldFuture::new(async move { Err::<Option<FieldValue>, _>(e) }),
+                };
+                if !row.is_hidden(index) {
+                    return FieldFuture::Value(Some(FieldValue::value(crate::value::to_gql_as(&row.values[index], kind))));
+                }
+                if nullable {
+                    return FieldFuture::Value(None);
+                }
+                let denied = denied.to_string();
+                FieldFuture::new(async move { Err::<Option<FieldValue>, _>(gql_err(Error::forbidden(denied))) })
             },
         ));
     }

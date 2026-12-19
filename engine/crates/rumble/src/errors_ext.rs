@@ -3,6 +3,7 @@
 //! the nearest nullable field, as the spec requires.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo};
@@ -21,11 +22,15 @@ pub(crate) struct ErrorPath;
 
 impl ExtensionFactory for ErrorPath {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(ErrorPathExtension)
+        Arc::new(ErrorPathExtension::default())
     }
 }
 
-struct ErrorPathExtension;
+/// Created per request.
+#[derive(Default)]
+struct ErrorPathExtension {
+    failed: AtomicBool,
+}
 
 fn key(path: &[PathSegment]) -> String {
     serde_json::to_string(path).unwrap_or_default()
@@ -54,10 +59,13 @@ impl Extension for ErrorPathExtension {
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
-        let return_type = info.return_type.to_string();
-        let trace = ctx.data_opt::<Arc<Session>>().map(|s| s.errors.clone());
+        let return_type = info.return_type;
         let result = next.run(ctx, info).await;
-        let Some(trace) = trace else { return result };
+        // hot path: nothing failed so far, nothing to record
+        if result.is_ok() && !self.failed.load(Ordering::Relaxed) {
+            return result;
+        }
+        let Some(trace) = ctx.data_opt::<Arc<Session>>().map(|s| s.errors.clone()) else { return result };
         match result {
             Err(mut e) => {
                 let path = path_of(node);
@@ -65,8 +73,9 @@ impl Extension for ErrorPathExtension {
                     e.path = path.clone();
                 }
                 let mut t = trace.lock().unwrap();
-                t.types.insert(key(&path), return_type);
+                t.types.insert(key(&path), return_type.to_string());
                 t.failed.push(path);
+                self.failed.store(true, Ordering::Relaxed);
                 Err(e)
             }
             Ok(v) => {
@@ -74,7 +83,7 @@ impl Extension for ErrorPathExtension {
                 if !t.failed.is_empty() {
                     let path = path_of(node);
                     if t.failed.iter().any(|f| f.len() > path.len() && f.starts_with(&path)) {
-                        t.types.insert(key(&path), return_type);
+                        t.types.insert(key(&path), return_type.to_string());
                     }
                 }
                 Ok(v)

@@ -13,7 +13,29 @@ let counter = 0;
 const admin = new Pool({ connectionString: url, max: 2 });
 const pools: Pool[] = [];
 
+/** Drops the schemas of test runs that are over (they pile up otherwise). */
+async function dropStaleSchemas() {
+  const { rows } = await admin.query<{ nspname: string }>(
+    "select nspname from pg_namespace where nspname like 'rumble_test_%'",
+  );
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const { nspname } of rows) {
+    const pid = Number(nspname.split("_")[2]);
+    if (pid !== process.pid && !alive(pid))
+      await admin.query(`drop schema if exists ${nspname} cascade`);
+  }
+}
+const cleaned = dropStaleSchemas();
+
 export async function makeSeededDBInstanceForTest() {
+  await cleaned;
   const name = `rumble_test_${process.pid}_${counter++}`;
   await admin.query(
     `drop schema if exists ${name} cascade; create schema ${name}`,

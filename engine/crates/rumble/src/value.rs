@@ -74,6 +74,20 @@ pub fn to_json(value: &Value) -> Json {
     }
 }
 
+/// A Toasty value read as `kind` as a GraphQL output value, without a
+/// JSON detour for the common column types.
+pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Gql {
+    match (value, kind) {
+        (Value::Null, _) => Gql::Null,
+        (Value::String(s), ScalarKind::Id | ScalarKind::String) => Gql::String(s.clone()),
+        (Value::Bool(b), _) => Gql::Boolean(*b),
+        (Value::I32(n), ScalarKind::Int) => Gql::Number((*n).into()),
+        (Value::I64(n), ScalarKind::Int) => Gql::Number((*n).into()),
+        (Value::List(items), _) => Gql::List(items.iter().map(|v| to_gql_as(v, kind)).collect()),
+        _ => Gql::from_json(to_json_as(value, kind)).unwrap_or(Gql::Null),
+    }
+}
+
 /// A Toasty value as a GraphQL output value.
 pub fn to_gql(value: &Value) -> Gql {
     match value {

@@ -29,7 +29,8 @@
     "test:types": "tsc --noEmit",
     "fallow": "fallow audit",
     "bench": "bun bench/run.ts",
-    "bench:compare": "bun bench/compare.ts"
+    "bench:compare": "bun bench/compare.ts",
+    "bench:engine": "bun bench/engine-compare.ts"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
