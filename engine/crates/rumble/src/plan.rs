@@ -406,13 +406,34 @@ impl<'a> Compiler<'a> {
     /// `EXISTS` for "a related row matches": the relation field of the
     /// current table in a subquery of the related model.
     fn related_exists(&mut self, field: &Expr, query: &stmt::Query, scopes: &[Scope]) -> Result<String> {
-        let Expr::Reference(ExprReference::Field { nesting, index }) = field else {
-            return unsupported("IN with a subquery on something else than a relation");
+        // a relation of the row, or one reached through single relations
+        // first (`committee.conference.members`)
+        let (nesting, steps) = match field {
+            Expr::Reference(ExprReference::Field { nesting, index }) => (*nesting, vec![*index]),
+            Expr::Project(p) => match p.base.as_ref() {
+                Expr::Reference(ExprReference::Field { nesting, index }) => {
+                    let mut steps = vec![*index];
+                    steps.extend_from_slice(p.projection.as_slice());
+                    (*nesting, steps)
+                }
+                _ => return unsupported("IN with a subquery on something else than a relation"),
+            },
+            _ => return unsupported("IN with a subquery on something else than a relation"),
         };
-        let outer = scope_at(scopes, *nesting)?.clone();
-        let Some(r) = self.meta.model(outer.model).relations.iter().find(|r| r.index == *index).cloned() else {
-            return unsupported("IN with a subquery on a column");
-        };
+        let outer = scope_at(scopes, nesting)?.clone();
+        let mut chain = Vec::new();
+        let mut model = outer.model;
+        for (i, step) in steps.iter().enumerate() {
+            let Some(r) = self.meta.model(model).relations.iter().find(|r| r.index == *step).cloned() else {
+                return unsupported("IN with a subquery on a column");
+            };
+            if r.many && i + 1 < steps.len() {
+                return unsupported("a path through a has-many relation");
+            }
+            model = r.target;
+            chain.push(r);
+        }
+        let r = chain.pop().expect("at least one relation");
         let stmt::ExprSet::Select(select) = &query.body else {
             return unsupported("a subquery that is not a select");
         };
@@ -423,19 +444,27 @@ impl<'a> Compiler<'a> {
             stmt::Source::Model(m) if m.id == r.target && m.via.is_none() => {}
             _ => return unsupported("a subquery of another model"),
         }
+        // the single relations on the way, joined in the same subquery
+        let mut from = Vec::new();
+        let mut joins = Vec::new();
+        let mut current = outer;
+        for step in &chain {
+            let next = Scope { model: step.target, alias: self.alias() };
+            joins.push(self.join(step, &current, &next)?);
+            from.push(format!("{} {}", self.table(step.target), next.alias));
+            current = next;
+        }
         let inner = Scope { model: r.target, alias: self.alias() };
-        let join = self.join(&r, &outer, &inner)?;
+        joins.push(self.join(&r, &current, &inner)?);
+        from.push(format!("{} {}", self.table(r.target), inner.alias));
+        // the subquery's filter sees its row and the query the field is in
         let mut nested = scopes[..scopes.len() - nesting].to_vec();
-        nested.push(inner.clone());
+        nested.push(inner);
         let filter = match &select.filter.expr {
             Some(e) => self.expr(e, &nested)?,
             None => "TRUE".into(),
         };
-        Ok(format!(
-            "EXISTS (SELECT 1 FROM {} {} WHERE {join} AND {filter})",
-            self.table(r.target),
-            inner.alias
-        ))
+        Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))
     }
 }
 

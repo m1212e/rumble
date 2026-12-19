@@ -22,3 +22,9 @@ Not ported, because the engine has no such code:
 - mergeFilters, sanitizeFilterValue, unrestrictedFilterShape, distinctValuesFromSQLType: helpers for drizzle `where` objects
 - protoMapper: null-prototype rows from drizzle
 - preload: empty
+
+## App-shaped fixtures
+
+`fixtures/conference.test.ts` is new: a conference app shaped like CHASE
+(deep per-row rules, a conference following one live query, servers linked by
+live queries with a machine token, a server-rendered page of operations).
