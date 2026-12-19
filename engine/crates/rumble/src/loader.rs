@@ -347,7 +347,7 @@ impl Session {
     }
 
     pub(crate) async fn exec(&self, statement: Statement) -> Result<Vec<Value>, Error> {
-        let mut db = self.inner.db.clone();
+        let mut db = self.db();
         let response = db.exec_untyped(statement).await?;
         Ok(match response.values {
             Rows::Stream(stream) => stream.collect().await?,
@@ -360,7 +360,7 @@ impl Session {
     /// Announces a write of these rows of `model` to live queries.
     pub(crate) fn changed(&self, model: ModelId, kind: crate::pubsub::ChangeKind, keys: &[Vec<Value>]) {
         let keys = keys.iter().map(|k| key_text(k)).collect();
-        self.inner.pubsub.publish(crate::pubsub::Change {
+        self.announce(crate::pubsub::Change {
             model: self.inner.meta.model(model).name.clone(),
             rows: Some((kind, keys)),
         });
@@ -730,7 +730,7 @@ impl Session {
         let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
         let matching = self.select(model, allowed, &[], None, None).await?;
         if matching.len() != keys.len() {
-            let mut db = self.inner.db.clone();
+            let mut db = self.db();
             let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
             db.exec_untyped(Statement::Delete(delete)).await?;
             return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));

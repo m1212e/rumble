@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use js_sys::{Array, Function, Promise, Reflect};
 use send_wrapper::SendWrapper;
-use toasty_core::driver::operation::{Operation, RawSqlRet, TypedValue};
+use toasty_core::driver::operation::{Operation, RawSqlRet, Transaction, TypedValue};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse};
 use toasty_core::schema::db::{AppliedMigration, Migration};
 use toasty_core::schema::{Schema, db};
@@ -47,6 +47,7 @@ impl Driver for JsDriver {
     async fn connect(&self, _cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {
         Ok(Box::new(JsConnection {
             target: self.target.clone(),
+            pinned: None,
         }))
     }
 
@@ -60,6 +61,9 @@ impl Driver for JsDriver {
 #[derive(Debug)]
 struct JsConnection {
     target: SendWrapper<JsValue>,
+    /// The connection a transaction runs on, from the driver's `begin`
+    /// (a pool hands every query to any of its connections).
+    pinned: Option<SendWrapper<JsValue>>,
 }
 
 enum Ret {
@@ -80,7 +84,7 @@ fn js_err(e: JsValue) -> toasty_core::Error {
     toasty_core::Error::driver_operation_failed(std::io::Error::other(msg))
 }
 
-fn param(value: &Value) -> JsValue {
+pub(crate) fn param(value: &Value) -> JsValue {
     match value {
         Value::Null => JsValue::NULL,
         Value::Bool(b) => JsValue::from_bool(*b),
@@ -249,7 +253,7 @@ fn pg_cast(ty: &db::Type) -> Option<String> {
     .to_string())
 }
 
-fn cast_params(sql: &str, params: &[TypedValue]) -> String {
+pub(crate) fn cast_params(sql: &str, params: &[TypedValue]) -> String {
     let mut out = String::with_capacity(sql.len() + params.len() * 8);
     let bytes = sql.as_bytes();
     let (mut i, mut last, mut in_string) = (0, 0, false);
@@ -289,6 +293,30 @@ fn cast_params(sql: &str, params: &[TypedValue]) -> String {
 }
 
 impl JsConnection {
+    /// Takes a connection of its own from the driver's `begin`, if it has one.
+    async fn pin(&mut self) -> toasty_core::Result<()> {
+        let fut = {
+            let Some(begin) = Reflect::get(&self.target, &"begin".into()).ok().and_then(|b| b.dyn_into::<Function>().ok())
+            else {
+                return Ok(());
+            };
+            let promise: Promise = begin.call0(&self.target).map_err(js_err)?.dyn_into().map_err(js_err)?;
+            SendWrapper::new(runtime::await_js(promise))
+        };
+        let pinned = fut.await.map_err(js_err)?;
+        self.pinned = Some(SendWrapper::new(pinned));
+        Ok(())
+    }
+
+    /// Hands the transaction's connection back (`failed`: it is broken).
+    fn unpin(&mut self, failed: bool) {
+        if let Some(pinned) = self.pinned.take() {
+            if let Ok(release) = Reflect::get(&pinned, &"release".into()).and_then(|r| r.dyn_into::<Function>().map_err(Into::into)) {
+                let _ = release.call1(&pinned, &JsValue::from_bool(failed));
+            }
+        }
+    }
+
     /// Calls `query` on the JS object. The returned future is `Send` because the
     /// wasm build is single-threaded; `SendWrapper` checks that at runtime.
     fn call(
@@ -297,7 +325,8 @@ impl JsConnection {
         params: &[TypedValue],
         returning: bool,
     ) -> toasty_core::Result<SendWrapper<JsFuture>> {
-        let query: Function = Reflect::get(&self.target, &"query".into())
+        let target = self.pinned.as_ref().unwrap_or(&self.target);
+        let query: Function = Reflect::get(target, &"query".into())
             .map_err(js_err)?
             .dyn_into()
             .map_err(js_err)?;
@@ -307,7 +336,7 @@ impl JsConnection {
         }
         let promise: Promise = query
             .call3(
-                &self.target,
+                target,
                 &JsValue::from_str(sql),
                 &args,
                 &JsValue::from_bool(returning),
@@ -366,7 +395,14 @@ impl Connection for JsConnection {
         let (statement, params, ret_tys) = match op {
             Operation::Transaction(t) => {
                 let text = serializer.serialize_transaction(&t);
-                return self.run(text, vec![], Ret::Count).await;
+                if matches!(t, Transaction::Start { .. }) {
+                    self.pin().await?;
+                }
+                let result = self.run(text, vec![], Ret::Count).await;
+                if matches!(t, Transaction::Commit | Transaction::Rollback) || result.is_err() && matches!(t, Transaction::Start { .. }) {
+                    self.unpin(result.is_err());
+                }
+                return result;
             }
             Operation::Insert(op) => (sql::Statement::from(op.stmt), op.params, op.ret),
             Operation::QuerySql(q) => (sql::Statement::from(q.stmt), q.params, q.ret),

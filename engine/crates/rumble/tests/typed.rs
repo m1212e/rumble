@@ -106,6 +106,54 @@ async fn typed_models_abilities_and_context() {
     assert!(wrong.errors[0].message.contains("context is not"), "{:?}", wrong.errors);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn transactions_share_engine_and_toasty() {
+    #[derive(rumble::Args)]
+    struct Retitle {
+        fail: bool,
+    }
+    let Some(mut b) = connect("tx").await else { return };
+    b.allow::<Post>(["read", "update"]).when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+    b.mutation_field("retitle").resolve(|r: rumble::Resolve<Me, Retitle>| async move {
+        let tx = r.begin().await?;
+        // through the caller's abilities
+        let set = serde_json::json!({ "title": "engine" }).as_object().unwrap().clone();
+        let post = <Post as toasty::schema::Model>::id();
+        tx.session().update(post, Post::fields().id().eq("p1").into(), &set, "update").await?;
+        // your own Toasty queries, filtered by the same ability
+        let mut db = tx.db();
+        Post::filter(Post::fields().id().eq("p2")).update().title("toasty").exec(&mut db).await?;
+        let mine: Vec<Post> = Post::filter(r.ability::<Post>(Action::Read).await?).exec(&mut db).await?;
+        if r.args.fail {
+            return Err(rumble::Error::bad_request("undo")); // dropping rolls back
+        }
+        tx.commit().await?;
+        Ok(mine.iter().filter(|p| p.title != "B1").count() as i32)
+    });
+    let rumble = b.finish().unwrap();
+    let run = |fail: bool| {
+        let rumble = rumble.clone();
+        async move {
+            let session = rumble.session(Arc::new(Me { id: "u1".into() }));
+            let res = rumble.execute(session, &format!("mutation {{ retitle(fail: {fail}) }}")).await;
+            serde_json::to_value(res).unwrap()
+        }
+    };
+    let titles = || async {
+        let res = rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), "{ posts(orderBy: {id: asc}) { title } }").await;
+        serde_json::to_value(res).unwrap()["data"]["posts"].clone()
+    };
+
+    assert!(run(true).await["errors"].is_array());
+    assert_eq!(titles().await, serde_json::json!([{ "title": "A1" }, { "title": "A2" }]));
+
+    let ok = run(false).await;
+    assert_eq!(ok["data"]["retitle"], 2, "{ok}");
+    assert_eq!(titles().await, serde_json::json!([{ "title": "engine" }, { "title": "toasty" }]));
+}
+
 #[cfg(feature = "tower")]
 #[tokio::test(flavor = "multi_thread")]
 async fn serves_as_tower_service() {

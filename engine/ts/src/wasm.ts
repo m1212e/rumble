@@ -22,6 +22,7 @@ export {
   scalarEmailAddress,
   scalarPersonName,
   scalarPhoneNumber,
+  type Transaction,
 } from "../wasm/node/rumble_wasm.js";
 
 /**

@@ -10,6 +10,12 @@ export type Driver = {
     params: unknown[],
     returning: boolean,
   ): Promise<unknown[][] | number>;
+  /**
+   * A driver over one connection for a transaction, handed back with
+   * `release` (`failed`: the connection is broken). Needed when `query`
+   * may run on any connection of a pool.
+   */
+  begin?(): Promise<Driver & { release(failed: boolean): void }>;
 };
 
 // Values the engine reads as text: dates and times keep their meaning (no
@@ -54,6 +60,8 @@ const types = {
 };
 
 type PgLike = {
+  connect?(): Promise<PgLike & { release(destroy?: boolean): void }>;
+  totalCount?: number;
   query(q: {
     text: string;
     values: unknown[];
@@ -69,7 +77,20 @@ const logSql = typeof process !== "undefined" && !!process.env?.RUMBLE_LOG_SQL;
 
 /** A driver for node-postgres (`pg`) pools and clients. */
 export function pgDriver(client: PgLike): Driver {
+  // a pool spreads queries over its connections: a transaction takes one
+  const pool = typeof client.totalCount === "number" && client.connect;
   return {
+    begin: pool
+      ? async () => {
+          const connection = await (
+            client.connect as NonNullable<PgLike["connect"]>
+          )();
+          return {
+            ...pgDriver(connection),
+            release: (failed) => connection.release(failed || undefined),
+          };
+        }
+      : undefined,
     async query(sql, params, returning) {
       if (logSql) console.error(sql, params);
       const result = await client.query({

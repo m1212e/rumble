@@ -11,11 +11,13 @@ import {
   readUiAsset,
   type Session,
   type Toggle,
+  type Transaction,
 } from "#wasm";
 import { readBody, tooLarge } from "./body";
 import { catalogFromDrizzle } from "./catalog";
 import { customTypes } from "./customTypes";
-import { toDriver } from "./driver";
+import { pgDriver, toDriver } from "./driver";
+import { drizzleSql } from "./drizzleSql";
 import { RumbleError } from "./error";
 import { createFields, Filter } from "./filters";
 import { batchedPublish, type PubSub } from "./pubsub";
@@ -622,7 +624,10 @@ export async function rumble<
   };
 
   /** Reads and writes through the caller's abilities. */
-  const requestTools = (session: Session): RequestTools<DB, Action> => {
+  const requestTools = (
+    session: Session,
+    drizzleTx?: any,
+  ): RequestTools<DB, Action> => {
     const db = new Proxy({} as any, {
       get(_, table) {
         if (typeof table !== "string") return undefined;
@@ -676,10 +681,40 @@ export async function rumble<
     const abilities = new Proxy({} as any, {
       get(_, table) {
         if (typeof table !== "string") return undefined;
-        return { filter: (action: string) => session.filter(table, action) };
+        return {
+          filter: (action: string) => session.filter(table, action),
+          sql: async (action: string) => {
+            const { sql, params } = await session.abilitySql(table, action);
+            return (t?: unknown) =>
+              drizzleSql(sql, params, t ?? relations[table].table);
+          },
+        };
       },
     });
-    return { db, abilities };
+    const transaction = async (fn: (tools: any) => Promise<unknown>) => {
+      if (drizzleTx) {
+        // nested: a savepoint, the engine stays on the same connection
+        return drizzleTx.transaction((inner: unknown) =>
+          fn({ ...tools, drizzle: inner }),
+        );
+      }
+      let tx: Transaction | undefined;
+      const result = await (options.db as any).transaction(async (d: any) => {
+        const client = d.session?.client;
+        if (!client?.query)
+          throw new RumbleError(
+            "rumble: transactions need drizzle's node-postgres driver",
+          );
+        const joined: Transaction = await session.join(pgDriver(client));
+        tx = joined;
+        return fn(requestTools(joined.session(), d));
+      });
+      await tx?.committed();
+      return result;
+    };
+    const tools: any = { db, abilities, transaction };
+    if (drizzleTx) tools.drizzle = drizzleTx;
+    return tools;
   };
 
   /** Runs a GraphQL request for the caller described by `context`. */

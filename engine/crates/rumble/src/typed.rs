@@ -289,14 +289,19 @@ impl<C, A> Resolve<C, A> {
         serde_json::from_value(self.parent.clone().unwrap_or_default()).map_err(|e| Error::internal(e.to_string()))
     }
 
-    /// The filter of the caller's `action` ability on `M`, to put into your
-    /// own Toasty queries.
-    pub async fn ability<M: toasty::schema::Model>(&self, action: impl Action) -> Result<toasty_core::stmt::Expr, Error> {
+    /// The filter of the caller's `action` ability on `M`, for your own
+    /// Toasty queries: `Post::filter(r.ability::<Post>("read").await?)`.
+    /// Rows only: column masks and application filters are not part of it.
+    pub async fn ability<M: toasty::schema::Model>(&self, action: impl Action) -> Result<toasty::stmt::Expr<bool>, Error> {
         let resolved = self.session.ability(M::id(), action.name()).await?;
-        if resolved.blocked {
-            return Ok(crate::filter::never());
-        }
-        Ok(resolved.filter.clone())
+        let filter = if resolved.blocked { crate::filter::never() } else { resolved.filter.clone() };
+        Ok(toasty::stmt::Expr::from_untyped(filter))
+    }
+
+    /// Opens a transaction: your Toasty queries on [`crate::Transaction::db`]
+    /// and the engine's on [`crate::Transaction::session`] share it.
+    pub async fn begin(&self) -> Result<crate::Transaction, Error> {
+        self.session.begin().await
     }
 }
 

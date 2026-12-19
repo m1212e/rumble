@@ -30,6 +30,7 @@ pub mod pubsub;
 mod plan;
 pub mod webhook;
 pub mod rest;
+mod tx;
 pub mod scalars;
 mod session;
 pub mod setup;
@@ -70,6 +71,7 @@ pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use ws::WsOutput;
 pub use meta::Meta;
 pub use session::Session;
+pub use tx::Transaction;
 pub use toasty_core::stmt::{Expr, Value};
 
 use abilities::Compiled;

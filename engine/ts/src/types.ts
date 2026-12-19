@@ -1,10 +1,11 @@
+import type { SQL } from "drizzle-orm";
 import type { ColumnFilter, Filter, ManyFilter } from "./filters";
 
 type Relations<DB> = DB extends { _: { relations: infer R } } ? R : never;
 
 export type TableKeys<DB> = Extract<keyof Relations<DB>, string>;
 
-type TableOf<DB, T extends string> =
+export type TableOf<DB, T extends string> =
   Relations<DB> extends Record<T, { table: infer Tab }> ? Tab : never;
 
 export type RowOf<DB, T extends string> =
@@ -153,9 +154,36 @@ export type RequestTools<DB, Action extends string> = {
     };
   };
   abilities: {
-    [T in TableKeys<DB>]: { filter(action: Action): Promise<Filter> };
+    [T in TableKeys<DB>]: {
+      /** The caller's ability as a filter for `db`. */
+      filter(action: Action): Promise<Filter>;
+      /**
+       * The caller's ability as a Drizzle condition on the table (or the
+       * table you pass, e.g. an alias): `where: { RAW: canRead }` in
+       * relational queries, `.where(canRead())` in selects. Rows only:
+       * column masks and application filters are not part of it.
+       */
+      sql(action: Action): Promise<(table?: TableOf<DB, T>) => SQL>;
+    };
   };
+  /**
+   * Runs `fn` in one transaction: the engine's reads and writes through
+   * the caller's abilities and your own Drizzle queries (`drizzle`) share
+   * it. A throw rolls back. Live queries hear of the writes after commit.
+   */
+  transaction<R>(
+    fn: (
+      tools: RequestTools<DB, Action> & { drizzle: DrizzleTx<DB> },
+    ) => Promise<R>,
+  ): Promise<R>;
 };
+
+/** The transaction handle Drizzle passes to `db.transaction(...)`. */
+export type DrizzleTx<DB> = DB extends {
+  transaction(fn: (tx: infer Tx) => any, ...rest: any[]): any;
+}
+  ? Tx
+  : never;
 
 export type FieldConfig<
   Parent,

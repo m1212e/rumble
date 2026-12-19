@@ -70,6 +70,26 @@ r.mutationField("rename", {
 Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
 ```
 
+- **Drizzle in resolvers.** `await abilities.posts.sql("read")` is the
+  caller's ability as a Drizzle condition: `where: { RAW: canRead }` in
+  relational queries, `.where(canRead())` in selects (rows only; column
+  masks and application filters stay with the engine).
+  `transaction(async ({ db, drizzle }) => ...)` runs the engine's reads and
+  writes and your Drizzle queries in one transaction (node-postgres); a throw
+  rolls back, and live queries hear of the writes after commit:
+
+  ```ts
+  r.mutationField("publish", {
+    type: Post,
+    args: { id: "ID!" },
+    resolve: (_, { id }, ctx, { transaction }) =>
+      transaction(async ({ db, drizzle }) => {
+        const [post] = await db.posts.update({ where: (p) => p.id.eq(id), set: { published: true } });
+        await drizzle.insert(auditLog).values({ postId: id, by: ctx.userId });
+        return post;
+      }),
+  });
+  ```
 - **Live queries.** Every query has a subscription twin that sends the
   result again when it may have changed. Writes carry the keys of their
   rows: a live query runs again when it holds one of them, when a new or
@@ -216,6 +236,8 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `createYoga()`                                   | `handle(request)`, a fetch handler                               |
 | `createSofa()`                                   | `rest: true`                                                     |
 | `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL           |
+| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`              |
+| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction   |
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth            |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                        |
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                           |
@@ -287,6 +309,11 @@ let service = rumble::tower::service(rumble, |req: RequestHead| async move {
     Ok(Me { id: user_from(&req.headers)? })
 });
 ```
+
+In a resolver, `r.ability::<Post>("read").await?` is the caller's ability
+for your own Toasty queries (`Post::filter(...)`), and `r.begin().await?`
+opens a transaction: `tx.db()` for Toasty, `tx.session()` for the engine,
+`tx.commit().await?` (dropping it rolls back).
 
 Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
 arguments, `#[derive(rumble::Output)]` and `#[derive(rumble::Input)]` for

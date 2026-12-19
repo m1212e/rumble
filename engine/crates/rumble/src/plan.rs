@@ -496,6 +496,32 @@ struct Level<'s> {
 }
 
 impl Session {
+    /// The caller's `action` ability on `model` as a SQL condition, for the
+    /// host's own queries: the row's columns read `<table>."column"`, values
+    /// are `$1`, `$2`, ... parameters. Column masks and application
+    /// filters are not part of it.
+    pub async fn ability_sql(
+        &self,
+        model: ModelId,
+        action: &str,
+        table: &str,
+    ) -> std::result::Result<(String, Vec<TypedValue>), Error> {
+        let ability = self.ability(model, action).await?;
+        if ability.blocked {
+            return Ok(("FALSE".into(), vec![]));
+        }
+        let schema = self.inner.db.schema().clone();
+        let mut c = Compiler { meta: &self.inner.meta, schema: &schema, params: vec![], aliases: 0 };
+        let scope = Scope { model, alias: table.to_string() };
+        let sql = c.expr(&ability.filter, &[scope]).map_err(|e| match e {
+            PlanError::Unsupported(what) => Error::new(format!("this ability can't be written as SQL: {what}")),
+            PlanError::Failed(e) => e,
+        })?;
+        Ok((sql, c.params))
+    }
+}
+
+impl Session {
     /// Reads `model` with the relations `selection` asks for in one
     /// statement. See the module docs.
     pub(crate) async fn read_planned(
@@ -535,7 +561,7 @@ impl Session {
         for p in params {
             query = query.bind_typed(p.value, p.ty);
         }
-        let mut db = self.inner.db.clone();
+        let mut db = self.db();
         let rows = query.exec(&mut db).await.map_err(Error::from)?;
         let text = match rows.into_iter().next() {
             Some(Value::Record(r)) => match r.fields.into_iter().next() {

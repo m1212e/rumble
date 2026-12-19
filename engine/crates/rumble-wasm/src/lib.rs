@@ -1128,6 +1128,34 @@ impl Session {
         })
     }
 
+    /// The caller's `action` ability on `model` as SQL for the host's own
+    /// queries: `{ sql, params }`, the row's columns written
+    /// `__rumble_table__."column"` (the host puts its table there).
+    #[wasm_bindgen(js_name = abilitySql)]
+    pub fn ability_sql(&self, model: String, action: String) -> Promise {
+        let s = self.inner.clone();
+        runtime::spawn(async move {
+            let id = model_id(&s, &model)?;
+            let (sql, params) = s.ability_sql(id, &action, TABLE_MARKER).await.map_err(rumble_err)?;
+            let sql = driver::cast_params(&sql, &params);
+            let out = js_sys::Object::new();
+            Reflect::set(&out, &"sql".into(), &sql.into())?;
+            let values: Array = params.iter().map(|p| driver::param(&p.value)).collect();
+            Reflect::set(&out, &"params".into(), &values)?;
+            Ok(out.into())
+        })
+    }
+
+    /// Joins the transaction open on `driver` (a driver over one
+    /// connection): the session's statements run there.
+    pub fn join(&self, driver: JsValue) -> Promise {
+        let s = self.inner.clone();
+        runtime::spawn(async move {
+            let tx = s.join(driver::JsDriver::new(driver)).await.map_err(rumble_err)?;
+            Ok(Transaction { inner: Some(tx) }.into())
+        })
+    }
+
     /// Reads rows the caller may `action`, as a JSON string.
     pub fn find(&self, model: String, filter: Option<Filter>, limit: Option<f64>, offset: Option<f64>, action: String) -> Promise {
         let s = self.inner.clone();
@@ -1191,6 +1219,35 @@ impl Session {
             let id = model_id(&s, &model)?;
             let rows = s.delete(id, filter, &action).await.map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
+        })
+    }
+}
+
+/// Where [`Session::ability_sql`] leaves the table for the host.
+const TABLE_MARKER: &str = "__rumble_table__";
+
+/// A transaction the host opened, joined by the engine.
+#[wasm_bindgen]
+pub struct Transaction {
+    inner: Option<rumble::Transaction>,
+}
+
+#[wasm_bindgen]
+impl Transaction {
+    /// The caller's session inside the transaction.
+    pub fn session(&self) -> Result<Session, JsValue> {
+        let tx = self.inner.as_ref().ok_or_else(|| err("the transaction is over"))?;
+        Ok(Session { inner: tx.session().clone() })
+    }
+
+    /// The host committed: announce the writes to live queries.
+    pub fn committed(&mut self) -> Promise {
+        let tx = self.inner.take();
+        runtime::spawn(async move {
+            if let Some(tx) = tx {
+                tx.commit().await.map_err(rumble_err)?;
+            }
+            Ok(JsValue::UNDEFINED)
         })
     }
 }

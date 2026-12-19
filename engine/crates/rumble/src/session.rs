@@ -46,6 +46,8 @@ pub struct Session {
     pub(crate) transport: &'static str,
     /// What the request's results depend on, to share live query reads.
     touched: std::sync::Mutex<Touched>,
+    /// The transaction this session runs in.
+    tx: Option<Arc<crate::tx::TxState>>,
 }
 
 /// What a request's results depended on so far.
@@ -69,6 +71,37 @@ impl Session {
             errors: Default::default(),
             transport,
             touched: Default::default(),
+            tx: None,
+        }
+    }
+
+    /// This session's caller inside a transaction.
+    pub(crate) fn in_transaction(&self, tx: Arc<crate::tx::TxState>) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            ctx: std::sync::RwLock::new(self.ctx()),
+            abilities: std::sync::RwLock::new(self.current_abilities()),
+            refresh: None,
+            errors: self.errors.clone(),
+            transport: self.transport,
+            touched: Default::default(),
+            tx: Some(tx),
+        }
+    }
+
+    /// Where this session's statements run: its transaction, or the pool.
+    pub(crate) fn db(&self) -> toasty::Db {
+        match &self.tx {
+            Some(tx) => tx.db.clone(),
+            None => self.inner.db.clone(),
+        }
+    }
+
+    /// Announces a change now, or when the transaction commits.
+    pub(crate) fn announce(&self, change: crate::pubsub::Change) {
+        match &self.tx {
+            Some(tx) => tx.pending.lock().unwrap().push(change),
+            None => self.inner.pubsub.publish(change),
         }
     }
 
