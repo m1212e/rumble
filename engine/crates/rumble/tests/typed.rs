@@ -29,6 +29,7 @@ struct Post {
 }
 
 /// The request context: who is asking.
+#[derive(Clone)]
 struct Me {
     id: String,
 }
@@ -169,8 +170,10 @@ async fn serves_as_tower_service() {
     b.implement_object::<Post>();
     b.implement_query::<Post>();
     let service = rumble::tower::service(b.finish().unwrap(), |req: rumble::tower::RequestHead| async move {
-        let id = req.headers.get("x-user").and_then(|v| v.to_str().ok());
-        Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))?.to_string() })
+        // what middleware put on the request, else a header
+        let from_middleware = req.extensions.get::<Me>().map(|me| me.id.clone());
+        let id = from_middleware.or_else(|| req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string));
+        Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))? })
     });
     let post = |user: &'static str, body: &'static str| {
         http::Request::post("/")
@@ -181,6 +184,11 @@ async fn serves_as_tower_service() {
     };
     let res = service.clone().oneshot(post("u2", r#"{"query":"{ posts { id } }"}"#)).await.unwrap();
     assert_eq!(res.status(), 200);
+    assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], br#"{"data":{"posts":[{"id":"p3"}]}}"#);
+
+    let mut request = post("nobody", r#"{"query":"{ posts { id } }"}"#);
+    request.extensions_mut().insert(Me { id: "u2".into() });
+    let res = service.clone().oneshot(request).await.unwrap();
     assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], br#"{"data":{"posts":[{"id":"p3"}]}}"#);
 
     let big = Box::leak(format!(r#"{{"query":"{}"}}"#, " ".repeat(2 << 20)).into_boxed_str());

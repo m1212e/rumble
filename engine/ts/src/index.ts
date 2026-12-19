@@ -111,20 +111,25 @@ async function postJson(url: string, body: unknown) {
  * `limits`, `search`, ...) are the engine's `Options`, typed from its Rust
  * source; the rest are functions and types only TypeScript knows.
  */
-export type RumbleOptions<DB, Ctx, Action extends string> = Omit<
-  Options,
-  "rest"
-> & {
+export type RumbleOptions<
+  DB,
+  Ctx,
+  Action extends string,
+  Event = unknown,
+> = Omit<Options, "rest"> & {
   /** A drizzle instance created with `relations` (node-postgres). */
   db: DB;
   /**
    * Builds the context of a request; ability rules and resolvers get it.
    * For a WebSocket, `request` is the upgrade request and `connectionParams`
-   * what the client sent when connecting (e.g. a token).
+   * what the client sent when connecting (e.g. a token). `event` is what
+   * you passed to `handle` besides the request, e.g. SvelteKit's
+   * `RequestEvent` with its `locals`.
    */
   context?: (
     request: Request,
     extra: {
+      event?: Event;
       connectionParams?: Record<string, unknown>;
       /** The request came over MCP: an AI agent calls. */
       mcp?: boolean;
@@ -199,7 +204,7 @@ function grantedColumns(
 
 type ClientOptions = Parameters<typeof generateFromSchema>[0];
 
-type AnyOptions = RumbleOptions<any, any, any>;
+type AnyOptions = RumbleOptions<any, any, any, any>;
 
 /**
  * The responses of a running subscription, waiting to be read. Built
@@ -322,7 +327,8 @@ export async function rumble<
   DB extends { _: { relations: any } },
   Ctx extends Record<string, any> = Record<string, never>,
   Action extends string = (typeof DEFAULT_ACTIONS)[number],
->(options: RumbleOptions<DB, Ctx, Action>) {
+  Event = unknown,
+>(options: RumbleOptions<DB, Ctx, Action, Event>) {
   type Tables = TableKeys<DB>;
   const relations = options.db._.relations;
   if (!relations) {
@@ -736,8 +742,11 @@ export async function rumble<
     return JSON.parse(result);
   }
 
-  /** Answers GraphQL over HTTP: GET, POST, CORS and, with `apiDocs`, GraphiQL. */
-  async function handle(request: Request): Promise<Response> {
+  /**
+   * Answers GraphQL over HTTP: GET, POST, CORS and, with `apiDocs`, GraphiQL.
+   * `event` reaches `context`, e.g. `handle(event.request, event)` in SvelteKit.
+   */
+  async function handle(request: Request, event?: Event): Promise<Response> {
     const e = build();
     const headers = [...request.headers].flat();
     const body =
@@ -746,7 +755,8 @@ export async function rumble<
         : await readBody(request, e.maxBodyBytes());
     if (body === undefined) return tooLarge(e.maxBodyBytes()!);
     const mcp = e.isMcpUrl(request.url);
-    const context = () => makeContext(request, mcp ? { mcp } : {});
+    const context = () =>
+      makeContext(request, mcp ? { mcp, event } : { event });
     const res = await e.handle(
       request.method,
       request.url,
@@ -780,7 +790,11 @@ export async function rumble<
 
   const makeContext = (
     request: Request,
-    extra: { connectionParams?: Record<string, unknown>; mcp?: boolean },
+    extra: {
+      event?: Event;
+      connectionParams?: Record<string, unknown>;
+      mcp?: boolean;
+    },
   ) => (options.context ? options.context(request, extra) : ({} as Ctx));
 
   /**
@@ -827,6 +841,7 @@ export async function rumble<
       close(code?: number, reason?: string): void;
     },
     request?: Request,
+    event?: Event,
   ) {
     const e = build();
     const origin = request?.headers.get("origin") ?? undefined;
@@ -842,6 +857,7 @@ export async function rumble<
       (connectionParams: Record<string, unknown> | null) =>
         makeContext(request ?? new Request("http://localhost/"), {
           connectionParams: connectionParams ?? undefined,
+          event,
         }),
       (data: string) => socket.send(data),
       (code: number, reason: string) => socket.close(code, reason),
@@ -860,8 +876,12 @@ export async function rumble<
    * Node's `ws`), wiring its events. Accept the upgrade with the
    * `graphql-transport-ws` protocol.
    */
-  function handleWebSocket(socket: WebSocketLike, request?: Request) {
-    const conn = websocket(socket, request);
+  function handleWebSocket(
+    socket: WebSocketLike,
+    request?: Request,
+    event?: Event,
+  ) {
+    const conn = websocket(socket, request, event);
     socket.addEventListener("message", (event: { data: unknown }) =>
       conn.message(event.data as string | ArrayBuffer),
     );

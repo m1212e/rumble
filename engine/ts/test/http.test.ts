@@ -383,3 +383,31 @@ describe("secure defaults", () => {
     ]);
   });
 });
+
+describe("framework context", () => {
+  test("handle passes the framework's event to context", async () => {
+    const { db, data } = await makeSeededDBInstanceForTest();
+    type Event = { locals: { userId: string } };
+    const r = await rumble({
+      db,
+      context: (_request, { event }: { event?: Event }) => ({
+        userId: event?.locals.userId ?? "nobody",
+      }),
+    });
+    r.abilityBuilder.users
+      .allow("read")
+      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+    r.implementObject({ table: "users" });
+    r.implementQuery({ table: "users" });
+    const me = data.users[3]!;
+    const res = await r.handle(
+      new Request("http://api/graphql", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "{ users { id } }" }),
+      }),
+      { locals: { userId: me.id } },
+    );
+    expect(await res.json()).toEqual({ data: { users: [{ id: me.id }] } });
+  });
+});

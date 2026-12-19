@@ -36,6 +36,8 @@ pub struct RequestHead {
     pub method: Method,
     pub uri: Uri,
     pub headers: HeaderMap,
+    /// What middleware put on the request (e.g. the signed-in user).
+    pub extensions: http::Extensions,
     /// The payload of the WebSocket `connection_init` message.
     pub connection_params: Option<serde_json::Value>,
     /// The request came over MCP: an AI agent calls. Put it into your
@@ -74,6 +76,7 @@ impl Service {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
             headers: parts.headers.clone(),
+            extensions: parts.extensions.clone(),
             connection_params: None,
             mcp: mcp.is_some_and(|m| crate::mcp::is_mcp_path(m, &parts.uri.to_string())),
         }
