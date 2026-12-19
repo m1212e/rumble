@@ -20,6 +20,7 @@ pub(crate) struct Inner {
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
     pub telemetry: crate::telemetry::TelemetryConfig,
+    pub limits: crate::graphql::Limits,
     /// This instance's id (see [`crate::Builder::instance`]).
     pub instance: String,
     /// Tells AI callers apart, besides requests over MCP.

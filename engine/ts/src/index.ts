@@ -12,6 +12,7 @@ import {
   type Session,
   type Toggle,
 } from "#wasm";
+import { readBody, tooLarge } from "./body";
 import { catalogFromDrizzle } from "./catalog";
 import { customTypes } from "./customTypes";
 import { toDriver } from "./driver";
@@ -174,6 +175,8 @@ export type GraphQLResponse = {
     message: string;
     path?: (string | number)[];
     locations?: unknown;
+    /** `code` names the kind of error, e.g. `FORBIDDEN` or `TIMEOUT`. */
+    extensions?: Record<string, unknown>;
   }[];
 };
 
@@ -696,7 +699,8 @@ export async function rumble<
     const body =
       request.method === "GET" || request.method === "HEAD"
         ? ""
-        : await request.text();
+        : await readBody(request, e.maxBodyBytes());
+    if (body === undefined) return tooLarge(e.maxBodyBytes()!);
     const mcp = e.isMcpUrl(request.url);
     const context = () => makeContext(request, mcp ? { mcp } : {});
     const res = await e.handle(
@@ -781,6 +785,15 @@ export async function rumble<
     request?: Request,
   ) {
     const e = build();
+    const origin = request?.headers.get("origin") ?? undefined;
+    const host =
+      request?.headers.get("host") ??
+      (request ? new URL(request.url).host : undefined);
+    if (!e.websocketOriginAllowed(origin, host)) {
+      // another site's page: it would act with this browser's cookies
+      socket.close(4403, "Forbidden");
+      return { message: () => {}, close: () => {} };
+    }
     const conn = e.websocket(
       (connectionParams: Record<string, unknown> | null) =>
         makeContext(request ?? new Request("http://localhost/"), {

@@ -31,6 +31,19 @@ pub fn accepts(header: Option<&str>) -> bool {
     header.is_some_and(|h| h.split(',').any(|p| p.trim() == PROTOCOL))
 }
 
+impl Rumble {
+    /// Whether a browser at `origin` may open a WebSocket here: cookies go
+    /// along with WebSocket requests from any site, so only this server's
+    /// own origin (by the `host` header) and the CORS origins may.
+    /// Non-browser clients send no origin and always may.
+    pub fn websocket_origin_allowed(&self, origin: Option<&str>, host: Option<&str>) -> bool {
+        let Some(origin) = origin else { return true };
+        let own = host.is_some_and(|h| origin.split_once("://").is_some_and(|(_, o)| o.eq_ignore_ascii_case(h)));
+        let cors = self.http_config().cors.as_ref();
+        own || cors.is_some_and(|c| c.origins.iter().any(|o| o == "*" || o == origin))
+    }
+}
+
 enum Event {
     Next(String, async_graphql::Response),
     Done(String),
@@ -46,6 +59,9 @@ struct State<I, F> {
     ops: SelectAll<BoxStream<'static, Event>>,
     running: HashMap<String, AbortHandle>,
     closed: bool,
+    /// Ends the wait for `connection_init`.
+    init_timeout: Option<futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>>,
+    max_message: Option<usize>,
 }
 
 fn text(message: Json) -> WsOutput {
@@ -75,13 +91,26 @@ impl Rumble {
             ops: SelectAll::new(),
             running: HashMap::new(),
             closed: false,
+            init_timeout: match (self.inner.limits.connection_init_timeout_ms, &self.inner.sleep) {
+                (Some(ms), Some(sleep)) => Some(futures_util::FutureExt::shared(sleep(std::time::Duration::from_millis(ms)))),
+                _ => None,
+            },
+            max_message: self.inner.limits.max_body_bytes,
         };
         stream::unfold(state, |mut s| async move {
             if s.closed {
                 return None;
             }
             loop {
-                let event = if s.ops.is_empty() {
+                let event = if let (None, Some(timeout)) = (&s.ctx, s.init_timeout.clone()) {
+                    match select(s.incoming.next(), timeout).await {
+                        Either::Left((m, _)) => Either::Left(m),
+                        Either::Right(_) => {
+                            s.closed = true;
+                            return Some((WsOutput::Close(4408, "Connection initialisation timeout".into()), s));
+                        }
+                    }
+                } else if s.ops.is_empty() {
                     Either::Left(s.incoming.next().await)
                 } else {
                     match select(s.incoming.next(), s.ops.next()).await {
@@ -133,6 +162,9 @@ where
     Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
 {
     async fn receive(&mut self, message: &str) -> Option<WsOutput> {
+        if self.max_message.is_some_and(|max| message.len() > max) {
+            return Some(WsOutput::Close(1009, "Message too big".into()));
+        }
         let Ok(message) = serde_json::from_str::<Json>(message) else {
             return Some(WsOutput::Close(4400, "Invalid message received".into()));
         };

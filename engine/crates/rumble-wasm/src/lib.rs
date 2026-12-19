@@ -915,6 +915,18 @@ impl Engine {
     }
 
     /// Whether a URL addresses the MCP endpoint.
+    /// Whether a browser at `origin` may open a WebSocket (see the Rust docs).
+    #[wasm_bindgen(js_name = websocketOriginAllowed)]
+    pub fn websocket_origin_allowed(&self, origin: Option<String>, host: Option<String>) -> bool {
+        self.inner.websocket_origin_allowed(origin.as_deref(), host.as_deref())
+    }
+
+    /// The largest request body accepted, in bytes.
+    #[wasm_bindgen(js_name = maxBodyBytes)]
+    pub fn max_body_bytes(&self) -> Option<f64> {
+        self.inner.limits().max_body_bytes.map(|n| n as f64)
+    }
+
     #[wasm_bindgen(js_name = isMcpUrl)]
     pub fn is_mcp_url(&self, url: &str) -> bool {
         self.inner.http_config().mcp.as_ref().is_some_and(|m| rumble::mcp::is_mcp_path(m, url))
@@ -967,7 +979,7 @@ impl Engine {
             Reflect::set(&out, &"headers".into(), &headers)?;
             match response.body {
                 rumble::Body::Bytes(bytes) => {
-                    Reflect::set(&out, &"body".into(), &String::from_utf8_lossy(&bytes).into_owned().into())?;
+                    Reflect::set(&out, &"body".into(), &js_sys::Uint8Array::from(&bytes[..]).into())?;
                 }
                 rumble::Body::Stream(events) => {
                     let events = events.map(|chunk| String::from_utf8_lossy(&chunk).into_owned()).boxed();

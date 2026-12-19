@@ -41,7 +41,7 @@ impl Error {
     /// The code of this name, if rumble knows it (codes map to HTTP
     /// statuses, so only these are kept).
     pub fn known_code(code: &str) -> Option<&'static str> {
-        ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED", "BAD_REQUEST"].into_iter().find(|c| *c == code)
+        ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED", "BAD_REQUEST", "TIMEOUT"].into_iter().find(|c| *c == code)
     }
 
     /// The HTTP status of a code (REST, MCP and context failures).
@@ -52,6 +52,7 @@ impl Error {
             "FORBIDDEN" => Some(403),
             "NOT_FOUND" => Some(404),
             "INTERNAL_SERVER_ERROR" => Some(500),
+            "TIMEOUT" => Some(504),
             _ => None,
         }
     }

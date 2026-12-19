@@ -190,7 +190,11 @@ describe("REST", () => {
     expect((await get(r, "/api/book/b3", { method: "QUERY" })).status).toBe(
       200,
     );
-    const wrong = await get(r, "/api/books", { method: "POST", body: "{}" });
+    const wrong = await get(r, "/api/books", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
     expect(wrong.status).toBe(405);
     expect(wrong.headers.get("allow")).toBe("QUERY, GET");
   });
@@ -203,8 +207,22 @@ describe("REST", () => {
         headers: admin ? { "x-admin": "1" } : {},
       });
     expect(
-      (await get(r, "/api/deleteBook/b2", { method: "POST" })).status,
+      (
+        await get(r, "/api/deleteBook/b2", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+        })
+      ).status,
     ).toBe(405);
+    // a form posted from another site never reaches a route
+    expect(
+      (
+        await get(r, "/api/deleteBook/b2", {
+          method: "POST",
+          headers: { "content-type": "text/plain; a=json" },
+        })
+      ).status,
+    ).toBe(415);
     expect(await (await del(false)).json()).toBe(0);
     expect(await (await del(true)).json()).toBe(1);
   });

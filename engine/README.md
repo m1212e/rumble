@@ -185,6 +185,17 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   and the operation span keeps the real message, so log lines and traces
   find each other. In Rust, internal errors are `tracing` error events, and
   `on_error` runs inside the operation span (`tracing::Span::current()`).
+- **Secure by default:** document limits as graphql-armor's (depth 6,
+  complexity 5000, 50 directives, 15 aliases, 1000 tokens, no introspection
+  and no "did you mean" hints; `apiDocs` lifts them), request bodies and
+  WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
+  504 over REST), POSTs only as JSON (a cross-site form can't run a
+  mutation), GET and QUERY never run mutations, WebSockets only from this
+  server's origin or the CORS origins and closed when `connection_init`
+  doesn't come within 3 s, `nosniff` on every response and a strict
+  Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
+  every 15 s on event streams so proxies keep quiet subscriptions open. All
+  are in `limits`.
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine
   through the `workerd` and `edge-light` export conditions
   (`bun run test:workerd` checks Cloudflare's runtime against Postgres).

@@ -165,6 +165,11 @@ describe("graphql over http", () => {
       );
       expect(asset.status).toBe(200);
       expect(asset.headers.get("content-encoding")).toBe("gzip");
+      // the bytes as they are, not read as text on the way out
+      const { gunzipSync } = await import("node:zlib");
+      expect(
+        gunzipSync(new Uint8Array(await asset.arrayBuffer())).length,
+      ).toBeGreaterThan(1000);
     }
     const off = await (await instance({ apiDocs: false })).r.handle(page);
     expect(off.status).toBe(400);
@@ -217,5 +222,137 @@ describe("error masking", () => {
     const { r } = await make(true);
     const result = await r.execute({ query: "{ boom }" }, {});
     expect(result.errors?.[0]?.message).toBe("db password is hunter2");
+  });
+});
+
+describe("secure defaults", () => {
+  const sizes = (r: Awaited<ReturnType<typeof instance>>["r"], query: string) =>
+    r.execute({ query }, {});
+
+  test("documents with too many aliases or tokens are refused, without hints", async () => {
+    const { r } = await instance({ apiDocs: false });
+    const aliases = Array.from(
+      { length: 16 },
+      (_, i) => `a${i}: users(limit: 1) { id }`,
+    );
+    const many = await sizes(r, `{ ${aliases.join(" ")} }`);
+    expect(many.errors?.[0]?.message).toContain("more than 15 aliases");
+    const long = await sizes(r, `{ users { ${"id ".repeat(1000)} } }`);
+    expect(long.errors?.[0]?.message).toContain("more than 1000 tokens");
+    // no "did you mean" in production: the schema stays private
+    const typo = await sizes(r, "{ usrs { id } }");
+    expect(typo.errors?.[0]?.message).not.toContain("Did you mean");
+    const dev = await (await instance({ apiDocs: true })).r.execute(
+      { query: `{ ${aliases.join(" ")} }` },
+      {},
+    );
+    expect(dev.errors).toBeUndefined();
+  });
+
+  test("bodies over the limit get 413, also while they stream", async () => {
+    const { r } = await instance({ limits: { maxBodyBytes: 100 } });
+    const big = await r.handle(
+      post(`{ users(limit: 1) { id ${" ".repeat(200)} } }`),
+    );
+    expect(big.status).toBe(413);
+    const stream = new ReadableStream({
+      start(c) {
+        for (let i = 0; i < 10; i++)
+          c.enqueue(new TextEncoder().encode(" ".repeat(50)));
+        c.close();
+      },
+    });
+    const chunked = await r.handle(
+      new Request("http://api/graphql", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stream,
+      }),
+    );
+    expect(chunked.status).toBe(413);
+  });
+
+  test("POSTs must be JSON, so forms from other sites can't run mutations", async () => {
+    const { r } = await instance();
+    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    const form = await r.handle(
+      new Request("http://api/graphql", {
+        method: "POST",
+        headers: { "content-type": "text/plain; a=json" },
+        body: JSON.stringify({ query: "mutation { touch }" }),
+      }),
+    );
+    expect(form.status).toBe(415);
+  });
+
+  test("QUERY runs queries with a JSON body, but no mutations", async () => {
+    const { r } = await instance();
+    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    const query = (q: string) =>
+      r.handle(
+        new Request("http://api/graphql", {
+          method: "QUERY",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ query: q }),
+        }),
+      );
+    const ok = await query("{ users(limit: 2) { id } }");
+    expect(((await ok.json()) as any).data.users).toHaveLength(2);
+    expect((await query("mutation { touch }")).status).toBe(405);
+  });
+
+  test("slow queries end with TIMEOUT", async () => {
+    const { r } = await instance({ limits: { queryTimeoutMs: 50 } });
+    r.queryField("slow", {
+      type: "Boolean!",
+      resolve: () => new Promise((ok) => setTimeout(() => ok(true), 500)),
+    });
+    const result = await r.execute({ query: "{ slow }" }, {});
+    expect(result.errors?.[0]?.extensions?.code).toBe("TIMEOUT");
+  });
+
+  test("security headers, and pages that load only their own files", async () => {
+    const { r } = await instance({ apiDocs: true });
+    const api = await r.handle(post("{ users(limit: 1) { id } }"));
+    expect(api.headers.get("x-content-type-options")).toBe("nosniff");
+    const page = await r.handle(
+      new Request("http://api/graphql", { headers: { accept: "text/html" } }),
+    );
+    expect(page.headers.get("content-security-policy")).toContain(
+      "default-src 'self'",
+    );
+    expect(page.headers.get("x-frame-options")).toBe("DENY");
+  });
+
+  test("WebSockets: other sites' pages are refused, silent clients closed", async () => {
+    const { r } = await instance({ limits: { connectionInitTimeoutMs: 50 } });
+    const socket = () => {
+      const closed: [number?, string?][] = [];
+      return {
+        closed,
+        send: () => {},
+        close: (c?: number, why?: string) => closed.push([c, why]),
+      };
+    };
+    const evil = socket();
+    r.websocket(
+      evil,
+      new Request("http://api/graphql", {
+        headers: { origin: ORIGIN, host: "api" },
+      }),
+    );
+    expect(evil.closed).toEqual([[4403, "Forbidden"]]);
+    const silent = socket();
+    r.websocket(
+      silent,
+      new Request("http://api/graphql", {
+        headers: { origin: "http://api", host: "api" },
+      }),
+    );
+    expect(silent.closed).toEqual([]);
+    await new Promise((ok) => setTimeout(ok, 150));
+    expect(silent.closed).toEqual([
+      [4408, "Connection initialisation timeout"],
+    ]);
   });
 });

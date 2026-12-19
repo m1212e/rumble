@@ -72,6 +72,12 @@ pub(crate) fn path_of(url: &str) -> &str {
     }
 }
 
+/// The Content-Security-Policy of the pages: only this server's files (and
+/// their inline setup), only requests to this server, never framed.
+pub(crate) const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; \
+base-uri 'none'; form-action 'self'; object-src 'none'";
+
 /// GraphiQL for the endpoint at `path`.
 pub(crate) fn graphiql(path: &str) -> String {
     let base = path.trim_end_matches('/');

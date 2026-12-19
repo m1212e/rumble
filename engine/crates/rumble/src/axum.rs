@@ -72,14 +72,21 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
     };
     let wants_ws = ws::accepts(parts.headers.get("sec-websocket-protocol").and_then(|v| v.to_str().ok()));
     if wants_ws {
+        let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+        if !state.rumble.websocket_origin_allowed(header("origin"), header("host")) {
+            return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+        }
         if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            let limit = state.rumble.limits().max_body_bytes;
             return upgrade
+                .max_message_size(limit.unwrap_or(usize::MAX))
                 .protocols([ws::PROTOCOL])
                 .on_upgrade(move |socket| serve_socket(state, head, socket));
         }
     }
 
-    let body = match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+    let limit = state.rumble.limits().max_body_bytes.unwrap_or(usize::MAX);
+    let body = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
     };

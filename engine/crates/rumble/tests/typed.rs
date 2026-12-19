@@ -388,7 +388,11 @@ async fn mcp_tools_and_ai_privacy() {
         let req = HttpRequest {
             method: "POST".into(),
             url: "/mcp".into(),
-            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            headers: [("content-type", "application/json")]
+                .iter()
+                .chain(headers)
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             body: body.to_string().into_bytes(),
         };
         let res = r.handle(req, |_| async { Ok(Arc::new(Caller { id: "u1".into(), agent: false }) as rumble::Ctx) }).await;

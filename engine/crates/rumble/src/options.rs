@@ -41,11 +41,11 @@ pub struct Options {
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub search: Option<Toggle<Search>>,
     /// Discloses the API's structure: answers introspection, serves
-    /// GraphiQL to browsers, shows internal error messages and lifts
-    /// `limits`. The TS package defaults it to `NODE_ENV === "development"`.
+    /// GraphiQL to browsers, shows internal error messages and lifts the
+    /// document limits (depth, complexity, ...). The TS package defaults it to `NODE_ENV === "development"`.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub api_docs: Option<bool>,
-    /// Request limits while `apiDocs` is off.
+    /// Request and document limits (see `apiDocs`).
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub limits: Option<Limits>,
     /// Which other origins may call the API. Without it no CORS headers are
@@ -100,7 +100,8 @@ impl Builder {
         let api_docs = options.api_docs.unwrap_or(false);
         self.default_limit = options.default_limit;
         self.schema.search = options.search.and_then(Toggle::options);
-        self.schema.limits = if api_docs { Limits::development() } else { options.limits.unwrap_or_default() };
+        let limits = options.limits.unwrap_or_default();
+        self.schema.limits = if api_docs { limits.lift_document_limits() } else { limits };
         self.schema.errors.mask = !api_docs;
         self.max_subscription_lifetime = options
             .max_subscription_lifetime_seconds

@@ -12,6 +12,7 @@ pub mod axum;
 pub mod catalog;
 mod error;
 mod errors_ext;
+mod guard;
 pub mod fields;
 pub mod filter;
 pub mod graphql;
@@ -205,6 +206,7 @@ impl Builder {
             pubsub: pubsub::PubSub::new(forward(self.on_change, self.pubsub.clone(), &instance, &errors)),
             telemetry: self.telemetry,
             instance: instance.clone(),
+            limits: self.schema.limits.clone(),
             ai_detect: self.ai_detect,
             sleep: self.sleep.clone(),
             debounce: self.live_query_debounce,
@@ -448,7 +450,20 @@ impl Rumble {
         let trace = session.errors.clone();
         let request = request.into();
         let span = self.operation_span(&session, &request, false, false);
-        let mut response = self.schema.execute(request.data(session)).instrument(span.clone()).await;
+        let timeout = match (self.inner.limits.query_timeout_ms, &self.inner.sleep) {
+            (Some(ms), Some(sleep)) if http::operation(&request) == Some(async_graphql::parser::types::OperationType::Query) => {
+                Some(sleep(std::time::Duration::from_millis(ms)))
+            }
+            _ => None,
+        };
+        let run = self.schema.execute(request.data(session)).instrument(span.clone());
+        let mut response = match timeout {
+            Some(timeout) => match futures_util::future::select(Box::pin(run), timeout).await {
+                futures_util::future::Either::Left((response, _)) => response,
+                futures_util::future::Either::Right(_) => timed_out(),
+            },
+            None => run.await,
+        };
         span.in_scope(|| self.finish(&trace, &span, &mut response));
         response
     }
@@ -526,6 +541,11 @@ impl Rumble {
     /// The id other instances know this one by (see [`Builder::instance`]).
     pub fn instance(&self) -> &str {
         &self.inner.instance
+    }
+
+    /// The request and document limits in effect.
+    pub fn limits(&self) -> &graphql::Limits {
+        &self.inner.limits
     }
 
     /// Groups of subscriptions sharing their runs now.
@@ -635,6 +655,15 @@ impl Rumble {
         let mut db = self.inner.db.clone();
         Ok(toasty::sql::statement(sql).exec(&mut db).await?)
     }
+}
+
+/// The answer to a query that ran out of time.
+fn timed_out() -> async_graphql::Response {
+    let mut e = async_graphql::ServerError::new("the query took too long", None);
+    let mut ext = async_graphql::ErrorExtensionValues::default();
+    ext.set("code", "TIMEOUT");
+    e.extensions = Some(ext);
+    async_graphql::Response::from_errors(vec![e])
 }
 
 pub(crate) fn clone_response(r: &async_graphql::Response) -> async_graphql::Response {

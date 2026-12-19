@@ -119,13 +119,16 @@ impl Rumble {
     {
         let config = &*self.http_config_arc();
         let origin = request.header("origin").map(str::to_owned);
+        if let Some(refused) = self.refuse(&request) {
+            return secure(refused);
+        }
         if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url)) {
             if !request.method.eq_ignore_ascii_case("OPTIONS") {
                 let mut response = self.mcp(mcp, &request, context(&request)).await;
                 if let (Some(cors), Some(origin)) = (&config.cors, origin) {
                     cors_headers(cors, &origin, &request, &mut response);
                 }
-                return response;
+                return secure(self.keep_alive(response));
             }
         }
         let rest = config
@@ -138,6 +141,33 @@ impl Rumble {
         };
         if let (Some(cors), Some(origin)) = (&config.cors, origin) {
             cors_headers(cors, &origin, &request, &mut response);
+        }
+        secure(self.keep_alive(response))
+    }
+
+    /// Refuses what no route should see: bodies over the limit, and POSTs
+    /// that are not JSON. Browsers send those cross-site without asking
+    /// (a form, `text/plain`), so this keeps cookie sessions safe from
+    /// cross-site request forgery.
+    fn refuse(&self, request: &HttpRequest) -> Option<HttpResponse> {
+        if let Some(max) = self.inner.limits.max_body_bytes {
+            let declared = request.header("content-length").and_then(|l| l.trim().parse::<usize>().ok());
+            if request.body.len() > max || declared.is_some_and(|l| l > max) {
+                return Some(HttpResponse::error(413, &format!("the request body is larger than {max} bytes")));
+            }
+        }
+        if request.method.eq_ignore_ascii_case("POST") && !is_json(request.header("content-type")) {
+            return Some(HttpResponse::error(415, "send the request as application/json"));
+        }
+        None
+    }
+
+    /// Sends a comment every 15 seconds on event streams, so proxies don't
+    /// cut quiet subscriptions.
+    fn keep_alive(&self, mut response: HttpResponse) -> HttpResponse {
+        let Some(sleep) = self.inner.sleep.clone() else { return response };
+        if let Body::Stream(events) = response.body {
+            response.body = Body::Stream(pinging(events, sleep, std::time::Duration::from_secs(15)));
         }
         response
     }
@@ -187,19 +217,25 @@ impl Rumble {
                 }
                 req
             }
-            "POST" => {
-                let ct = request.header("content-type").unwrap_or("");
-                if !ct.contains("json") {
+            method @ ("POST" | "QUERY") => {
+                if !is_json(request.header("content-type")) {
                     return HttpResponse::error(415, "send the request as application/json");
                 }
-                match serde_json::from_slice::<async_graphql::Request>(&request.body) {
+                let req = match serde_json::from_slice::<async_graphql::Request>(&request.body) {
                     Ok(r) => r,
                     Err(e) => return HttpResponse::error(400, &format!("invalid request body: {e}")),
+                };
+                // QUERY is safe and cacheable, like GET
+                if method == "QUERY" && operation(&req) == Some(OperationType::Mutation) {
+                    let mut res = HttpResponse::error(405, "mutations need a POST request");
+                    res.headers.push(("allow".into(), "POST".into()));
+                    return res;
                 }
+                req
             }
             _ => {
-                let mut res = HttpResponse::error(405, "use GET or POST");
-                res.headers.push(("allow".into(), "GET, POST".into()));
+                let mut res = HttpResponse::error(405, "use GET, POST or QUERY");
+                res.headers.push(("allow".into(), "GET, POST, QUERY".into()));
                 return res;
             }
         };
@@ -259,6 +295,48 @@ impl Rumble {
         let body = serde_json::to_vec(&response).unwrap_or_default();
         HttpResponse::new(status, ct, body)
     }
+}
+
+/// Whether a content type is JSON (`application/json` or `*/*+json`),
+/// by its essence: `text/plain; a=json` is not.
+pub(crate) fn is_json(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else { return false };
+    let essence = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    essence == "application/json" || (essence.starts_with("application/") && essence.ends_with("+json"))
+}
+
+/// Headers every response gets; HTML pages (GraphiQL, the API reference)
+/// also may only load this server's files and can't be framed.
+fn secure(mut response: HttpResponse) -> HttpResponse {
+    let h = &mut response.headers;
+    h.push(("x-content-type-options".into(), "nosniff".into()));
+    let html = h.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
+    if html {
+        h.push(("content-security-policy".into(), crate::ui::CSP.into()));
+        h.push(("x-frame-options".into(), "DENY".into()));
+        h.push(("referrer-policy".into(), "no-referrer".into()));
+    }
+    response
+}
+
+/// Interleaves `: ping` comments into an event stream while it is quiet.
+fn pinging(
+    events: futures_util::stream::BoxStream<'static, Vec<u8>>,
+    sleep: crate::webhook::Sleep,
+    every: std::time::Duration,
+) -> futures_util::stream::BoxStream<'static, Vec<u8>> {
+    use futures_util::future::{select, Either};
+    futures_util::stream::unfold(events, move |mut events| {
+        let tick = sleep(every);
+        async move {
+            let next = match select(events.next(), tick).await {
+                Either::Left((item, _)) => item,
+                Either::Right(_) => Some(b": ping\n\n".to_vec()),
+            };
+            next.map(|chunk| (chunk, events))
+        }
+    })
+    .boxed()
 }
 
 /// The type of the operation a request runs, if it names a valid one.
@@ -353,5 +431,25 @@ mod tests {
         assert_eq!(p[1], ("x".into(), "1 2".into()));
         assert_eq!(p[2], ("bad".into(), "%zz".into()));
         assert_eq!(p[3], ("end".into(), "%4".into()));
+    }
+
+    #[test]
+    fn json_by_essence() {
+        assert!(is_json(Some("application/json; charset=utf-8")));
+        assert!(is_json(Some("application/graphql-response+json")));
+        assert!(!is_json(Some("text/plain; a=json")));
+        assert!(!is_json(None));
+    }
+
+    #[tokio::test]
+    async fn pings_quiet_streams() {
+        let sleep: crate::webhook::Sleep = Arc::new(|d| Box::pin(tokio::time::sleep(d)));
+        let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<u8>>();
+        let mut out = pinging(rx.boxed(), sleep, std::time::Duration::from_millis(20));
+        assert_eq!(out.next().await, Some(b": ping\n\n".to_vec()));
+        tx.unbounded_send(b"event".to_vec()).unwrap();
+        assert_eq!(out.next().await, Some(b"event".to_vec()));
+        drop(tx);
+        assert_eq!(out.next().await, None);
     }
 }

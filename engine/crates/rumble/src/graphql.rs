@@ -306,10 +306,12 @@ pub struct ErrorConfig {
     pub report: Option<Arc<dyn Fn(&Error) + Send + Sync>>,
 }
 
-/// Protects the API from expensive requests; `null` lifts a limit. The
-/// defaults suit production, as graphql-armor's: depth 6 (counting every
-/// field), complexity 5000, 50 directives, no introspection. API docs mode
-/// lifts all of them.
+/// Protects the API from expensive or abusive requests; `null` lifts a
+/// limit. The defaults suit production, as graphql-armor's: depth 6
+/// (counting every field), complexity 5000, 50 directives, 15 aliases,
+/// 1000 tokens, no introspection and no "did you mean" hints. API docs mode
+/// lifts these; the request limits (body size, timeout, WebSocket
+/// initialisation) always apply.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase", default)]
@@ -323,7 +325,27 @@ pub struct Limits {
     /// Most directives allowed on one field.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_directives: Option<usize>,
-    /// Answers introspection queries (the schema, for tools and explorers).
+    /// Most aliases in one document, so a request can't ask for the same
+    /// expensive field many times over.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
+    pub max_aliases: Option<usize>,
+    /// Most tokens in one document, checked before it is parsed.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
+    pub max_tokens: Option<usize>,
+    /// Largest request body (and WebSocket message) in bytes; larger ones
+    /// get 413. Default 1 MiB.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
+    pub max_body_bytes: Option<usize>,
+    /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
+    /// over REST). Mutations and subscriptions are not cut. Default 30 s.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
+    pub query_timeout_ms: Option<u64>,
+    /// WebSocket clients must send `connection_init` within this time, or
+    /// the socket closes with 4408. Default 3 s.
+    #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
+    pub connection_init_timeout_ms: Option<u64>,
+    /// Answers introspection queries (the schema, for tools and explorers)
+    /// and suggests field names in errors.
     #[serde(skip)]
     pub introspection: bool,
 }
@@ -334,19 +356,33 @@ impl Default for Limits {
             max_depth: Some(6),
             max_complexity: Some(5000),
             max_directives: Some(50),
+            max_aliases: Some(15),
+            max_tokens: Some(1000),
+            max_body_bytes: Some(1024 * 1024),
+            query_timeout_ms: Some(30_000),
+            connection_init_timeout_ms: Some(3_000),
             introspection: false,
         }
     }
 }
 
 impl Limits {
-    /// No limits, introspection on.
+    /// No limits on what a document may ask for, introspection on; the
+    /// request limits stay.
     pub fn development() -> Self {
+        Self::default().lift_document_limits()
+    }
+
+    /// Lifts the limits on documents and turns introspection on.
+    pub fn lift_document_limits(self) -> Self {
         Self {
             max_depth: None,
             max_complexity: None,
             max_directives: None,
+            max_aliases: None,
+            max_tokens: None,
             introspection: true,
+            ..self
         }
     }
 }
@@ -1022,9 +1058,10 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         builder = builder.limit_directives(n);
     }
     if !limits.introspection {
-        builder = builder.disable_introspection();
+        builder = builder.disable_introspection().disable_suggestions();
     }
     builder
+        .extension(crate::guard::Guard { max_tokens: limits.max_tokens, max_aliases: limits.max_aliases })
         .extension(crate::errors_ext::ErrorPath)
         .finish()
         .map_err(|e| Error::new(format!("invalid schema: {e}")))

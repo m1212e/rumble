@@ -572,7 +572,7 @@ async fn rest_methods_and_relation_depth() {
     let Some(deep) = engine("rest_deep", RestConfig::default().relation_depth(1)).await else { return };
     let call = |rumble: &rumble::Rumble, method: &str, url: &str, body: &str| {
         let rumble = rumble.clone();
-        let req = HttpRequest { method: method.into(), url: url.into(), headers: vec![], body: body.as_bytes().to_vec() };
+        let req = HttpRequest { method: method.into(), url: url.into(), headers: vec![("content-type".into(), "application/json".into())], body: body.as_bytes().to_vec() };
         async move {
             let res = rumble.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
             let Body::Bytes(bytes) = res.body else { panic!("stream") };
