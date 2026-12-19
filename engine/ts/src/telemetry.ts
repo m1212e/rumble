@@ -42,6 +42,8 @@ type Hooks = {
   ): number;
   set(id: number, attributes: Record<string, unknown>): void;
   end(id: number, error: string | null): void;
+  /** The trace of a running span, for error reports. */
+  traceId(id: number): string | undefined;
   includeDocument: boolean;
   includeVariables: boolean;
 };
@@ -171,6 +173,9 @@ export async function telemetryHooks(
       if (!entry) return;
       Object.assign(entry.attributes, attributes);
       entry.span?.setAttributes(attributes as Record<string, any>);
+    },
+    traceId(id) {
+      return spans.get(id)?.span?.spanContext().traceId;
     },
     end(id, error) {
       const entry = spans.get(id);

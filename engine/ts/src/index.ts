@@ -70,6 +70,12 @@ export type * from "./types";
 const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
 
 /** Webhook delivery for subscriptions (see the `rest` option). */
+/** What `onError` learns about an error besides its message. */
+export type ErrorInfo = {
+  /** The OpenTelemetry trace of the failed operation, with `otel` on. */
+  traceId?: string;
+};
+
 export type WebhookOptions = {
   /** Stops a subscription after this many seconds. */
   maxSubscriptionWebhookLifetimeSeconds?: number;
@@ -138,8 +144,10 @@ export type RumbleOptions<DB, Ctx, Action extends string> = Omit<
    * Sees every unexpected error (anything but a `RumbleError`: database
    * failures, bugs in resolvers). Clients get "Unexpected error." for them
    * unless `apiDocs` is on. Defaults to logging with `console.error`.
+   * `info.traceId` names the OpenTelemetry trace of the failed operation
+   * (with `otel` on), so the log line and the trace find each other.
    */
-  onError?: (message: string) => void;
+  onError?: (message: string, info: ErrorInfo) => void;
   /** As in `Options`, plus `webhooks`: subscriptions delivered to URLs, as SOFA did (`POST {basePath}/webhook`). */
   rest?: Toggle<RestConfig & { webhooks?: boolean | WebhookOptions }>;
   /**
@@ -252,9 +260,16 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
   builder.timers(sleep);
   if (apiDocs && readUiAsset) builder.uiAssets(readUiAsset);
   if (webhooks) configureWebhooks(builder, webhooks);
-  const onError =
-    options.onError ?? ((message: string) => console.error("rumble:", message));
-  builder.onError(onError);
+  const report =
+    options.onError ??
+    ((message: string, info: ErrorInfo) =>
+      console.error(
+        "rumble:",
+        message,
+        ...(info.traceId ? [`(trace ${info.traceId})`] : []),
+      ));
+  builder.onError(report);
+  const onError = (message: string) => report(message, {});
   const hooks = await telemetryHooks(options.otel, options.logger);
   if (hooks)
     builder.telemetry(
@@ -263,6 +278,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
       hooks.end,
       hooks.includeDocument,
       hooks.includeVariables,
+      hooks.traceId,
     );
   const instance = crypto.randomUUID();
   const pubsub = options.pubsub;

@@ -590,8 +590,14 @@ impl EngineBuilder {
         end: Function,
         include_document: bool,
         include_variables: bool,
+        trace_id: Option<Function>,
     ) -> Result<(), JsValue> {
-        let telemetry = JsTelemetry { start: SendWrapper::new(start), set: SendWrapper::new(set), end: SendWrapper::new(end) };
+        let telemetry = JsTelemetry {
+            start: SendWrapper::new(start),
+            set: SendWrapper::new(set),
+            end: SendWrapper::new(end),
+            trace_id: trace_id.map(SendWrapper::new),
+        };
         with(self, |b| {
             let mut config = rumble::TelemetryConfig::new(Arc::new(telemetry));
             config.include_document = include_document;
@@ -671,7 +677,11 @@ impl EngineBuilder {
         let f = SendWrapper::new(report);
         with(self, |b| {
             b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
-                let _ = f.call1(&JsValue::NULL, &JsValue::from_str(e.message()));
+                let info = js_sys::Object::new();
+                if let Some(id) = e.trace_id() {
+                    let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(id));
+                }
+                let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
             }));
             Ok(())
         })
@@ -1270,6 +1280,7 @@ struct JsTelemetry {
     start: SendWrapper<Function>,
     set: SendWrapper<Function>,
     end: SendWrapper<Function>,
+    trace_id: Option<SendWrapper<Function>>,
 }
 
 fn js_attrs(attrs: rumble::telemetry::Attrs) -> JsValue {
@@ -1286,6 +1297,10 @@ fn js_attrs(attrs: rumble::telemetry::Attrs) -> JsValue {
 }
 
 impl rumble::Telemetry for JsTelemetry {
+    fn trace_id(&self, span: u64) -> Option<String> {
+        self.trace_id.as_ref()?.call1(&JsValue::NULL, &JsValue::from_f64(span as f64)).ok()?.as_string()
+    }
+
     fn start(&self, parent: Option<u64>, name: &'static str, attrs: rumble::telemetry::Attrs) -> u64 {
         let parent = parent.map(|p| JsValue::from_f64(p as f64)).unwrap_or(JsValue::NULL);
         self.start

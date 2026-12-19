@@ -442,9 +442,8 @@ impl Rumble {
         let request = request.into();
         let mut span = self.operation_span(&session, &request, false);
         let mut response = self.schema.execute(request.data(session)).await;
-        self.finish(&trace, &mut response);
-        if let Some(e) = response.errors.first() {
-            span.fail(e.message.clone());
+        if let Some(message) = self.finish(&trace, span.id(), &mut response) {
+            span.fail(message);
         }
         response
     }
@@ -471,9 +470,8 @@ impl Rumble {
         let mut last: Option<async_graphql::Response> = None;
         stream
             .filter_map(move |mut response| {
-                this.finish(&trace, &mut response);
-                if let Some(e) = response.errors.first() {
-                    span.fail(e.message.clone());
+                if let Some(message) = this.finish(&trace, span.id(), &mut response) {
+                    span.fail(message);
                 }
                 *trace.lock().unwrap() = Default::default();
                 let same = last.as_ref().is_some_and(|l| {
@@ -534,11 +532,21 @@ impl Rumble {
     }
 
     /// Error semantics and masking for one response.
-    fn finish(&self, trace: &std::sync::Mutex<errors_ext::ErrorTrace>, response: &mut async_graphql::Response) {
-        if response.errors.is_empty() {
-            return;
-        }
+    /// Completes a response's errors: paths and null propagation, internal
+    /// errors reported (with the trace of `span`) and masked. Answers the
+    /// first error's real message, for the operation span.
+    fn finish(
+        &self,
+        trace: &std::sync::Mutex<errors_ext::ErrorTrace>,
+        span: Option<u64>,
+        response: &mut async_graphql::Response,
+    ) -> Option<String> {
+        let first = response.errors.first()?.message.clone();
         errors_ext::propagate(trace, &mut response.data, &mut response.errors);
+        let trace_id = || {
+            let telemetry = &self.inner.telemetry.as_ref()?.telemetry;
+            telemetry.trace_id(span?)
+        };
         for e in &mut response.errors {
             let internal = match e.extensions.as_mut() {
                 Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
@@ -549,13 +557,14 @@ impl Rumble {
             };
             if internal {
                 if let Some(report) = &self.errors.report {
-                    report(&Error::internal(e.message.clone()));
+                    report(&Error::internal(e.message.clone()).with_trace_id(trace_id()));
                 }
                 if self.errors.mask {
                     e.message = "Unexpected error.".into();
                 }
             }
         }
+        Some(first)
     }
 
     /// Announces that rows of `table` changed outside the engine, e.g. by raw

@@ -171,7 +171,10 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   written in TypeScript.
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
-  errors reach clients as "Unexpected error." and `onError`.
+  errors reach clients as "Unexpected error." and `onError`. With `otel`
+  on, `onError(message, { traceId })` names the failed operation's trace
+  (Rust: `Error::trace_id()`), and the operation span keeps the real
+  message, so log lines and traces find each other.
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine
   through the `workerd` and `edge-light` export conditions
   (`bun run test:workerd` checks Cloudflare's runtime against Postgres).

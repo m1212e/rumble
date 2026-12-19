@@ -169,6 +169,29 @@ describe("telemetry", () => {
     expect(events[0]!.attributes["rumble.subscription.event_index"]).toBe(0);
   });
 
+  test("reported errors name their trace, and spans keep the real message", async () => {
+    const seen: [string, { traceId?: string }][] = [];
+    const { r, spans } = await setup({
+      onError: (message, info) => seen.push([message, info]),
+    });
+    r.queryField("boom", {
+      type: "String",
+      resolve: () => {
+        throw new Error("disk on fire");
+      },
+    });
+    const res = await r.handle(gql("{ boom }"));
+    // the client sees the masked message
+    expect(((await res.json()) as any).errors[0].message).toBe(
+      "Unexpected error.",
+    );
+    const op = spans().find((s) => s.name === "graphql.execute")!;
+    expect(seen).toEqual([
+      ["disk on fire", { traceId: op.spanContext().traceId }],
+    ]);
+    expect(op.status.message).toBe("disk on fire");
+  });
+
   test("nothing is reported without otel and logger", async () => {
     const { r } = await setup({ otel: undefined, logger: undefined });
     expect(

@@ -155,9 +155,11 @@ impl Rumble {
         let this = self.clone();
         let task = futures_util::future::Abortable::new(
             async move {
-                let _span = span;
+                let mut span = span;
                 while let Some(mut response) = results.next().await {
-                    this.finish(&trace, &mut response);
+                    if let Some(message) = this.finish(&trace, span.id(), &mut response) {
+                        span.fail(message);
+                    }
                     *trace.lock().unwrap() = Default::default();
                     if tx.send(Some(Arc::new(response))).is_err() {
                         break;

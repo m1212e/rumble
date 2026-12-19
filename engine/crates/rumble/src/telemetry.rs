@@ -62,6 +62,10 @@ pub trait Telemetry: Send + Sync {
     fn set(&self, span: u64, attrs: Attrs);
     /// Ends the span; `error` marks it failed.
     fn end(&self, span: u64, error: Option<&str>);
+    /// The trace a running span belongs to, so reported errors can name it.
+    fn trace_id(&self, _span: u64) -> Option<String> {
+        None
+    }
 }
 
 /// What operation spans carry.
@@ -230,6 +234,12 @@ impl Telemetry for OtelTelemetry {
         if let Some(cx) = self.spans.lock().unwrap().get(&span) {
             cx.span().set_attributes(key_values(attrs));
         }
+    }
+
+    fn trace_id(&self, span: u64) -> Option<String> {
+        use opentelemetry::trace::TraceContextExt;
+        let spans = self.spans.lock().unwrap();
+        Some(spans.get(&span)?.span().span_context().trace_id().to_string())
     }
 
     fn end(&self, span: u64, error: Option<&str>) {
