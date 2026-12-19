@@ -23,6 +23,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 async-trait.workspace = true
 pluralizer = "0.6"
 tracing = "0.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
 futures-channel = { version = "0.3", optional = true }
 bon = "3.10"

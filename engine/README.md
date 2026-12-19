@@ -195,7 +195,8 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   doesn't come within 3 s, `nosniff` on every response and a strict
   Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
   every 15 s on event streams so proxies keep quiet subscriptions open. All
-  are in `limits`.
+  are in `limits`. Responses over 1 KiB are gzipped for clients that accept
+  it (`compression: false` when a proxy in front compresses).
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine
   through the `workerd` and `edge-light` export conditions
   (`bun run test:workerd` checks Cloudflare's runtime against Postgres).

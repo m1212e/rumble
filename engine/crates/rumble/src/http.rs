@@ -31,7 +31,7 @@ pub struct Cors {
     pub max_age: Option<u32>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct HttpConfig {
     /// `None` sends no CORS headers at all.
     pub cors: Option<Cors>,
@@ -41,6 +41,14 @@ pub struct HttpConfig {
     pub rest: Option<crate::rest::RestConfig>,
     /// Serves the API as MCP tools for AI agents (see [`crate::mcp`]).
     pub mcp: Option<crate::mcp::McpConfig>,
+    /// Compresses responses over 1 KiB with gzip when the client accepts it.
+    pub compression: bool,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self { cors: None, graphiql: false, rest: None, mcp: None, compression: true }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,7 +136,7 @@ impl Rumble {
                 if let (Some(cors), Some(origin)) = (&config.cors, origin) {
                     cors_headers(cors, &origin, &request, &mut response);
                 }
-                return secure(self.keep_alive(response));
+                return secure(compress(config, &request, self.keep_alive(response)));
             }
         }
         let rest = config
@@ -142,7 +150,7 @@ impl Rumble {
         if let (Some(cors), Some(origin)) = (&config.cors, origin) {
             cors_headers(cors, &origin, &request, &mut response);
         }
-        secure(self.keep_alive(response))
+        secure(compress(config, &request, self.keep_alive(response)))
     }
 
     /// Refuses what no route should see: bodies over the limit, and POSTs
@@ -305,6 +313,39 @@ pub(crate) fn is_json(content_type: Option<&str>) -> bool {
     essence == "application/json" || (essence.starts_with("application/") && essence.ends_with("+json"))
 }
 
+/// Gzips a whole body over 1 KiB for a client accepting gzip. Event
+/// streams stay as they are: each event must reach the client at once.
+fn compress(config: &HttpConfig, request: &HttpRequest, mut response: HttpResponse) -> HttpResponse {
+    use std::io::Write;
+    const MIN: usize = 1024;
+    let Body::Bytes(bytes) = &response.body else { return response };
+    let encoded = response.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
+    if !config.compression || encoded || bytes.len() < MIN || !accepts_gzip(request.header("accept-encoding")) {
+        return response;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 4), flate2::Compression::new(4));
+    let Ok(gz) = encoder.write_all(bytes).and_then(|_| encoder.finish()) else { return response };
+    response.body = Body::Bytes(gz);
+    response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
+    response.headers.push(("content-encoding".into(), "gzip".into()));
+    response.headers.push(("vary".into(), "Accept-Encoding".into()));
+    response
+}
+
+/// Whether `Accept-Encoding` allows gzip (`gzip`, `x-gzip` or `*`, q > 0).
+fn accepts_gzip(header: Option<&str>) -> bool {
+    header.is_some_and(|h| {
+        h.split(',').any(|part| {
+            let mut it = part.split(';');
+            let coding = it.next().unwrap_or("").trim().to_ascii_lowercase();
+            let q = it
+                .find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.trim().parse::<f32>().ok()))
+                .unwrap_or(1.0);
+            matches!(coding.as_str(), "gzip" | "x-gzip" | "*") && q > 0.0
+        })
+    })
+}
+
 /// Headers every response gets; HTML pages (GraphiQL, the API reference)
 /// also may only load this server's files and can't be framed.
 fn secure(mut response: HttpResponse) -> HttpResponse {
@@ -431,6 +472,15 @@ mod tests {
         assert_eq!(p[1], ("x".into(), "1 2".into()));
         assert_eq!(p[2], ("bad".into(), "%zz".into()));
         assert_eq!(p[3], ("end".into(), "%4".into()));
+    }
+
+    #[test]
+    fn negotiates_gzip() {
+        assert!(accepts_gzip(Some("gzip, deflate, br, zstd")));
+        assert!(accepts_gzip(Some("br;q=1.0, gzip;q=0.8")));
+        assert!(!accepts_gzip(Some("gzip;q=0, br")));
+        assert!(!accepts_gzip(Some("identity")));
+        assert!(!accepts_gzip(None));
     }
 
     #[test]

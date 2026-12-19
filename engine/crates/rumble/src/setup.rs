@@ -55,6 +55,9 @@ pub async fn rumble<D: Driver>(
     on_error: Option<ErrorReport>,
     /// Which other origins may call the API; without it no CORS headers are sent.
     cors: Option<Cors>,
+    /// Compresses responses over 1 KiB with gzip for clients that accept
+    /// it (default true; turn it off when a proxy in front compresses).
+    compression: Option<bool>,
     /// REST routes next to GraphQL, one per root field.
     rest: Option<RestConfig>,
     /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
@@ -88,6 +91,7 @@ pub async fn rumble<D: Driver>(
         api_docs: Some(api_docs),
         limits,
         cors,
+        compression,
         rest: rest.map(Toggle::With),
         mcp: mcp.map(Toggle::With),
         max_subscription_lifetime_seconds: max_subscription_lifetime.map(|d| d.as_secs_f64()),

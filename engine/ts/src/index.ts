@@ -253,6 +253,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     apiDocs,
     limits: options.limits,
     cors: options.cors,
+    compression: options.compression,
     rest,
     mcp: options.mcp,
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,

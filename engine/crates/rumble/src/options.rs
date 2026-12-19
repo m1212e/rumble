@@ -52,6 +52,10 @@ pub struct Options {
     /// sent, so a cookie session is never usable cross-site.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub cors: Option<Cors>,
+    /// Compresses responses over 1 KiB with gzip for clients that accept
+    /// it. Turn it off when a proxy in front compresses already. Default on.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    pub compression: Option<bool>,
     /// Serves REST routes next to GraphQL, one per root field, described at
     /// `{basePath}/openapi.json`. `true` uses `/api`.
     ///
@@ -123,6 +127,7 @@ impl Builder {
                 rest
             }),
             mcp: options.mcp.and_then(Toggle::options),
+            compression: options.compression.unwrap_or(true),
         };
     }
 }

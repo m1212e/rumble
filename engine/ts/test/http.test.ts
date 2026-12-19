@@ -311,6 +311,33 @@ describe("secure defaults", () => {
     expect(result.errors?.[0]?.extensions?.code).toBe("TIMEOUT");
   });
 
+  test("large responses are gzipped for clients that accept it", async () => {
+    const { r } = await instance();
+    const query =
+      "{ users { id firstName lastName email posts { id title } } }";
+    const plain = await r.handle(post(query));
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    const text = await plain.text();
+    expect(text.length).toBeGreaterThan(1024);
+    const zipped = await r.handle(
+      post(query, { "accept-encoding": "gzip, br" }),
+    );
+    expect(zipped.headers.get("content-encoding")).toBe("gzip");
+    expect(zipped.headers.get("vary")).toContain("Accept-Encoding");
+    const { gunzipSync } = await import("node:zlib");
+    const bytes = new Uint8Array(await zipped.arrayBuffer());
+    expect(bytes.length).toBeLessThan(text.length / 2);
+    expect(gunzipSync(bytes).toString()).toBe(text);
+    // small answers and opted-out engines stay plain
+    const small = await r.handle(
+      post("{ users(limit: 1) { id } }", { "accept-encoding": "gzip" }),
+    );
+    expect(small.headers.get("content-encoding")).toBeNull();
+    const off = (await instance({ compression: false })).r;
+    const raw = await off.handle(post(query, { "accept-encoding": "gzip" }));
+    expect(raw.headers.get("content-encoding")).toBeNull();
+  });
+
   test("security headers, and pages that load only their own files", async () => {
     const { r } = await instance({ apiDocs: true });
     const api = await r.handle(post("{ users(limit: 1) { id } }"));
