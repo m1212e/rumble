@@ -135,6 +135,18 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
     })
 }
 
+/// [`from_json`] taking the value, so strings move instead of being copied.
+pub fn from_json_owned(ty: &Type, json: Json) -> Result<Value, Error> {
+    match (ty, json) {
+        (_, Json::Null) => Ok(Value::Null),
+        (Type::String | Type::Uuid, Json::String(s)) => Ok(Value::String(s)),
+        (Type::List(inner), Json::Array(items)) => {
+            Ok(Value::List(items.into_iter().map(|i| from_json_owned(inner, i)).collect::<Result<_, _>>()?))
+        }
+        (ty, json) => from_json(ty, &json),
+    }
+}
+
 fn int(json: &Json) -> Option<i64> {
     match json {
         Json::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),

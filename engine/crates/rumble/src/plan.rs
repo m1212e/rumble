@@ -15,7 +15,7 @@
 //!
 //! [`Unsupported`]: PlanError::Unsupported
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::SelectionField;
@@ -646,8 +646,7 @@ impl Session {
                 }
             }
         };
-        let json: Json = serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))?;
-        let rows = self.decode_rows(&layout, json)?;
+        let rows = decode(&self.inner.meta, &layout, &text)?;
         let rows = self.app_filter_unmasked(model, action, rows).await?;
         Box::pin(self.filter_children(&layout, rows)).await.map_err(PlanError::Failed)
     }
@@ -674,7 +673,8 @@ impl Session {
         };
         let mut items = Vec::new();
         let mut columns = Vec::new();
-        for col in &m.columns {
+        let needed = needed_columns(m, &level, parent.map(|(_, r, _)| r));
+        for col in m.columns.iter().filter(|c| needed.as_ref().is_none_or(|n| n.contains(&c.index))) {
             let value = c.output(scope, col)?;
             let visible = where_input::visible(&level.ability, col.index);
             // keys identify rows (they stay hidden in the output)
@@ -784,57 +784,34 @@ impl Session {
     }
 }
 
+/// The columns a level has to return, `None` for all: the selected ones,
+/// keys, and the columns relations join on. All of them when host code
+/// sees the rows (custom fields, application filters) or nothing says
+/// what is selected.
+fn needed_columns(m: &crate::meta::ModelMeta, level: &Level<'_>, parent: Option<&RelationMeta>) -> Option<HashSet<usize>> {
+    let selection = level.selection?;
+    if level.unmasked {
+        return None;
+    }
+    let mut needed: HashSet<usize> = m.primary_key.iter().copied().collect();
+    if let Some(r) = parent {
+        needed.extend(r.target_fields.iter().copied());
+    }
+    for field in selection.selection_set() {
+        let name = field.name();
+        if let Some(c) = m.column(name) {
+            needed.insert(c.index);
+        } else if let Some(r) = m.relation(name) {
+            needed.extend(r.source_fields.iter().copied());
+        } else if !name.starts_with("__") {
+            // a custom field: its resolver gets the whole row
+            return None;
+        }
+    }
+    Some(needed)
+}
+
 impl Session {
-    /// Rows from the JSON the statement returned.
-    fn decode_rows(&self, layout: &Layout, json: Json) -> Result<Vec<Row>> {
-        let Json::Array(rows) = json else {
-            return Err(PlanError::Failed(Error::new("expected a list of rows")));
-        };
-        rows.into_iter().map(|r| self.decode_row(layout, r)).collect()
-    }
-
-    fn decode_row(&self, layout: &Layout, json: Json) -> Result<Row> {
-        let meta = self.meta();
-        let m = meta.model(layout.model);
-        let Json::Array(items) = json else {
-            return Err(PlanError::Failed(Error::new("expected a row")));
-        };
-        let mut items = items.into_iter();
-        let mut values = vec![Value::Null; m.field_count];
-        for index in &layout.columns {
-            let c = m.column_by_index(*index).expect("a column");
-            let json = items.next().unwrap_or(Json::Null);
-            values[*index] = crate::value::from_json(&c.ty, &json).map_err(|e| {
-                PlanError::Unsupported(format!("decoding `{}`: {}", c.name, e.message()))
-            })?;
-        }
-        let hidden = layout.mask.as_ref().map(|mask| {
-            let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|v| !v).collect();
-            for (_, cols) in &mask.groups {
-                if items.next() == Some(Json::Bool(true)) {
-                    for c in cols {
-                        hidden[*c] = false;
-                    }
-                }
-            }
-            hidden
-        });
-        let mut related = HashMap::new();
-        for child in &layout.relations {
-            let json = items.next().unwrap_or(Json::Null);
-            let value = if child.relation.many {
-                Related::Many(self.decode_rows(&child.layout, json)?.into_iter().map(Arc::new).collect())
-            } else {
-                Related::One(match json {
-                    Json::Null => None,
-                    row => Some(Arc::new(self.decode_row(&child.layout, row)?)),
-                })
-            };
-            related.insert(child.key.clone(), value);
-        }
-        Ok(Row { model: layout.model, values, hidden, related })
-    }
-
     /// Which rows the application filters keep, judged on the rows before
     /// their columns are masked (as the level by level read does).
     async fn unmasked_keep(&self, model: ModelId, action: &str, mut rows: Vec<Row>) -> Result<Vec<bool>, Error> {
@@ -906,5 +883,131 @@ impl Session {
             }
         }
         Ok(rows)
+    }
+}
+
+/// The rows of the text the statement returned, read straight into rows
+/// (no JSON tree in between).
+fn decode(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row>> {
+    use serde::de::DeserializeSeed;
+    let mut de = serde_json::Deserializer::from_str(text);
+    let rows = Rows { meta, layout }
+        .deserialize(&mut de)
+        .map_err(|e| PlanError::Unsupported(format!("decoding the planned result: {e}")))?;
+    de.end().map_err(|e| PlanError::Failed(Error::new(e.to_string())))?;
+    Ok(rows)
+}
+
+struct Rows<'a> {
+    meta: &'a Meta,
+    layout: &'a Layout,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Rows<'_> {
+    type Value = Vec<Row>;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Vec<Row>, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Rows<'_> {
+    type Value = Vec<Row>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list of rows")
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<Row>, A::Error> {
+        let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(row) = seq.next_element_seed(OneRow { meta: self.meta, layout: self.layout })? {
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+}
+
+/// A to-one relation: a row or null.
+struct MaybeRow<'a>(OneRow<'a>);
+
+impl<'de> serde::de::DeserializeSeed<'de> for MaybeRow<'_> {
+    type Value = Option<Row>;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
+        d.deserialize_option(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for MaybeRow<'_> {
+    type Value = Option<Row>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a row or null")
+    }
+    fn visit_none<E>(self) -> std::result::Result<Option<Row>, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Option<Row>, E> {
+        Ok(None)
+    }
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
+        use serde::de::DeserializeSeed;
+        self.0.deserialize(d).map(Some)
+    }
+}
+
+struct OneRow<'a> {
+    meta: &'a Meta,
+    layout: &'a Layout,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for OneRow<'_> {
+    type Value = Row;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Row, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
+    type Value = Row;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a row")
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Row, A::Error> {
+        use serde::de::Error as _;
+        let layout = self.layout;
+        let m = self.meta.model(layout.model);
+        let mut values = vec![Value::Null; m.field_count];
+        for index in &layout.columns {
+            let c = m.column_by_index(*index).expect("a column");
+            let json: Json = seq.next_element()?.unwrap_or(Json::Null);
+            values[*index] = crate::value::from_json_owned(&c.ty, json)
+                .map_err(|e| A::Error::custom(format!("`{}`: {}", c.name, e.message())))?;
+        }
+        let hidden = match &layout.mask {
+            None => None,
+            Some(mask) => {
+                let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|v| !v).collect();
+                for (_, cols) in &mask.groups {
+                    if seq.next_element::<Option<bool>>()?.flatten() == Some(true) {
+                        for c in cols {
+                            hidden[*c] = false;
+                        }
+                    }
+                }
+                Some(hidden)
+            }
+        };
+        let mut related = HashMap::with_capacity(layout.relations.len());
+        for child in &layout.relations {
+            let value = if child.relation.many {
+                let rows = seq
+                    .next_element_seed(Rows { meta: self.meta, layout: &child.layout })?
+                    .unwrap_or_default();
+                Related::Many(rows.into_iter().map(Arc::new).collect())
+            } else {
+                let row = seq.next_element_seed(MaybeRow(OneRow { meta: self.meta, layout: &child.layout }))?.flatten();
+                Related::One(row.map(Arc::new))
+            };
+            related.insert(child.key.clone(), value);
+        }
+        // nothing else is expected; drain anything left to stay in sync
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Row { model: layout.model, values, hidden, related })
     }
 }
