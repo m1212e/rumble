@@ -122,6 +122,29 @@ pub struct Builder {
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
     pub on_mcp_call: Option<mcp::McpCallHook>,
+    /// Milliseconds since the Unix epoch (default: the system clock; hosts
+    /// without one, like wasm, pass theirs). Dates MCP confirmations.
+    pub clock: Option<Clock>,
+    /// Whether the driver can run a transaction on a connection of its own
+    /// (default true). Writes then happen entirely or not at all; without,
+    /// a refused write is undone by a compensating statement.
+    pub atomic_writes: bool,
+}
+
+/// Milliseconds since the Unix epoch.
+pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+fn default_clock() -> Option<Clock> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(Arc::new(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+        }))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -161,6 +184,8 @@ impl Builder {
             ui_assets: ui::embedded(),
             live_query_debounce: Some(std::time::Duration::from_millis(100)),
             on_mcp_call: None,
+            clock: default_clock(),
+            atomic_writes: true,
         })
     }
 
@@ -204,6 +229,14 @@ impl Builder {
                 ));
             }
         }
+        if let Some(mcp) = &self.http.mcp {
+            if mcp.confirm_secret.is_none() && cfg!(target_arch = "wasm32") {
+                return Err(Error::new("mcp: set `confirmSecret` (e.g. crypto.randomUUID()) to sign confirmations"));
+            }
+        }
+        // transactions rumble opens hold a connection each: no more at once
+        // than the driver allows
+        let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
         let ai_hide = Arc::new(ai_hide(&self.meta, &self.schema, &ai_hidden));
         let instance = self.instance;
@@ -228,6 +261,8 @@ impl Builder {
             sleep: self.sleep.clone(),
             debounce: self.live_query_debounce,
             tx_connections: Default::default(),
+            tx_slots: Arc::new(tokio::sync::Semaphore::new(tx_slots)),
+            atomic_writes: self.atomic_writes,
             batcher: Default::default(),
         });
         let routes = Arc::new(rest::routes(schema.registry()));
@@ -249,7 +284,7 @@ impl Builder {
             multiplex: self.multiplex_live_queries,
             groups: Default::default(),
         });
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, mcp_secret: mcp::default_secret(), mcp_confirmed: Default::default(), subscriptions, ui: self.ui_assets })
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, mcp_secret: mcp::default_secret(), mcp_confirmed: Default::default(), clock: self.clock, subscriptions, ui: self.ui_assets })
     }
 }
 
@@ -366,6 +401,7 @@ pub struct Rumble {
     mcp_secret: String,
     /// Confirmation tokens used on this instance (each works once).
     mcp_confirmed: Arc<mcp::Used>,
+    clock: Option<Clock>,
     subscriptions: Arc<Subscriptions>,
     ui: Option<ui::Assets>,
 }

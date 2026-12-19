@@ -65,8 +65,17 @@ describe("writes through abilities", async () => {
     });
     r.mutationField("touchEverything", {
       type: "Int!",
-      resolve: async (_root, _args, _ctx, { db: tools }) =>
-        (await (tools.posts.update as any)({ set: { title: "all" } })).length,
+      args: { how: "String!" },
+      resolve: async (_root, args, _ctx, { db: tools }) => {
+        const where = {
+          missing: undefined,
+          null: null,
+          nothing: () => undefined,
+        }[args.how as "missing" | "null" | "nothing"];
+        const write =
+          args.how === "delete" ? tools.posts.delete : tools.posts.update;
+        return (await (write as any)({ where, set: { title: "all" } })).length;
+      },
     });
     const run = (query: string) =>
       r.execute({ query }, { userId: me.id }) as Promise<any>;
@@ -142,9 +151,11 @@ describe("writes through abilities", async () => {
     expect(row!.text).toBe(post.text);
   });
 
-  test("updates need a where", async () => {
+  test("updates and deletes need a where", async () => {
     const { run } = await setup();
-    const res = await run("mutation { touchEverything }");
-    expect(res.errors[0].message).toMatch(/needs `where`/);
+    for (const how of ["missing", "null", "nothing", "delete"]) {
+      const res = await run(`mutation { touchEverything(how: "${how}") }`);
+      expect(res.errors?.[0]?.message).toMatch(/needs `where`/);
+    }
   });
 });

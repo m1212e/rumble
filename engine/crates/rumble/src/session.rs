@@ -30,6 +30,10 @@ pub(crate) struct Inner {
     pub debounce: Option<std::time::Duration>,
     /// Idle connections for transactions rumble opens.
     pub tx_connections: crate::tx::Idle,
+    /// Transactions rumble may have open at once.
+    pub tx_slots: Arc<tokio::sync::Semaphore>,
+    /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
+    pub atomic_writes: bool,
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
 }
@@ -77,6 +81,13 @@ impl Session {
             touched: Default::default(),
             tx: None,
         }
+    }
+
+    /// The same session for a caller who is (or is not) an AI, whatever
+    /// its transport says: a shared live query runs for its members.
+    pub(crate) fn with_ai(self, ai: bool) -> Self {
+        *self.abilities.write().unwrap() = Arc::new(RequestAbilities::new(self.inner.abilities.clone(), ai));
+        self
     }
 
     /// This session's caller inside a transaction.

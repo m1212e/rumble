@@ -864,3 +864,97 @@ async fn cors_any_origin_stays_without_credentials() {
     assert!(!rumble.websocket_origin_allowed(Some("https://evil.example"), Some("api.example")));
     assert!(rumble.websocket_origin_allowed(Some("https://api.example"), Some("api.example")));
 }
+
+/// u1 may create and change its own posts' titles; the rows must stay u1's.
+async fn own_posts(name: &str, atomic: bool) -> Option<(rumble::Rumble, toasty_core::schema::app::ModelId)> {
+    let mut b = setup(name).await?;
+    expose(&mut b);
+    b.atomic_writes = atomic;
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    let (owner, _) = filter::path(b.meta(), posts, &["ownerId"]).unwrap();
+    let own = filter::compare(owner, filter::Op::Eq, rumble::Value::String("u1".into()));
+    let r = b.abilities.allow(posts, vec!["create".into(), "update".into()]);
+    b.abilities.set(r, Rule::Static(Grant { filter: Some(own), ..Default::default() }));
+    Some((b.finish().unwrap(), posts))
+}
+
+fn row(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+}
+
+async fn post_owner(rumble: &rumble::Rumble, id: &str) -> serde_json::Value {
+    let res = rumble.execute(rumble.session(Arc::new(())), format!(r#"{{ posts(where: {{id: {{eq: "{id}"}}}}) {{ ownerId title }} }}"#)).await;
+    serde_json::to_value(&res.data).unwrap()["posts"][0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_writes_in_one_transaction_are_undone_alone() {
+    let Some((rumble, posts)) = own_posts("tx_concurrent", true).await else { return };
+    let s = rumble.session(Arc::new(()));
+    let tx = s.begin().await.unwrap();
+    let ok = row(&[("id", "n1".into()), ("title", "kept".into()), ("published", true.into()), ("ownerId", "u1".into())]);
+    let refused = row(&[("id", "n2".into()), ("title", "refused".into()), ("published", true.into()), ("ownerId", "u2".into())]);
+    let (a, b) = futures_util::future::join(
+        tx.session().insert(posts, &[refused], "create"),
+        tx.session().insert(posts, &[ok], "create"),
+    )
+    .await;
+    assert!(a.is_err() && b.is_ok(), "{a:?} {b:?}");
+    tx.commit().await.unwrap();
+    assert_eq!(post_owner(&rumble, "n1").await["title"], "kept");
+    assert!(post_owner(&rumble, "n2").await.is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_writes_are_undone_without_transactions() {
+    let Some((rumble, posts)) = own_posts("no_tx_writes", false).await else { return };
+    let s = rumble.session(Arc::new(()));
+    let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
+    let refused = row(&[("id", "n2".into()), ("published", true.into()), ("ownerId", "u2".into())]);
+    assert!(s.insert(posts, &[refused], "create").await.is_err());
+    assert!(post_owner(&rumble, "n2").await.is_null());
+    let p1 = filter::compare(id.clone(), filter::Op::Eq, rumble::Value::String("p1".into()));
+    let err = s.update(posts, p1.clone(), &row(&[("ownerId", "u2".into()), ("title", "moved".into())]), "update").await.unwrap_err();
+    assert!(err.message().contains("Not allowed to update"), "{}", err.message());
+    let p1row = post_owner(&rumble, "p1").await;
+    assert_eq!((p1row["ownerId"].as_str(), p1row["title"].as_str()), (Some("u1"), Some("A1")));
+    // keys can't change: the rows are found by them afterwards
+    let err = s.update(posts, p1, &row(&[("id", "p9".into())]), "update").await.unwrap_err();
+    assert!(err.message().contains("primary key"), "{}", err.message());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ai_callers_share_live_query_runs() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    let Some(mut b) = setup("multiplex_ai").await else { return };
+    expose(&mut b);
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+    let rumble = b.finish().unwrap();
+    let query = r#"subscription { posts(orderBy: {id: asc}) { id title } }"#;
+    let member = || rumble.execute_stream(rumble.session_via(Arc::new(()), "mcp"), query);
+    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<serde_json::Value> {
+        let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        Some(serde_json::to_value(&r.data).unwrap())
+    }
+    let (mut a, mut c) = (member(), member());
+    next(&mut a).await.unwrap();
+    next(&mut c).await.unwrap();
+    assert_eq!(rumble.shared_subscription_groups(), 1);
+    for title in ["x", "y"] {
+        rumble.raw(&format!("update posts set title = '{title}' where id = 'p1'")).await.unwrap();
+        rumble.updated("posts", ["p1"]);
+        for s in [&mut a, &mut c] {
+            assert_eq!(next(s).await.unwrap()["posts"][0]["title"], title);
+        }
+        // the members stay in their group
+        assert_eq!(rumble.shared_subscription_groups(), 1);
+    }
+}

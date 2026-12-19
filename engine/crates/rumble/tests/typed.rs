@@ -592,10 +592,15 @@ async fn mcp_confirmation_oauth_and_audit() {
     b.mutation_field("notify").mcp_tool_confirmed().resolve(move |r: rumble::Resolve<(), Notify>| {
         let sent = sent2.clone();
         async move {
+            if r.args.id == "fail" {
+                return Err(rumble::Error::new("the mail server is down"));
+            }
             sent.lock().unwrap().push(r.args.id.clone());
             Ok(true)
         }
     });
+    static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
+    b.clock = Some(Arc::new(|| NOW.load(std::sync::atomic::Ordering::SeqCst) as f64));
     b.mutation_field("wipe").resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
     let r = b.finish().unwrap();
 
@@ -653,6 +658,27 @@ async fn mcp_confirmation_oauth_and_audit() {
     assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string()]);
     let (_, _, again) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token }))).await;
     assert_eq!(again["result"]["isError"], true, "{again}");
+    // the same action again: a new preview, a new token
+    let (_, _, preview2) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
+    let token2 = preview2["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
+    assert_ne!(token, token2);
+    let (_, _, done2) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token2 }))).await;
+    assert_eq!(done2["result"]["structuredContent"]["result"], true, "{done2}");
+    // a call that failed may be confirmed again
+    let (_, _, preview3) = send(tool("notify", serde_json::json!({ "id": "fail" }))).await;
+    let token3 = preview3["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
+    for _ in 0..2 {
+        let (_, _, failed) = send(tool("notify", serde_json::json!({ "id": "fail", "confirm": token3 }))).await;
+        let text = failed["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("mail server") || text.contains("Internal"), "{text}");
+    }
+    // tokens expire
+    let (_, _, preview4) = send(tool("notify", serde_json::json!({ "id": "u4" }))).await;
+    let token4 = preview4["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
+    NOW.fetch_add(11 * 60 * 1000, std::sync::atomic::Ordering::SeqCst);
+    let (_, _, late) = send(tool("notify", serde_json::json!({ "id": "u4", "confirm": token4 }))).await;
+    assert!(late["result"]["content"][0]["text"].as_str().unwrap().contains("10 minutes"), "{late}");
+    assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string(), "u1".to_string()]);
 
     // a column hidden from AI can't be filtered by
     let (_, _, probe) = send(tool("users", serde_json::json!({ "where": { "name": { "eq": "Ada" } } }))).await;
@@ -665,6 +691,13 @@ async fn mcp_confirmation_oauth_and_audit() {
             ("notify".to_string(), "failed"),
             ("notify".to_string(), "failed"),
             ("notify".to_string(), "done"),
+            ("notify".to_string(), "failed"),
+            ("notify".to_string(), "preview"),
+            ("notify".to_string(), "done"),
+            ("notify".to_string(), "preview"),
+            ("notify".to_string(), "failed"),
+            ("notify".to_string(), "failed"),
+            ("notify".to_string(), "preview"),
             ("notify".to_string(), "failed"),
             ("users".to_string(), "failed")
         ]

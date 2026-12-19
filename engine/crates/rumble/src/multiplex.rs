@@ -163,7 +163,8 @@ impl Rumble {
         groups.retain(|_, g| g.strong_count() > 0);
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
-        let runner = self.session_via(session.ctx(), "live");
+        // an AI member (over MCP, say) shares runs with AI callers only
+        let runner = Arc::new(Session::new(self.inner.clone(), session.ctx(), "live", None).with_ai(session.is_ai()));
         let checker = runner.clone();
         let trace = runner.errors.clone();
         // the group's runs report under a `graphql.subscribe` span of its own

@@ -25,6 +25,9 @@ pub(crate) struct TxState {
     pub pending: Mutex<Vec<Change>>,
     /// The transaction's connection, for savepoints.
     conn: Shared,
+    /// One write at a time in a savepoint: rolling back to a savepoint
+    /// would take back a concurrent write's statements, too.
+    writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The savepoint a write inside a transaction runs in.
@@ -40,28 +43,48 @@ impl TxState {
 }
 
 /// Where a write runs so that it happens entirely or not at all: a
-/// transaction of its own, or a savepoint of the caller's transaction.
+/// transaction of its own, a savepoint of the caller's transaction, or
+/// (drivers that can't hold a connection for a transaction) the pool,
+/// where a refused write is undone by the write itself.
 pub(crate) enum WriteScope<'s> {
     Own(Transaction),
-    Savepoint(&'s Session, usize),
+    Savepoint {
+        /// The write's session: the caller's transaction, with changes of
+        /// its own until the write is kept.
+        session: Box<Session>,
+        parent: Arc<TxState>,
+        _turn: tokio::sync::OwnedMutexGuard<()>,
+    },
+    Pool(&'s Session),
 }
 
 impl WriteScope<'_> {
     pub fn session(&self) -> &Session {
         match self {
             WriteScope::Own(tx) => tx.session(),
-            WriteScope::Savepoint(session, _) => session,
+            WriteScope::Savepoint { session, .. } => session,
+            WriteScope::Pool(session) => session,
         }
+    }
+
+    /// Whether a failed write is taken back as a whole; otherwise the write
+    /// has to undo what it did.
+    pub fn atomic(&self) -> bool {
+        !matches!(self, WriteScope::Pool(_))
     }
 
     /// Keeps the write (announced once the transaction commits).
     pub async fn commit(self) -> Result<(), Error> {
         match self {
             WriteScope::Own(tx) => tx.commit().await,
-            WriteScope::Savepoint(session, _) => {
-                let tx = session.tx.as_ref().expect("a savepoint is in a transaction");
-                tx.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
+            WriteScope::Savepoint { session, parent, _turn } => {
+                parent.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await?;
+                let own = session.tx.as_ref().expect("a transaction session");
+                let changes = std::mem::take(&mut *own.pending.lock().unwrap());
+                parent.pending.lock().unwrap().extend(changes);
+                Ok(())
             }
+            WriteScope::Pool(_) => Ok(()),
         }
     }
 
@@ -69,12 +92,11 @@ impl WriteScope<'_> {
     pub async fn rollback(self) -> Result<(), Error> {
         match self {
             WriteScope::Own(tx) => tx.rollback().await,
-            WriteScope::Savepoint(session, pending) => {
-                let tx = session.tx.as_ref().expect("a savepoint is in a transaction");
-                tx.pending.lock().unwrap().truncate(pending);
-                tx.op(TxOp::RollbackToSavepoint(WRITE_SAVEPOINT.into())).await?;
-                tx.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
+            WriteScope::Savepoint { parent, _turn, .. } => {
+                parent.op(TxOp::RollbackToSavepoint(WRITE_SAVEPOINT.into())).await?;
+                parent.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
             }
+            WriteScope::Pool(_) => Ok(()),
         }
     }
 }
@@ -85,6 +107,8 @@ impl WriteScope<'_> {
 pub struct Transaction {
     session: Arc<Session>,
     state: Arc<TxState>,
+    /// Counts against the transactions rumble may have open at once.
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The connection, when rumble opened the transaction (not the host).
     owned: Option<Shared>,
     done: bool,
@@ -129,6 +153,7 @@ impl Idle {
 impl Session {
     /// Opens a transaction on a new connection.
     pub async fn begin(&self) -> Result<Transaction, Error> {
+        let slot = self.inner.tx_slots.clone().acquire_owned().await.map_err(|e| Error::new(e.to_string()))?;
         let mut conn = match self.inner.tx_connections.take() {
             Some(conn) => conn,
             None => self.inner.db.driver().connect(&ConnectContext::default()).await?,
@@ -137,6 +162,7 @@ impl Session {
         let shared: Shared = Arc::new(tokio::sync::Mutex::new(Some(conn)));
         let mut tx = self.transaction_on(shared.clone()).await?;
         tx.owned = Some(shared);
+        tx._slot = Some(slot);
         Ok(tx)
     }
 
@@ -163,9 +189,9 @@ impl Session {
             .max_pool_size(1);
         let conn_handle = conn.clone();
         let db = builder.build(Pinned { conn, capability: self.inner.db.driver().capability() }).await?;
-        let state = Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle });
+        let state = Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle, writes: Default::default() });
         let session = Arc::new(self.in_transaction(state.clone()));
-        Ok(Transaction { session, state, owned: None, done: false })
+        Ok(Transaction { session, state, _slot: None, owned: None, done: false })
     }
 }
 
@@ -175,11 +201,19 @@ impl Session {
     pub(crate) async fn write_scope(&self) -> Result<WriteScope<'_>, Error> {
         match &self.tx {
             Some(tx) => {
-                let pending = tx.pending.lock().unwrap().len();
+                let turn = tx.writes.clone().lock_owned().await;
                 tx.op(TxOp::Savepoint(WRITE_SAVEPOINT.into())).await?;
-                Ok(WriteScope::Savepoint(self, pending))
+                // the same transaction, collecting the write's changes apart
+                let own = Arc::new(TxState {
+                    db: tx.db.clone(),
+                    pending: Mutex::new(vec![]),
+                    conn: tx.conn.clone(),
+                    writes: Default::default(),
+                });
+                Ok(WriteScope::Savepoint { session: Box::new(self.in_transaction(own)), parent: tx.clone(), _turn: turn })
             }
-            None => Ok(WriteScope::Own(self.begin().await?)),
+            None if self.inner.atomic_writes => Ok(WriteScope::Own(self.begin().await?)),
+            None => Ok(WriteScope::Pool(self)),
         }
     }
 
@@ -187,10 +221,11 @@ impl Session {
     /// back when it fails.
     pub(crate) async fn atomically<T>(
         &self,
-        write: impl for<'a> FnOnce(&'a Session) -> futures_util::future::BoxFuture<'a, Result<T, Error>>,
+        write: impl for<'a> FnOnce(&'a Session, bool) -> futures_util::future::BoxFuture<'a, Result<T, Error>>,
     ) -> Result<T, Error> {
         let scope = self.write_scope().await?;
-        match write(scope.session()).await {
+        let atomic = scope.atomic();
+        match write(scope.session(), atomic).await {
             Ok(value) => {
                 scope.commit().await?;
                 Ok(value)

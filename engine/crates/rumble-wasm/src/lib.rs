@@ -456,8 +456,13 @@ impl EngineBuilder {
         console_error_panic_hook::set_once();
         runtime::spawn(async move {
             let catalog = Catalog::from_json(&catalog).map_err(err)?;
+            // writes run in transactions when the driver can hold a
+            // connection for one (`begin`); a single shared connection can't
+            let atomic = js_sys::Reflect::get(&driver, &"begin".into()).is_ok_and(|b| b.is_function());
             let driver = driver::JsDriver::new(driver);
-            let builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
+            let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
+            builder.atomic_writes = atomic;
+            builder.clock = Some(Arc::new(js_sys::Date::now));
             Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
         })
     }

@@ -73,6 +73,14 @@ struct JsConnection {
     pinned: Option<SendWrapper<JsValue>>,
 }
 
+/// A transaction's connection dropped before it ended (its request went
+/// away): handed back as broken, which closes it and so rolls back.
+impl Drop for JsConnection {
+    fn drop(&mut self) {
+        self.unpin(true);
+    }
+}
+
 enum Ret {
     Count,
     Types(Vec<stmt::Type>),

@@ -480,21 +480,40 @@ impl Rumble {
             Json::Null => Map::new(),
             _ => return failed("send the arguments as an object".into()),
         };
+        // a confirmed tool runs with the token its preview handed out
+        let mut claimed = None;
         if self.confirms(route) {
-            let token = confirm_token(&self.mcp_secret(config), &route.field, &args_without_confirm(&args));
+            let secret = self.mcp_secret(config);
+            let now = self.clock.as_ref().map_or(0.0, |c| c());
+            let plain = args_without_confirm(&args);
             match args.remove(CONFIRM) {
-                None => return (preview(route, &args, &token), "preview", None),
-                // each preview confirms once
-                Some(Json::String(sent)) if sent == token && self.mcp_confirmed.first_use(&token) => {}
+                None => {
+                    let token = confirm_token(&secret, &route.field, &plain, now + CONFIRM_MS, &self.nonce());
+                    return (preview(route, &args, &token), "preview", None);
+                }
+                Some(Json::String(sent)) if valid_token(&secret, &route.field, &plain, &sent, now) => {
+                    let expires = sent.split('.').next().and_then(|e| e.parse().ok()).unwrap_or(0.0);
+                    if !self.mcp_confirmed.claim(&sent, expires, now) {
+                        return failed(format!("this confirmation of `{}` was used already: preview it again", route.field));
+                    }
+                    claimed = Some(sent);
+                }
                 Some(_) => {
                     return failed(format!(
-                        "`{}` needs a confirmation token from a preview with the same arguments (each token works once): call it without `{CONFIRM}` for one",
+                        "`{}` needs the confirmation token of a preview with the same arguments, at most 10 minutes old: call it without `{CONFIRM}` for one",
                         route.field
                     ));
                 }
             }
         }
+        // a failed call may be confirmed again
+        let release = |claimed: &Option<String>| {
+            if let Some(token) = claimed {
+                self.mcp_confirmed.release(token);
+            }
+        };
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+            release(&claimed);
             return failed(format!("unknown argument `{k}`"));
         }
         let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
@@ -504,6 +523,7 @@ impl Rumble {
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
         let errors: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
         if !errors.is_empty() && value.is_null() {
+            release(&claimed);
             return failed(errors.join("\n"));
         }
         let mut text = serde_json::to_string(&value).unwrap_or_default();
@@ -518,14 +538,20 @@ impl Rumble {
         (result, "done", None)
     }
 
-    /// MCP clients are programs, which send no `Origin`. A browser page may
-    /// call only from a listed origin: comparing with `Host` would not stop
-    /// DNS rebinding (a page whose name points at a local server has the
-    /// same host as the origin), and `*` lets every site in.
     fn mcp_secret(&self, config: &McpConfig) -> String {
         config.confirm_secret.clone().unwrap_or_else(|| self.mcp_secret.clone())
     }
 
+    /// Different for every preview of this instance.
+    fn nonce(&self) -> String {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        format!("{}{:x}", self.inner.instance, COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// MCP clients are programs, which send no `Origin`. A browser page may
+    /// call only from a listed origin: comparing with `Host` would not stop
+    /// DNS rebinding (a page whose name points at a local server has the
+    /// same host as the origin), and `*` lets every site in.
     fn origin_allowed(&self, config: &McpConfig, request: &HttpRequest) -> bool {
         let Some(origin) = request.header("origin") else { return true };
         let cors = self.http.cors.as_ref().map(|c| c.origins.as_slice()).unwrap_or_default();
@@ -594,31 +620,41 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A secret of this instance, for confirmation tokens.
+/// A secret of this instance, for confirmation tokens. On wasm the host
+/// passes one (`confirmSecret`): there is no random source here.
 pub(crate) fn default_secret() -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
         uuid::Uuid::new_v4().to_string()
     }
-    // the TS host passes a secret from crypto.randomUUID()
     #[cfg(target_arch = "wasm32")]
     {
-        (0..4).map(|_| crate::pubsub::instance_id()).collect()
+        String::new()
     }
 }
 
-/// Confirmation tokens used already.
+/// How long a confirmation token works.
+const CONFIRM_MS: f64 = 10.0 * 60.0 * 1000.0;
+
+/// Confirmation tokens in use or used, until they expire.
 #[derive(Default)]
-pub(crate) struct Used(std::sync::Mutex<std::collections::HashSet<String>>);
+pub(crate) struct Used(std::sync::Mutex<std::collections::HashMap<String, f64>>);
 
 impl Used {
-    /// Marks `token` used; false when it was.
-    pub(crate) fn first_use(&self, token: &str) -> bool {
+    /// Claims `token` (valid until `expires`); false when it was claimed.
+    pub(crate) fn claim(&self, token: &str, expires: f64, now: f64) -> bool {
         let mut used = self.0.lock().unwrap();
-        if used.len() >= 10_000 {
-            used.clear();
+        used.retain(|_, until| *until > now);
+        if used.contains_key(token) {
+            return false;
         }
-        used.insert(token.to_owned())
+        used.insert(token.to_owned(), expires);
+        true
+    }
+
+    /// Gives a claimed token back, e.g. when its call failed.
+    pub(crate) fn release(&self, token: &str) {
+        self.0.lock().unwrap().remove(token);
     }
 }
 
@@ -660,16 +696,31 @@ fn canonical(value: &Json) -> String {
     }
 }
 
-/// The token confirming `tool` with `args`: an HMAC, so only a preview can
-/// hand it out. It shows the agent saw the preview; whether a person
-/// agreed is up to the agent and its client.
-fn confirm_token(secret: &str, tool: &str, args: &Map<String, Json>) -> String {
+/// The token confirming `tool` with `args` until `expires`
+/// (`<expires>.<nonce>.<hmac>`): only a preview can hand it out. It shows
+/// the agent saw the preview; whether a person agreed is up to the agent
+/// and its client.
+fn confirm_token(secret: &str, tool: &str, args: &Map<String, Json>, expires: f64, nonce: &str) -> String {
+    format!("{expires:.0}.{nonce}.{}", sign(secret, tool, args, &format!("{expires:.0}"), nonce))
+}
+
+fn sign(secret: &str, tool: &str, args: &Map<String, Json>, expires: &str, nonce: &str) -> String {
     use hmac::{Hmac, Mac};
     let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(secret.as_bytes()).expect("any key length");
-    mac.update(tool.as_bytes());
-    mac.update(&[0]);
-    mac.update(canonical(&Json::Object(args.clone())).as_bytes());
+    for part in [tool, &canonical(&Json::Object(args.clone())), expires, nonce] {
+        mac.update(part.as_bytes());
+        mac.update(&[0]);
+    }
     mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `token` confirms `tool` with `args` now.
+fn valid_token(secret: &str, tool: &str, args: &Map<String, Json>, token: &str, now: f64) -> bool {
+    let mut parts = token.splitn(3, '.');
+    let (Some(expires), Some(nonce), Some(mac)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let Ok(until) = expires.parse::<f64>() else { return false };
+    // a host without a clock reads 0: tokens then don't expire
+    (now == 0.0 || until > now) && sign(secret, tool, args, expires, nonce) == mac
 }
 
 fn tool_error(message: &str) -> Json {

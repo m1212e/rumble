@@ -722,7 +722,7 @@ impl Session {
             return Ok(vec![]);
         }
         let action = action.to_string();
-        self.atomically(move |s| {
+        self.atomically(move |s, atomic| {
             Box::pin(async move {
                 let insert = stmt::Insert {
                     target: stmt::InsertTarget::Model(model),
@@ -742,6 +742,10 @@ impl Session {
                 let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
                 let matching = s.select(model, allowed, &[], None, None).await?;
                 if matching.len() != keys.len() {
+                    if !atomic {
+                        let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
+                        s.exec(Statement::Delete(delete)).await?;
+                    }
                     return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
                 }
                 s.changed(model, crate::pubsub::ChangeKind::Insert, &keys);
@@ -758,7 +762,7 @@ impl Session {
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![filter, ability.filter.clone()]);
         let pk = self.meta().model(model).primary_key.clone();
-        self.atomically(move |s| {
+        self.atomically(move |s, _| {
             Box::pin(async move {
                 let targets = s.select(model, filter, &[], None, None).await?;
                 if targets.is_empty() {
@@ -801,6 +805,10 @@ impl Session {
         let mut settable = Vec::with_capacity(set.len());
         for (name, value) in set {
             let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+            if m.primary_key.contains(&c.index) {
+                // the rows are found again by their keys afterwards
+                return Err(Error::bad_request(format!("`{name}` is the primary key of `{}`: update can't change it", m.name)));
+            }
             match where_input::visible(&ability, c.index) {
                 Expr::Value(Value::Bool(true)) => {}
                 Expr::Value(Value::Bool(false)) => {
@@ -813,7 +821,7 @@ impl Session {
         }
         let filter = filter::and(vec![filter, ability.filter.clone()]);
         let action = action.to_string();
-        self.atomically(move |s| {
+        self.atomically(move |s, atomic| {
             Box::pin(async move {
                 let pk = m.primary_key.clone();
                 let targets = s.select(model, filter, &[], None, None).await?;
@@ -830,13 +838,23 @@ impl Session {
                 // the ability once more: the rows may have changed since
                 let write = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
                 let mut update = Query::new_select(model, write).update();
-                for (index, value) in assignments {
-                    update.assignments.set(stmt::Projection::single(index), value);
+                for (index, value) in &assignments {
+                    update.assignments.set(stmt::Projection::single(*index), value.clone());
                 }
                 s.exec(Statement::Update(update)).await?;
                 // the rows as updated must still be rows the caller may change
                 let after = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
                 if s.select(model, after, &[], None, None).await?.len() != keys.len() {
+                    if !atomic {
+                        // no transaction to roll back: put the old values back
+                        for row in &targets {
+                            let mut undo = Query::new_select(model, key_filter(model, &pk, vec![row.key(&pk)])).update();
+                            for (index, _) in &assignments {
+                                undo.assignments.set(stmt::Projection::single(*index), Expr::Value(row.values[*index].clone()));
+                            }
+                            s.exec(Statement::Update(undo)).await?;
+                        }
+                    }
                     return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
                 }
                 s.changed(model, crate::pubsub::ChangeKind::Update, &keys);

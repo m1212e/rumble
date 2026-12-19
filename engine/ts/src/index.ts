@@ -663,12 +663,14 @@ export async function rumble<
    * would change every row the caller may change (`Filter.always()` says so).
    */
   const whereOf = (table: string, write: string, opts: any) => {
-    if (opts?.where === undefined)
+    // null, or a function answering nothing, counts as missing too
+    const filter = toFilter(table, opts?.where);
+    if (filter === undefined)
       throw new RumbleError(
         `${write} on \`${table}\` needs \`where\` (\`where: Filter.always()\` for every row the caller may ${write})`,
         { code: "BAD_REQUEST" },
       );
-    return toFilter(table, opts.where) ?? Filter.always();
+    return filter;
   };
 
   /** Reads and writes through the caller's abilities. */
