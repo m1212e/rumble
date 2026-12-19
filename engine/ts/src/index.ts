@@ -264,26 +264,10 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
   builder.timers(sleep);
   if (apiDocs && readUiAsset) builder.uiAssets(readUiAsset);
   if (webhooks) configureWebhooks(builder, webhooks);
-  const report =
-    options.onError ??
-    ((message: string, info: ErrorInfo) =>
-      console.error(
-        "rumble:",
-        message,
-        ...(info.traceId ? [`(trace ${info.traceId})`] : []),
-      ));
+  const report = options.onError ?? logError;
   builder.onError(report);
   const onError = (message: string) => report(message, {});
-  const hooks = await telemetryHooks(options.otel, options.logger);
-  if (hooks)
-    builder.telemetry(
-      hooks.start,
-      hooks.set,
-      hooks.end,
-      hooks.includeDocument,
-      hooks.includeVariables,
-      hooks.traceId,
-    );
+  await configureTelemetry(builder, options);
   const instance = crypto.randomUUID();
   const pubsub = options.pubsub;
   if (pubsub) {
@@ -291,6 +275,27 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
   }
   if (options.isAI) builder.isAI(options.isAI);
   return { apiDocs, onError, instance };
+}
+
+function logError(message: string, info: ErrorInfo) {
+  console.error(
+    "rumble:",
+    message,
+    ...(info.traceId ? [`(trace ${info.traceId})`] : []),
+  );
+}
+
+async function configureTelemetry(builder: EngineBuilder, options: AnyOptions) {
+  const hooks = await telemetryHooks(options.otel, options.logger);
+  if (!hooks) return;
+  builder.telemetry(
+    hooks.start,
+    hooks.set,
+    hooks.end,
+    hooks.includeDocument,
+    hooks.includeVariables,
+    hooks.traceId,
+  );
 }
 
 function configureWebhooks(

@@ -9,6 +9,8 @@
 pub mod abilities;
 #[cfg(feature = "axum")]
 pub mod axum;
+#[cfg(feature = "tower")]
+pub mod tower;
 pub mod catalog;
 mod error;
 mod errors_ext;

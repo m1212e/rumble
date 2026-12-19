@@ -200,6 +200,11 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine
   through the `workerd` and `edge-light` export conditions
   (`bun run test:workerd` checks Cloudflare's runtime against Postgres).
+- **Publishing:** `bun run build` bundles `src` with tsdown into `dist`
+  (ESM with `.d.ts`) next to the wasm builds; `files` in `package.json`
+  ships only those. `bun run test:pack` packs the tarball, installs it into a
+  fresh plain-Node project with drizzle-orm and pg, serves a query and
+  typechecks a consumer with `tsc --strict`. Needs Node 22 or later.
 
 ### Coming from `@m1212e/rumble`
 
@@ -275,6 +280,12 @@ let app = axum::Router::new().nest(
         Ok(Me { id: user_from(&req.headers)? })
     }),
 );
+
+// feature "tower": the same without WebSockets, as a tower::Service over
+// plain http types, for hyper or any tower stack
+let service = rumble::tower::service(rumble, |req: RequestHead| async move {
+    Ok(Me { id: user_from(&req.headers)? })
+});
 ```
 
 Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
@@ -301,6 +312,7 @@ package's channel and message format, so Rust and TS servers can mix.
 cargo test -p rumble-rs --all-features # needs DATABASE_URL
 cd ts && bun install && bun test       # needs Postgres (DATABASE_URL or localhost)
 bun run typecheck && bun run test:workerd
+bun run test:pack                      # packed tarball in plain Node
 ```
 
 ## Waiting on Toasty

@@ -5,17 +5,52 @@
   "type": "module",
   "license": "Apache-2.0",
   "description": "rumble on the shared Rust engine (wasm)",
+  "engines": {
+    "node": ">=22"
+  },
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "wasm/node/rumble_wasm.js",
+    "wasm/node/rumble_wasm.d.ts",
+    "wasm/node/rumble_wasm_bg.wasm",
+    "wasm/node/package.json",
+    "wasm/web/rumble_wasm.js",
+    "wasm/web/rumble_wasm.d.ts",
+    "wasm/web/rumble_wasm_bg.wasm",
+    "wasm/assets"
+  ],
+  "imports": {
+    "#wasm": {
+      "workerd": "./src/wasm.workerd.ts",
+      "edge-light": "./src/wasm.edge-light.ts",
+      "default": "./src/wasm.ts"
+    }
   },
   "scripts": {
     "build:wasm": "../build-wasm.sh",
+    "build": "tsdown && bun scripts/dist-package.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
-    "test:workerd": "test/workerd/run.sh"
+    "test:workerd": "test/workerd/run.sh",
+    "test:pack": "test/pack/run.sh"
+  },
+  "dependencies": {
+    "pg-types": "^2"
   },
   "peerDependencies": {
-    "drizzle-orm": "1.0.0-rc.6"
+    "drizzle-orm": "1.0.0-rc.6",
+    "@opentelemetry/api": "^1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@opentelemetry/api": "^1.10.0",
@@ -27,17 +62,8 @@
     "drizzle-seed": "1.0.0-rc.5",
     "graphql": "^17.1.0",
     "pg": "^8.23.1",
+    "tsdown": "^0.23.8",
     "typescript": "^5.9.0",
     "workerd": "^1.20261214.1"
-  },
-  "dependencies": {
-    "pg-types": "^2"
-  },
-  "imports": {
-    "#wasm": {
-      "workerd": "./src/wasm.workerd.ts",
-      "edge-light": "./src/wasm.edge-light.ts",
-      "default": "./src/wasm.ts"
-    }
   }
 }

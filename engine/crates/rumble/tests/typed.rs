@@ -106,6 +106,35 @@ async fn typed_models_abilities_and_context() {
     assert!(wrong.errors[0].message.contains("context is not"), "{:?}", wrong.errors);
 }
 
+#[cfg(feature = "tower")]
+#[tokio::test(flavor = "multi_thread")]
+async fn serves_as_tower_service() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let Some(mut b) = connect("tower").await else { return };
+    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+    let service = rumble::tower::service(b.finish().unwrap(), |req: rumble::tower::RequestHead| async move {
+        let id = req.headers.get("x-user").and_then(|v| v.to_str().ok());
+        Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))?.to_string() })
+    });
+    let post = |user: &'static str, body: &'static str| {
+        http::Request::post("/")
+            .header("content-type", "application/json")
+            .header("x-user", user)
+            .body(http_body_util::Full::new(bytes::Bytes::from_static(body.as_bytes())))
+            .unwrap()
+    };
+    let res = service.clone().oneshot(post("u2", r#"{"query":"{ posts { id } }"}"#)).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], br#"{"data":{"posts":[{"id":"p3"}]}}"#);
+
+    let big = Box::leak(format!(r#"{{"query":"{}"}}"#, " ".repeat(2 << 20)).into_boxed_str());
+    let res = service.clone().oneshot(post("u2", big)).await.unwrap();
+    assert_eq!(res.status(), 413);
+}
+
 #[cfg(feature = "axum")]
 #[tokio::test(flavor = "multi_thread")]
 async fn serves_with_axum() {
