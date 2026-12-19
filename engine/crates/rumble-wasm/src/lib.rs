@@ -644,6 +644,27 @@ impl EngineBuilder {
         })
     }
 
+    /// `read(name)` resolves to a UI file (gzipped bytes) or `undefined`:
+    /// GraphiQL and the API reference, served with the API docs.
+    #[wasm_bindgen(js_name = uiAssets)]
+    pub fn ui_assets(&self, read: Function) -> Result<(), JsValue> {
+        let read = Arc::new(SendWrapper::new(read));
+        with(self, |b| {
+            b.ui_assets = Some(Arc::new(move |name: String| {
+                let read = read.clone();
+                Box::pin(SendWrapper::new(async move {
+                    let p = read.call1(&JsValue::NULL, &JsValue::from_str(&name)).ok()?;
+                    let value = match p.dyn_into::<Promise>() {
+                        Ok(p) => runtime::await_js(p).await.ok()?,
+                        Err(v) => v,
+                    };
+                    value.dyn_into::<js_sys::Uint8Array>().ok().map(|a| a.to_vec())
+                }))
+            }));
+            Ok(())
+        })
+    }
+
     /// `report(message)` sees every internal error.
     #[wasm_bindgen(js_name = onError)]
     pub fn on_error(&self, report: Function) -> Result<(), JsValue> {

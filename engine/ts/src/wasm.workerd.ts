@@ -18,3 +18,8 @@ export {
   scalarPersonName,
   scalarPhoneNumber,
 } from "../wasm/web/rumble_wasm.js";
+
+/** No package files at the edge: the API docs pages are not served. */
+export const readUiAsset:
+  | ((name: string) => Promise<Uint8Array | undefined>)
+  | undefined = undefined;

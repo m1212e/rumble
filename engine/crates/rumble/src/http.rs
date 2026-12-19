@@ -156,12 +156,16 @@ impl Rumble {
                 };
             }
             "GET" => {
+                if let (true, Some(assets), Some(name)) = (config.graphiql, &self.ui, crate::ui::asset_name(&request.url)) {
+                    return crate::ui::serve(assets, name).await;
+                }
                 let params = query_params(&request.url);
                 let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
                 let Some(query) = get("query") else {
                     let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
-                    if config.graphiql && wants_html {
-                        return HttpResponse::new(200, "text/html; charset=utf-8", graphiql_page());
+                    if config.graphiql && wants_html && self.ui.is_some() {
+                        let path = crate::ui::path_of(&request.url);
+                        return HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::graphiql(path));
                     }
                     return HttpResponse::error(400, "missing `query`");
                 };
@@ -336,31 +340,6 @@ pub(crate) fn decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn graphiql_page() -> &'static str {
-    r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>GraphiQL</title>
-<link rel="stylesheet" href="https://unpkg.com/graphiql@3/graphiql.min.css" />
-<style>body { margin: 0; height: 100vh; } #graphiql { height: 100vh; }</style>
-</head>
-<body>
-<div id="graphiql"></div>
-<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-<script crossorigin src="https://unpkg.com/graphiql@3/graphiql.min.js"></script>
-<script>
-  const fetcher = GraphiQL.createFetcher({ url: location.pathname });
-  ReactDOM.createRoot(document.getElementById("graphiql")).render(
-    React.createElement(GraphiQL, { fetcher, defaultEditorToolbarOpen: true }),
-  );
-</script>
-</body>
-</html>"#
 }
 
 #[cfg(test)]

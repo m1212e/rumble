@@ -40,6 +40,9 @@ tokio = { workspace = true, features = ["time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [features]
+default = ["ui"]
+# GraphiQL and the API reference compiled in (about 2 MB), served with the API docs
+ui = []
 opentelemetry = ["dep:opentelemetry"]
 axum = ["dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["dep:tokio-postgres"]

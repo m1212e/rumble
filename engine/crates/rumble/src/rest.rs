@@ -319,9 +319,15 @@ impl Rumble {
         }
         // the explorer, with the API docs (development by default)
         let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
-        if self.http.graphiql && method == "GET" && wants_html && (segments.is_empty() || segments == ["docs"]) {
-            let spec = format!("{}/openapi.json", config.base_path.trim_end_matches('/'));
-            return Some(HttpResponse::new(200, "text/html; charset=utf-8", explorer_page(&spec)));
+        if let (true, Some(assets)) = (self.http.graphiql && method == "GET", &self.ui) {
+            if wants_html && (segments.is_empty() || segments == ["docs"]) {
+                return Some(HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::explorer(&config.base_path)));
+            }
+            if let [dir, name] = segments.as_slice() {
+                if dir == "_assets" {
+                    return Some(crate::ui::serve(assets, name).await);
+                }
+            }
         }
         let Some(name) = segments.first() else {
             return Some(json_response(404, &json!({ "errors": [{ "message": "no such route" }] })));
@@ -717,24 +723,4 @@ fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
         out.push(json!({ "name": WEBHOOKS, "description": "Subscriptions delivered to your URL: every event is POSTed there as a GraphQL result." }));
     }
     out
-}
-
-/// The API explorer (Scalar) for the spec at `spec`.
-fn explorer_page(spec: &str) -> String {
-    let spec = serde_json::to_string(spec).unwrap_or_default();
-    format!(
-        r##"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>API reference</title>
-</head>
-<body>
-<div id="app"></div>
-<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
-<script>Scalar.createApiReference("#app", {{ url: {spec} }});</script>
-</body>
-</html>"##
-    )
 }

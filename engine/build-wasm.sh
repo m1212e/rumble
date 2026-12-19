@@ -14,3 +14,6 @@ if [ -n "$OPT" ]; then
     ts/wasm/node/rumble_wasm_bg.wasm -o ts/wasm/node/rumble_wasm_bg.wasm
   cp ts/wasm/node/rumble_wasm_bg.wasm ts/wasm/web/rumble_wasm_bg.wasm
 fi
+# the UIs served with the API docs (see scripts/ui-assets.sh)
+mkdir -p ts/wasm/assets
+cp crates/rumble/assets/*.gz ts/wasm/assets/

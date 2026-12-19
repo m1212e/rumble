@@ -147,11 +147,31 @@ describe("graphql over http", () => {
     const page = new Request("http://api/graphql", {
       headers: { accept: "text/html" },
     });
-    const on = await (await instance({ apiDocs: true })).r.handle(page);
+    const { r } = await instance({ apiDocs: true });
+    const on = await r.handle(page);
     expect(on.headers.get("content-type")).toContain("text/html");
-    expect(await on.text()).toContain("graphiql");
+    const html = await on.text();
+    expect(html).toContain("/graphql/_assets/graphiql.js");
+    // served by rumble itself, nothing from a CDN
+    expect(html).not.toMatch(/https?:\/\//);
+    for (const file of [
+      "graphiql.js",
+      "graphiql.css",
+      "react.js",
+      "react-dom.js",
+    ]) {
+      const asset = await r.handle(
+        new Request(`http://api/graphql/_assets/${file}`),
+      );
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("content-encoding")).toBe("gzip");
+    }
     const off = await (await instance({ apiDocs: false })).r.handle(page);
     expect(off.status).toBe(400);
+    expect(
+      (await r.handle(new Request("http://api/graphql/_assets/secret.js")))
+        .status,
+    ).toBe(404);
   });
 
   test("the context is not built for preflights", async () => {

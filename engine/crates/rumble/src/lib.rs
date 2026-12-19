@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod options;
 mod multiplex;
 pub mod change_feed;
+pub mod ui;
 pub mod meta;
 pub mod pubsub;
 mod plan;
@@ -100,6 +101,9 @@ pub struct Builder {
     pub spawn: Option<webhook::Spawn>,
     /// Lets equal live queries share their runs (default on).
     pub multiplex_live_queries: bool,
+    /// The files of GraphiQL and the API reference (compiled in with the
+    /// feature `ui`; `None` serves neither page).
+    pub ui_assets: Option<ui::Assets>,
     /// Follows writes made outside rumble through Postgres logical decoding
     /// (see [`change_feed`]).
     pub change_feed: Option<change_feed::ChangeFeed>,
@@ -141,6 +145,7 @@ impl Builder {
             spawn: default_spawn(),
             multiplex_live_queries: true,
             change_feed: None,
+            ui_assets: ui::embedded(),
             live_query_debounce: Some(std::time::Duration::from_millis(100)),
         })
     }
@@ -215,7 +220,7 @@ impl Builder {
             multiplex: self.multiplex_live_queries,
             groups: Default::default(),
         });
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, subscriptions })
+        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, subscriptions, ui: self.ui_assets })
     }
 }
 
@@ -314,6 +319,7 @@ pub struct Rumble {
     /// What generated selections leave out for AI callers.
     ai_hide: Arc<rest::Hide>,
     subscriptions: Arc<Subscriptions>,
+    ui: Option<ui::Assets>,
 }
 
 /// Running subscriptions, their lifetime and their sharing.

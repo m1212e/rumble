@@ -334,8 +334,12 @@ describe("REST", () => {
     const page = await get(dev, "/api", html);
     expect(page.status).toBe(200);
     const text = await page.text();
-    expect(text).toContain("@scalar/api-reference");
+    expect(text).toContain("/api/_assets/scalar.js");
     expect(text).toContain('"/api/openapi.json"');
+    expect(text).not.toMatch(/https?:\/\//);
+    const script = await get(dev, "/api/_assets/scalar.js");
+    expect(script.status).toBe(200);
+    expect(script.headers.get("content-type")).toContain("javascript");
     expect((await get(dev, "/api/docs", html)).status).toBe(200);
     const prod = await makeInstance(true, false);
     expect((await get(prod, "/api", html)).status).toBe(404);

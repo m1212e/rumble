@@ -8,6 +8,7 @@ import {
   type Listener,
   type Options,
   type RestConfig,
+  readUiAsset,
   type Session,
   type Toggle,
 } from "#wasm";
@@ -249,6 +250,7 @@ async function configure(builder: EngineBuilder, options: AnyOptions) {
     changeFeed: options.changeFeed,
   });
   builder.timers(sleep);
+  if (apiDocs && readUiAsset) builder.uiAssets(readUiAsset);
   if (webhooks) configureWebhooks(builder, webhooks);
   const onError =
     options.onError ?? ((message: string) => console.error("rumble:", message));

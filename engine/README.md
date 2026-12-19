@@ -125,6 +125,12 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   scalar fields join the query their name starts with). With `apiDocs`
   (development by default, like GraphiQL) `GET /api` in a browser serves a
   [Scalar](https://scalar.com) explorer.
+- **Docs UIs without CDNs:** GraphiQL and the API reference come with
+  rumble (pinned in `engine/scripts/ui-assets.sh`) and load their files
+  from `<page>/_assets/`, with Scalar's telemetry, proxy and web fonts off.
+  Rust compiles them in (feature `ui`, on by default, about 2 MB); the TS
+  package reads them from its files on Node, Bun and Deno, so the wasm
+  stays small. Edge runtimes serve the OpenAPI JSON but not the pages.
 - **Status codes:** errors carry a code that REST and MCP answer with:
   `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
   `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
