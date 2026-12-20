@@ -201,6 +201,9 @@ describe("live queries", async () => {
     ];
     for (const s of subs) await take(s, 1);
     expect(r.sharedSubscriptionGroups()).toBe(2);
+    // the groups make their own first run after the members joined; let
+    // them finish, or a change below lands before it and that run is new
+    await new Promise((done) => setTimeout(done, 300));
 
     // two changes within the debounce window: one run, one result each
     for (const title of ["first", "second"]) {
