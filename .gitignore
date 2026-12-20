@@ -181,3 +181,8 @@ example/src/generated-client
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Rust build output and the wasm engine built from it (scripts/build-wasm.sh)
+target/
+lib/wasm/
+test/client/.generated-*

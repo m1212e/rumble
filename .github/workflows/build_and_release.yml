@@ -9,13 +9,25 @@ jobs:
   test_and_build:
     name: Build and publish
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-      - name: Install dependencies
-        run: bun i
+      # before the engine build, which compiles the data in
       - name: Download address data
         run: bun run generate:address-data
+      - uses: ./.github/actions/build-wasm
       - name: Run tests
         run: bun test
       - name: Run linter
@@ -36,14 +48,15 @@ jobs:
         run: bun run build
         env:
           REF_NAME: ${{ github.ref_name }}
-      - name: Lint the package
-        run: bun run lint:package
+      - name: Check the packed package in plain Node
+        run: bun run test:pack
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: client-build-output
           path: |
-            out
+            lib/dist
+            lib/wasm
             package.json
             README.md
             LICENSE

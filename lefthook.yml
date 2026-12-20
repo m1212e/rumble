@@ -10,8 +10,8 @@ pre-commit:
       glob: "*.{js,ts,cjs,mjs,jsx,tsx,svelte}"
       run: bunx fallow audit
     rustfmt:
-      glob: "engine/**/*.rs"
-      run: cargo fmt --manifest-path engine/Cargo.toml --all
+      glob: "lib/crates/**/*.rs"
+      run: cargo fmt --all
       stage_fixed: true
 
 pre-push:
@@ -23,6 +23,7 @@ pre-push:
     typecheck:
       run: bun run typecheck
     test:
+      # needs the wasm engine (bun run build:wasm) and Postgres
       run: bun test
     fallow:
       run: bunx fallow audit
