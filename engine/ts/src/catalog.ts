@@ -34,7 +34,10 @@ type CatalogModel = {
 export type Catalog = { models: CatalogModel[] };
 
 /** Column names, by table key, as the host sees them. */
-type ColumnInfo = Record<string, { columns: string[]; primaryKey: string[] }>;
+export type ColumnInfo = Record<
+  string,
+  { columns: string[]; primaryKey: string[] }
+>;
 
 const pascal = (s: string) =>
   s
