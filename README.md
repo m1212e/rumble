@@ -428,7 +428,8 @@ Everything is built from dependencies, without scripts that download things:
 `lib/crates/rumble-wasm/Cargo.toml`, and it uses the wasm-bindgen version of
 `Cargo.lock`), and GraphiQL, React and Scalar are pinned npm dev dependencies:
 the crate's `build.rs` compiles them in (so run `bun install` before
-`cargo build`), and the TS package build gzips them into `lib/wasm/assets`.
+`cargo build`), and `tsdown` copies them into `lib/dist/assets` for the npm
+package (from source, the TS side reads them from `node_modules`).
 Both take the files listed in `lib/crates/rumble/ui-assets.json`; to update a
 UI, bump its version in `package.json`.
 

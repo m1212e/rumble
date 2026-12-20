@@ -1,8 +1,8 @@
 //! With feature `ui`: gzips the docs UIs (GraphiQL, the Scalar API reference)
 //! from the npm packages of the repository (pinned in its package.json, so
 //! `bun install` first) into OUT_DIR, where `ui.rs` compiles them in. The
-//! files to take are listed in `ui-assets.json`, which the TS package build
-//! (`scripts/ui-assets.ts`) reads too.
+//! files to take are listed in `ui-assets.json`, which the TS package reads
+//! too (`tsdown.config.ts` copies them, `lib/ts/wasm.ts` serves them).
 use std::{fs, io::Write, path::PathBuf};
 
 use flate2::{Compression, write::GzEncoder};
