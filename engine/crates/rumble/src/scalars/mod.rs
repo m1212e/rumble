@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 
-pub use address::{parse_address_input, NormalizedAddress};
+pub use address::{NormalizedAddress, parse_address_input};
 pub use name::normalize_person_name;
 
-use crate::types::{Codec, InputType, ObjectType, ScalarType, Types};
 use crate::Error;
+use crate::types::{Codec, InputType, ObjectType, ScalarType, Types};
 
 /// How JS shows a non-string value in a message.
 fn shown(value: &Json) -> String {
@@ -41,8 +41,8 @@ pub fn normalize_email_address(value: &Json) -> Result<String, Error> {
 /// The HTML living standard's valid e-mail address.
 fn valid_email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else { return false };
-    let local_ok = !local.is_empty()
-        && local.chars().all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
+    let local_ok =
+        !local.is_empty() && local.chars().all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
     let label_ok = |l: &str| {
         let b = l.as_bytes();
         !b.is_empty()
@@ -101,7 +101,12 @@ pub(crate) fn register(types: &mut Types) {
     for (name, description, f) in scalars {
         types.scalars.insert(
             name.into(),
-            ScalarType { name: name.into(), description: Some(description.into()), parse: codec(f), serialize: codec(f) },
+            ScalarType {
+                name: name.into(),
+                description: Some(description.into()),
+                parse: codec(f),
+                serialize: codec(f),
+            },
         );
     }
     types.objects.insert(

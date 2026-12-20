@@ -4,8 +4,8 @@ use async_graphql::Value as Gql;
 use serde_json::{Number, Value as Json};
 use toasty_core::stmt::{Type, Value};
 
-use crate::meta::ScalarKind;
 use crate::Error;
+use crate::meta::ScalarKind;
 
 /// A column value as JSON, read as `kind`: JSON documents and numeric text
 /// arrive as strings from the database.
@@ -33,13 +33,14 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
 pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, Error> {
     match (ty, kind, json) {
         (_, _, Json::Null) => Ok(Value::Null),
-        (Type::List(inner), _, Json::Array(items)) => Ok(Value::List(
-            items.iter().map(|i| from_json_as(inner, kind, i)).collect::<Result<_, _>>()?,
-        )),
+        (Type::List(inner), _, Json::Array(items)) => {
+            Ok(Value::List(items.iter().map(|i| from_json_as(inner, kind, i)).collect::<Result<_, _>>()?))
+        }
         (Type::String, ScalarKind::Json, _) => Ok(Value::String(json.to_string())),
         // ids arrive as strings, also for integer keys
         (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String && *ty != Type::Uuid => {
-            let n: Json = s.parse::<i64>().map(Json::from).map_err(|_| Error::new(format!("`{s}` is not a valid id")))?;
+            let n: Json =
+                s.parse::<i64>().map(Json::from).map_err(|_| Error::new(format!("`{s}` is not a valid id")))?;
             from_json(ty, &n)
         }
         _ => from_json(ty, json),
@@ -123,12 +124,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
         Type::F32 => Value::F32(json.as_f64().ok_or_else(bad)? as f32),
         Type::F64 => Value::F64(json.as_f64().ok_or_else(bad)?),
         Type::List(inner) => match json {
-            Json::Array(items) => Value::List(
-                items
-                    .iter()
-                    .map(|i| from_json(inner, i))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Json::Array(items) => Value::List(items.iter().map(|i| from_json(inner, i)).collect::<Result<_, _>>()?),
             _ => return Err(bad()),
         },
         _ => return Err(Error::new(format!("unsupported column type {ty:?}"))),
@@ -157,9 +153,6 @@ fn int(json: &Json) -> Option<i64> {
 
 /// A GraphQL input value as a Toasty value of type `ty`.
 pub fn from_gql(ty: &Type, value: &Gql) -> Result<Value, Error> {
-    let json = value
-        .clone()
-        .into_json()
-        .map_err(|e| Error::new(e.to_string()))?;
+    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
     from_json(ty, &json)
 }

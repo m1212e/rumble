@@ -29,9 +29,10 @@ impl Extension for Guard {
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
         if let Some(max) = self.max_tokens
-            && tokens(query, max) > max {
-                return Err(ServerError::new(format!("the document has more than {max} tokens"), None));
-            }
+            && tokens(query, max) > max
+        {
+            return Err(ServerError::new(format!("the document has more than {max} tokens"), None));
+        }
         let doc = next.run(ctx, query, variables).await?;
         if let Some(max) = self.max_aliases {
             let n = doc.operations.iter().map(|(_, op)| aliases(&op.node.selection_set.node)).sum::<usize>()

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use toasty_core::schema::app::ModelId;
 
+use crate::Error;
 use crate::abilities::{BoxFuture, Ctx};
 use crate::session::Session;
-use crate::Error;
 
 /// What a custom field returns.
 #[derive(Debug, Clone)]
@@ -17,11 +17,7 @@ pub enum Output {
     /// Rows of a model. Resolvers return the rows (or their primary keys);
     /// rumble reads them again through the caller's read abilities, so
     /// nested selections and column masks work as for generated fields.
-    Model {
-        model: ModelId,
-        list: bool,
-        nullable: bool,
-    },
+    Model { model: ModelId, list: bool, nullable: bool },
 }
 
 pub struct ResolveParams {
@@ -31,8 +27,7 @@ pub struct ResolveParams {
     pub args: serde_json::Value,
 }
 
-pub type Resolver =
-    Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;
+pub type Resolver = Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;
 
 /// Streams the values of a custom subscription field.
 pub type Subscriber = Arc<
@@ -87,12 +82,7 @@ pub struct ObjectConfig {
 
 impl ObjectConfig {
     pub fn new(model: ModelId, type_name: impl Into<String>) -> Self {
-        Self {
-            model,
-            type_name: type_name.into(),
-            fields: vec![],
-            search: SearchColumns::default(),
-        }
+        Self { model, type_name: type_name.into(), fields: vec![], search: SearchColumns::default() }
     }
 
     /// Names the GraphQL type.
@@ -149,13 +139,7 @@ pub struct QueryConfig {
 
 impl QueryConfig {
     pub fn new(model: ModelId) -> Self {
-        Self {
-            model,
-            list_name: None,
-            single_name: None,
-            list_action: None,
-            read_action: None,
-        }
+        Self { model, list_name: None, single_name: None, list_action: None, read_action: None }
     }
 
     /// Renames the list query (default: the plural, `posts`).
@@ -197,7 +181,10 @@ impl CountConfig {
     }
 
     /// Lets only callers `allowed` approves count at all.
-    pub fn is_allowed<C: Send + Sync + 'static>(&mut self, allowed: impl Fn(&C) -> bool + Send + Sync + 'static) -> &mut Self {
+    pub fn is_allowed<C: Send + Sync + 'static>(
+        &mut self,
+        allowed: impl Fn(&C) -> bool + Send + Sync + 'static,
+    ) -> &mut Self {
         let allowed = Arc::new(allowed);
         self.is_allowed = Some(Arc::new(move |ctx: Ctx| {
             let allowed = allowed.clone();

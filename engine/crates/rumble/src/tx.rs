@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use toasty_core::driver::operation::Transaction as TxOp;
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse, Operation};
-use toasty_core::schema::db::{AppliedMigration, Migration};
 use toasty_core::schema::Schema;
+use toasty_core::schema::db::{AppliedMigration, Migration};
 
 use crate::pubsub::Change;
 use crate::{Error, Session};
@@ -189,7 +189,8 @@ impl Session {
             .max_pool_size(1);
         let conn_handle = conn.clone();
         let db = builder.build(Pinned { conn, capability: self.inner.db.driver().capability() }).await?;
-        let state = Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle, writes: Default::default() });
+        let state =
+            Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle, writes: Default::default() });
         let session = Arc::new(self.in_transaction(state.clone()));
         Ok(Transaction { session, state, _slot: None, owned: None, done: false })
     }
@@ -210,7 +211,11 @@ impl Session {
                     conn: tx.conn.clone(),
                     writes: Default::default(),
                 });
-                Ok(WriteScope::Savepoint { session: Box::new(self.in_transaction(own)), parent: tx.clone(), _turn: turn })
+                Ok(WriteScope::Savepoint {
+                    session: Box::new(self.in_transaction(own)),
+                    parent: tx.clone(),
+                    _turn: turn,
+                })
             }
             None if self.inner.atomic_writes => Ok(WriteScope::Own(self.begin().await?)),
             None => Ok(WriteScope::Pool(self)),

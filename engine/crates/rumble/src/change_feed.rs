@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use toasty_core::schema::mapping;
 use toasty_core::stmt::{Type, Value};
 
+use crate::Error;
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::Inner;
-use crate::Error;
 
 type Report = Arc<dyn Fn(&Error) + Send + Sync>;
 
@@ -131,14 +131,12 @@ impl Feed {
 
     /// Creates the slot if missing; the schema to follow.
     async fn ensure_slot(&self, inner: &Inner) -> Result<String, Error> {
-        let exists = text(
-            inner,
-            "select count(*)::text from pg_replication_slots where slot_name = $1",
-            &self.config.slot,
-        )
-        .await?;
+        let exists =
+            text(inner, "select count(*)::text from pg_replication_slots where slot_name = $1", &self.config.slot)
+                .await?;
         if exists == "0" {
-            text(inner, "select pg_create_logical_replication_slot($1, 'test_decoding')::text", &self.config.slot).await?;
+            text(inner, "select pg_create_logical_replication_slot($1, 'test_decoding')::text", &self.config.slot)
+                .await?;
         }
         match &self.config.schema {
             Some(schema) => Ok(schema.clone()),
@@ -283,11 +281,15 @@ mod tests {
 
     #[test]
     fn parses_decoded_lines() {
-        let (table, kind, tuples) =
-            parse_line("table public.posts: UPDATE: id[text]:'it''s 1' title[character varying]:'a b' n[integer]:3 x[text]:null").unwrap();
+        let (table, kind, tuples) = parse_line(
+            "table public.posts: UPDATE: id[text]:'it''s 1' title[character varying]:'a b' n[integer]:3 x[text]:null",
+        )
+        .unwrap();
         assert_eq!((table, kind), (("public", "posts"), Some(ChangeKind::Update)));
         assert_eq!(tuples[0], [("id", "it's 1".to_string()), ("title", "a b".into()), ("n", "3".into())]);
-        let (_, kind, tuples) = parse_line("table public.posts: UPDATE: old-key: id[text]:'p1' new-tuple: id[text]:'p9' title[text]:'x'").unwrap();
+        let (_, kind, tuples) =
+            parse_line("table public.posts: UPDATE: old-key: id[text]:'p1' new-tuple: id[text]:'p9' title[text]:'x'")
+                .unwrap();
         assert_eq!(kind, Some(ChangeKind::Update));
         assert_eq!((tuples[0][0].1.as_str(), tuples[1][0].1.as_str()), ("p1", "p9"));
         let (_, kind, _) = parse_line("table public.posts: TRUNCATE: (no-flags)").unwrap();

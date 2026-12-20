@@ -7,39 +7,39 @@
 //! query through Toasty.
 
 pub mod abilities;
-mod batch;
 #[cfg(feature = "axum")]
 pub mod axum;
-#[cfg(feature = "tower")]
-pub mod tower;
+mod batch;
 pub mod catalog;
+pub mod change_feed;
 mod error;
 mod errors_ext;
-mod guard;
 pub mod fields;
 pub mod filter;
 pub mod graphql;
+mod guard;
 pub mod http;
 pub mod loader;
 pub mod mcp;
-pub mod options;
-mod multiplex;
-pub mod change_feed;
-pub mod ui;
 pub mod meta;
-pub mod pubsub;
+mod multiplex;
+pub mod options;
 mod plan;
-pub mod webhook;
+pub mod pubsub;
 pub mod rest;
-mod tx;
 pub mod scalars;
 mod session;
 pub mod setup;
-pub mod types;
 pub mod sql_bridge;
 pub mod telemetry;
+#[cfg(feature = "tower")]
+pub mod tower;
+mod tx;
 pub mod typed;
+pub mod types;
+pub mod ui;
 pub mod value;
+pub mod webhook;
 pub mod where_input;
 pub mod ws;
 
@@ -49,31 +49,31 @@ use std::sync::Arc;
 use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
 
-pub use async_graphql;
 pub use abilities::{AppFilter, BoxFuture, Ctx, Grant, Outcome, Registry, Rule, RuleId};
+pub use async_graphql;
 pub use catalog::Catalog;
+pub use error::Error;
 pub use fields::{Args, Id, InputType, OutputType, Raw};
+pub use graphql::{
+    CountConfig, CustomField, ErrorConfig, Limits, McpTool, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
+    SchemaConfig, Search, SearchColumns, Subscriber, SubscriptionDef,
+};
+pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
+pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
+pub use meta::Meta;
+pub use options::{Options, Toggle};
+pub use pubsub::PubSubBackend;
+pub use rest::RestConfig;
 pub use rumble_derive::{Args, Enum, Input, Output};
 pub use serde_json::{Map as JsonMap, Value as Json};
-pub use error::Error;
-pub use graphql::{
-    CountConfig, CustomField, McpTool, SubscriptionDef, Subscriber, ErrorConfig, Limits, ObjectConfig, Search, SearchColumns, Output, QueryConfig, ResolveParams, Resolver,
-    SchemaConfig,
-};
-pub use rest::RestConfig;
-pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
-pub use options::{Options, Toggle};
-pub use setup::{rumble, ErrorReport, Setup};
-pub use pubsub::PubSubBackend;
-pub use webhook::{Termination, WebhookConfig};
-pub use telemetry::TelemetryConfig;
-pub use typed::{context, Action, Actions, FieldBuilder, Resolve, RuleBuilder, SubscriptionBuilder};
-pub use http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
-pub use ws::WsOutput;
-pub use meta::Meta;
 pub use session::Session;
-pub use tx::Transaction;
+pub use setup::{ErrorReport, Setup, rumble};
+pub use telemetry::TelemetryConfig;
 pub use toasty_core::stmt::{Expr, Value};
+pub use tx::Transaction;
+pub use typed::{Action, Actions, FieldBuilder, Resolve, RuleBuilder, SubscriptionBuilder, context};
+pub use webhook::{Termination, WebhookConfig};
+pub use ws::WsOutput;
 
 use abilities::Compiled;
 use session::Inner;
@@ -138,7 +138,10 @@ fn default_clock() -> Option<Clock> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         Some(Arc::new(|| {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64() * 1000.0)
+                .unwrap_or(0.0)
         }))
     }
     #[cfg(target_arch = "wasm32")]
@@ -218,19 +221,24 @@ impl Builder {
         let errors = self.schema.errors.clone();
         let search = graphql::search_columns(&self.meta, &self.schema)?;
         if let Some(t) = self.schema.search.as_ref().and_then(|s| s.threshold)
-            && !(0.0..=1.0).contains(&t) {
-                return Err(Error::new("the search threshold must be between 0 and 1"));
-            }
+            && !(0.0..=1.0).contains(&t)
+        {
+            return Err(Error::new("the search threshold must be between 0 and 1"));
+        }
         if let Some(cors) = &self.http.cors
-            && cors.credentials && cors.origins.iter().any(|o| o == "*") {
-                return Err(Error::new(
-                    "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
-                ));
-            }
+            && cors.credentials
+            && cors.origins.iter().any(|o| o == "*")
+        {
+            return Err(Error::new(
+                "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
+            ));
+        }
         if let Some(mcp) = &self.http.mcp
-            && mcp.confirm_secret.is_none() && cfg!(target_arch = "wasm32") {
-                return Err(Error::new("mcp: set `confirmSecret` (e.g. crypto.randomUUID()) to sign confirmations"));
-            }
+            && mcp.confirm_secret.is_none()
+            && cfg!(target_arch = "wasm32")
+        {
+            return Err(Error::new("mcp: set `confirmSecret` (e.g. crypto.randomUUID()) to sign confirmations"));
+        }
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
         let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
@@ -270,9 +278,8 @@ impl Builder {
         if let (Some(feed), Some(spawn), Some(sleep)) = (self.change_feed, &self.spawn, &self.sleep) {
             change_feed::start(&inner, feed, spawn, sleep.clone(), errors.report.clone());
         }
-        let mcp_tools = Arc::new(
-            self.schema.mutation_fields.iter().filter_map(|f| f.mcp.map(|t| (f.name.clone(), t))).collect(),
-        );
+        let mcp_tools =
+            Arc::new(self.schema.mutation_fields.iter().filter_map(|f| f.mcp.map(|t| (f.name.clone(), t))).collect());
         let subscriptions = Arc::new(Subscriptions {
             max_lifetime: self.max_subscription_lifetime,
             sleep: self.sleep,
@@ -281,7 +288,23 @@ impl Builder {
             multiplex: self.multiplex_live_queries,
             groups: Default::default(),
         });
-        Ok(Rumble { inner, schema, errors, routes, keys, webhooks: Default::default(), http: Arc::new(self.http), ai_hide, mcp_call_hook: self.on_mcp_call, mcp_tools, mcp_secret: mcp::default_secret(), mcp_confirmed: Default::default(), clock: self.clock, subscriptions, ui: self.ui_assets })
+        Ok(Rumble {
+            inner,
+            schema,
+            errors,
+            routes,
+            keys,
+            webhooks: Default::default(),
+            http: Arc::new(self.http),
+            ai_hide,
+            mcp_call_hook: self.on_mcp_call,
+            mcp_tools,
+            mcp_secret: mcp::default_secret(),
+            mcp_confirmed: Default::default(),
+            clock: self.clock,
+            subscriptions,
+            ui: self.ui_assets,
+        })
     }
 }
 
@@ -499,8 +522,21 @@ impl Rumble {
         Arc::new(Session::new(self.inner.clone(), ctx, transport, Some(refresh)))
     }
 
-    pub(crate) fn operation_span(&self, session: &Session, request: &async_graphql::Request, subscribe: bool, root: bool) -> tracing::Span {
-        telemetry::operation_span(&self.inner.telemetry, request, session.transport, &self.inner.instance, subscribe, root)
+    pub(crate) fn operation_span(
+        &self,
+        session: &Session,
+        request: &async_graphql::Request,
+        subscribe: bool,
+        root: bool,
+    ) -> tracing::Span {
+        telemetry::operation_span(
+            &self.inner.telemetry,
+            request,
+            session.transport,
+            &self.inner.instance,
+            subscribe,
+            root,
+        )
     }
 
     /// Executes a GraphQL request.
@@ -514,7 +550,9 @@ impl Rumble {
         let request = request.into();
         let span = self.operation_span(&session, &request, false, false);
         let timeout = match (self.inner.limits.query_timeout_ms, &self.inner.sleep) {
-            (Some(ms), Some(sleep)) if http::operation(&request) == Some(async_graphql::parser::types::OperationType::Query) => {
+            (Some(ms), Some(sleep))
+                if http::operation(&request) == Some(async_graphql::parser::types::OperationType::Query) =>
+            {
                 Some(sleep(std::time::Duration::from_millis(ms)))
             }
             _ => None,
@@ -555,9 +593,7 @@ impl Rumble {
             .filter_map(move |mut response| {
                 span.in_scope(|| this.finish(&trace, &span, &mut response));
                 *trace.lock().unwrap() = Default::default();
-                let same = last.as_ref().is_some_and(|l| {
-                    l.data == response.data && l.errors == response.errors
-                });
+                let same = last.as_ref().is_some_and(|l| l.data == response.data && l.errors == response.errors);
                 let out = if same {
                     None
                 } else {
@@ -581,10 +617,7 @@ impl Rumble {
             (Some(max), Some(sleep)) => {
                 let timer = futures_util::FutureExt::shared(sleep(max));
                 let end = timer.clone();
-                stream
-                    .take_until(timer)
-                    .chain(futures_util::stream::once(end).map(|_| expired()))
-                    .boxed()
+                stream.take_until(timer).chain(futures_util::stream::once(end).map(|_| expired())).boxed()
             }
             _ => stream.boxed(),
         };
@@ -682,7 +715,12 @@ impl Rumble {
     }
 
     /// Announces a change of these rows of `table`.
-    pub fn changed_rows<K: Into<Json>>(&self, table: &str, kind: pubsub::ChangeKind, keys: impl IntoIterator<Item = K>) {
+    pub fn changed_rows<K: Into<Json>>(
+        &self,
+        table: &str,
+        kind: pubsub::ChangeKind,
+        keys: impl IntoIterator<Item = K>,
+    ) {
         let keys = keys
             .into_iter()
             .map(|k| match k.into() {

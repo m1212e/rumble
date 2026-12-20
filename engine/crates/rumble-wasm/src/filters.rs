@@ -59,11 +59,7 @@ pub struct FieldPath {
 #[wasm_bindgen]
 impl FieldPath {
     fn value(&self, v: &JsValue) -> Result<toasty_core::stmt::Value, JsValue> {
-        let ty = self
-            .target
-            .column
-            .as_ref()
-            .ok_or_else(|| err("a relation cannot be compared with a value"))?;
+        let ty = self.target.column.as_ref().ok_or_else(|| err("a relation cannot be compared with a value"))?;
         rumble::value::from_json(ty, &js_to_json(v)?).map_err(err)
     }
 
@@ -150,12 +146,7 @@ impl GrantAnswer {
     }
     pub fn grant(filter: Option<Filter>, columns: Option<Vec<String>>, limit: Option<f64>) -> GrantAnswer {
         GrantAnswer {
-            outcome: Outcome::Grant(Grant {
-                filter: filter.map(|f| f.expr),
-                columns,
-                limit: limit.map(|l| l as i64),
-            }),
+            outcome: Outcome::Grant(Grant { filter: filter.map(|f| f.expr), columns, limit: limit.map(|l| l as i64) }),
         }
     }
 }
-

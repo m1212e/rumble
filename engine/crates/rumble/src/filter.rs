@@ -46,19 +46,12 @@ pub struct Target {
 pub fn path(meta: &Meta, model: ModelId, segments: &[&str]) -> Result<(Path, Target), Error> {
     let mut current = model;
     let mut out: Option<Path> = None;
-    let mut target = Target {
-        model,
-        column: None,
-        many: false,
-    };
+    let mut target = Target { model, column: None, many: false };
     for (i, segment) in segments.iter().enumerate() {
         let m = meta.model(current);
         let (index, next) = if let Some(c) = m.column(segment) {
             if i + 1 != segments.len() {
-                return Err(Error::new(format!(
-                    "`{segment}` on `{}` is a column, it has no fields",
-                    m.name
-                )));
+                return Err(Error::new(format!("`{segment}` on `{}` is a column, it has no fields", m.name)));
             }
             target.column = Some(c.ty.clone());
             (c.index, current)
@@ -140,14 +133,8 @@ pub fn all(path: Path, target: ModelId, filter: Expr) -> Expr {
 }
 
 pub fn and(operands: Vec<Expr>) -> Expr {
-    let operands: Vec<Expr> = operands
-        .into_iter()
-        .filter(|e| !matches!(e, Expr::Value(Value::Bool(true))))
-        .collect();
-    if operands
-        .iter()
-        .any(|e| matches!(e, Expr::Value(Value::Bool(false))))
-    {
+    let operands: Vec<Expr> = operands.into_iter().filter(|e| !matches!(e, Expr::Value(Value::Bool(true)))).collect();
+    if operands.iter().any(|e| matches!(e, Expr::Value(Value::Bool(false)))) {
         return Expr::Value(Value::Bool(false));
     }
     match operands.len() {
@@ -158,14 +145,8 @@ pub fn and(operands: Vec<Expr>) -> Expr {
 }
 
 pub fn or(operands: Vec<Expr>) -> Expr {
-    let operands: Vec<Expr> = operands
-        .into_iter()
-        .filter(|e| !matches!(e, Expr::Value(Value::Bool(false))))
-        .collect();
-    if operands
-        .iter()
-        .any(|e| matches!(e, Expr::Value(Value::Bool(true))))
-    {
+    let operands: Vec<Expr> = operands.into_iter().filter(|e| !matches!(e, Expr::Value(Value::Bool(false)))).collect();
+    if operands.iter().any(|e| matches!(e, Expr::Value(Value::Bool(true)))) {
         return Expr::Value(Value::Bool(true));
     }
     match operands.len() {

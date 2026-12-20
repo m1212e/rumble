@@ -30,10 +30,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
     if js_args.is_object() {
         for pair in Array::from(&js_args).iter() {
             let pair = Array::from(&pair);
-            args.push((
-                pair.get(0).as_string().unwrap_or_default(),
-                pair.get(1).as_string().unwrap_or_default(),
-            ));
+            args.push((pair.get(0).as_string().unwrap_or_default(), pair.get(1).as_string().unwrap_or_default()));
         }
     }
     let resolve: Function = get("resolve")?.dyn_into().unwrap_or_else(|_| Function::new_no_args("return null"));
@@ -48,9 +45,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
             let args = json_to_js(&params.args).map_err(js_error)?;
             let session = JsValue::from(Session { inner: params.session.clone() });
             let ctx = ctx_js(&params.session.ctx());
-            let result = call_js(&resolve, &Array::of4(&parent, &args, &ctx, &session))
-                .await
-                .map_err(js_error)?;
+            let result = call_js(&resolve, &Array::of4(&parent, &args, &ctx, &session)).await.map_err(js_error)?;
             js_to_json(&result).map_err(js_error)
         })
     });
@@ -84,24 +79,31 @@ struct JsIterator(JsValue, Option<JsValue>);
 impl Drop for JsIterator {
     fn drop(&mut self) {
         if let Some(controller) = &self.1
-            && let Ok(abort) = Reflect::get(controller, &JsValue::from_str("abort")).and_then(|f| f.dyn_into::<Function>()) {
-                let _ = abort.call0(controller);
-            }
+            && let Ok(abort) =
+                Reflect::get(controller, &JsValue::from_str("abort")).and_then(|f| f.dyn_into::<Function>())
+        {
+            let _ = abort.call0(controller);
+        }
         if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>())
-            && let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>()) {
-                // a generator stuck in an await rejects or never settles: fine
-                runtime::ignore(p);
-            }
+            && let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>())
+        {
+            // a generator stuck in an await rejects or never settles: fine
+            runtime::ignore(p);
+        }
     }
 }
 
 /// A new `AbortController`, where the runtime has one.
 fn abort_controller() -> Option<JsValue> {
-    let ctor: Function = Reflect::get(&js_sys::global(), &JsValue::from_str("AbortController")).ok()?.dyn_into().ok()?;
+    let ctor: Function =
+        Reflect::get(&js_sys::global(), &JsValue::from_str("AbortController")).ok()?.dyn_into().ok()?;
     Reflect::construct(&ctor, &Array::new()).ok()
 }
 
-fn js_stream(iterable: JsValue, controller: Option<JsValue>) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, rumble::Error>> {
+fn js_stream(
+    iterable: JsValue,
+    controller: Option<JsValue>,
+) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, rumble::Error>> {
     let start = || -> Result<JsIterator, JsValue> {
         let symbol = js_sys::Symbol::async_iterator();
         let method: Function = Reflect::get(&iterable, &symbol)?.dyn_into()?;
@@ -243,11 +245,7 @@ impl EngineBuilder {
         with(self, |b| {
             b.abilities.set(
                 rumble::RuleId::from_index(rule),
-                Rule::Static(Grant {
-                    filter: filter.map(|f| f.expr),
-                    columns,
-                    limit: limit.map(|l| l as i64),
-                }),
+                Rule::Static(Grant { filter: filter.map(|f| f.expr), columns, limit: limit.map(|l| l as i64) }),
             );
             Ok(())
         })
@@ -288,10 +286,8 @@ impl EngineBuilder {
                     boxed(async move {
                         let entities = json_to_js(&serde_json::Value::Array(entities)).map_err(js_error)?;
                         let keep = call_js(&f, &Array::of2(&ctx_js(&ctx), &entities)).await.map_err(js_error)?;
-                        let keep: Vec<usize> = Array::from(&keep)
-                            .iter()
-                            .filter_map(|v| v.as_f64().map(|n| n as usize))
-                            .collect();
+                        let keep: Vec<usize> =
+                            Array::from(&keep).iter().filter_map(|v| v.as_f64().map(|n| n as usize)).collect();
                         Ok(keep)
                     })
                 }),
@@ -301,7 +297,13 @@ impl EngineBuilder {
     }
 
     /// A scalar; `parse` and `serialize` check and normalize values (throw to reject).
-    pub fn scalar(&self, name: String, description: Option<String>, parse: JsValue, serialize: JsValue) -> Result<(), JsValue> {
+    pub fn scalar(
+        &self,
+        name: String,
+        description: Option<String>,
+        parse: JsValue,
+        serialize: JsValue,
+    ) -> Result<(), JsValue> {
         with(self, |b| {
             let scalar = rumble::types::ScalarType {
                 name: name.clone(),
@@ -316,7 +318,13 @@ impl EngineBuilder {
 
     /// An input object type: `fields` as `[name, type]` pairs, `validate(value)` returns the value to use.
     #[wasm_bindgen(js_name = inputType)]
-    pub fn input_type(&self, name: String, description: Option<String>, fields: Array, validate: JsValue) -> Result<(), JsValue> {
+    pub fn input_type(
+        &self,
+        name: String,
+        description: Option<String>,
+        fields: Array,
+        validate: JsValue,
+    ) -> Result<(), JsValue> {
         let fields = pairs(fields);
         with(self, |b| {
             let input = rumble::types::InputType { name: name.clone(), description, fields, validate: codec(validate) };
@@ -402,9 +410,10 @@ impl EngineBuilder {
                 let sleep = sleep.clone();
                 Box::pin(SendWrapper::new(async move {
                     if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
-                        && let Ok(p) = p.dyn_into::<Promise>() {
-                            let _ = runtime::await_js_idle(p).await;
-                        }
+                        && let Ok(p) = p.dyn_into::<Promise>()
+                    {
+                        let _ = runtime::await_js_idle(p).await;
+                    }
                 }))
             }));
             // shared live queries run as background tasks of the runtime
@@ -543,9 +552,10 @@ impl EngineBuilder {
                 let sleep = sleep.clone();
                 Box::pin(SendWrapper::new(async move {
                     if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
-                        && let Ok(p) = p.dyn_into::<Promise>() {
-                            let _ = runtime::await_js_idle(p).await;
-                        }
+                        && let Ok(p) = p.dyn_into::<Promise>()
+                    {
+                        let _ = runtime::await_js_idle(p).await;
+                    }
                 }))
             }),
             new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),
@@ -565,10 +575,7 @@ impl EngineBuilder {
         let mut guard = self.inner.borrow_mut();
         let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
         let id = b.model(model).map_err(err)?;
-        let fields = fields
-            .iter()
-            .map(|f| custom_field(b, &f))
-            .collect::<Result<Vec<_>, _>>()?;
+        let fields = fields.iter().map(|f| custom_field(b, &f)).collect::<Result<Vec<_>, _>>()?;
         b.schema.objects.retain(|o| o.model != id);
         let search = if search.is_undefined() {
             rumble::SearchColumns::Text
@@ -593,13 +600,7 @@ impl EngineBuilder {
         with(self, |b| {
             let id = b.model(model)?;
             b.schema.queries.retain(|q| q.model != id);
-            b.schema.queries.push(QueryConfig {
-                model: id,
-                list_name,
-                single_name,
-                list_action,
-                read_action,
-            });
+            b.schema.queries.push(QueryConfig { model: id, list_name, single_name, list_action, read_action });
             Ok(())
         })
     }
@@ -664,13 +665,8 @@ impl EngineBuilder {
     }
 
     pub fn build(&self) -> Result<Engine, JsValue> {
-        let builder = self
-            .inner
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| err("the engine is already built"))?;
+        let builder = self.inner.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
         let rumble = builder.finish().map_err(err)?;
         Ok(Engine { inner: rumble })
     }
 }
-

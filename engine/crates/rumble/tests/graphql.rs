@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rumble::{filter, Builder, Catalog, Grant, ObjectConfig, QueryConfig, CountConfig, Rule};
+use rumble::{Builder, Catalog, CountConfig, Grant, ObjectConfig, QueryConfig, Rule, filter};
 use toasty_driver_postgresql::PostgreSQL;
 
 const CATALOG: &str = r#"{"models":[
@@ -23,7 +23,8 @@ async fn setup(name: &str) -> Option<rumble::Builder> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let admin = tokio_postgres_url(&url);
     let db = format!("rumble_rs_test_{name}");
-    let _ = std::process::Command::new("psql").arg(&admin).arg("-c").arg(format!("drop database if exists {db}")).output();
+    let _ =
+        std::process::Command::new("psql").arg(&admin).arg("-c").arg(format!("drop database if exists {db}")).output();
     std::process::Command::new("psql").arg(&admin).arg("-c").arg(format!("create database {db}")).output().unwrap();
     let url = replace_db(&url, &db);
     let sql = "create table users (id text primary key, first_name text, email text not null);
@@ -65,7 +66,13 @@ async fn reads_with_abilities() {
     b.abilities.allow(users, vec!["read".into()]);
     let r = b.abilities.allow(posts, vec!["read".into()]);
     let (p, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
-    b.abilities.set(r, Rule::Static(Grant { filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::Bool(true))), ..Default::default() }));
+    b.abilities.set(
+        r,
+        Rule::Static(Grant {
+            filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::Bool(true))),
+            ..Default::default()
+        }),
+    );
     let rumble = b.finish().unwrap();
     let s = rumble.session(Arc::new(()));
     let res = rumble
@@ -96,14 +103,21 @@ async fn masks_columns_per_row() {
     let users = b.model("users").unwrap();
     // every user shows id and firstName; only u1 shows its email
     let r = b.abilities.allow(users, vec!["read".into()]);
-    b.abilities.set(r, Rule::Static(Grant { columns: Some(vec!["id".into(), "firstName".into()]), ..Default::default() }));
+    b.abilities
+        .set(r, Rule::Static(Grant { columns: Some(vec!["id".into(), "firstName".into()]), ..Default::default() }));
     let r = b.abilities.allow(users, vec!["read".into()]);
     let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
-    b.abilities.set(r, Rule::Static(Grant { filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::String("u1".into()))), columns: None, limit: None }));
+    b.abilities.set(
+        r,
+        Rule::Static(Grant {
+            filter: Some(filter::compare(p, filter::Op::Eq, rumble::Value::String("u1".into()))),
+            columns: None,
+            limit: None,
+        }),
+    );
     let rumble = b.finish().unwrap();
-    let res = rumble
-        .execute(rumble.session(Arc::new(())), r#"{ users(orderBy: {id: asc}) { id firstName email } }"#)
-        .await;
+    let res =
+        rumble.execute(rumble.session(Arc::new(())), r#"{ users(orderBy: {id: asc}) { id firstName email } }"#).await;
     let json = serde_json::to_value(&res).unwrap();
     println!("{json}");
     assert_eq!(res.errors.len(), 1, "{:?}", res.errors);
@@ -154,7 +168,9 @@ async fn live_queries_follow_changes() {
         rumble.session(Arc::new(())),
         r#"subscription { user(id: "u1") { firstName posts(orderBy: {id: asc}) { title } } }"#,
     );
-    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<async_graphql::Response> {
+    async fn next(
+        s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,
+    ) -> Option<async_graphql::Response> {
         tokio::time::timeout(Duration::from_millis(500), s.next()).await.ok().flatten()
     }
     let first = next(&mut stream).await.expect("initial result");
@@ -397,9 +413,13 @@ async fn reports_spans() {
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
-    b.abilities.app_filter(posts, vec!["read".into()], Arc::new(|_ctx, rows: Vec<serde_json::Value>| {
-        Box::pin(async move { Ok((0..rows.len()).filter(|i| i % 2 == 0).collect()) })
-    }));
+    b.abilities.app_filter(
+        posts,
+        vec!["read".into()],
+        Arc::new(|_ctx, rows: Vec<serde_json::Value>| {
+            Box::pin(async move { Ok((0..rows.len()).filter(|i| i % 2 == 0).collect()) })
+        }),
+    );
     b.telemetry = rumble::TelemetryConfig::default().redact(|mut v| {
         v.as_object_mut()?.remove("secret");
         Some(v)
@@ -416,8 +436,10 @@ async fn reports_spans() {
         Err::<serde_json::Value, _>(rumble::Error::internal("disk on fire"))
     });
     let rumble = b.finish().unwrap();
-    let request = async_graphql::Request::new("query Named($id: ID!, $secret: String) { user(id: $id) { posts(where: { title: { ne: $secret } }) { id } } }")
-        .variables(async_graphql::Variables::from_json(serde_json::json!({ "id": "u1", "secret": "x" })));
+    let request = async_graphql::Request::new(
+        "query Named($id: ID!, $secret: String) { user(id: $id) { posts(where: { title: { ne: $secret } }) { id } } }",
+    )
+    .variables(async_graphql::Variables::from_json(serde_json::json!({ "id": "u1", "secret": "x" })));
     let res = rumble.execute(rumble.session(Arc::new(())), request).await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
 
@@ -498,7 +520,9 @@ async fn rest_relations_and_webhooks() {
             (res.status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
         }
     };
-    async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>) -> (String, serde_json::Value) {
+    async fn next(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>,
+    ) -> (String, serde_json::Value) {
         tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap()
     }
 
@@ -513,9 +537,14 @@ async fn rest_relations_and_webhooks() {
     assert!(openapi["tags"].as_array().unwrap().iter().any(|t| t["name"] == "User"));
 
     // start
-    let (status, body) = call("POST", "/api/webhook", serde_json::json!({
-        "subscription": "user", "variables": { "id": "u1" }, "url": "http://hook/a"
-    })).await;
+    let (status, body) = call(
+        "POST",
+        "/api/webhook",
+        serde_json::json!({
+            "subscription": "user", "variables": { "id": "u1" }, "url": "http://hook/a"
+        }),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
     let (url, first) = next(&mut rx).await;
@@ -526,7 +555,8 @@ async fn rest_relations_and_webhooks() {
     assert_eq!(next(&mut rx).await.1["data"]["user"]["firstName"], "Hooked");
 
     // update: same id, new variables
-    let (status, body) = call("POST", &format!("/api/webhook/{id}"), serde_json::json!({ "variables": { "id": "u2" } })).await;
+    let (status, body) =
+        call("POST", &format!("/api/webhook/{id}"), serde_json::json!({ "variables": { "id": "u2" } })).await;
     assert_eq!((status, body["id"].as_str()), (200, Some(id.as_str())));
     assert_eq!(next(&mut rx).await.1["data"]["user"]["id"], "u2");
 
@@ -542,7 +572,8 @@ async fn rest_relations_and_webhooks() {
 
     // a failed delivery stops it
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    let (status, body) = call("POST", "/api/webhook", serde_json::json!({ "subscription": "users", "url": "http://hook/b" })).await;
+    let (status, body) =
+        call("POST", "/api/webhook", serde_json::json!({ "subscription": "users", "url": "http://hook/b" })).await;
     assert_eq!(status, 200);
     let failed = body["id"].as_str().unwrap().to_string();
     assert!(next(&mut rx).await.1["data"]["users"].is_array());
@@ -551,7 +582,8 @@ async fn rest_relations_and_webhooks() {
     assert_eq!(call("DELETE", &format!("/api/webhook/{failed}"), serde_json::Value::Null).await.0, 200); // ended already: stopping is idempotent
 
     // unknown subscription
-    let (status, _) = call("POST", "/api/webhook", serde_json::json!({ "subscription": "nope", "url": "http://x" })).await;
+    let (status, _) =
+        call("POST", "/api/webhook", serde_json::json!({ "subscription": "nope", "url": "http://x" })).await;
     assert_eq!(status, 404);
 }
 
@@ -572,7 +604,12 @@ async fn rest_methods_and_relation_depth() {
     let Some(deep) = engine("rest_deep", RestConfig::default().relation_depth(1)).await else { return };
     let call = |rumble: &rumble::Rumble, method: &str, url: &str, body: &str| {
         let rumble = rumble.clone();
-        let req = HttpRequest { method: method.into(), url: url.into(), headers: vec![("content-type".into(), "application/json".into())], body: body.as_bytes().to_vec() };
+        let req = HttpRequest {
+            method: method.into(),
+            url: url.into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: body.as_bytes().to_vec(),
+        };
         async move {
             let res = rumble.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
             let Body::Bytes(bytes) = res.body else { panic!("stream") };
@@ -622,7 +659,9 @@ async fn equal_live_queries_share_runs() {
     let rumble = b.finish().unwrap();
     let query = r#"subscription { users(orderBy: {id: asc}) { id firstName } }"#;
     let as_user = |id: &str| rumble.execute_stream(rumble.session(Arc::new(id.to_string())), query);
-    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<serde_json::Value> {
+    async fn next(
+        s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,
+    ) -> Option<serde_json::Value> {
         let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         Some(serde_json::to_value(&r.data).unwrap())
@@ -659,36 +698,43 @@ async fn change_feed_follows_writes_from_elsewhere() {
     use futures_util::StreamExt;
     use std::time::Duration;
     let Ok(url) = std::env::var("DATABASE_URL") else { return };
-    let psql = |url: &str, sql: &str| std::process::Command::new("psql").arg(url).arg("-tAc").arg(sql).output().unwrap();
+    let psql =
+        |url: &str, sql: &str| std::process::Command::new("psql").arg(url).arg("-tAc").arg(sql).output().unwrap();
     let wal = String::from_utf8(psql(&url, "show wal_level").stdout).unwrap();
     if wal.trim() != "logical" {
         eprintln!("skipped: wal_level is not logical");
         return;
     }
     let slot = "rumble_rs_test_feed";
-    psql(&url, &format!("select pg_drop_replication_slot('{slot}') from pg_replication_slots where slot_name = '{slot}'"));
+    psql(
+        &url,
+        &format!("select pg_drop_replication_slot('{slot}') from pg_replication_slots where slot_name = '{slot}'"),
+    );
     let Some(mut b) = setup("feed").await else { return };
     expose(&mut b);
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
-    b.change_feed = Some(rumble::change_feed::ChangeFeed { slot: slot.into(), interval_ms: 50.0, ..Default::default() });
+    b.change_feed =
+        Some(rumble::change_feed::ChangeFeed { slot: slot.into(), interval_ms: 50.0, ..Default::default() });
     let rumble = b.finish().unwrap();
-    let mut stream = rumble.execute_stream(
-        rumble.session(Arc::new(())),
-        r#"subscription { user(id: "u2") { firstName } }"#,
-    );
+    let mut stream =
+        rumble.execute_stream(rumble.session(Arc::new(())), r#"subscription { user(id: "u2") { firstName } }"#);
     let first = tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap().unwrap();
     assert_eq!(serde_json::to_value(&first.data).unwrap()["user"]["firstName"], "Bob");
     // wait for the slot, then write from another connection, unannounced
     for _ in 0..50 {
-        let n = String::from_utf8(psql(&url, &format!("select count(*) from pg_replication_slots where slot_name = '{slot}'")).stdout).unwrap();
+        let n = String::from_utf8(
+            psql(&url, &format!("select count(*) from pg_replication_slots where slot_name = '{slot}'")).stdout,
+        )
+        .unwrap();
         if n.trim() == "1" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     psql(&replace_db(&url, "rumble_rs_test_feed"), "update users set first_name = 'Robert' where id = 'u2'");
-    let next = tokio::time::timeout(Duration::from_secs(3), stream.next()).await.expect("the feed announced it").unwrap();
+    let next =
+        tokio::time::timeout(Duration::from_secs(3), stream.next()).await.expect("the feed announced it").unwrap();
     assert_eq!(serde_json::to_value(&next.data).unwrap()["user"]["firstName"], "Robert");
     drop(stream);
     drop(rumble);
@@ -708,12 +754,26 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
     let (owner, _) = filter::path(b.meta(), posts, &["ownerId"]).unwrap();
     let own = filter::compare(owner, filter::Op::Eq, rumble::Value::String("u1".into()));
     let r = b.abilities.allow(posts, vec!["update".into()]);
-    b.abilities.set(r, Rule::Static(Grant { filter: Some(own.clone()), columns: Some(vec!["id".into(), "title".into()]), ..Default::default() }));
+    b.abilities.set(
+        r,
+        Rule::Static(Grant {
+            filter: Some(own.clone()),
+            columns: Some(vec!["id".into(), "title".into()]),
+            ..Default::default()
+        }),
+    );
     // and may hand over drafts' published flag only on its unpublished posts
     let (published, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
     let draft = filter::and(vec![own.clone(), filter::compare(published, filter::Op::Eq, rumble::Value::Bool(false))]);
     let r = b.abilities.allow(posts, vec!["update".into()]);
-    b.abilities.set(r, Rule::Static(Grant { filter: Some(draft), columns: Some(vec!["id".into(), "published".into()]), ..Default::default() }));
+    b.abilities.set(
+        r,
+        Rule::Static(Grant {
+            filter: Some(draft),
+            columns: Some(vec!["id".into(), "published".into()]),
+            ..Default::default()
+        }),
+    );
     // `move` may change the owner, but rows must stay u1's
     let r = b.abilities.allow(posts, vec!["move".into()]);
     b.abilities.set(r, Rule::Static(Grant { filter: Some(own), ..Default::default() }));
@@ -721,11 +781,18 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
     let s = rumble.session(Arc::new(()));
     let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
     let by_id = |v: &str| filter::compare(id.clone(), filter::Op::Eq, rumble::Value::String(v.into()));
-    let set = |pairs: &[(&str, serde_json::Value)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<serde_json::Map<_, _>>();
+    let set = |pairs: &[(&str, serde_json::Value)]| {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<serde_json::Map<_, _>>()
+    };
     let owner_of = |id: &'static str| {
         let rumble = rumble.clone();
         async move {
-            let res = rumble.execute(rumble.session(Arc::new(())), format!(r#"{{ post(id: "{id}") {{ ownerId published title }} }}"#)).await;
+            let res = rumble
+                .execute(
+                    rumble.session(Arc::new(())),
+                    format!(r#"{{ post(id: "{id}") {{ ownerId published title }} }}"#),
+                )
+                .await;
             serde_json::to_value(&res.data).unwrap()["post"].clone()
         }
     };
@@ -886,7 +953,12 @@ fn row(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_jso
 }
 
 async fn post_owner(rumble: &rumble::Rumble, id: &str) -> serde_json::Value {
-    let res = rumble.execute(rumble.session(Arc::new(())), format!(r#"{{ posts(where: {{id: {{eq: "{id}"}}}}) {{ ownerId title }} }}"#)).await;
+    let res = rumble
+        .execute(
+            rumble.session(Arc::new(())),
+            format!(r#"{{ posts(where: {{id: {{eq: "{id}"}}}}) {{ ownerId title }} }}"#),
+        )
+        .await;
     serde_json::to_value(&res.data).unwrap()["posts"][0].clone()
 }
 
@@ -895,8 +967,10 @@ async fn concurrent_writes_in_one_transaction_are_undone_alone() {
     let Some((rumble, posts)) = own_posts("tx_concurrent", true).await else { return };
     let s = rumble.session(Arc::new(()));
     let tx = s.begin().await.unwrap();
-    let ok = row(&[("id", "n1".into()), ("title", "kept".into()), ("published", true.into()), ("ownerId", "u1".into())]);
-    let refused = row(&[("id", "n2".into()), ("title", "refused".into()), ("published", true.into()), ("ownerId", "u2".into())]);
+    let ok =
+        row(&[("id", "n1".into()), ("title", "kept".into()), ("published", true.into()), ("ownerId", "u1".into())]);
+    let refused =
+        row(&[("id", "n2".into()), ("title", "refused".into()), ("published", true.into()), ("ownerId", "u2".into())]);
     let (a, b) = futures_util::future::join(
         tx.session().insert(posts, &[refused], "create"),
         tx.session().insert(posts, &[ok], "create"),
@@ -917,7 +991,10 @@ async fn refused_writes_are_undone_without_transactions() {
     assert!(s.insert(posts, &[refused], "create").await.is_err());
     assert!(post_owner(&rumble, "n2").await.is_null());
     let p1 = filter::compare(id.clone(), filter::Op::Eq, rumble::Value::String("p1".into()));
-    let err = s.update(posts, p1.clone(), &row(&[("ownerId", "u2".into()), ("title", "moved".into())]), "update").await.unwrap_err();
+    let err = s
+        .update(posts, p1.clone(), &row(&[("ownerId", "u2".into()), ("title", "moved".into())]), "update")
+        .await
+        .unwrap_err();
     assert!(err.message().contains("Not allowed to update"), "{}", err.message());
     let p1row = post_owner(&rumble, "p1").await;
     assert_eq!((p1row["ownerId"].as_str(), p1row["title"].as_str()), (Some("u1"), Some("A1")));
@@ -939,7 +1016,9 @@ async fn ai_callers_share_live_query_runs() {
     let rumble = b.finish().unwrap();
     let query = r#"subscription { posts(orderBy: {id: asc}) { id title } }"#;
     let member = || rumble.execute_stream(rumble.session_via(Arc::new(()), "mcp"), query);
-    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<serde_json::Value> {
+    async fn next(
+        s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,
+    ) -> Option<serde_json::Value> {
         let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         Some(serde_json::to_value(&r.data).unwrap())

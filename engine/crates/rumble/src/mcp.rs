@@ -23,10 +23,10 @@
 //! `initialize` based versions before it. Answers with JSON; only
 //! `subscriptions/listen` (2026-07-28) streams, as server-sent events.
 
-use serde_json::{json, Map, Value as Json};
+use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse};
-use crate::rest::{named, named_schema, type_schema, Kind, Route};
+use crate::rest::{Kind, Route, named, named_schema, type_schema};
 use crate::{Ctx, Error, Rumble};
 
 /// Protocol versions without the `initialize` handshake.
@@ -153,9 +153,7 @@ impl McpOAuth {
 
     /// Whether a request carries a bearer token at all.
     pub(crate) fn has_bearer(request: &HttpRequest) -> bool {
-        request
-            .header("authorization")
-            .is_some_and(|a| a.len() > 7 && a[..7].eq_ignore_ascii_case("bearer "))
+        request.header("authorization").is_some_and(|a| a.len() > 7 && a[..7].eq_ignore_ascii_case("bearer "))
     }
 }
 
@@ -284,7 +282,8 @@ impl Rumble {
         };
         let span = self.mcp_span(&call, &id);
         if call.method == "subscriptions/listen" && call.modern {
-            let listened = tracing::Instrument::instrument(self.listen(config, &id, &call.params, ctx), span.clone()).await;
+            let listened =
+                tracing::Instrument::instrument(self.listen(config, &id, &call.params, ctx), span.clone()).await;
             return match listened {
                 Ok(res) => res,
                 Err(fail) => failed(&span, &id, fail),
@@ -295,7 +294,8 @@ impl Rumble {
                 result.insert("resultType".into(), "complete".into());
                 if call.modern {
                     let meta = result.entry("_meta").or_insert_with(|| json!({}));
-                    meta["io.modelcontextprotocol/serverInfo"] = json!({ "name": config.name, "version": config.version });
+                    meta["io.modelcontextprotocol/serverInfo"] =
+                        json!({ "name": config.name, "version": config.version });
                 }
                 json_rpc(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
             }
@@ -473,7 +473,13 @@ impl Rumble {
     }
 
     /// A tool's result, its outcome and what failed.
-    async fn run_tool(&self, config: &McpConfig, route: &Route, sent: &Json, ctx: Ctx) -> (Json, &'static str, Option<String>) {
+    async fn run_tool(
+        &self,
+        config: &McpConfig,
+        route: &Route,
+        sent: &Json,
+        ctx: Ctx,
+    ) -> (Json, &'static str, Option<String>) {
         let failed = |message: String| (tool_error(&message), "failed", Some(message));
         let mut args = match sent {
             Json::Object(a) => a.clone(),
@@ -494,7 +500,10 @@ impl Rumble {
                 Some(Json::String(sent)) if valid_token(&secret, &route.field, &plain, &sent, now) => {
                     let expires = sent.split('.').next().and_then(|e| e.parse().ok()).unwrap_or(0.0);
                     if !self.mcp_confirmed.claim(&sent, expires, now) {
-                        return failed(format!("this confirmation of `{}` was used already: preview it again", route.field));
+                        return failed(format!(
+                            "this confirmation of `{}` was used already: preview it again",
+                            route.field
+                        ));
                     }
                     claimed = Some(sent);
                 }
@@ -516,8 +525,10 @@ impl Rumble {
             release(&claimed);
             return failed(format!("unknown argument `{k}`"));
         }
-        let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
-        let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+        let query =
+            route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+        let request =
+            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
         let data = response.data.into_json().unwrap_or(Json::Null);
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
@@ -583,9 +594,10 @@ fn check<'a>(request: &HttpRequest, method: &'a str, params: Map<String, Json>) 
         _ => None,
     };
     if let Some(name) = named.map(|n| n.as_str())
-        && request.header("mcp-name").map(decode_header).as_deref() != name {
-            return Err(mismatch("Mcp-Name does not match the request"));
-        }
+        && request.header("mcp-name").map(decode_header).as_deref() != name
+    {
+        return Err(mismatch("Mcp-Name does not match the request"));
+    }
     Ok(Call { method, params, modern: true })
 }
 
@@ -754,9 +766,9 @@ const SCHEME: &str = "rumble://";
 impl Rumble {
     /// Single-row queries (with keys in their path), offered as resources.
     fn resource_routes(&self) -> impl Iterator<Item = &Route> {
-        self.routes.iter().filter(|r| {
-            r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty))
-        })
+        self.routes
+            .iter()
+            .filter(|r| r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty)))
     }
 
     fn resource_templates(&self) -> Vec<Json> {
@@ -796,8 +808,10 @@ impl Rumble {
         let not_found = || Fail::new(200, -32602, format!("Resource not found: {uri}"));
         let (route, args) = self.resource(uri).ok_or_else(not_found)?;
         let ctx = self.mcp_context(ctx).await?;
-        let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
-        let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+        let query =
+            route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+        let request =
+            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
         let data = response.data.into_json().unwrap_or(Json::Null);
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
@@ -850,9 +864,11 @@ impl Rumble {
             "params": { "notifications": { "resourceSubscriptions": followed }, "_meta": tag } });
         let updates = followed.into_iter().map(|uri| {
             let (route, args) = self.resource(&uri).expect("checked above");
-            let query = route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+            let query =
+                route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
             let query = query.replacen("query", "subscription", 1);
-            let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+            let request =
+                async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
             let tag = tag.clone();
             // the first result is the row as it is now: only later ones are updates
             self.execute_stream(self.session_via(ctx.clone(), "mcp"), request).skip(1).map(move |_| {

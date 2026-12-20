@@ -21,10 +21,10 @@ use std::sync::Mutex;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::sync::oneshot;
 use toasty::stmt::Value;
 use toasty_core::driver::operation::TypedValue;
 use toasty_core::stmt::Type;
+use tokio::sync::oneshot;
 
 use crate::error::Error;
 
@@ -56,7 +56,7 @@ impl Batcher {
         params: Vec<TypedValue>,
         window: Option<(&crate::webhook::Sleep, Duration)>,
     ) -> Result<String, Error> {
-        use futures_util::future::{select, Either};
+        use futures_util::future::{Either, select};
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().entry(sql.clone()).or_default().push((params.clone(), tx));
         // every caller waits, then runs whatever is queued for the statement
@@ -246,9 +246,6 @@ impl Future for YieldNow {
 mod tests {
     #[test]
     fn renumbers_parameters() {
-        assert_eq!(
-            super::renumber("a = $1 AND b IN ($2, $10)", "x.p"),
-            "a = x.p1 AND b IN (x.p2, x.p10)"
-        );
+        assert_eq!(super::renumber("a = $1 AND b IN ($2, $10)", "x.p"), "a = x.p1 AND b IN (x.p2, x.p10)");
     }
 }

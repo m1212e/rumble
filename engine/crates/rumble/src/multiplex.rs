@@ -15,13 +15,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use futures_util::StreamExt;
 use futures_util::future::AbortHandle;
 use futures_util::stream::{self, BoxStream};
-use futures_util::StreamExt;
 use tokio::sync::watch;
 
 use crate::session::Session;
-use crate::{clone_response, Rumble};
+use crate::{Rumble, clone_response};
 
 type Response = async_graphql::Response;
 
@@ -35,7 +35,11 @@ pub(crate) struct Spec {
 
 impl Spec {
     pub fn of(request: &async_graphql::Request) -> Self {
-        Self { query: request.query.clone(), operation_name: request.operation_name.clone(), variables: request.variables.clone() }
+        Self {
+            query: request.query.clone(),
+            operation_name: request.operation_name.clone(),
+            variables: request.variables.clone(),
+        }
     }
 
     pub fn request(&self) -> async_graphql::Request {
@@ -47,7 +51,12 @@ impl Spec {
     }
 
     fn key(&self) -> String {
-        format!("{}\u{0}{:?}\u{0}{}", self.query, self.operation_name, serde_json::to_string(&self.variables).unwrap_or_default())
+        format!(
+            "{}\u{0}{:?}\u{0}{}",
+            self.query,
+            self.operation_name,
+            serde_json::to_string(&self.variables).unwrap_or_default()
+        )
     }
 }
 
@@ -86,8 +95,14 @@ impl Groups {
 
 enum State {
     /// Running alone until its first result tells whether it may share.
-    Alone { stream: BoxStream<'static, Response>, first: bool },
-    Member { group: Arc<Group>, results: watch::Receiver<Option<Arc<Run>>> },
+    Alone {
+        stream: BoxStream<'static, Response>,
+        first: bool,
+    },
+    Member {
+        group: Arc<Group>,
+        results: watch::Receiver<Option<Arc<Run>>>,
+    },
     Done,
 }
 
@@ -172,7 +187,8 @@ impl Rumble {
         // it, which may end first
         let span = self.operation_span(&runner, &spec.request(), true, true);
         tracing::debug!(groups = groups.len() + 1, "live query group starts");
-        let mut results = crate::telemetry::in_span(span.clone(), self.schema.execute_stream(spec.request().data(runner)));
+        let mut results =
+            crate::telemetry::in_span(span.clone(), self.schema.execute_stream(spec.request().data(runner)));
         let (tx, rx) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
         let this = self.clone();

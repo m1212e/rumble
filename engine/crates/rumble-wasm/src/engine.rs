@@ -207,7 +207,13 @@ impl Engine {
     }
 
     /// Executes a GraphQL request; resolves to the JSON response.
-    pub fn execute(&self, session: &Session, query: String, variables: Option<String>, operation_name: Option<String>) -> Promise {
+    pub fn execute(
+        &self,
+        session: &Session,
+        query: String,
+        variables: Option<String>,
+        operation_name: Option<String>,
+    ) -> Promise {
         let engine = self.inner.clone();
         let session = session.inner.clone();
         runtime::spawn(async move {
@@ -270,7 +276,14 @@ impl Session {
     }
 
     /// Reads rows the caller may `action`, as a JSON string.
-    pub fn find(&self, model: String, filter: Option<Filter>, limit: Option<f64>, offset: Option<f64>, action: String) -> Promise {
+    pub fn find(
+        &self,
+        model: String,
+        filter: Option<Filter>,
+        limit: Option<f64>,
+        offset: Option<f64>,
+        action: String,
+    ) -> Promise {
         let s = self.inner.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
@@ -365,8 +378,11 @@ impl Transaction {
     }
 }
 
-
-fn request(query: String, variables: Option<String>, operation_name: Option<String>) -> Result<async_graphql::Request, JsValue> {
+fn request(
+    query: String,
+    variables: Option<String>,
+    operation_name: Option<String>,
+) -> Result<async_graphql::Request, JsValue> {
     let mut request = async_graphql::Request::new(query);
     if let Some(v) = variables {
         let v: serde_json::Value = serde_json::from_str(&v).map_err(err)?;

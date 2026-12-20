@@ -81,9 +81,8 @@ fn non_empty(s: String) -> Option<String> {
 fn normalize(input: &Json) -> NormalizedAddress {
     let country_code = field(input, "countryCode").map(|c| c.trim().to_uppercase()).unwrap_or_default();
     let region = field(input, "region").map(|r| r.trim().to_string()).and_then(non_empty);
-    let region = region.map(|r| {
-        data().get(&country_code).and_then(|c| c.lookup.get(&r.to_uppercase()).cloned()).unwrap_or(r)
-    });
+    let region =
+        region.map(|r| data().get(&country_code).and_then(|c| c.lookup.get(&r.to_uppercase()).cloned()).unwrap_or(r));
     NormalizedAddress {
         street_address: field(input, "streetAddress").and_then(|s| {
             non_empty(s.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
@@ -131,9 +130,10 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
         }
     }
     if let (Some(region), Some(regions)) = (&a.region, &rules.regions)
-        && !regions.contains_key(region) {
-            issues.push(("region", format!("Invalid region for country {cc}.")));
-        }
+        && !regions.contains_key(region)
+    {
+        issues.push(("region", format!("Invalid region for country {cc}.")));
+    }
     if let (Some(postal), Some(zip)) = (&a.postal_code, &rules.zip) {
         if !matches(zip, postal, true) {
             issues.push(("postalCode", with_example(format!("Invalid postal code for country {cc}."), &rules.zipex)));

@@ -45,8 +45,7 @@ pub struct RequestHead {
     pub mcp: bool,
 }
 
-pub(crate) type ContextFn =
-    Arc<dyn Fn(RequestHead) -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
+pub(crate) type ContextFn = Arc<dyn Fn(RequestHead) -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
 
 /// Serves rumble. `context` builds your request context type `C`.
 #[derive(Clone)]
@@ -106,10 +105,7 @@ impl Service {
             body: body.to_vec(),
         };
         let context = self.context.clone();
-        let response = self
-            .rumble
-            .handle(request, move |_| context(head.clone()))
-            .await;
+        let response = self.rumble.handle(request, move |_| context(head.clone())).await;
         into_http(response)
     }
 }
@@ -148,8 +144,7 @@ pub(crate) fn into_http(response: crate::HttpResponse) -> Response<ResponseBody>
         }
     };
     let mut out = Response::new(body);
-    *out.status_mut() =
-        StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *out.status_mut() = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (k, v) in response.headers {
         if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::try_from(v)) {
             out.headers_mut().append(k, v);

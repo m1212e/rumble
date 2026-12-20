@@ -34,24 +34,14 @@ where
     F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<C, Error>> + Send + 'static,
 {
-    Router::new()
-        .fallback(handle)
-        .with_state(crate::tower::service(rumble, context))
+    Router::new().fallback(handle).with_state(crate::tower::service(rumble, context))
 }
 
 async fn handle(State(service): State<Service>, request: Request<Body>) -> Response {
     let (mut parts, body) = request.into_parts();
-    if ws::accepts(
-        parts
-            .headers
-            .get("sec-websocket-protocol")
-            .and_then(|v| v.to_str().ok()),
-    ) {
+    if ws::accepts(parts.headers.get("sec-websocket-protocol").and_then(|v| v.to_str().ok())) {
         let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-        if !service
-            .rumble
-            .websocket_origin_allowed(header("origin"), header("host"))
-        {
+        if !service.rumble.websocket_origin_allowed(header("origin"), header("host")) {
             return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
         }
         let head = service.head(&parts);
@@ -63,10 +53,7 @@ async fn handle(State(service): State<Service>, request: Request<Body>) -> Respo
                 .on_upgrade(move |socket| serve_socket(service, head, socket));
         }
     }
-    service
-        .call(Request::from_parts(parts, body))
-        .await
-        .map(Body::new)
+    service.call(Request::from_parts(parts, body)).await.map(Body::new)
 }
 
 async fn serve_socket(state: Service, head: RequestHead, socket: WebSocket) {
@@ -97,10 +84,7 @@ async fn serve_socket(state: Service, head: RequestHead, socket: WebSocket) {
                 ws::WsOutput::Text(text) => Message::Text(text.into()),
                 ws::WsOutput::Close(code, reason) => {
                     let _ = sink
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                            code,
-                            reason: reason.into(),
-                        })))
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame { code, reason: reason.into() })))
                         .await;
                     break;
                 }

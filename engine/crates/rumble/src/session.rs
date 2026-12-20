@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use toasty_core::schema::app::ModelId;
 
+use crate::Error;
 use crate::abilities::{Compiled, Ctx, RequestAbilities, Resolved};
 use crate::meta::Meta;
-use crate::Error;
 
 pub(crate) struct Inner {
     pub db: toasty::Db,
@@ -187,7 +187,10 @@ impl Session {
 
     /// The key of [`Session::fingerprint`] over the abilities another
     /// session resolved (`(model, action)`), resolved for this caller.
-    pub(crate) async fn fingerprint_of(&self, abilities: &std::collections::BTreeSet<(usize, String)>) -> Option<String> {
+    pub(crate) async fn fingerprint_of(
+        &self,
+        abilities: &std::collections::BTreeSet<(usize, String)>,
+    ) -> Option<String> {
         use std::fmt::Write;
         let mut key = format!("ai={};", self.is_ai());
         for (model, action) in abilities {

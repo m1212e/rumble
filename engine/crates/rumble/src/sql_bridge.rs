@@ -10,8 +10,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use toasty_core::driver::operation::{RawSql, RawSqlRet, TypedValue};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse, Operation};
-use toasty_core::schema::db::AppliedMigration;
 use toasty_core::schema::Schema;
+use toasty_core::schema::db::AppliedMigration;
 use toasty_core::stmt::{Expr, Path, Value};
 
 const MARK: char = '\u{1}';
@@ -40,9 +40,7 @@ pub fn trigram_distance(columns: Vec<Path>, term: &str) -> Option<Expr> {
 }
 
 fn has_marker(params: &[TypedValue]) -> bool {
-    params
-        .iter()
-        .any(|p| matches!(&p.value, Value::String(s) if s.starts_with(MARK)))
+    params.iter().any(|p| matches!(&p.value, Value::String(s) if s.starts_with(MARK)))
 }
 
 /// Replaces the markers in serialized SQL with the real expressions and
@@ -242,11 +240,7 @@ mod tests {
 
     #[test]
     fn rewrites_markers() {
-        let mut params = vec![
-            text("x"),
-            text(&format!("{MATCH}gods")),
-            text(&format!("{DISTANCE}gods")),
-        ];
+        let mut params = vec![text("x"), text(&format!("{MATCH}gods")), text(&format!("{DISTANCE}gods"))];
         let sql = r#"SELECT 1 FROM t WHERE (tbl_0_1."title" LIKE $2 AND "a"."b" = $1) ORDER BY (tbl_0_1."title" ^@ $3 OR tbl_0_1."blurb" ^@ $3) ASC"#;
         let out = rewrite(sql, &mut params);
         assert_eq!(

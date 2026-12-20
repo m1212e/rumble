@@ -1,6 +1,6 @@
 //! The generated list, single and count queries and how they read.
 
-use super::live::{live, Ask, Run};
+use super::live::{Ask, Run, live};
 use super::*;
 
 /// The fields one `query()` adds: the list and single query, and both
@@ -99,7 +99,13 @@ fn single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, n
     })
 }
 
-fn live_single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, not_found: Arc<str>) -> SubscriptionField {
+fn live_single_query(
+    q: &QueryConfig,
+    name: &str,
+    type_name: &str,
+    pk: Vec<String>,
+    not_found: Arc<str>,
+) -> SubscriptionField {
     let (model, action) = (q.model, q.read_action.clone());
     SubscriptionField::new(name, TypeRef::named_nn(type_name), move |ctx| {
         let (not_found, action) = (not_found.clone(), action.clone());
@@ -127,13 +133,11 @@ pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field 
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             if let Some(allowed) = guard
-                && !allowed(session.ctx()).await.map_err(gql_err)? {
-                    return Err(gql_err(Error::forbidden("Not allowed")));
-                }
-            let args = session
-                .list_args(model, &ctx.field().arguments()?, action.as_deref())
-                .await
-                .map_err(gql_err)?;
+                && !allowed(session.ctx()).await.map_err(gql_err)?
+            {
+                return Err(gql_err(Error::forbidden("Not allowed")));
+            }
+            let args = session.list_args(model, &ctx.field().arguments()?, action.as_deref()).await.map_err(gql_err)?;
             let n = session.count(model, args.filter, action.as_deref()).await.map_err(gql_err)?;
             Ok(Some(FieldValue::value(Gql::from(n as i64))))
         })
@@ -151,10 +155,7 @@ async fn read_list<'a>(
     action: Option<&str>,
 ) -> Result<Vec<Arc<Row>>, async_graphql::Error> {
     let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
-    let args = session
-        .list_args(model, &field.arguments()?, Some(&action))
-        .await
-        .map_err(gql_err)?;
+    let args = session.list_args(model, &field.arguments()?, Some(&action)).await.map_err(gql_err)?;
     session.read_as(model, args, false, Some(&field), &action).await.map_err(gql_err)
 }
 
@@ -184,11 +185,8 @@ async fn may_enter(
 
 /// A key as changes name it (see [`crate::pubsub::key_text`]), as values.
 fn parse_key(m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
-    let parts: Vec<String> = if m.primary_key.len() == 1 {
-        vec![key.to_owned()]
-    } else {
-        serde_json::from_str(key).ok()?
-    };
+    let parts: Vec<String> =
+        if m.primary_key.len() == 1 { vec![key.to_owned()] } else { serde_json::from_str(key).ok()? };
     if parts.len() != m.primary_key.len() {
         return None;
     }
@@ -230,10 +228,7 @@ async fn read_single<'a>(
     let rows = session
         .read_as(
             model,
-            ListArgs {
-                filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])),
-                ..Default::default()
-            },
+            ListArgs { filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])), ..Default::default() },
             true,
             Some(&field),
             &action,
@@ -242,4 +237,3 @@ async fn read_single<'a>(
         .map_err(gql_err)?;
     rows.into_iter().next().ok_or_else(|| gql_err(Error::not_found(not_found)))
 }
-

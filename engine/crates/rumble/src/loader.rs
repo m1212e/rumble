@@ -9,17 +9,16 @@ use toasty::Executor;
 use toasty_core::driver::Rows;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{
-    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning,
-    Statement, Value,
+    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning, Statement, Value,
 };
 
+use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter;
 use crate::meta::{Meta, RelationMeta};
 use crate::session::Session;
 use crate::value::from_gql;
 use crate::where_input;
-use crate::Error;
 
 /// A loaded row with the relations its selection asked for.
 #[derive(Debug, Clone)]
@@ -206,10 +205,7 @@ impl Session {
             .filter(|c| requested.as_ref().is_none_or(|r| r.contains(&m.columns[*c].name)))
             .filter(|c| matches!(guard.visible(model, *c), Expr::Value(Value::Bool(true))))
             .collect();
-        let matches = columns
-            .iter()
-            .map(|c| crate::sql_bridge::trigram_match(Path::field(model, *c), &term))
-            .collect();
+        let matches = columns.iter().map(|c| crate::sql_bridge::trigram_match(Path::field(model, *c), &term)).collect();
         // nothing the caller may search: no row matches, rather than every one
         let matches = filter::or(matches);
         out.filter = Some(match out.filter.take() {
@@ -260,13 +256,15 @@ fn int(v: &Gql) -> Option<i64> {
 /// less; otherwise the default limit caps the ability limit.
 pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Option<i64>) -> Option<i64> {
     if let Some(e) = explicit
-        && ability.is_none_or(|a| a > e) {
-            return Some(e);
-        }
+        && ability.is_none_or(|a| a > e)
+    {
+        return Some(e);
+    }
     if let Some(d) = default
-        && ability.is_none_or(|a| a > d) {
-            return Some(d);
-        }
+        && ability.is_none_or(|a| a > d)
+    {
+        return Some(d);
+    }
     ability
 }
 
@@ -290,11 +288,7 @@ pub fn key_filter(model: ModelId, fields: &[usize], keys: Vec<Vec<Value>>) -> Ex
         keys.into_iter()
             .map(|key| {
                 filter::and(
-                    fields
-                        .iter()
-                        .zip(key)
-                        .map(|(f, v)| Expr::eq(Path::field(model, *f).into_stmt(), v))
-                        .collect(),
+                    fields.iter().zip(key).map(|(f, v)| Expr::eq(Path::field(model, *f).into_stmt(), v)).collect(),
                 )
             })
             .collect(),
@@ -318,13 +312,7 @@ impl Session {
         query.single = false;
         if !order.is_empty() {
             query.order_by = Some(OrderBy {
-                exprs: order
-                    .iter()
-                    .map(|(e, d)| OrderByExpr {
-                        expr: e.clone(),
-                        order: Some(*d),
-                    })
-                    .collect(),
+                exprs: order.iter().map(|(e, d)| OrderByExpr { expr: e.clone(), order: Some(*d) }).collect(),
             });
         }
         if limit.is_some() || offset.is_some() {
@@ -341,12 +329,7 @@ impl Session {
                 Value::Record(r) => {
                     let mut values: Vec<Value> = r.fields.into_iter().collect();
                     values.resize(field_count, Value::Null);
-                    Ok(Row {
-                        model,
-                        values,
-                        hidden: None,
-                        related: HashMap::new(),
-                    })
+                    Ok(Row { model, values, hidden: None, related: HashMap::new() })
                 }
                 other => Err(Error::new(format!("expected a record, got {other:?}"))),
             })
@@ -435,18 +418,9 @@ impl Session {
             }
         }
         let ability = self.ability(model, action).await?;
-        let filter = filter::and(vec![
-            args.filter.clone().unwrap_or_else(filter::always),
-            ability.filter.clone(),
-        ]);
-        let limit = if single {
-            Some(1)
-        } else {
-            resolve_limit(ability.limit, args.limit, self.inner.default_limit)
-        };
-        let rows = self
-            .select(model, filter, &args.order, limit, args.offset)
-            .await?;
+        let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone()]);
+        let limit = if single { Some(1) } else { resolve_limit(ability.limit, args.limit, self.inner.default_limit) };
+        let rows = self.select(model, filter, &args.order, limit, args.offset).await?;
         let mut rows = self.app_filter(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
         if let Some(selection) = selection {
@@ -461,15 +435,16 @@ impl Session {
         let Some(keep) = self.app_filter_keep(model, action, &rows).await? else {
             return Ok(rows);
         };
-        Ok(rows
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(r, k)| k.then_some(r))
-            .collect())
+        Ok(rows.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect())
     }
 
     /// Which rows the application level filters keep; `None` without filters.
-    pub(crate) async fn app_filter_keep(&self, model: ModelId, action: &str, rows: &[Row]) -> Result<Option<Vec<bool>>, Error> {
+    pub(crate) async fn app_filter_keep(
+        &self,
+        model: ModelId,
+        action: &str,
+        rows: &[Row],
+    ) -> Result<Option<Vec<bool>>, Error> {
         let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
             return Ok(None);
         };
@@ -536,12 +511,7 @@ impl Session {
     }
 
     /// Loads the relations `selection` asks for onto `rows`.
-    async fn attach(
-        &self,
-        model: ModelId,
-        rows: &mut [Row],
-        selection: &SelectionField<'_>,
-    ) -> Result<(), Error> {
+    async fn attach(&self, model: ModelId, rows: &mut [Row], selection: &SelectionField<'_>) -> Result<(), Error> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -584,43 +554,29 @@ impl Session {
         } else {
             // related rows only belong to a row if they expose the columns
             // the relation joins on
-            let joined = filter::and(
-                relation
-                    .target_fields
-                    .iter()
-                    .map(|f| where_input::visible(&ability, *f))
-                    .collect(),
-            );
+            let joined =
+                filter::and(relation.target_fields.iter().map(|f| where_input::visible(&ability, *f)).collect());
             let filter = filter::and(vec![
                 key_filter(relation.target, &relation.target_fields, keys),
                 args.filter.clone().unwrap_or_else(filter::always),
                 ability.filter.clone(),
                 joined,
             ]);
-            self.select(relation.target, filter, &args.order, None, None)
-                .await?
+            self.select(relation.target, filter, &args.order, None, None).await?
         };
-        let mut children = self
-            .app_filter(relation.target, &self.inner.read_action, children)
-            .await?;
+        let mut children = self.app_filter(relation.target, &self.inner.read_action, children).await?;
         self.mask(relation.target, &ability, &mut children).await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
 
         let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();
         for c in children {
-            grouped
-                .entry(c.hkey(&relation.target_fields))
-                .or_default()
-                .push(Arc::new(c));
+            grouped.entry(c.hkey(&relation.target_fields)).or_default().push(Arc::new(c));
         }
         let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
         let offset = args.offset.unwrap_or(0).max(0) as usize;
         for row in rows.iter_mut() {
             let group = if visible(row) {
-                grouped
-                    .get(&row.hkey(&relation.source_fields))
-                    .cloned()
-                    .unwrap_or_default()
+                grouped.get(&row.hkey(&relation.source_fields)).cloned().unwrap_or_default()
             } else {
                 vec![]
             };
@@ -659,8 +615,7 @@ impl Session {
             )
             .await?;
         // keep the order the keys came in
-        let by_key: HashMap<String, Arc<Row>> =
-            rows.into_iter().map(|r| (r.hkey(&pk), r)).collect();
+        let by_key: HashMap<String, Arc<Row>> = rows.into_iter().map(|r| (r.hkey(&pk), r)).collect();
         Ok(keys.iter().filter_map(|k| by_key.get(&hkey(k)).cloned()).collect())
     }
 
@@ -673,10 +628,7 @@ impl Session {
                 let c = m.column_by_index(*f).unwrap();
                 let v = match json {
                     serde_json::Value::Object(o) => o.get(&c.name).ok_or_else(|| {
-                        Error::new(format!(
-                            "a `{}` row returned by a resolver has no `{}`",
-                            m.name, c.name
-                        ))
+                        Error::new(format!("a `{}` row returned by a resolver has no `{}`", m.name, c.name))
                     })?,
                     // a bare primary key value
                     v if m.primary_key.len() == 1 => v,
@@ -706,9 +658,7 @@ impl Session {
         for row in rows {
             let mut fields = vec![Expr::Default; m.field_count];
             for (name, value) in row {
-                let c = m
-                    .column(name)
-                    .ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
                 if !matches!(where_input::visible(&ability, c.index), Expr::Value(Value::Bool(true))) {
                     return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
                 }
@@ -737,7 +687,8 @@ impl Session {
                     })
                     .collect::<Result<_, _>>()?;
                 // the rows as inserted must be rows the caller may create
-                let allowed = filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
+                let allowed =
+                    filter::and(vec![key_filter(model, &m.primary_key, keys.clone()), ability.filter.clone()]);
                 let matching = s.select(model, allowed, &[], None, None).await?;
                 if matching.len() != keys.len() {
                     if !atomic {
@@ -805,7 +756,10 @@ impl Session {
             let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
             if m.primary_key.contains(&c.index) {
                 // the rows are found again by their keys afterwards
-                return Err(Error::bad_request(format!("`{name}` is the primary key of `{}`: update can't change it", m.name)));
+                return Err(Error::bad_request(format!(
+                    "`{name}` is the primary key of `{}`: update can't change it",
+                    m.name
+                )));
             }
             match where_input::visible(&ability, c.index) {
                 Expr::Value(Value::Bool(true)) => {}
@@ -846,9 +800,11 @@ impl Session {
                     if !atomic {
                         // no transaction to roll back: put the old values back
                         for row in &targets {
-                            let mut undo = Query::new_select(model, key_filter(model, &pk, vec![row.key(&pk)])).update();
+                            let mut undo =
+                                Query::new_select(model, key_filter(model, &pk, vec![row.key(&pk)])).update();
                             for (index, _) in &assignments {
-                                undo.assignments.set(stmt::Projection::single(*index), Expr::Value(row.values[*index].clone()));
+                                undo.assignments
+                                    .set(stmt::Projection::single(*index), Expr::Value(row.values[*index].clone()));
                             }
                             s.exec(Statement::Update(undo)).await?;
                         }
@@ -863,21 +819,11 @@ impl Session {
     }
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
-    pub async fn find(
-        &self,
-        model: ModelId,
-        args: ListArgs,
-        action: &str,
-    ) -> Result<Vec<serde_json::Value>, Error> {
+    pub async fn find(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<serde_json::Value>, Error> {
         let ability = self.ability(model, action).await?;
-        let filter = filter::and(vec![
-            args.filter.clone().unwrap_or_else(filter::always),
-            ability.filter.clone(),
-        ]);
+        let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone()]);
         let limit = resolve_limit(ability.limit, args.limit, None);
-        let mut rows = self
-            .select(model, filter, &args.order, limit, args.offset)
-            .await?;
+        let mut rows = self.select(model, filter, &args.order, limit, args.offset).await?;
         self.mask(model, &ability, &mut rows).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
@@ -886,8 +832,6 @@ impl Session {
 /// Reads a GraphQL input value for a column.
 pub fn column_value(meta: &Meta, model: ModelId, column: &str, value: &Gql) -> Result<Value, Error> {
     let m = meta.model(model);
-    let c = m
-        .column(column)
-        .ok_or_else(|| Error::new(format!("unknown column `{column}` on `{}`", m.name)))?;
+    let c = m.column(column).ok_or_else(|| Error::new(format!("unknown column `{column}` on `{}`", m.name)))?;
     from_gql(&c.ty, value)
 }

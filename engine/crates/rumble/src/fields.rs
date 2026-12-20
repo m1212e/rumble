@@ -25,8 +25,8 @@
 
 use serde_json::Value as Json;
 
-use crate::types::Types;
 use crate::Error;
+use crate::types::Types;
 
 /// A type custom fields can return.
 pub trait OutputType {

@@ -366,8 +366,13 @@ mod tests {
 
     #[test]
     fn packs_changes() {
-        
-        let changes = ["posts;update;[\"p1\"]", "posts;update;[\"p2\",\"p1\"]", "users", "users;update;[\"u1\"]", "posts;delete;[\"p3\"]"];
+        let changes = [
+            "posts;update;[\"p1\"]",
+            "posts;update;[\"p2\",\"p1\"]",
+            "users",
+            "users;update;[\"u1\"]",
+            "posts;delete;[\"p3\"]",
+        ];
         let messages = pack("i", changes.map(String::from));
         assert_eq!(messages, ["i:posts;update;[\"p1\",\"p2\"]\nusers\nposts;delete;[\"p3\"]"]);
         let back: Vec<Change> = unpack(messages[0].split_once(':').unwrap().1).collect();

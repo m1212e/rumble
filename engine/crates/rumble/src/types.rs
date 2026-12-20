@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::dynamic::{Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
 use async_graphql::Value as Gql;
+use async_graphql::dynamic::{Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
 use serde_json::Value as Json;
 
 use crate::Error;
@@ -84,9 +84,9 @@ impl Types {
         }
         match shape(ty) {
             Shape::List(inner) => match value {
-                Json::Array(items) => Ok(Json::Array(
-                    items.into_iter().map(|v| self.parse(inner, v)).collect::<Result<_, _>>()?,
-                )),
+                Json::Array(items) => {
+                    Ok(Json::Array(items.into_iter().map(|v| self.parse(inner, v)).collect::<Result<_, _>>()?))
+                }
                 // GraphQL coerces a single value to a list
                 other => Ok(Json::Array(vec![self.parse(inner, other)?])),
             },
@@ -149,9 +149,7 @@ impl Types {
                     Some(serialize) => serialize(value)?,
                     None => value,
                 };
-                Ok(Some(FieldValue::value(
-                    Gql::from_json(value).map_err(|e| Error::new(e.to_string()))?,
-                )))
+                Ok(Some(FieldValue::value(Gql::from_json(value).map_err(|e| Error::new(e.to_string()))?)))
             }
         }
     }

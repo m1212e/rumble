@@ -9,15 +9,14 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use toasty_core::schema::Name;
 use toasty_core::schema::app::{
-    AutoStrategy, BelongsTo, Cardinality, Field, FieldId, FieldName, FieldPrimitive, FieldTy,
-    ForeignKey, ForeignKeyField, Has, Index, IndexField, IndexId, Model, ModelId, ModelRoot,
-    ModelSet, PrimaryKey,
+    AutoStrategy, BelongsTo, Cardinality, Field, FieldId, FieldName, FieldPrimitive, FieldTy, ForeignKey,
+    ForeignKeyField, Has, Index, IndexField, IndexId, Model, ModelId, ModelRoot, ModelSet, PrimaryKey,
 };
 use toasty_core::schema::db::{self, IndexOp, IndexScope};
 use toasty_core::stmt;
 
-use crate::meta::{ColumnHints, EnumMeta, ScalarKind};
 use crate::Error;
+use crate::meta::{ColumnHints, EnumMeta, ScalarKind};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Catalog {
@@ -110,10 +109,7 @@ impl Names {
     }
 
     pub fn model(&self, name: &str) -> Result<ModelId, Error> {
-        self.models
-            .get(name)
-            .copied()
-            .ok_or_else(|| Error::new(format!("unknown model `{name}`")))
+        self.models.get(name).copied().ok_or_else(|| Error::new(format!("unknown model `{name}`")))
     }
 
     pub fn field(&self, model: ModelId, name: &str) -> Result<usize, Error> {
@@ -134,11 +130,7 @@ fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, O
     let custom = |kind| (stmt::Type::String, Some(db::Type::Custom(ty.to_string())), kind);
     if let Some(kind) = enum_kind {
         // `schema.name`, each part quoted
-        let quoted = ty
-            .split('.')
-            .map(|p| format!("\"{}\"", p.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(".");
+        let quoted = ty.split('.').map(|p| format!("\"{}\"", p.replace('"', "\"\""))).collect::<Vec<_>>().join(".");
         return Ok((stmt::Type::String, Some(db::Type::Custom(quoted)), kind));
     }
     Ok(match ty {
@@ -254,7 +246,11 @@ impl CatalogModel {
 }
 
 /// A plain column, and its GraphQL kind.
-fn primitive(ty: &str, enum_: Option<&CatalogEnum>, hints: &mut ColumnHints) -> Result<(FieldPrimitive, ScalarKind), Error> {
+fn primitive(
+    ty: &str,
+    enum_: Option<&CatalogEnum>,
+    hints: &mut ColumnHints,
+) -> Result<(FieldPrimitive, ScalarKind), Error> {
     let enum_kind = enum_.map(|e| ScalarKind::Enum(hints.enum_index(e)));
     let (ty, storage_ty, kind) = column_type(ty, enum_kind)?;
     Ok((FieldPrimitive { ty, storage_ty, serialize: None }, kind))

@@ -107,10 +107,8 @@ impl Builder {
         let limits = options.limits.unwrap_or_default();
         self.schema.limits = if api_docs { limits.lift_document_limits() } else { limits };
         self.schema.errors.mask = !api_docs;
-        self.max_subscription_lifetime = options
-            .max_subscription_lifetime_seconds
-            .filter(|s| *s > 0.0)
-            .map(std::time::Duration::from_secs_f64);
+        self.max_subscription_lifetime =
+            options.max_subscription_lifetime_seconds.filter(|s| *s > 0.0).map(std::time::Duration::from_secs_f64);
         self.live_query_debounce = match options.live_query_debounce_ms {
             Some(ms) if ms <= 0.0 => None,
             Some(ms) => Some(std::time::Duration::from_secs_f64(ms / 1000.0)),

@@ -11,7 +11,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, LitStr};
+use syn::{Attribute, Data, DeriveInput, Fields, LitStr, parse_macro_input};
 
 struct Field {
     ident: syn::Ident,
@@ -92,10 +92,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
 
 fn expand(input: TokenStream, f: fn(&DeriveInput, Vec<Field>) -> syn::Result<Tokens>) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    fields(&input)
-        .and_then(|fields| f(&input, fields))
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    fields(&input).and_then(|fields| f(&input, fields)).unwrap_or_else(|e| e.to_compile_error()).into()
 }
 
 /// A GraphQL object type for values a custom field returns.

@@ -230,11 +230,7 @@ impl Meta {
     /// Reads the models of `schema`. `names` overrides the name a model is
     /// addressed by (the TS host keeps its table keys, e.g. `blogPosts`);
     /// otherwise it is the snake case model name.
-    pub fn from_schema(
-        schema: &Schema,
-        names: &HashMap<ModelId, String>,
-        hints: &ColumnHints,
-    ) -> Result<Self, Error> {
+    pub fn from_schema(schema: &Schema, names: &HashMap<ModelId, String>, hints: &ColumnHints) -> Result<Self, Error> {
         let mut models = Vec::new();
         for model in schema.models() {
             let Some(root) = model.as_root() else { continue };
@@ -270,10 +266,7 @@ impl Meta {
     }
 
     pub fn by_name(&self, name: &str) -> Result<&ModelMeta, Error> {
-        self.by_name
-            .get(name)
-            .map(|id| self.model(*id))
-            .ok_or_else(|| Error::new(format!("unknown model `{name}`")))
+        self.by_name.get(name).map(|id| self.model(*id)).ok_or_else(|| Error::new(format!("unknown model `{name}`")))
     }
 
     pub fn models(&self) -> impl Iterator<Item = &ModelMeta> {
@@ -283,10 +276,7 @@ impl Meta {
 
 /// Primary and foreign keys of plain string or integer type become `ID`.
 fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
-    let foreign: Vec<usize> = relations
-        .iter()
-        .flat_map(|r| r.source_fields.iter().copied())
-        .collect();
+    let foreign: Vec<usize> = relations.iter().flat_map(|r| r.source_fields.iter().copied()).collect();
     for c in columns {
         let key = c.primary_key || foreign.contains(&c.index);
         if key && !c.list && matches!(c.kind, ScalarKind::String | ScalarKind::Int | ScalarKind::BigInt) {

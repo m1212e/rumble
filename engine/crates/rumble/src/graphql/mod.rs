@@ -4,19 +4,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use async_graphql::dynamic::{
-    Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext,
-    Scalar, Schema, SchemaBuilder, Subscription, SubscriptionField, SubscriptionFieldFuture,
-    TypeRef,
-};
 use async_graphql::SelectionField;
 use async_graphql::Value as Gql;
+use async_graphql::dynamic::{
+    Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext, Scalar, Schema,
+    SchemaBuilder, Subscription, SubscriptionField, SubscriptionFieldFuture, TypeRef,
+};
 use toasty_core::schema::app::ModelId;
 
+use crate::Error;
 use crate::loader::{ListArgs, Related, Row};
 use crate::meta::{Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::session::Session;
-use crate::Error;
 
 mod config;
 mod live;
@@ -42,10 +41,7 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
             SearchColumns::Text => m.columns.iter().filter(|c| searchable(c)).map(|c| c.index).collect(),
             SearchColumns::Only(names) => {
                 if names.is_empty() {
-                    return Err(Error::new(format!(
-                        "search on `{}` names no columns; turn it off instead",
-                        m.name
-                    )));
+                    return Err(Error::new(format!("search on `{}` names no columns; turn it off instead", m.name)));
                 }
                 names
                     .iter()
@@ -255,14 +251,9 @@ fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
 fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {
     Ok(match output {
         Output::Type(t) => type_ref(t),
-        Output::Model {
-            model,
-            list,
-            nullable,
-        } => {
-            let name = names.ty(*model).ok_or_else(|| {
-                Error::new("a custom field returns a model that has no object type")
-            })?;
+        Output::Model { model, list, nullable } => {
+            let name =
+                names.ty(*model).ok_or_else(|| Error::new("a custom field returns a model that has no object type"))?;
             match (list, nullable) {
                 (true, false) => TypeRef::named_nn_list_nn(name),
                 (true, true) => TypeRef::named_nn_list(name),
@@ -309,11 +300,7 @@ async fn custom_output(
         serde_json::Value::Array(items) if list => items,
         other => vec![other],
     };
-    let keys = items
-        .iter()
-        .map(|i| session.key_of_json(model, i))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(gql_err)?;
+    let keys = items.iter().map(|i| session.key_of_json(model, i)).collect::<Result<Vec<_>, _>>().map_err(gql_err)?;
     let rows = session.read_by_keys(model, keys, Some(&field)).await.map_err(gql_err)?;
     if list {
         Ok(Some(rows_value(rows)))
@@ -385,7 +372,8 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
     let types = names.types_host.clone();
     let arg_types = def.args.clone();
     let field = SubscriptionField::new(def.name.clone(), ty, move |ctx| {
-        let (subscribe, output, types, arg_types) = (subscribe.clone(), output.clone(), types.clone(), arg_types.clone());
+        let (subscribe, output, types, arg_types) =
+            (subscribe.clone(), output.clone(), types.clone(), arg_types.clone());
         SubscriptionFieldFuture::new(async move {
             use futures_util::StreamExt;
             let session = session(&ctx)?.clone();
@@ -430,25 +418,21 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
         let kind = column.kind;
         let nullable = column.nullable;
         let denied: Arc<str> = format!("Not allowed to read `{}` of this {}", column.name, config.type_name).into();
-        object = object.field(Field::new(
-            column.name.clone(),
-            column_type(meta, column),
-            move |ctx| {
-                // synchronous: column values are already in the row
-                let row = match row(&ctx) {
-                    Ok(r) => &r.0,
-                    Err(e) => return FieldFuture::new(async move { Err::<Option<FieldValue>, _>(e) }),
-                };
-                if !row.is_hidden(index) {
-                    return FieldFuture::Value(Some(FieldValue::value(crate::value::to_gql_as(&row.values[index], kind))));
-                }
-                if nullable {
-                    return FieldFuture::Value(None);
-                }
-                let denied = denied.to_string();
-                FieldFuture::new(async move { Err::<Option<FieldValue>, _>(gql_err(Error::forbidden(denied))) })
-            },
-        ));
+        object = object.field(Field::new(column.name.clone(), column_type(meta, column), move |ctx| {
+            // synchronous: column values are already in the row
+            let row = match row(&ctx) {
+                Ok(r) => &r.0,
+                Err(e) => return FieldFuture::new(async move { Err::<Option<FieldValue>, _>(e) }),
+            };
+            if !row.is_hidden(index) {
+                return FieldFuture::Value(Some(FieldValue::value(crate::value::to_gql_as(&row.values[index], kind))));
+            }
+            if nullable {
+                return FieldFuture::Value(None);
+            }
+            let denied = denied.to_string();
+            FieldFuture::new(async move { Err::<Option<FieldValue>, _>(gql_err(Error::forbidden(denied))) })
+        }));
     }
 
     for relation in &m.relations {
@@ -476,10 +460,7 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                         let args = session.list_args(rel.target, &arguments, None).await.map_err(gql_err)?;
                         let mut rows = vec![(**parent).clone()];
                         let field = ctx.field();
-                        session
-                            .load_relation(&rel, &mut rows, &key, args, &field)
-                            .await
-                            .map_err(gql_err)?;
+                        session.load_relation(&rel, &mut rows, &key, args, &field).await.map_err(gql_err)?;
                         rows.remove(0).related.remove(&key).unwrap()
                     }
                 };
@@ -489,11 +470,8 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                 })
             })
         });
-        let field = relation_args(field, target, relation.many, names.search.contains_key(&relation.target)).description(format!(
-            "Get the {} related to this {}",
-            relation.name,
-            singular(&m.name)
-        ));
+        let field = relation_args(field, target, relation.many, names.search.contains_key(&relation.target))
+            .description(format!("Get the {} related to this {}", relation.name, singular(&m.name)));
         object = object.field(field);
     }
 
@@ -535,11 +513,8 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     };
     let has_mutation = !config.mutation_fields.is_empty();
     let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
-    let mut builder = Schema::build(
-        "Query",
-        has_mutation.then_some("Mutation"),
-        has_subscription.then_some("Subscription"),
-    );
+    let mut builder =
+        Schema::build("Query", has_mutation.then_some("Mutation"), has_subscription.then_some("Subscription"));
     builder = register_shared_types(builder, &meta, config, &names);
     builder = register_model_types(builder, &meta, config, &names)?;
 
@@ -585,7 +560,12 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
 /// The built-in scalars, the host's own types, the database enums and the
 /// filter inputs of every column type in use.
-fn register_shared_types(mut builder: SchemaBuilder, meta: &Meta, config: &SchemaConfig, names: &Names) -> SchemaBuilder {
+fn register_shared_types(
+    mut builder: SchemaBuilder,
+    meta: &Meta,
+    config: &SchemaConfig,
+    names: &Names,
+) -> SchemaBuilder {
     builder = builder
         .register(Enum::new("SortingParameter").item("asc").item("desc"))
         .register(Scalar::new("JSON").description("Any JSON value"))

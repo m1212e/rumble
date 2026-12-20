@@ -14,7 +14,6 @@
 use std::future::Future;
 use std::sync::Arc;
 
-
 use crate::abilities::{Ctx, Grant, Outcome, Rule, RuleId};
 use crate::{Builder, CountConfig, Error, ObjectConfig, QueryConfig};
 
@@ -109,9 +108,8 @@ impl Grant {
 
 /// The context of a request as the type the host gave it.
 pub fn context<C: Send + Sync + 'static>(ctx: &Ctx) -> Result<&C, Error> {
-    ctx.downcast_ref::<C>().ok_or_else(|| {
-        Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
-    })
+    ctx.downcast_ref::<C>()
+        .ok_or_else(|| Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>())))
 }
 
 /// Restricts a rule made by [`Builder::allow`]. Without a restriction the
@@ -227,8 +225,11 @@ impl Builder {
     /// Keeps only the rows `keep` approves after a read for `actions`:
     /// `keep(ctx, rows)` returns the indices of the rows to keep. For checks
     /// a query cannot express, e.g. asking another service.
-    pub fn filter<M, C, Fut>(&mut self, actions: impl Actions, keep: impl Fn(Arc<C>, Vec<serde_json::Value>) -> Fut + Send + Sync + 'static)
-    where
+    pub fn filter<M, C, Fut>(
+        &mut self,
+        actions: impl Actions,
+        keep: impl Fn(Arc<C>, Vec<serde_json::Value>) -> Fut + Send + Sync + 'static,
+    ) where
         M: toasty::schema::Model,
         C: Send + Sync + 'static,
         Fut: Future<Output = Result<Vec<usize>, Error>> + Send + 'static,
@@ -292,7 +293,10 @@ impl<C, A> Resolve<C, A> {
     /// The filter of the caller's `action` ability on `M`, for your own
     /// Toasty queries: `Post::filter(r.ability::<Post>("read").await?)`.
     /// Rows only: column masks and application filters are not part of it.
-    pub async fn ability<M: toasty::schema::Model>(&self, action: impl Action) -> Result<toasty::stmt::Expr<bool>, Error> {
+    pub async fn ability<M: toasty::schema::Model>(
+        &self,
+        action: impl Action,
+    ) -> Result<toasty::stmt::Expr<bool>, Error> {
         let resolved = self.session.ability(M::id(), action.name()).await?;
         let filter = if resolved.blocked { crate::filter::never() } else { resolved.filter.clone() };
         Ok(toasty::stmt::Expr::from_untyped(filter))
@@ -390,7 +394,8 @@ impl FieldBuilder<'_> {
                 let ctx = p.session.ctx().downcast::<C>().map_err(|_| {
                     Error::internal(format!("the request context is not a `{}`", std::any::type_name::<C>()))
                 })?;
-                let args = A::from_args(p.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
+                let args =
+                    A::from_args(p.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
                 let out = f(Resolve { ctx, args, parent: p.parent, session: p.session }).await?;
                 out.into_json()
             })
@@ -409,7 +414,8 @@ impl FieldBuilder<'_> {
                 args.push((name, ty));
             }
         }
-        let field = crate::CustomField { name: self.name, output, args, description: self.description, resolve, mcp: self.mcp };
+        let field =
+            crate::CustomField { name: self.name, output, args, description: self.description, resolve, mcp: self.mcp };
         match self.place {
             Place::Query => self.schema.query_fields.push(field),
             Place::Mutation => self.schema.mutation_fields.push(field),
@@ -489,13 +495,27 @@ impl SubscriptionBuilder<'_> {
                 field_args.push((name, ty));
             }
         }
-        schema.subscription_fields.push(crate::SubscriptionDef { name, output, args: field_args, description, subscribe });
+        schema.subscription_fields.push(crate::SubscriptionDef {
+            name,
+            output,
+            args: field_args,
+            description,
+            subscribe,
+        });
     }
 }
 
 impl Builder {
     fn field_builder(&mut self, place: Place, name: &str) -> FieldBuilder<'_> {
-        FieldBuilder { schema: &mut self.schema, place, name: name.into(), output: None, args: vec![], description: None, mcp: None }
+        FieldBuilder {
+            schema: &mut self.schema,
+            place,
+            name: name.into(),
+            output: None,
+            args: vec![],
+            description: None,
+            mcp: None,
+        }
     }
 
     /// A custom query field.
@@ -515,12 +535,9 @@ impl Builder {
 
     /// A custom field on the object type of `M` (add the object first).
     pub fn field<M: toasty::schema::Model>(&mut self, name: &str) -> FieldBuilder<'_> {
-        let index = self
-            .schema
-            .objects
-            .iter()
-            .rposition(|o| o.model == M::id())
-            .unwrap_or_else(|| panic!("call implement_object::<{0}>() before adding fields to it", std::any::type_name::<M>()));
+        let index = self.schema.objects.iter().rposition(|o| o.model == M::id()).unwrap_or_else(|| {
+            panic!("call implement_object::<{0}>() before adding fields to it", std::any::type_name::<M>())
+        });
         self.field_builder(Place::Object(index), name)
     }
 }

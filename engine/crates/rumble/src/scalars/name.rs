@@ -1,7 +1,7 @@
 //! The `PersonName` scalar.
 
 use serde_json::Value as Json;
-use unicode_general_category::{get_general_category, GeneralCategory as G};
+use unicode_general_category::{GeneralCategory as G, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::Error;

@@ -48,14 +48,23 @@ impl rumble::Action for Action {
 
 async fn connect(name: &str) -> Option<Builder> {
     let url = database(name)?;
-    Some(rumble::rumble().models(toasty::models!(User, Post)).driver(PostgreSQL::new(&url).unwrap()).api_docs(true).build().await.unwrap())
+    Some(
+        rumble::rumble()
+            .models(toasty::models!(User, Post))
+            .driver(PostgreSQL::new(&url).unwrap())
+            .api_docs(true)
+            .build()
+            .await
+            .unwrap(),
+    )
 }
 
 /// A fresh, seeded database; its URL.
 fn database(name: &str) -> Option<String> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = format!("rumble_rs_test_typed_{name}");
-    let _ = std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("drop database if exists {db}")).output();
+    let _ =
+        std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("drop database if exists {db}")).output();
     std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("create database {db}")).output().unwrap();
     let url = format!("{}/{db}", &url[..url.rfind('/').unwrap()]);
     let sql = "create table users (id text primary key, name text not null);
@@ -143,7 +152,9 @@ async fn transactions_share_engine_and_toasty() {
         }
     };
     let titles = || async {
-        let res = rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), "{ posts(orderBy: {id: asc}) { title } }").await;
+        let res = rumble
+            .execute(rumble.session(Arc::new(Me { id: "u1".into() })), "{ posts(orderBy: {id: asc}) { title } }")
+            .await;
         serde_json::to_value(res).unwrap()["data"]["posts"].clone()
     };
 
@@ -172,7 +183,8 @@ async fn serves_as_tower_service() {
     let service = rumble::tower::service(b.finish().unwrap(), |req: rumble::tower::RequestHead| async move {
         // what middleware put on the request, else a header
         let from_middleware = req.extensions.get::<Me>().map(|me| me.id.clone());
-        let id = from_middleware.or_else(|| req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string));
+        let id =
+            from_middleware.or_else(|| req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string));
         Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))? })
     });
     let post = |user: &'static str, body: &'static str| {
@@ -230,7 +242,10 @@ async fn serves_with_axum() {
     assert_eq!(&body[..], br#"{"data":{"posts":[{"id":"p3"}]}}"#);
 
     // REST below the mount point
-    let request = axum::http::Request::get("/graphql/api/post/p1").header("x-user", "u1").body(axum::body::Body::empty()).unwrap();
+    let request = axum::http::Request::get("/graphql/api/post/p1")
+        .header("x-user", "u1")
+        .body(axum::body::Body::empty())
+        .unwrap();
     let res = app.clone().oneshot(request).await.unwrap();
     assert_eq!(res.status(), 200, "{:?}", axum::body::to_bytes(res.into_body(), 1 << 20).await);
 
@@ -238,7 +253,7 @@ async fn serves_with_axum() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
     let mut req = format!("ws://{addr}/graphql").into_client_request().unwrap();
     req.headers_mut().insert("sec-websocket-protocol", "graphql-transport-ws".parse().unwrap());
     let (mut socket, response) = tokio_tungstenite::connect_async(req).await.unwrap();
@@ -247,11 +262,16 @@ async fn serves_with_axum() {
     let ack = socket.next().await.unwrap().unwrap();
     assert_eq!(ack.to_text().unwrap(), r#"{"type":"connection_ack"}"#);
     socket.send(Message::text(r#"{"type":"subscribe","id":"1","payload":{"query":"subscription { posts(orderBy: {id: asc}) { id title } }"}}"#)).await.unwrap();
-    let first: serde_json::Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(first["payload"]["data"]["posts"], serde_json::json!([{ "id": "p1", "title": "A1" }, { "id": "p2", "title": "A2" }]));
+    let first: serde_json::Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(
+        first["payload"]["data"]["posts"],
+        serde_json::json!([{ "id": "p1", "title": "A1" }, { "id": "p2", "title": "A2" }])
+    );
     rumble.raw("update posts set title = 'A2!' where id = 'p2'").await.unwrap();
     rumble.changed("post");
-    let next: serde_json::Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let next: serde_json::Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(next["payload"]["data"]["posts"][1]["title"], "A2!");
 }
 
@@ -315,21 +335,29 @@ async fn custom_fields() {
         }
         text.push_str(&style.suffix_text.unwrap_or_default());
         let word_count = text.split_whitespace().count() as i32;
-        Ok(Greeting { text, word_count, meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()], mood: Mood::RatherTired } })
+        Ok(Greeting {
+            text,
+            word_count,
+            meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()], mood: Mood::RatherTired },
+        })
     });
     b.query_field("feel").resolve(|r: rumble::Resolve<Me, Feel>| async move {
-        Ok(r.args.moods.into_iter().map(|m| match m {
-            Mood::SoSo => Mood::Happy,
-            other => other,
-        }).collect::<Vec<_>>())
+        Ok(r.args
+            .moods
+            .into_iter()
+            .map(|m| match m {
+                Mood::SoSo => Mood::Happy,
+                other => other,
+            })
+            .collect::<Vec<_>>())
     });
-    b.field::<User>("shout").resolve(|r: rumble::Resolve<Me, ()>| async move {
-        Ok(Some(r.parent::<Row>()?.name.to_uppercase()))
-    });
+    b.field::<User>("shout")
+        .resolve(|r: rumble::Resolve<Me, ()>| async move { Ok(Some(r.parent::<Row>()?.name.to_uppercase())) });
     // hand-written signatures still work
-    b.query_field("echo").arg("value", "Int!").returns("Int!").resolve(|r: rumble::Resolve<Me, rumble::Raw>| async move {
-        Ok(rumble::Raw(r.args.0["value"].clone()))
-    });
+    b.query_field("echo")
+        .arg("value", "Int!")
+        .returns("Int!")
+        .resolve(|r: rumble::Resolve<Me, rumble::Raw>| async move { Ok(rumble::Raw(r.args.0["value"].clone())) });
     // every post, but rumble only shows the ones the caller may read
     b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, ()>| async move {
         Ok(rumble::Raw(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }])))
@@ -338,9 +366,8 @@ async fn custom_fields() {
     struct Countdown {
         from: i32,
     }
-    b.subscription_field("countdown").stream(|r: rumble::Resolve<Me, Countdown>| {
-        futures_util::stream::iter((1..=r.args.from).rev().map(Ok))
-    });
+    b.subscription_field("countdown")
+        .stream(|r: rumble::Resolve<Me, Countdown>| futures_util::stream::iter((1..=r.args.from).rev().map(Ok)));
     // events naming posts: each is read through the caller's abilities
     b.subscription_field("postEvents").returns_many::<Post>().stream(|_r: rumble::Resolve<Me, ()>| {
         futures_util::stream::iter([Ok(rumble::Raw(serde_json::json!(["p1", "p3"])))])
@@ -417,7 +444,9 @@ async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble
     }
     let (a, b) = (instance(url, a).await, instance(url, b).await);
     let mut live = a.execute_stream(a.session(Arc::new(())), r#"subscription { post(id: "p1") { title } }"#);
-    async fn next(s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>) -> Option<async_graphql::Response> {
+    async fn next(
+        s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,
+    ) -> Option<async_graphql::Response> {
         tokio::time::timeout(std::time::Duration::from_secs(3), s.next()).await.ok().flatten()
     }
     assert_eq!(next(&mut live).await.unwrap().data.into_json().unwrap()["post"]["title"], "A1");
@@ -488,7 +517,8 @@ async fn mcp_tools_and_ai_privacy() {
                 .collect(),
             body: body.to_string().into_bytes(),
         };
-        let res = r.handle(req, |_| async { Ok(Arc::new(Caller { id: "u1".into(), agent: false }) as rumble::Ctx) }).await;
+        let res =
+            r.handle(req, |_| async { Ok(Arc::new(Caller { id: "u1".into(), agent: false }) as rumble::Ctx) }).await;
         let Body::Bytes(bytes) = res.body else { panic!("stream") };
         (res.status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
@@ -500,21 +530,28 @@ async fn mcp_tools_and_ai_privacy() {
         "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
     })).await;
     assert_eq!((status, init["result"]["protocolVersion"].as_str()), (200, Some("2025-06-18")), "{init}");
-    let (status, _) = rpc(&r, &[], serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+    let (status, _) =
+        rpc(&r, &[], serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
     assert_eq!(status, 202);
 
     let (_, list) = rpc(&r, &[], serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
-    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> =
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"posts") && names.contains(&"user"), "{names:?}");
     let posts = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "posts").unwrap();
     assert_eq!(posts["annotations"]["readOnlyHint"], true);
     assert!(posts["inputSchema"]["$defs"]["PostWhereInputArgument"].is_object(), "{posts}");
 
     // a call runs through the caller's abilities; the name is hidden from AI
-    let (_, call) = rpc(&r, &[], serde_json::json!({
-        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-        "params": { "name": "users", "arguments": { "orderBy": { "id": "asc" } } }
-    })).await;
+    let (_, call) = rpc(
+        &r,
+        &[],
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "users", "arguments": { "orderBy": { "id": "asc" } } }
+        }),
+    )
+    .await;
     let users = &call["result"]["structuredContent"]["result"];
     assert_eq!(users[0]["id"], "u1", "{call}");
     assert!(users[0].get("name").is_none(), "{call}");
@@ -522,35 +559,51 @@ async fn mcp_tools_and_ai_privacy() {
     assert_eq!(users[1]["posts"], serde_json::json!([]));
 
     // the stateless protocol: headers must match the body
-    let modern = |id: i64| serde_json::json!({
-        "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": { "name": "post", "arguments": { "id": "p1" }, "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
-    });
+    let modern = |id: i64| {
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "post", "arguments": { "id": "p1" }, "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
+        })
+    };
     let headers = [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/call"), ("mcp-name", "post")];
     let (status, ok) = rpc(&r, &headers, modern(4)).await;
     assert_eq!(status, 200, "{ok}");
     assert_eq!(ok["result"]["structuredContent"]["result"]["title"], "A1");
     assert_eq!(ok["result"]["resultType"], "complete");
     assert_eq!(ok["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "rumble");
-    let (status, bad) = rpc(&r, &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/call"), ("mcp-name", "posts")], modern(5)).await;
+    let (status, bad) = rpc(
+        &r,
+        &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/call"), ("mcp-name", "posts")],
+        modern(5),
+    )
+    .await;
     assert_eq!((status, bad["error"]["code"].as_i64()), (400, Some(-32020)));
     let (status, _) = rpc(&r, &[("origin", "https://evil.example"), ("host", "api.example")], modern(6)).await;
     assert_eq!(status, 403);
 
     // GraphQL: people see the name, agents (by context) do not
-    let human = r.execute(r.session(Arc::new(Caller { id: "u1".into(), agent: false })), r#"{ user(id: "u1") { name } }"#).await;
+    let human = r
+        .execute(r.session(Arc::new(Caller { id: "u1".into(), agent: false })), r#"{ user(id: "u1") { name } }"#)
+        .await;
     assert_eq!(human.data.into_json().unwrap()["user"]["name"], "Ada");
-    let agent = r.execute(r.session(Arc::new(Caller { id: "u1".into(), agent: true })), r#"{ user(id: "u1") { name } }"#).await;
+    let agent =
+        r.execute(r.session(Arc::new(Caller { id: "u1".into(), agent: true })), r#"{ user(id: "u1") { name } }"#).await;
     assert!(!agent.errors.is_empty(), "{:?}", agent.data);
 
     // a model hidden from AI has no tools and no fields for agents
     let hidden = engine(&url, true).await;
     let (_, list) = rpc(&hidden, &[], serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" })).await;
-    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> =
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(!names.iter().any(|n| n.starts_with("post")), "{names:?}");
-    let (_, call) = rpc(&hidden, &[], serde_json::json!({
-        "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "user", "arguments": { "id": "u1" } }
-    })).await;
+    let (_, call) = rpc(
+        &hidden,
+        &[],
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "user", "arguments": { "id": "u1" } }
+        }),
+    )
+    .await;
     assert!(call["result"]["structuredContent"]["result"].get("posts").is_none(), "{call}");
 }
 
@@ -623,16 +676,24 @@ async fn mcp_confirmation_oauth_and_audit() {
         }
     };
     let tool = |name: &str, args: serde_json::Value| {
-        request("POST", "/mcp", Some("t"), serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args }
-        }))
+        request(
+            "POST",
+            "/mcp",
+            Some("t"),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args }
+            }),
+        )
     };
 
     // OAuth: the metadata, and a challenge for requests without a token
-    let (status, _, meta) = send(request("GET", "/.well-known/oauth-protected-resource/mcp", None, serde_json::json!(null))).await;
+    let (status, _, meta) =
+        send(request("GET", "/.well-known/oauth-protected-resource/mcp", None, serde_json::json!(null))).await;
     assert_eq!(status, 200);
     assert_eq!(meta["authorization_servers"], serde_json::json!(["https://auth.example.org"]));
-    let (status, challenge, _) = send(request("POST", "/mcp", None, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))).await;
+    let (status, challenge, _) =
+        send(request("POST", "/mcp", None, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })))
+            .await;
     assert_eq!(status, 401);
     assert_eq!(
         challenge.as_deref(),
@@ -640,8 +701,15 @@ async fn mcp_confirmation_oauth_and_audit() {
     );
 
     // only the opted-in mutation is a tool; it previews until confirmed
-    let (_, _, list) = send(request("POST", "/mcp", Some("t"), serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))).await;
-    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let (_, _, list) = send(request(
+        "POST",
+        "/mcp",
+        Some("t"),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    ))
+    .await;
+    let names: Vec<&str> =
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"notify") && !names.contains(&"wipe"), "{names:?}");
     let (_, _, preview) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
     assert_eq!(preview["result"]["structuredContent"]["preview"], true, "{preview}");

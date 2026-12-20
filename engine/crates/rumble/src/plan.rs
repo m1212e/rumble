@@ -27,10 +27,10 @@ use toasty_core::schema::mapping;
 use toasty_core::stmt::{self, BinaryOp, Direction, Expr, ExprReference, Type, Value};
 
 use crate::abilities::{ColumnAccess, Resolved};
-use crate::loader::{resolve_limit, ListArgs, Related, Row};
+use crate::loader::{ListArgs, Related, Row, resolve_limit};
 use crate::meta::{ColumnMeta, Meta, RelationMeta};
 use crate::session::Session;
-use crate::{filter, where_input, Error};
+use crate::{Error, filter, where_input};
 
 /// Why a selection was not read with one statement.
 #[derive(Debug)]
@@ -169,9 +169,9 @@ impl<'a> Compiler<'a> {
         Ok(match (one("x")?, list) {
             (None, _) => sql,
             (Some(_), false) => one(&sql)?.unwrap(),
-            (Some(f), true) => format!(
-                "(SELECT array_agg({f} ORDER BY o) FROM unnest({sql}) WITH ORDINALITY AS u(x, o))"
-            ),
+            (Some(f), true) => {
+                format!("(SELECT array_agg({f} ORDER BY o) FROM unnest({sql}) WITH ORDINALITY AS u(x, o))")
+            }
         })
     }
 
@@ -648,7 +648,9 @@ impl Session {
                 match rows.into_iter().next() {
                     Some(Value::Record(r)) => match r.fields.into_iter().next() {
                         Some(Value::String(s)) => s,
-                        other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
+                        other => {
+                            return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}"))));
+                        }
                     },
                     other => return Err(PlanError::Failed(Error::new(format!("unexpected plan result {other:?}")))),
                 }
@@ -681,7 +683,8 @@ impl Session {
         let needed = needed_columns(m, &level, parent.map(|(_, r, _)| r));
         let read: Vec<&ColumnMeta> =
             m.columns.iter().filter(|col| needed.as_ref().is_none_or(|n| n.contains(&col.index))).collect();
-        let mut items = read.iter().map(|col| column_item(c, &level, col, scope, &scopes)).collect::<Result<Vec<_>>>()?;
+        let mut items =
+            read.iter().map(|col| column_item(c, &level, col, scope, &scopes)).collect::<Result<Vec<_>>>()?;
         let columns = read.iter().map(|col| col.index).collect();
         // whether each mask group matched, to tell hidden from null
         if let Some(mask) = &mask {
@@ -721,7 +724,8 @@ impl Session {
         // related rows only belong to a row if they expose the columns the
         // relation joins on
         let joined = filter::and(relation.target_fields.iter().map(|f| where_input::visible(&ability, *f)).collect());
-        let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone(), joined]);
+        let filter =
+            filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone(), joined]);
         let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
             (false, _) => (Some(1), None, None),
             (true, false) => (limit, offset, None),
@@ -751,7 +755,13 @@ impl Session {
 
 /// One column of the row; masked columns are `NULL` where hidden. Keys
 /// identify rows, so they are always read (and hidden in the output).
-fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta, scope: &Scope, scopes: &[Scope]) -> Result<String> {
+fn column_item(
+    c: &mut Compiler<'_>,
+    level: &Level<'_>,
+    col: &ColumnMeta,
+    scope: &Scope,
+    scopes: &[Scope],
+) -> Result<String> {
     let value = c.output(scope, col)?;
     if level.unmasked || c.meta.model(level.model).primary_key.contains(&col.index) {
         return Ok(value);
@@ -828,7 +838,11 @@ fn rows_sql(
 /// keys, and the columns relations join on. All of them when host code
 /// sees the rows (custom fields, application filters) or nothing says
 /// what is selected.
-fn needed_columns(m: &crate::meta::ModelMeta, level: &Level<'_>, parent: Option<&RelationMeta>) -> Option<HashSet<usize>> {
+fn needed_columns(
+    m: &crate::meta::ModelMeta,
+    level: &Level<'_>,
+    parent: Option<&RelationMeta>,
+) -> Option<HashSet<usize>> {
     let selection = level.selection?;
     if level.unmasked {
         return None;
@@ -887,22 +901,15 @@ impl Session {
                     flat.push(Arc::try_unwrap(c).unwrap_or_else(|a| (*a).clone()));
                 }
             }
-            let filtered = self
-                .inner
-                .abilities
-                .app_filters
-                .contains_key(&(child.relation.target, self.inner.read_action.clone()));
+            let filtered =
+                self.inner.abilities.app_filters.contains_key(&(child.relation.target, self.inner.read_action.clone()));
             let keep = if filtered {
                 self.unmasked_keep(child.relation.target, &self.inner.read_action, flat.clone()).await?
             } else {
                 vec![true; flat.len()]
             };
-            let (flat, owners): (Vec<Row>, Vec<usize>) = flat
-                .into_iter()
-                .zip(owners)
-                .zip(keep)
-                .filter_map(|(pair, k)| k.then_some(pair))
-                .unzip();
+            let (flat, owners): (Vec<Row>, Vec<usize>) =
+                flat.into_iter().zip(owners).zip(keep).filter_map(|(pair, k)| k.then_some(pair)).unzip();
             let flat = Box::pin(self.filter_children(&child.layout, flat)).await?;
             let mut grouped: Vec<Vec<Arc<Row>>> = vec![vec![]; rows.len()];
             for (row, owner) in flat.into_iter().zip(owners) {
@@ -1036,9 +1043,7 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
         let mut related = HashMap::with_capacity(layout.relations.len());
         for child in &layout.relations {
             let value = if child.relation.many {
-                let rows = seq
-                    .next_element_seed(Rows { meta: self.meta, layout: &child.layout })?
-                    .unwrap_or_default();
+                let rows = seq.next_element_seed(Rows { meta: self.meta, layout: &child.layout })?.unwrap_or_default();
                 Related::Many(rows.into_iter().map(Arc::new).collect())
             } else {
                 let row = seq.next_element_seed(MaybeRow(OneRow { meta: self.meta, layout: &child.layout }))?.flatten();

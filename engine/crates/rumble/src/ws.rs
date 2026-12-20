@@ -3,14 +3,14 @@
 //! runtime: hosts feed the text messages they receive into
 //! [`Rumble::websocket`] and send out what it yields.
 
-use std::sync::Arc;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 
-use futures_util::future::{select, Either};
-use futures_util::stream::{self, AbortHandle, Abortable, BoxStream, SelectAll};
 use futures_util::StreamExt;
-use serde_json::{json, Value as Json};
+use futures_util::future::{Either, select};
+use futures_util::stream::{self, AbortHandle, Abortable, BoxStream, SelectAll};
+use serde_json::{Value as Json, json};
 
 use crate::{Ctx, Error, Rumble};
 
@@ -94,7 +94,9 @@ impl Rumble {
             running: HashMap::new(),
             closed: false,
             init_timeout: match (self.inner.limits.connection_init_timeout_ms, &self.inner.sleep) {
-                (Some(ms), Some(sleep)) => Some(futures_util::FutureExt::shared(sleep(std::time::Duration::from_millis(ms)))),
+                (Some(ms), Some(sleep)) => {
+                    Some(futures_util::FutureExt::shared(sleep(std::time::Duration::from_millis(ms))))
+                }
                 _ => None,
             },
             max_message: self.inner.limits.max_body_bytes,
@@ -131,16 +133,17 @@ impl Rumble {
                     Either::Right(Some(Event::Next(id, response))) => {
                         if response.data == async_graphql::Value::Null && response.is_err() {
                             // never ran: an `error` message ends the operation
-                            if let Some(h) = s.running.remove(&id) { h.abort() }
+                            if let Some(h) = s.running.remove(&id) {
+                                h.abort()
+                            }
                             Some(text(json!({ "type": "error", "id": id, "payload": response.errors })))
                         } else {
                             Some(text(json!({ "type": "next", "id": id, "payload": response })))
                         }
                     }
-                    Either::Right(Some(Event::Done(id))) => s
-                        .running
-                        .remove(&id)
-                        .map(|_| text(json!({ "type": "complete", "id": id }))),
+                    Either::Right(Some(Event::Done(id))) => {
+                        s.running.remove(&id).map(|_| text(json!({ "type": "complete", "id": id })))
+                    }
                     Either::Right(None) => None,
                 };
                 if let Some(out) = out {
@@ -209,21 +212,22 @@ where
                 let session = self.rumble.session_refreshing(ctx, "websocket", refresh);
                 let responses = self.rumble.execute_stream(session, request);
                 let next_id = id.clone();
-                let op = Abortable::new(responses, registration)
-                    .map(move |r| Event::Next(next_id.clone(), r))
-                    .chain(stream::once({
+                let op = Abortable::new(responses, registration).map(move |r| Event::Next(next_id.clone(), r)).chain(
+                    stream::once({
                         let id = id.clone();
                         async move { Event::Done(id) }
-                    }));
+                    }),
+                );
                 self.running.insert(id, handle);
                 self.ops.push(op.boxed());
                 None
             }
             "complete" => {
                 if let Some(id) = message.get("id").and_then(Json::as_str)
-                    && let Some(h) = self.running.remove(id) {
-                        h.abort();
-                    }
+                    && let Some(h) = self.running.remove(id)
+                {
+                    h.abort();
+                }
                 None
             }
             _ => Some(WsOutput::Close(4400, "Invalid message received".into())),

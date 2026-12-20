@@ -5,12 +5,12 @@
 //! cookie session is never usable cross-site) and, with `graphiql`, serves
 //! the GraphiQL explorer to browsers.
 
-use std::sync::Arc;
 use std::future::Future;
+use std::sync::Arc;
 
 use async_graphql::parser::types::OperationType;
-use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
+use futures_util::stream::BoxStream;
 
 use crate::{Ctx, Error, Rumble};
 
@@ -65,10 +65,7 @@ pub struct HttpRequest {
 
 impl HttpRequest {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
@@ -107,11 +104,7 @@ impl std::fmt::Debug for Body {
 
 impl HttpResponse {
     pub(crate) fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
-        Self {
-            status,
-            headers: vec![("content-type".into(), content_type.into())],
-            body: Body::Bytes(body.into()),
-        }
+        Self { status, headers: vec![("content-type".into(), content_type.into())], body: Body::Bytes(body.into()) }
     }
 
     /// 405 with the methods the route takes.
@@ -142,36 +135,39 @@ impl Rumble {
             return secure(refused);
         }
         if let Some(mcp) = config.mcp.as_ref()
-            && crate::mcp::is_metadata_path(mcp, &request.url) && request.method.eq_ignore_ascii_case("GET") {
-                let mut response = mcp.oauth.as_ref().expect("metadata path implies oauth").metadata();
-                // any client may read it, browsers included
-                response.headers.push(("access-control-allow-origin".into(), "*".into()));
-                return secure(response);
-            }
+            && crate::mcp::is_metadata_path(mcp, &request.url)
+            && request.method.eq_ignore_ascii_case("GET")
+        {
+            let mut response = mcp.oauth.as_ref().expect("metadata path implies oauth").metadata();
+            // any client may read it, browsers included
+            response.headers.push(("access-control-allow-origin".into(), "*".into()));
+            return secure(response);
+        }
         if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url))
-            && !request.method.eq_ignore_ascii_case("OPTIONS") {
-                let mut response = match &mcp.oauth {
-                    // no token: tell the client where to sign in
-                    Some(oauth) if !crate::mcp::McpOAuth::has_bearer(&request) => {
-                        let mut res = HttpResponse::new(401, "application/json", r#"{"error":"sign in first"}"#);
-                        res.headers.push(oauth.challenge());
-                        res
-                    }
-                    _ => self.mcp(mcp, &request, context(&request)).await,
-                };
-                if let (Some(oauth), 401) = (&mcp.oauth, response.status)
-                    && !response.headers.iter().any(|(k, _)| k == "www-authenticate") {
-                        response.headers.push(oauth.challenge());
-                    }
-                if let (Some(cors), Some(origin)) = (&config.cors, origin) {
-                    cors_headers(cors, &origin, &request, &mut response);
+            && !request.method.eq_ignore_ascii_case("OPTIONS")
+        {
+            let mut response = match &mcp.oauth {
+                // no token: tell the client where to sign in
+                Some(oauth) if !crate::mcp::McpOAuth::has_bearer(&request) => {
+                    let mut res = HttpResponse::new(401, "application/json", r#"{"error":"sign in first"}"#);
+                    res.headers.push(oauth.challenge());
+                    res
                 }
-                return secure(compress(config, &request, self.keep_alive(response)));
+                _ => self.mcp(mcp, &request, context(&request)).await,
+            };
+            if let (Some(oauth), 401) = (&mcp.oauth, response.status)
+                && !response.headers.iter().any(|(k, _)| k == "www-authenticate")
+            {
+                response.headers.push(oauth.challenge());
             }
-        let rest = config
-            .rest
-            .as_ref()
-            .filter(|r| !request.method.eq_ignore_ascii_case("OPTIONS") && crate::rest::rest_path(r, &request.url).is_some());
+            if let (Some(cors), Some(origin)) = (&config.cors, origin) {
+                cors_headers(cors, &origin, &request, &mut response);
+            }
+            return secure(compress(config, &request, self.keep_alive(response)));
+        }
+        let rest = config.rest.as_ref().filter(|r| {
+            !request.method.eq_ignore_ascii_case("OPTIONS") && crate::rest::rest_path(r, &request.url).is_some()
+        });
         let mut response = match rest {
             Some(rest) => self.rest(rest, &request, context(&request)).await,
             None => self.respond(config, &request, context).await,
@@ -244,7 +240,11 @@ impl Rumble {
 
     /// A GraphQL request in the query string; without one, GraphiQL for
     /// browsers (with `graphiql`) and its assets.
-    async fn get_request(&self, config: &HttpConfig, request: &HttpRequest) -> Result<async_graphql::Request, HttpResponse> {
+    async fn get_request(
+        &self,
+        config: &HttpConfig,
+        request: &HttpRequest,
+    ) -> Result<async_graphql::Request, HttpResponse> {
         if let (true, Some(assets), Some(name)) = (config.graphiql, &self.ui, crate::ui::asset_name(&request.url)) {
             return Err(crate::ui::serve(assets, name).await);
         }
@@ -263,7 +263,8 @@ impl Rumble {
             req = req.operation_name(name);
         }
         if let Some(vars) = get("variables") {
-            let vars = serde_json::from_str(&vars).map_err(|_| HttpResponse::error(400, "`variables` is not valid JSON"))?;
+            let vars =
+                serde_json::from_str(&vars).map_err(|_| HttpResponse::error(400, "`variables` is not valid JSON"))?;
             req = req.variables(async_graphql::Variables::from_json(vars));
         }
         // a link or an image could otherwise run mutations with the user's cookies
@@ -313,7 +314,6 @@ fn refuse_mutation(req: async_graphql::Request) -> Result<async_graphql::Request
     Ok(req)
 }
 
-
 /// Requests that never ran (syntax or validation errors) are 400 in the
 /// graphql-response+json media type; plain JSON is always 200.
 fn json_response(request: &HttpRequest, response: &async_graphql::Response) -> HttpResponse {
@@ -361,9 +361,8 @@ fn accepts_gzip(header: Option<&str>) -> bool {
         h.split(',').any(|part| {
             let mut it = part.split(';');
             let coding = it.next().unwrap_or("").trim().to_ascii_lowercase();
-            let q = it
-                .find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.trim().parse::<f32>().ok()))
-                .unwrap_or(1.0);
+            let q =
+                it.find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.trim().parse::<f32>().ok())).unwrap_or(1.0);
             matches!(coding.as_str(), "gzip" | "x-gzip" | "*") && q > 0.0
         })
     })
@@ -389,7 +388,7 @@ fn pinging(
     sleep: crate::webhook::Sleep,
     every: std::time::Duration,
 ) -> futures_util::stream::BoxStream<'static, Vec<u8>> {
-    use futures_util::future::{select, Either};
+    use futures_util::future::{Either, select};
     futures_util::stream::unfold(events, move |mut events| {
         let tick = sleep(every);
         async move {

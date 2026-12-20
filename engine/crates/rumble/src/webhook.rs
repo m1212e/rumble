@@ -16,12 +16,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::future::{AbortHandle, Abortable, BoxFuture, Either};
 use futures_util::StreamExt;
-use serde_json::{json, Map, Value as Json};
+use futures_util::future::{AbortHandle, Abortable, BoxFuture, Either};
+use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse};
-use crate::rest::{json_response, Kind};
+use crate::rest::{Kind, json_response};
 use crate::{Ctx, Error, Rumble};
 
 pub type Send = Arc<dyn Fn(String, Json) -> BoxFuture<'static, Result<(), Error>> + std::marker::Send + Sync>;
@@ -60,11 +60,14 @@ impl fmt::Debug for WebhookConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebhookConfig")
             .field("max_lifetime", &self.max_lifetime)
-            .field("termination", &self.termination.as_ref().map(|t| match t {
-                Termination::Reason => "reason".to_string(),
-                Termination::Text(t) => t.clone(),
-                Termination::Custom(_) => "custom".to_string(),
-            }))
+            .field(
+                "termination",
+                &self.termination.as_ref().map(|t| match t {
+                    Termination::Reason => "reason".to_string(),
+                    Termination::Text(t) => t.clone(),
+                    Termination::Custom(_) => "custom".to_string(),
+                }),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -136,7 +139,6 @@ const COMPLETED: &str = "Subscription completed gracefully";
 const DELIVERY: &str = "Subscription stopped due to delivery error";
 const LIFETIME: &str = "Max subscription lifetime reached";
 
-
 impl Rumble {
     pub(crate) async fn webhook(
         &self,
@@ -164,7 +166,9 @@ impl Rumble {
                     Ok(b) => b,
                     Err(e) => return e,
                 };
-                let (Some(Json::String(field)), Some(Json::String(url))) = (body.remove("subscription"), body.remove("url")) else {
+                let (Some(Json::String(field)), Some(Json::String(url))) =
+                    (body.remove("subscription"), body.remove("url"))
+                else {
                     return HttpResponse::error(400, "send `subscription` and `url`");
                 };
                 let variables = match variables(&mut body) {
@@ -198,7 +202,8 @@ impl Rumble {
                     return HttpResponse::error(404, format!("no subscription `{id}`"));
                 };
                 old.abort.abort();
-                match self.start_hook(rest, config, id.clone(), old.url, old.field, variables, ctx, old.generation + 1) {
+                match self.start_hook(rest, config, id.clone(), old.url, old.field, variables, ctx, old.generation + 1)
+                {
                     Ok(()) => json_response(200, &json!({ "id": id })),
                     Err(e) => e,
                 }
@@ -236,13 +241,11 @@ impl Rumble {
             return Err(HttpResponse::error(404, format!("no subscription `{field}`")));
         };
         let query = route.operation(self.schema.registry(), &self.keys, rest, &variables);
-        let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
+        let request =
+            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
         let mut stream = self.execute_stream(self.session_via(ctx, "webhook"), request);
         let (abort, registration) = AbortHandle::new_pair();
-        self.webhooks.0.lock().unwrap().insert(
-            id.clone(),
-            Hook { url: url.clone(), field, generation, abort },
-        );
+        self.webhooks.0.lock().unwrap().insert(id.clone(), Hook { url: url.clone(), field, generation, abort });
         let send = config.send.clone();
         let (instance, hook_id) = (self.inner.instance.clone(), id.clone());
         let deliver = async move {
@@ -275,9 +278,10 @@ impl Rumble {
                 Either::Right(_) => LIFETIME,
             };
             if let Some(hook) = hooks.take(&id, Some(generation))
-                && let Some(message) = config.termination_message(reason) {
-                    let _ = (config.send)(hook.url, message).await;
-                }
+                && let Some(message) = config.termination_message(reason)
+            {
+                let _ = (config.send)(hook.url, message).await;
+            }
         };
         spawn(Box::pin(async move {
             let _ = Abortable::new(task, registration).await;

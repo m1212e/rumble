@@ -14,9 +14,9 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 use tokio::sync::OnceCell;
 
+use crate::Error;
 use crate::filter;
 use crate::meta::Meta;
-use crate::Error;
 
 /// The request context, as built by the host's context function.
 pub type Ctx = Arc<dyn Any + Send + Sync>;
@@ -51,10 +51,7 @@ impl From<Grant> for Outcome {
 
 impl From<Expr> for Outcome {
     fn from(filter: Expr) -> Self {
-        Outcome::Grant(Grant {
-            filter: Some(filter),
-            ..Default::default()
-        })
+        Outcome::Grant(Grant { filter: Some(filter), ..Default::default() })
     }
 }
 
@@ -93,8 +90,7 @@ impl RuleId {
 
 /// An application level filter: gets the rows a read returned (as JSON) and
 /// answers with the indices of the rows to keep.
-pub type AppFilter =
-    Arc<dyn Fn(Ctx, Vec<serde_json::Value>) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
+pub type AppFilter = Arc<dyn Fn(Ctx, Vec<serde_json::Value>) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct Registry {
@@ -233,21 +229,11 @@ pub struct Resolved {
 
 impl Resolved {
     pub fn unrestricted() -> Self {
-        Self {
-            filter: filter::always(),
-            limit: None,
-            columns: ColumnAccess::All,
-            blocked: false,
-        }
+        Self { filter: filter::always(), limit: None, columns: ColumnAccess::All, blocked: false }
     }
 
     pub fn blocked() -> Self {
-        Self {
-            filter: filter::never(),
-            limit: None,
-            columns: ColumnAccess::All,
-            blocked: true,
-        }
+        Self { filter: filter::never(), limit: None, columns: ColumnAccess::All, blocked: true }
     }
 }
 
@@ -259,13 +245,7 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    async fn resolve(
-        &self,
-        meta: &Meta,
-        model: ModelId,
-        action: &str,
-        ctx: &Ctx,
-    ) -> Result<Resolved, Error> {
+    async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Resolved, Error> {
         let Some(access) = self.access.get(&(model, action.to_string())) else {
             return Ok(Resolved::blocked());
         };
@@ -309,11 +289,8 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
     } else {
         filter::or(grants.iter().filter_map(|g| g.filter.clone()).collect())
     };
-    let limit = if grants.iter().any(|g| g.limit.is_none()) {
-        None
-    } else {
-        grants.iter().filter_map(|g| g.limit).max()
-    };
+    let limit =
+        if grants.iter().any(|g| g.limit.is_none()) { None } else { grants.iter().filter_map(|g| g.limit).max() };
 
     let all: BTreeSet<usize> = m.columns.iter().map(|c| c.index).collect();
     let mut rules = Vec::new();
@@ -323,9 +300,9 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
             Some(names) => names
                 .iter()
                 .map(|n| {
-                    m.column(n).map(|c| c.index).ok_or_else(|| {
-                        Error::new(format!("unknown column `{n}` in an ability of `{}`", m.name))
-                    })
+                    m.column(n)
+                        .map(|c| c.index)
+                        .ok_or_else(|| Error::new(format!("unknown column `{n}` in an ability of `{}`", m.name)))
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -365,19 +342,11 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
         }
         ColumnAccess::Masked(Arc::new(Mask {
             guaranteed: g,
-            groups: groups
-                .into_iter()
-                .map(|(filters, cols)| (filter::or(filters), cols))
-                .collect(),
+            groups: groups.into_iter().map(|(filters, cols)| (filter::or(filters), cols)).collect(),
         }))
     };
 
-    Ok(Resolved {
-        filter,
-        limit,
-        columns,
-        blocked: false,
-    })
+    Ok(Resolved { filter, limit, columns, blocked: false })
 }
 
 /// Resolved abilities of one request, each computed once.
@@ -390,27 +359,11 @@ pub(crate) struct RequestAbilities {
 
 impl RequestAbilities {
     pub fn new(compiled: Arc<Compiled>, ai: bool) -> Self {
-        Self {
-            compiled,
-            cache: Mutex::default(),
-            ai,
-        }
+        Self { compiled, cache: Mutex::default(), ai }
     }
 
-    pub async fn get(
-        &self,
-        meta: &Meta,
-        model: ModelId,
-        action: &str,
-        ctx: &Ctx,
-    ) -> Result<Arc<Resolved>, Error> {
-        let cell = self
-            .cache
-            .lock()
-            .unwrap()
-            .entry((model, action.to_string()))
-            .or_default()
-            .clone();
+    pub async fn get(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Arc<Resolved>, Error> {
+        let cell = self.cache.lock().unwrap().entry((model, action.to_string())).or_default().clone();
         cell.get_or_try_init(|| async {
             use tracing::field::Empty;
             let span = crate::telemetry::span!(
@@ -434,11 +387,13 @@ impl RequestAbilities {
                 span.record("rumble.abilities.dynamic", dynamic);
                 span.record("rumble.abilities.static", total - dynamic);
             }
-            let mut resolved = tracing::Instrument::instrument(self.compiled.resolve(meta, model, action, ctx), span.clone()).await;
+            let mut resolved =
+                tracing::Instrument::instrument(self.compiled.resolve(meta, model, action, ctx), span.clone()).await;
             if self.ai
-                && let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model)) {
-                    resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
-                }
+                && let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model))
+            {
+                resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
+            }
             match &resolved {
                 Ok(r) => {
                     span.record("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" });

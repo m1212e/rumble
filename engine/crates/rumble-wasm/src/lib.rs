@@ -5,12 +5,12 @@
 //! `Post::fields().owner_id().eq(1)` in Rust. Filters stay in Rust; JS holds
 //! handles to them, so there is no wire format.
 
-mod driver;
-mod runtime;
-mod tracing_js;
 mod builder;
+mod driver;
 mod engine;
 mod filters;
+mod runtime;
+mod tracing_js;
 
 pub use builder::*;
 pub use engine::*;
@@ -20,13 +20,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures_util::StreamExt;
 use js_sys::{Array, Function, Promise, Reflect};
 use rumble::filter::{self, Op, Target};
 use rumble::{
-    BoxFuture, Builder, Catalog, CountConfig, CustomField, Grant, ObjectConfig, Outcome, Output,
-    QueryConfig, ResolveParams, Rule,
+    BoxFuture, Builder, Catalog, CountConfig, CustomField, Grant, ObjectConfig, Outcome, Output, QueryConfig,
+    ResolveParams, Rule,
 };
-use futures_util::StreamExt;
 use send_wrapper::SendWrapper;
 use toasty_core::stmt::{Expr, Path};
 use wasm_bindgen::convert::TryFromJsValue;
@@ -40,9 +40,7 @@ fn js_to_json(v: &JsValue) -> Result<serde_json::Value, JsValue> {
     if v.is_undefined() {
         return Ok(serde_json::Value::Null);
     }
-    let s = js_sys::JSON::stringify(v)?
-        .as_string()
-        .unwrap_or_else(|| "null".into());
+    let s = js_sys::JSON::stringify(v)?.as_string().unwrap_or_else(|| "null".into());
     serde_json::from_str(&s).map_err(err)
 }
 
@@ -70,8 +68,8 @@ fn js_error(e: JsValue) -> rumble::Error {
         .or_else(|| e.as_string())
         .unwrap_or_else(|| format!("{e:?}"));
     // a RumbleError is meant for the client, anything else is masked in production
-    let safe = Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).as_deref()
-        == Some("RumbleError");
+    let safe =
+        Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).as_deref() == Some("RumbleError");
     if !safe {
         return rumble::Error::internal(msg);
     }
@@ -86,25 +84,18 @@ fn js_error(e: JsValue) -> rumble::Error {
 type Ctx = SendWrapper<JsValue>;
 
 fn ctx_js(ctx: &rumble::Ctx) -> JsValue {
-    ctx.downcast_ref::<Ctx>()
-        .map(|c| (**c).clone())
-        .unwrap_or(JsValue::UNDEFINED)
+    ctx.downcast_ref::<Ctx>().map(|c| (**c).clone()).unwrap_or(JsValue::UNDEFINED)
 }
 
 /// Calls a JS function and awaits its result if it is a promise.
 async fn call_js(f: &Function, args: &Array) -> Result<JsValue, JsValue> {
     let result = f.apply(&JsValue::UNDEFINED, args)?;
-    if result.is_instance_of::<Promise>() {
-        runtime::await_js(result.unchecked_into()).await
-    } else {
-        Ok(result)
-    }
+    if result.is_instance_of::<Promise>() { runtime::await_js(result.unchecked_into()).await } else { Ok(result) }
 }
 
 fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFuture<T> {
     Box::pin(SendWrapper::new(f))
 }
-
 
 fn scalar_err(e: rumble::Error) -> JsValue {
     err(e.message())
@@ -141,4 +132,3 @@ pub fn parse_address_input(value: JsValue) -> Result<JsValue, JsValue> {
     let address = rumble::scalars::parse_address_input(&js_to_json(&value)?).map_err(scalar_err)?;
     json_to_js(&serde_json::to_value(address).map_err(err)?)
 }
-

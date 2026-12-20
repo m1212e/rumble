@@ -89,14 +89,23 @@ fn verdict(watch: &Watch, held: &HashSet<(String, String)>, change: &Change) -> 
 }
 
 pub(super) type Run<'a> = Arc<
-    dyn Fn(Arc<Session>, SelectionField<'a>) -> futures_util::future::BoxFuture<'a, Result<(FieldValue<'a>, Vec<Arc<Row>>), async_graphql::Error>>
+    dyn Fn(
+            Arc<Session>,
+            SelectionField<'a>,
+        )
+            -> futures_util::future::BoxFuture<'a, Result<(FieldValue<'a>, Vec<Arc<Row>>), async_graphql::Error>>
         + Send
         + Sync
         + 'a,
 >;
 
 /// Asks whether one of the rows can enter a root list.
-pub(super) type Ask<'a> = Arc<dyn Fn(Arc<Session>, SelectionField<'a>, Vec<String>) -> futures_util::future::BoxFuture<'a, bool> + Send + Sync + 'a>;
+pub(super) type Ask<'a> = Arc<
+    dyn Fn(Arc<Session>, SelectionField<'a>, Vec<String>) -> futures_util::future::BoxFuture<'a, bool>
+        + Send
+        + Sync
+        + 'a,
+>;
 
 struct LiveState<'a> {
     session: Arc<Session>,
@@ -176,7 +185,13 @@ impl<'a> LiveState<'a> {
 
 /// A live query: runs once, then again after each change that concerns
 /// its result (see [`verdict`]).
-pub(super) fn live<'a>(ctx: ResolverContext<'a>, model: ModelId, single: Option<String>, run: Run<'a>, ask: Option<Ask<'a>>) -> SubscriptionFieldFuture<'a> {
+pub(super) fn live<'a>(
+    ctx: ResolverContext<'a>,
+    model: ModelId,
+    single: Option<String>,
+    run: Run<'a>,
+    ask: Option<Ask<'a>>,
+) -> SubscriptionFieldFuture<'a> {
     SubscriptionFieldFuture::new(async move {
         let session = session(&ctx)?.clone();
         let field = ctx.ctx.field();
@@ -230,7 +245,6 @@ pub(super) fn live<'a>(ctx: ResolverContext<'a>, model: ModelId, single: Option<
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,4 +296,3 @@ mod tests {
         assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u6"]))), "skip");
     }
 }
-

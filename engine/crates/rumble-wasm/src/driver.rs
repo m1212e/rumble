@@ -28,9 +28,7 @@ pub struct JsDriver {
 
 impl JsDriver {
     pub fn new(target: JsValue) -> Self {
-        Self {
-            target: SendWrapper::new(target),
-        }
+        Self { target: SendWrapper::new(target) }
     }
 }
 
@@ -45,10 +43,7 @@ impl Driver for JsDriver {
     }
 
     async fn connect(&self, _cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {
-        Ok(Box::new(JsConnection {
-            target: self.target.clone(),
-            pinned: None,
-        }))
+        Ok(Box::new(JsConnection { target: self.target.clone(), pinned: None }))
     }
 
     /// The JS driver's `maxConnections`: how many statements may run at
@@ -59,9 +54,7 @@ impl Driver for JsDriver {
     }
 
     async fn reset_db(&self) -> toasty_core::Result<()> {
-        Err(toasty_core::Error::unsupported_feature(
-            "reset_db on the JS driver",
-        ))
+        Err(toasty_core::Error::unsupported_feature("reset_db on the JS driver"))
     }
 }
 
@@ -90,11 +83,7 @@ enum Ret {
 fn js_err(e: JsValue) -> toasty_core::Error {
     let msg = e
         .as_string()
-        .or_else(|| {
-            Reflect::get(&e, &"message".into())
-                .ok()
-                .and_then(|m| m.as_string())
-        })
+        .or_else(|| Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
         .unwrap_or_else(|| format!("{e:?}"));
     toasty_core::Error::driver_operation_failed(std::io::Error::other(msg))
 }
@@ -134,9 +123,7 @@ fn as_i64(value: &JsValue) -> Option<i64> {
 }
 
 fn as_f64(value: &JsValue) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_string().and_then(|s| s.parse().ok()))
+    value.as_f64().or_else(|| value.as_string().and_then(|s| s.parse().ok()))
 }
 
 fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
@@ -160,10 +147,9 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
         // text, and columns the engine reads as text (dates, JSON, numeric...)
         Some(stmt::Type::String) | Some(stmt::Type::Uuid) => Value::String(match value.as_string() {
             Some(s) => s,
-            None if value.is_object() => js_sys::JSON::stringify(&value)
-                .ok()
-                .and_then(|s| s.as_string())
-                .ok_or_else(|| bad("string"))?,
+            None if value.is_object() => {
+                js_sys::JSON::stringify(&value).ok().and_then(|s| s.as_string()).ok_or_else(|| bad("string"))?
+            }
             None => match (value.as_f64(), value.as_bool()) {
                 (Some(n), _) => n.to_string(),
                 (_, Some(b)) => b.to_string(),
@@ -184,9 +170,7 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
             Value::List(items.iter().map(|v| cell(v, Some(inner))).collect::<Result<_, _>>()?)
         }
         Some(other) => {
-            return Err(toasty_core::Error::unsupported_feature(format!(
-                "{other:?} in the JS driver"
-            )));
+            return Err(toasty_core::Error::unsupported_feature(format!("{other:?} in the JS driver")));
         }
         None => {
             if let Some(b) = value.as_bool() {
@@ -246,26 +230,28 @@ fn pg_cast(ty: &db::Type) -> Option<String> {
     if let db::Type::List(inner) = ty {
         return pg_cast(inner).map(|t| format!("{t}[]"));
     }
-    Some(match ty {
-        db::Type::Boolean => "bool",
-        db::Type::Integer(2) => "int2",
-        db::Type::Integer(4) => "int4",
-        db::Type::Integer(8) => "int8",
-        db::Type::Float(4) => "float4",
-        db::Type::Float(8) => "float8",
-        // untyped, so Postgres reads them as whatever the other side is
-        // (an enum array compared with a list of strings, a uuid...)
-        db::Type::Text | db::Type::VarChar(_) => return None,
-        db::Type::Uuid => "uuid",
-        db::Type::Numeric(_) => "numeric",
-        db::Type::Document { binary: true } => "jsonb",
-        db::Type::Document { binary: false } => "json",
-        db::Type::Json => "json",
-        db::Type::Jsonb => "jsonb",
-        db::Type::Custom(name) => name,
-        _ => return None,
-    }
-    .to_string())
+    Some(
+        match ty {
+            db::Type::Boolean => "bool",
+            db::Type::Integer(2) => "int2",
+            db::Type::Integer(4) => "int4",
+            db::Type::Integer(8) => "int8",
+            db::Type::Float(4) => "float4",
+            db::Type::Float(8) => "float8",
+            // untyped, so Postgres reads them as whatever the other side is
+            // (an enum array compared with a list of strings, a uuid...)
+            db::Type::Text | db::Type::VarChar(_) => return None,
+            db::Type::Uuid => "uuid",
+            db::Type::Numeric(_) => "numeric",
+            db::Type::Document { binary: true } => "jsonb",
+            db::Type::Document { binary: false } => "json",
+            db::Type::Json => "json",
+            db::Type::Jsonb => "jsonb",
+            db::Type::Custom(name) => name,
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 pub(crate) fn cast_params(sql: &str, params: &[TypedValue]) -> String {
@@ -282,11 +268,7 @@ pub(crate) fn cast_params(sql: &str, params: &[TypedValue]) -> String {
                 }
                 let n: usize = sql[i + 1..end].parse().unwrap_or(0);
                 out.push_str(&sql[last..end]);
-                if let Some(cast) = n
-                    .checked_sub(1)
-                    .and_then(|k| params.get(k))
-                    .and_then(|p| pg_cast(&p.ty))
-                {
+                if let Some(cast) = n.checked_sub(1).and_then(|k| params.get(k)).and_then(|p| pg_cast(&p.ty)) {
                     out.push_str("::");
                     out.push_str(&cast);
                     // Toasty types a list compared with an array column by its element
@@ -311,7 +293,8 @@ impl JsConnection {
     /// Takes a connection of its own from the driver's `begin`, if it has one.
     async fn pin(&mut self) -> toasty_core::Result<()> {
         let fut = {
-            let Some(begin) = Reflect::get(&self.target, &"begin".into()).ok().and_then(|b| b.dyn_into::<Function>().ok())
+            let Some(begin) =
+                Reflect::get(&self.target, &"begin".into()).ok().and_then(|b| b.dyn_into::<Function>().ok())
             else {
                 return Ok(());
             };
@@ -326,47 +309,30 @@ impl JsConnection {
     /// Hands the transaction's connection back (`failed`: it is broken).
     fn unpin(&mut self, failed: bool) {
         if let Some(pinned) = self.pinned.take()
-            && let Ok(release) = Reflect::get(&pinned, &"release".into()).and_then(|r| r.dyn_into::<Function>()) {
-                let _ = release.call1(&pinned, &JsValue::from_bool(failed));
-            }
+            && let Ok(release) = Reflect::get(&pinned, &"release".into()).and_then(|r| r.dyn_into::<Function>())
+        {
+            let _ = release.call1(&pinned, &JsValue::from_bool(failed));
+        }
     }
 
     /// Calls `query` on the JS object. The returned future is `Send` because the
     /// wasm build is single-threaded; `SendWrapper` checks that at runtime.
-    fn call(
-        &self,
-        sql: &str,
-        params: &[TypedValue],
-        returning: bool,
-    ) -> toasty_core::Result<SendWrapper<JsFuture>> {
+    fn call(&self, sql: &str, params: &[TypedValue], returning: bool) -> toasty_core::Result<SendWrapper<JsFuture>> {
         let target = self.pinned.as_ref().unwrap_or(&self.target);
-        let query: Function = Reflect::get(target, &"query".into())
-            .map_err(js_err)?
-            .dyn_into()
-            .map_err(js_err)?;
+        let query: Function = Reflect::get(target, &"query".into()).map_err(js_err)?.dyn_into().map_err(js_err)?;
         let args = Array::new();
         for p in params {
             args.push(&param(&p.value));
         }
         let promise: Promise = query
-            .call3(
-                target,
-                &JsValue::from_str(sql),
-                &args,
-                &JsValue::from_bool(returning),
-            )
+            .call3(target, &JsValue::from_str(sql), &args, &JsValue::from_bool(returning))
             .map_err(js_err)?
             .dyn_into()
             .map_err(js_err)?;
         Ok(SendWrapper::new(runtime::await_js(promise)))
     }
 
-    async fn run(
-        &self,
-        sql: String,
-        params: Vec<TypedValue>,
-        ret: Ret,
-    ) -> toasty_core::Result<ExecResponse> {
+    async fn run(&self, sql: String, params: Vec<TypedValue>, ret: Ret) -> toasty_core::Result<ExecResponse> {
         let returning = !matches!(ret, Ret::Count);
         let sql = cast_params(&sql, &params);
         let fut = self.call(&sql, &params, returning)?;
@@ -392,19 +358,13 @@ impl JsConnection {
             }
             out.push(Ok(ValueRecord::from_vec(values)));
         }
-        Ok(ExecResponse::value_stream(stmt::ValueStream::from_iter(
-            out.into_iter(),
-        )))
+        Ok(ExecResponse::value_stream(stmt::ValueStream::from_iter(out.into_iter())))
     }
 }
 
 #[async_trait]
 impl Connection for JsConnection {
-    async fn exec(
-        &mut self,
-        schema: &Arc<Schema>,
-        op: Operation,
-    ) -> toasty_core::Result<ExecResponse> {
+    async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
         let serializer = sql::Serializer::postgresql(&schema.db);
         let (statement, params, ret_tys) = match op {
             Operation::Transaction(t) => {
@@ -413,7 +373,9 @@ impl Connection for JsConnection {
                     self.pin().await?;
                 }
                 let result = self.run(text, vec![], Ret::Count).await;
-                if matches!(t, Transaction::Commit | Transaction::Rollback) || result.is_err() && matches!(t, Transaction::Start { .. }) {
+                if matches!(t, Transaction::Commit | Transaction::Rollback)
+                    || result.is_err() && matches!(t, Transaction::Start { .. })
+                {
                     self.unpin(result.is_err());
                 }
                 return result;
@@ -436,32 +398,20 @@ impl Connection for JsConnection {
             }
         };
         let text = serializer.serialize(&statement);
-        let ret = if statement.returning_len().is_some() {
-            Ret::Types(ret_tys.unwrap_or_default())
-        } else {
-            Ret::Count
-        };
+        let ret =
+            if statement.returning_len().is_some() { Ret::Types(ret_tys.unwrap_or_default()) } else { Ret::Count };
         self.run(text, params, ret).await
     }
 
     async fn push_schema(&mut self, _schema: &Schema) -> toasty_core::Result<()> {
-        Err(toasty_core::Error::unsupported_feature(
-            "push_schema on the JS driver",
-        ))
+        Err(toasty_core::Error::unsupported_feature("push_schema on the JS driver"))
     }
 
     async fn applied_migrations(&mut self) -> toasty_core::Result<Vec<AppliedMigration>> {
         Ok(vec![])
     }
 
-    async fn apply_migration(
-        &mut self,
-        _id: u64,
-        _name: &str,
-        _m: &Migration,
-    ) -> toasty_core::Result<()> {
-        Err(toasty_core::Error::unsupported_feature(
-            "migrations on the JS driver",
-        ))
+    async fn apply_migration(&mut self, _id: u64, _name: &str, _m: &Migration) -> toasty_core::Result<()> {
+        Err(toasty_core::Error::unsupported_feature("migrations on the JS driver"))
     }
 }

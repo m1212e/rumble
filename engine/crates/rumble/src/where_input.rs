@@ -9,11 +9,11 @@ use toasty_core::stmt::{Expr, Path, Query};
 
 use crate::abilities::{ColumnAccess, Resolved};
 
-use crate::filter::{self, Op};
-use crate::meta::Meta;
-use crate::meta::ColumnMeta;
-use crate::value::from_gql_as;
 use crate::Error;
+use crate::filter::{self, Op};
+use crate::meta::ColumnMeta;
+use crate::meta::Meta;
+use crate::value::from_gql_as;
 
 /// Restricts client filters to what the caller may read: masking hides
 /// values after a query ran, but a filter or sort runs on the real values.
@@ -34,7 +34,10 @@ impl Guard {
         if self.hidden.get(&model).is_some_and(|h| h.contains(&index)) {
             let m = meta.model(model);
             let name = m.columns.iter().find(|c| c.index == index).map(|c| c.name.as_str()).unwrap_or("?");
-            return Err(Error::forbidden(format!("cannot {what} by `{name}` of `{}`: it is hidden from AI callers", m.name)));
+            return Err(Error::forbidden(format!(
+                "cannot {what} by `{name}` of `{}`: it is hidden from AI callers",
+                m.name
+            )));
         }
         Ok(())
     }
@@ -45,9 +48,7 @@ impl Guard {
 
     /// Rows of `model` the caller may read.
     pub fn read_filter(&self, model: ModelId) -> Expr {
-        self.ability(model)
-            .map(|a| a.filter.clone())
-            .unwrap_or_else(filter::never)
+        self.ability(model).map(|a| a.filter.clone()).unwrap_or_else(filter::never)
     }
 
     /// Rows of `model` exposing column `index`.
@@ -71,13 +72,7 @@ pub fn visible(ability: &Resolved, index: usize) -> Expr {
             if mask.guaranteed[index] {
                 return filter::always();
             }
-            filter::or(
-                mask.groups
-                    .iter()
-                    .filter(|(_, cols)| cols.contains(&index))
-                    .map(|(f, _)| f.clone())
-                    .collect(),
-            )
+            filter::or(mask.groups.iter().filter(|(_, cols)| cols.contains(&index)).map(|(f, _)| f.clone()).collect())
         }
     }
 }
@@ -146,10 +141,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                     };
                     operands.push(filter::and(vec![guard.visible_all(model, &r.source_fields), related]));
                 } else {
-                    return Err(Error::new(format!(
-                        "unknown field `{key}` in the where argument of `{}`",
-                        m.name
-                    )));
+                    return Err(Error::new(format!("unknown field `{key}` in the where argument of `{}`", m.name)));
                 }
             }
         }
@@ -207,16 +199,11 @@ pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, E
         }
         let p = || path.clone();
         operands.push(match op.as_str() {
-            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => {
-                filter::compare(p(), Op::parse(op.as_str())?, one(arg)?)
-            }
+            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => filter::compare(p(), Op::parse(op.as_str())?, one(arg)?),
             "in" if c.list => filter::or(values(c, arg)?.into_iter().map(|v| same_elements(p(), v)).collect()),
-            "notIn" if c.list => filter::and(
-                values(c, arg)?
-                    .into_iter()
-                    .map(|v| filter::not(same_elements(p(), v)))
-                    .collect(),
-            ),
+            "notIn" if c.list => {
+                filter::and(values(c, arg)?.into_iter().map(|v| filter::not(same_elements(p(), v))).collect())
+            }
             "in" => filter::in_list(p(), values(c, arg)?),
             "notIn" => filter::not_in_list(p(), values(c, arg)?),
             // array columns
