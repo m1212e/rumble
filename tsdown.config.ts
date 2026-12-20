@@ -6,6 +6,7 @@ export default defineConfig({
     index: "lib/index.ts",
     client: "lib/client/index.ts",
     "client/generate": "lib/client/generate/index.ts",
+    mcp: "lib/mcp/index.ts",
   },
   format: ["cjs", "esm"],
   outDir: "out",

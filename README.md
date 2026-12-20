@@ -395,6 +395,89 @@ server.listen(3000, () => {
 >
 > If you hit `Query depth limit of N exceeded` (or alias/directive/token limit) errors in production, pass `armorConfig` through to relax the [graphql-armor](https://github.com/Escape-Technologies/graphql-armor) defaults — e.g. `createYoga({ armorConfig: { maxDepth: { n: 20 } } })`. `armorConfig` is forwarded verbatim to `EnvelopArmorPlugin(...)` and is only applied when `enableApiDocs` is `false` (i.e. in production).
 
+## MCP server for AI assistants (experimental)
+
+> Behind a feature flag: pass `mcp: { enabled: true }` to `rumble(...)`. While it is off, `createMcp` throws. Needs the optional peer dependencies `@modelcontextprotocol/server` and `jose`.
+
+`createMcp` serves an [MCP](https://modelcontextprotocol.io) endpoint over your API. An assistant (Claude, ChatGPT, an IDE agent) acts with the account of whoever connects it, with exactly that person's abilities, and sees only what your data policy lets through.
+
+- **Sign-in**: OAuth 2.1 with your own OIDC provider. The endpoint is a protected resource (RFC 9728): clients find the provider in its metadata, the person signs in as themselves, every request carries a bearer token for the resource, checked against the provider's keys.
+- **Core tools**: `whoami`, `graphql_schema` (the API, redacted fields marked) and `graphql_query` (one read-only query, checked and redacted).
+- **Mutation tools**: a mutation whose field carries `extensions: mcpTool({ … })` becomes a tool; no other mutation is reachable. Arguments that could carry personal data are left out, free text only where declared (`textArguments`). Changes that reach people outside the team (`outward`) answer with a preview until called again with `confirm: true`.
+- **App tools**: `toolsFor<Principal>().defineTool({ name, description, input, run })`, with `query` (checked and redacted) and `queryUnredacted` (to aggregate first) in their context.
+- **Manual tools**: `manualTools(...)` gives `search_manual` and `read_manual` over your Markdown manual (sections at `##`/`###`, BM25 search, links into the app).
+- **Scope** (optional): a tenant, a conference. Every tool but `whoami` and unscoped ones names it; you refuse scopes the caller may not work in (`assertAllowed`), build the GraphQL context for the scope (`graphqlContext`) and get every call for the scope's log (`onCall`).
+
+### Data policy
+
+`policy` decides per leaf field: `visible`, `aggregate` (counts of 1–4 read `<5`) or `redacted` (`[redacted]`, `null` stays `null`). Filtering, sorting or searching by a field that is not visible is refused before anything runs; a search may only look at columns the object shows as visible fields, so assistants name them in `search.fields` where others are hidden. Fields returning an interface or union need `__typename` in their selection: their entries are checked and redacted by the type they name. `classificationTable({ types, fallback })` builds the classification from a table: `fallback: "redacted"` fails closed, `fallback: "visible"` redacts only what is listed. `hiddenQueries` leaves root queries out entirely (those about the caller themselves, say). Without a policy everything is visible, which only suits APIs holding nothing about people.
+
+### Use
+
+```ts
+import {
+  classificationTable,
+  dataPolicy,
+  McpRefusal,
+  manualTools,
+  mcpTool,
+  toolsFor,
+} from "@m1212e/rumble/mcp";
+
+const r = rumble({ db, schema, context, mcp: { enabled: true } });
+
+// opt a mutation in
+r.schemaBuilder.mutationField("renameRoom", (t) =>
+  t.field({ /* … */ extensions: mcpTool({ textArguments: ["name"] }) }),
+);
+
+export const mcp = await r.createMcp<Principal>({
+  name: "my-app",
+  version: "1.0.0",
+  instructions: "What the app is and how to work with it.",
+  yoga, // optional: your createYoga(...) when it carries plugins of its own
+  // the request event your context function receives, for this principal and scope
+  graphqlContext: ({ request, principal, scopeId }) => ({
+    request,
+    locals: { mcp: { ...principal, scopeId } },
+  }),
+  auth: {
+    discoveryUrl: "https://auth.example.org/.well-known/openid-configuration",
+    resource: process.env.MCP_RESOURCE, // https://app.example.org/mcp; undefined switches it off (404)
+    resourceName: "My App",
+    principalOf: (payload) => ({ userId: payload.sub }),
+  },
+  whoami: async (principal) => ({ tenants: await reachable(principal) }),
+  scope: {
+    argument: "tenantId",
+    description: "The tenant (see whoami).",
+    assertAllowed: async ({ principal, scopeId }) => {
+      if (!(await mayUse(principal, scopeId)))
+        throw new McpRefusal("Not available.");
+    },
+  },
+  policy: dataPolicy({
+    classify: classificationTable({ types, fallback: "redacted" }).classify,
+    hiddenQueries: ["me"],
+  }),
+  tools: [
+    ...myTools,
+    ...manualTools({
+      appName: "My App",
+      locales: ["en"],
+      defaultLocale: "en",
+      indexOf,
+    }),
+  ],
+  onCall: (record) => db.insert(mcpLog).values(record),
+  reportError: (message, error) => logger.error({ error }, message),
+});
+```
+
+Routes: `POST`/`GET`/`DELETE` on the endpoint → `mcp.handle(request)`, `OPTIONS` → `mcp.preflight()`, `/.well-known/oauth-protected-resource/[...path]` → `mcp.protectedResourceMetadata(path)`, `/.well-known/oauth-authorization-server` → `mcp.authorizationServerMetadata()`. Your session handling must let `mcp.path` through: it carries bearer tokens of its own.
+
+Your context function has to give the principal exactly their rights, confined to the scope: rules see the scope and grant nothing beyond it. That part stays in your app, rumble cannot know your abilities.
+
 ## Usage & client generation
 
 You can use the GraphQL api with any client you like. However, rumble provides a generation api which can output a TypeScript client from a rumble instance. To perform a generation, use the exported function from your rumble instance like this:
