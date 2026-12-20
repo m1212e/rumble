@@ -193,92 +193,16 @@ impl<'a> Compiler<'a> {
             Expr::Value(Value::Bool(true)) => "TRUE".into(),
             Expr::Value(Value::Bool(false)) => "FALSE".into(),
             Expr::And(and) => self.joined(&and.operands, " AND ", "TRUE", scopes)?,
-            Expr::Or(or) => {
-                // the summed search distance, in ORDER BY
-                if or.operands.iter().all(|o| distance(o).is_some()) {
-                    let parts = or
-                        .operands
-                        .iter()
-                        .map(|o| self.expr(o, scopes))
-                        .collect::<Result<Vec<_>>>()?;
-                    return Ok(format!("({})", parts.join(" + ")));
-                }
-                self.joined(&or.operands, " OR ", "FALSE", scopes)?
-            }
+            Expr::Or(or) => self.or(&or.operands, scopes)?,
             Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
             Expr::IsNull(n) => {
                 let (sql, _) = self.operand(&n.expr, scopes, None)?;
                 format!("({sql} IS {}NULL)", if n.negated { "NOT " } else { "" })
             }
-            Expr::BinaryOp(b) => {
-                let op = match b.op {
-                    BinaryOp::Eq => "=",
-                    BinaryOp::Ne => "<>",
-                    BinaryOp::Gt => ">",
-                    BinaryOp::Ge => ">=",
-                    BinaryOp::Lt => "<",
-                    BinaryOp::Le => "<=",
-                    other => return unsupported(format!("operator {other:?}")),
-                };
-                match (b.lhs.as_ref(), b.rhs.as_ref()) {
-                    (Expr::Project(p), v @ Expr::Value(value)) if !value.is_null() => {
-                        return self.projected_compare(p, op, v, scopes);
-                    }
-                    (v @ Expr::Value(value), Expr::Project(p)) if !value.is_null() && matches!(op, "=" | "<>") => {
-                        return self.projected_compare(p, op, v, scopes);
-                    }
-                    _ => {}
-                }
-                let (lhs, rhs) = self.pair(&b.lhs, &b.rhs, scopes)?;
-                format!("({lhs} {op} {rhs})")
-            }
-            Expr::InList(i) => {
-                let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
-                let items: Vec<Value> = match i.list.as_ref() {
-                    Expr::Value(Value::List(items)) => items.clone(),
-                    Expr::List(list) => list
-                        .items
-                        .iter()
-                        .map(|e| match e {
-                            Expr::Value(v) => Ok(v.clone()),
-                            _ => unsupported("an IN list of expressions"),
-                        })
-                        .collect::<Result<_>>()?,
-                    _ => return unsupported("IN with a non-list"),
-                };
-                if items.is_empty() {
-                    return Ok("FALSE".into());
-                }
-                if items.iter().any(|v| matches!(v, Value::Record(_) | Value::List(_))) {
-                    return unsupported("IN with records");
-                }
-                let params: Vec<String> = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect();
-                format!("({lhs} IN ({}))", params.join(", "))
-            }
-            Expr::Like(l) => {
-                if let Some(term) = marker(&l.pattern, crate::sql_bridge::MATCH) {
-                    let (lhs, _) = self.operand(&l.expr, scopes, None)?;
-                    let p = self.param(Value::String(term), Some(&db::Type::Text));
-                    return Ok(format!("({lhs} % {p})"));
-                }
-                let (lhs, ty) = self.operand(&l.expr, scopes, None)?;
-                let (pattern, _) = self.operand(&l.pattern, scopes, ty.as_ref())?;
-                let op = if l.case_insensitive { "ILIKE" } else { "LIKE" };
-                match l.escape {
-                    None => format!("({lhs} {op} {pattern})"),
-                    Some(c) => format!("({lhs} {op} {pattern} ESCAPE '{}')", c.to_string().replace('\'', "''")),
-                }
-            }
-            Expr::StartsWith(s) => {
-                if let Some(term) = marker(&s.prefix, crate::sql_bridge::DISTANCE) {
-                    let (lhs, _) = self.operand(&s.expr, scopes, None)?;
-                    let p = self.param(Value::String(term), Some(&db::Type::Text));
-                    return Ok(format!("COALESCE({lhs}::text <-> {p}, 1)"));
-                }
-                let (lhs, ty) = self.operand(&s.expr, scopes, None)?;
-                let (prefix, _) = self.operand(&s.prefix, scopes, ty.as_ref())?;
-                format!("starts_with({lhs}, {prefix})")
-            }
+            Expr::BinaryOp(b) => self.binary_op(b, scopes)?,
+            Expr::InList(i) => self.in_list(i, scopes)?,
+            Expr::Like(l) => self.like(l, scopes)?,
+            Expr::StartsWith(s) => self.starts_with(s, scopes)?,
             Expr::IsSuperset(s) => {
                 let (lhs, rhs) = self.pair(&s.lhs, &s.rhs, scopes)?;
                 format!("({lhs} @> {rhs})")
@@ -293,6 +217,90 @@ impl<'a> Compiler<'a> {
             }
             other => return unsupported(format!("expression {}", kind(other))),
         })
+    }
+
+    fn or(&mut self, operands: &[Expr], scopes: &[Scope]) -> Result<String> {
+        // the summed search distance, in ORDER BY
+        if operands.iter().all(|o| distance(o).is_some()) {
+            let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
+            return Ok(format!("({})", parts.join(" + ")));
+        }
+        self.joined(operands, " OR ", "FALSE", scopes)
+    }
+
+    fn binary_op(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<String> {
+        let op = match b.op {
+            BinaryOp::Eq => "=",
+            BinaryOp::Ne => "<>",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            other => return unsupported(format!("operator {other:?}")),
+        };
+        match (b.lhs.as_ref(), b.rhs.as_ref()) {
+            (Expr::Project(p), v @ Expr::Value(value)) if !value.is_null() => {
+                return self.projected_compare(p, op, v, scopes);
+            }
+            (v @ Expr::Value(value), Expr::Project(p)) if !value.is_null() && matches!(op, "=" | "<>") => {
+                return self.projected_compare(p, op, v, scopes);
+            }
+            _ => {}
+        }
+        let (lhs, rhs) = self.pair(&b.lhs, &b.rhs, scopes)?;
+        Ok(format!("({lhs} {op} {rhs})"))
+    }
+
+    fn in_list(&mut self, i: &stmt::ExprInList, scopes: &[Scope]) -> Result<String> {
+        let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
+        let items: Vec<Value> = match i.list.as_ref() {
+            Expr::Value(Value::List(items)) => items.clone(),
+            Expr::List(list) => list
+                .items
+                .iter()
+                .map(|e| match e {
+                    Expr::Value(v) => Ok(v.clone()),
+                    _ => unsupported("an IN list of expressions"),
+                })
+                .collect::<Result<_>>()?,
+            _ => return unsupported("IN with a non-list"),
+        };
+        if items.is_empty() {
+            return Ok("FALSE".into());
+        }
+        if items.iter().any(|v| matches!(v, Value::Record(_) | Value::List(_))) {
+            return unsupported("IN with records");
+        }
+        let params: Vec<String> = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect();
+        Ok(format!("({lhs} IN ({}))", params.join(", ")))
+    }
+
+    /// LIKE, or a fuzzy search match (`%`) when the pattern is the marker.
+    fn like(&mut self, l: &stmt::ExprLike, scopes: &[Scope]) -> Result<String> {
+        if let Some(term) = marker(&l.pattern, crate::sql_bridge::MATCH) {
+            let (lhs, _) = self.operand(&l.expr, scopes, None)?;
+            let p = self.param(Value::String(term), Some(&db::Type::Text));
+            return Ok(format!("({lhs} % {p})"));
+        }
+        let (lhs, ty) = self.operand(&l.expr, scopes, None)?;
+        let (pattern, _) = self.operand(&l.pattern, scopes, ty.as_ref())?;
+        let op = if l.case_insensitive { "ILIKE" } else { "LIKE" };
+        Ok(match l.escape {
+            None => format!("({lhs} {op} {pattern})"),
+            Some(c) => format!("({lhs} {op} {pattern} ESCAPE '{}')", c.to_string().replace('\'', "''")),
+        })
+    }
+
+    /// starts_with, or a search distance (`<->`) when the prefix is the marker.
+    fn starts_with(&mut self, s: &stmt::ExprStartsWith, scopes: &[Scope]) -> Result<String> {
+        if let Some(term) = marker(&s.prefix, crate::sql_bridge::DISTANCE) {
+            let (lhs, _) = self.operand(&s.expr, scopes, None)?;
+            let p = self.param(Value::String(term), Some(&db::Type::Text));
+            return Ok(format!("COALESCE({lhs}::text <-> {p}, 1)"));
+        }
+        let (lhs, ty) = self.operand(&s.expr, scopes, None)?;
+        let (prefix, _) = self.operand(&s.prefix, scopes, ty.as_ref())?;
+        Ok(format!("starts_with({lhs}, {prefix})"))
     }
 
     fn joined(&mut self, operands: &[Expr], sep: &str, empty: &str, scopes: &[Scope]) -> Result<String> {
@@ -661,8 +669,7 @@ impl Session {
         outer: &[Scope],
         parent: Option<(&Scope, &RelationMeta, &Resolved)>,
     ) -> Result<(String, Layout)> {
-        let meta = c.meta;
-        let m = meta.model(level.model);
+        let m = c.meta.model(level.model);
         let mut scopes = outer.to_vec();
         scopes.push(scope.clone());
 
@@ -671,22 +678,11 @@ impl Session {
             ColumnAccess::Masked(mask) => Some(mask.clone()),
             ColumnAccess::All => None,
         };
-        let mut items = Vec::new();
-        let mut columns = Vec::new();
         let needed = needed_columns(m, &level, parent.map(|(_, r, _)| r));
-        for col in m.columns.iter().filter(|c| needed.as_ref().is_none_or(|n| n.contains(&c.index))) {
-            let value = c.output(scope, col)?;
-            let visible = where_input::visible(&level.ability, col.index);
-            // keys identify rows (they stay hidden in the output)
-            let item = match visible {
-                _ if level.unmasked || m.primary_key.contains(&col.index) => value,
-                Expr::Value(Value::Bool(true)) => value,
-                Expr::Value(Value::Bool(false)) => "NULL".into(),
-                v => format!("CASE WHEN {} THEN {value} END", c.expr(&v, &scopes)?),
-            };
-            items.push(item);
-            columns.push(col.index);
-        }
+        let read: Vec<&ColumnMeta> =
+            m.columns.iter().filter(|col| needed.as_ref().is_none_or(|n| n.contains(&col.index))).collect();
+        let mut items = read.iter().map(|col| column_item(c, &level, col, scope, &scopes)).collect::<Result<Vec<_>>>()?;
+        let columns = read.iter().map(|col| col.index).collect();
         // whether each mask group matched, to tell hidden from null
         if let Some(mask) = &mask {
             for (group, _) in &mask.groups {
@@ -694,94 +690,138 @@ impl Session {
             }
         }
         let mut relations = Vec::new();
-        if let Some(selection) = level.selection {
-            for child in selection.selection_set() {
-                let Some(relation) = m.relation(child.name()).cloned() else { continue };
-                let key = child.alias().unwrap_or(child.name()).to_string();
-                let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
-                let args = self.list_args(relation.target, &arguments, None).await?;
-                let ability = self.ability(relation.target, &self.inner.read_action).await?;
-                let app_filtered = self
-                    .inner
-                    .abilities
-                    .app_filters
-                    .contains_key(&(relation.target, self.inner.read_action.clone()));
-                let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
-                let offset = args.offset.filter(|o| *o > 0);
-                // related rows only belong to a row if they expose the
-                // columns the relation joins on
-                let joined = filter::and(
-                    relation.target_fields.iter().map(|f| where_input::visible(&ability, *f)).collect(),
-                );
-                let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone(), joined]);
-                let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
-                    (false, _) => (Some(1), None, None),
-                    (true, false) => (limit, offset, None),
-                    (true, true) => (None, None, Some((offset.unwrap_or(0) as usize, limit.map(|l| l.max(0) as usize)))),
-                };
-                let child_scope = Scope { model: relation.target, alias: c.alias() };
-                let child_level = Level {
-                    model: relation.target,
-                    filter,
-                    order: args.order.clone(),
-                    limit: sql_limit,
-                    offset: sql_offset,
-                    ability,
-                    selection: Some(child),
-                    unmasked: app_filtered,
-                };
-                let (rows_sql, layout) =
-                    Box::pin(self.level(c, child_level, &child_scope, &scopes, Some((scope, &relation, &level.ability)))).await?;
-                let item = if relation.many {
-                    format!("(SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json) FROM ({rows_sql}) t)")
-                } else {
-                    format!("(SELECT t.r FROM ({rows_sql}) t)")
-                };
-                items.push(item);
-                relations.push(Child { key, relation, layout, page });
-            }
+        for child in level.selection.iter().flat_map(|s| s.selection_set()) {
+            let Some(relation) = m.relation(child.name()).cloned() else { continue };
+            let (item, child) = self.relation_item(c, child, relation, (scope, &scopes), &level.ability).await?;
+            items.push(item);
+            relations.push(child);
         }
-
-        let mut conditions = vec![c.expr(&level.filter, &scopes)?];
-        if let Some((outer_scope, relation, outer_ability)) = parent {
-            conditions.push(c.join(relation, outer_scope, scope)?);
-            // a row hiding the columns a relation joins on must not reveal it
-            let parent_scopes = &scopes[..scopes.len() - 1];
-            for f in &relation.source_fields {
-                match where_input::visible(outer_ability, *f) {
-                    Expr::Value(Value::Bool(true)) => {}
-                    v => conditions.push(c.expr(&v, parent_scopes)?),
-                }
-            }
-        }
-        let order = level
-            .order
-            .iter()
-            .map(|(e, d)| {
-                let (sql, _) = c.operand(e, &scopes, None)?;
-                Ok(format!("{sql} {}", if *d == Direction::Desc { "DESC" } else { "ASC" }))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut sql = format!(
-            "SELECT {} AS r, {} AS o FROM {} {} WHERE {}",
-            json_array(&items),
-            // without an order there is nothing to keep: skip the window
-            if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {})", order.join(", ")) },
-            c.table(level.model),
-            scope.alias,
-            conditions.join(" AND ")
-        );
-        if !order.is_empty() {
-            sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
-        }
-        if let Some(l) = level.limit {
-            sql.push_str(&format!(" LIMIT {}", l.max(0)));
-        }
-        if let Some(o) = level.offset {
-            sql.push_str(&format!(" OFFSET {}", o.max(0)));
-        }
+        let conditions = row_conditions(c, &level, scope, &scopes, parent)?;
+        let sql = rows_sql(c, &level, scope, &scopes, &items, &conditions)?;
         Ok((sql, Layout { model: level.model, columns, mask, relations }))
     }
+
+    /// The related rows of one row, as a JSON value in the row.
+    async fn relation_item(
+        &self,
+        c: &mut Compiler<'_>,
+        child: SelectionField<'_>,
+        relation: RelationMeta,
+        (scope, scopes): (&Scope, &[Scope]),
+        parent_ability: &Resolved,
+    ) -> Result<(String, Child)> {
+        let key = child.alias().unwrap_or(child.name()).to_string();
+        let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
+        let args = self.list_args(relation.target, &arguments, None).await?;
+        let ability = self.ability(relation.target, &self.inner.read_action).await?;
+        let app_filtered =
+            self.inner.abilities.app_filters.contains_key(&(relation.target, self.inner.read_action.clone()));
+        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let offset = args.offset.filter(|o| *o > 0);
+        // related rows only belong to a row if they expose the columns the
+        // relation joins on
+        let joined = filter::and(relation.target_fields.iter().map(|f| where_input::visible(&ability, *f)).collect());
+        let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone(), joined]);
+        let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
+            (false, _) => (Some(1), None, None),
+            (true, false) => (limit, offset, None),
+            (true, true) => (None, None, Some((offset.unwrap_or(0) as usize, limit.map(|l| l.max(0) as usize)))),
+        };
+        let child_scope = Scope { model: relation.target, alias: c.alias() };
+        let child_level = Level {
+            model: relation.target,
+            filter,
+            order: args.order.clone(),
+            limit: sql_limit,
+            offset: sql_offset,
+            ability,
+            selection: Some(child),
+            unmasked: app_filtered,
+        };
+        let parent = Some((scope, &relation, parent_ability));
+        let (rows_sql, layout) = Box::pin(self.level(c, child_level, &child_scope, scopes, parent)).await?;
+        let item = if relation.many {
+            format!("(SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json) FROM ({rows_sql}) t)")
+        } else {
+            format!("(SELECT t.r FROM ({rows_sql}) t)")
+        };
+        Ok((item, Child { key, relation, layout, page }))
+    }
+}
+
+/// One column of the row; masked columns are `NULL` where hidden. Keys
+/// identify rows, so they are always read (and hidden in the output).
+fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta, scope: &Scope, scopes: &[Scope]) -> Result<String> {
+    let value = c.output(scope, col)?;
+    if level.unmasked || c.meta.model(level.model).primary_key.contains(&col.index) {
+        return Ok(value);
+    }
+    Ok(match where_input::visible(&level.ability, col.index) {
+        Expr::Value(Value::Bool(true)) => value,
+        Expr::Value(Value::Bool(false)) => "NULL".into(),
+        v => format!("CASE WHEN {} THEN {value} END", c.expr(&v, scopes)?),
+    })
+}
+
+/// The level's filter and, for relations, the join to the parent row.
+fn row_conditions(
+    c: &mut Compiler<'_>,
+    level: &Level<'_>,
+    scope: &Scope,
+    scopes: &[Scope],
+    parent: Option<(&Scope, &RelationMeta, &Resolved)>,
+) -> Result<Vec<String>> {
+    let mut conditions = vec![c.expr(&level.filter, scopes)?];
+    if let Some((outer_scope, relation, outer_ability)) = parent {
+        conditions.push(c.join(relation, outer_scope, scope)?);
+        // a row hiding the columns a relation joins on must not reveal it
+        let parent_scopes = &scopes[..scopes.len() - 1];
+        for f in &relation.source_fields {
+            match where_input::visible(outer_ability, *f) {
+                Expr::Value(Value::Bool(true)) => {}
+                v => conditions.push(c.expr(&v, parent_scopes)?),
+            }
+        }
+    }
+    Ok(conditions)
+}
+
+fn rows_sql(
+    c: &mut Compiler<'_>,
+    level: &Level<'_>,
+    scope: &Scope,
+    scopes: &[Scope],
+    items: &[String],
+    conditions: &[String],
+) -> Result<String> {
+    let order = level
+        .order
+        .iter()
+        .map(|(e, d)| {
+            let (sql, _) = c.operand(e, scopes, None)?;
+            Ok(format!("{sql} {}", if *d == Direction::Desc { "DESC" } else { "ASC" }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // without an order there is nothing to keep: skip the window
+    let position =
+        if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {})", order.join(", ")) };
+    let mut sql = format!(
+        "SELECT {} AS r, {position} AS o FROM {} {} WHERE {}",
+        json_array(items),
+        c.table(level.model),
+        scope.alias,
+        conditions.join(" AND ")
+    );
+    if !order.is_empty() {
+        sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+    }
+    if let Some(l) = level.limit {
+        sql.push_str(&format!(" LIMIT {}", l.max(0)));
+    }
+    if let Some(o) = level.offset {
+        sql.push_str(&format!(" OFFSET {}", o.max(0)));
+    }
+    Ok(sql)
 }
 
 /// The columns a level has to return, `None` for all: the selected ones,

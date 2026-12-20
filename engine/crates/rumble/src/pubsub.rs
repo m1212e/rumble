@@ -355,3 +355,36 @@ mod redis_backend {
         Error::new(format!("redis pubsub: {e}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(model: &str, kind: ChangeKind, keys: &[&str]) -> Change {
+        Change { model: model.into(), rows: Some((kind, keys.iter().map(|k| k.to_string()).collect())) }
+    }
+
+    #[test]
+    fn packs_changes() {
+        
+        let changes = ["posts;update;[\"p1\"]", "posts;update;[\"p2\",\"p1\"]", "users", "users;update;[\"u1\"]", "posts;delete;[\"p3\"]"];
+        let messages = pack("i", changes.map(String::from));
+        assert_eq!(messages, ["i:posts;update;[\"p1\",\"p2\"]\nusers\nposts;delete;[\"p3\"]"]);
+        let back: Vec<Change> = unpack(messages[0].split_once(':').unwrap().1).collect();
+        assert_eq!(back.len(), 3);
+        // large batches split at the message limit
+        let many = (0..2000).map(|i| format!("m{i}"));
+        let messages = pack("i", many);
+        assert!(messages.len() > 1 && messages.iter().all(|m| m.len() <= 7000));
+        assert_eq!(messages.iter().map(|m| unpack(m.split_once(':').unwrap().1).count()).sum::<usize>(), 2000);
+    }
+
+    #[test]
+    fn change_messages() {
+        let c = change("posts", ChangeKind::Update, &["p1", "[\"a\",\"1\"]"]);
+        assert_eq!(Change::decode(&c.encode()), c);
+        assert_eq!(Change::decode("posts"), Change::any("posts"));
+        let many = Change { model: "posts".into(), rows: Some((ChangeKind::Delete, vec!["x".repeat(100); 100])) };
+        assert_eq!(many.encode(), "posts", "too long for NOTIFY: any row");
+    }
+}

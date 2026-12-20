@@ -210,123 +210,122 @@ impl Rumble {
         Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
         let gql = match request.method.to_ascii_uppercase().as_str() {
-            "OPTIONS" => {
-                return HttpResponse {
-                    status: 204,
-                    headers: vec![],
-                    body: Body::Bytes(vec![]),
-                };
-            }
-            "GET" => {
-                if let (true, Some(assets), Some(name)) = (config.graphiql, &self.ui, crate::ui::asset_name(&request.url)) {
-                    return crate::ui::serve(assets, name).await;
-                }
-                let params = query_params(&request.url);
-                let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-                let Some(query) = get("query") else {
-                    let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
-                    if config.graphiql && wants_html && self.ui.is_some() {
-                        let path = crate::ui::path_of(&request.url);
-                        return HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::graphiql(path));
-                    }
-                    return HttpResponse::error(400, "missing `query`");
-                };
-                let mut req = async_graphql::Request::new(query);
-                if let Some(name) = get("operationName") {
-                    req = req.operation_name(name);
-                }
-                if let Some(vars) = get("variables") {
-                    match serde_json::from_str(&vars) {
-                        Ok(v) => req = req.variables(async_graphql::Variables::from_json(v)),
-                        Err(_) => return HttpResponse::error(400, "`variables` is not valid JSON"),
-                    }
-                }
-                // a link or an image could otherwise run mutations with the user's cookies
-                if operation(&req) == Some(OperationType::Mutation) {
-                    let mut res = HttpResponse::error(405, "mutations need a POST request");
-                    res.headers.push(("allow".into(), "POST".into()));
-                    return res;
-                }
-                req
-            }
-            method @ ("POST" | "QUERY") => {
-                if !is_json(request.header("content-type")) {
-                    return HttpResponse::error(415, "send the request as application/json");
-                }
-                let req = match serde_json::from_slice::<async_graphql::Request>(&request.body) {
-                    Ok(r) => r,
-                    Err(e) => return HttpResponse::error(400, &format!("invalid request body: {e}")),
-                };
-                // QUERY is safe and cacheable, like GET
-                if method == "QUERY" && operation(&req) == Some(OperationType::Mutation) {
-                    let mut res = HttpResponse::error(405, "mutations need a POST request");
-                    res.headers.push(("allow".into(), "POST".into()));
-                    return res;
-                }
-                req
-            }
-            _ => {
-                let mut res = HttpResponse::error(405, "use GET, POST or QUERY");
-                res.headers.push(("allow".into(), "GET, POST, QUERY".into()));
-                return res;
-            }
+            "OPTIONS" => return HttpResponse { status: 204, headers: vec![], body: Body::Bytes(vec![]) },
+            "GET" => self.get_request(config, request).await,
+            method @ ("POST" | "QUERY") => body_request(request, method),
+            _ => Err(method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
         };
-
+        let gql = match gql {
+            Ok(gql) => gql,
+            Err(response) => return response,
+        };
         let subscription = operation(&gql) == Some(OperationType::Subscription);
-        let accept = request.header("accept").unwrap_or("");
-        if subscription && !accept.contains("text/event-stream") {
-            return HttpResponse::error(
-                406,
-                "subscriptions need `accept: text/event-stream` or a WebSocket",
-            );
+        if subscription && !request.header("accept").unwrap_or("").contains("text/event-stream") {
+            return HttpResponse::error(406, "subscriptions need `accept: text/event-stream` or a WebSocket");
         }
         let ctx = match context(request).await {
             Ok(c) => c,
             Err(e) => return self.context_failed(&e),
         };
         if subscription {
-            // GraphQL over SSE, distinct connections mode
             // live queries build the context again before each run
             let (context, request) = (Arc::new(context), request.clone());
             let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(&request)));
-            let events = self
-                .execute_stream(self.session_refreshing(ctx, "sse", refresh), gql)
-                .map(|r| {
-                    let data = serde_json::to_string(&r).unwrap_or_default();
-                    format!("event: next\ndata: {data}\n\n").into_bytes()
-                })
-                .chain(futures_util::stream::once(async {
-                    b"event: complete\ndata:\n\n".to_vec()
-                }));
-            return HttpResponse {
-                status: 200,
-                headers: vec![
-                    ("content-type".into(), "text/event-stream; charset=utf-8".into()),
-                    ("cache-control".into(), "no-cache".into()),
-                    ("x-accel-buffering".into(), "no".into()),
-                ],
-                body: Body::Stream(events.boxed()),
-            };
+            return self.sse(self.session_refreshing(ctx, "sse", refresh), gql);
         }
         let response = self.execute(self.session_via(ctx, "graphql"), gql).await;
-        let graphql_json = request
-            .header("accept")
-            .is_some_and(|a| a.contains("application/graphql-response+json"));
-        // requests that never ran (syntax or validation errors) are 400 in
-        // the graphql-response+json media type, plain JSON is always 200
-        let status = if graphql_json && response.data == async_graphql::Value::Null && response.is_err() {
-            400
-        } else {
-            200
-        };
-        let ct = if graphql_json {
-            "application/graphql-response+json; charset=utf-8"
-        } else {
-            "application/json; charset=utf-8"
-        };
-        let body = serde_json::to_vec(&response).unwrap_or_default();
-        HttpResponse::new(status, ct, body)
+        json_response(request, &response)
     }
+
+    /// A GraphQL request in the query string; without one, GraphiQL for
+    /// browsers (with `graphiql`) and its assets.
+    async fn get_request(&self, config: &HttpConfig, request: &HttpRequest) -> Result<async_graphql::Request, HttpResponse> {
+        if let (true, Some(assets), Some(name)) = (config.graphiql, &self.ui, crate::ui::asset_name(&request.url)) {
+            return Err(crate::ui::serve(assets, name).await);
+        }
+        let params = query_params(&request.url);
+        let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let Some(query) = get("query") else {
+            let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
+            if config.graphiql && wants_html && self.ui.is_some() {
+                let path = crate::ui::path_of(&request.url);
+                return Err(HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::graphiql(path)));
+            }
+            return Err(HttpResponse::error(400, "missing `query`"));
+        };
+        let mut req = async_graphql::Request::new(query);
+        if let Some(name) = get("operationName") {
+            req = req.operation_name(name);
+        }
+        if let Some(vars) = get("variables") {
+            let vars = serde_json::from_str(&vars).map_err(|_| HttpResponse::error(400, "`variables` is not valid JSON"))?;
+            req = req.variables(async_graphql::Variables::from_json(vars));
+        }
+        // a link or an image could otherwise run mutations with the user's cookies
+        refuse_mutation(req)
+    }
+
+    /// GraphQL over SSE, distinct connections mode.
+    fn sse(&self, session: Arc<crate::Session>, gql: async_graphql::Request) -> HttpResponse {
+        let events = self
+            .execute_stream(session, gql)
+            .map(|r| {
+                let data = serde_json::to_string(&r).unwrap_or_default();
+                format!("event: next\ndata: {data}\n\n").into_bytes()
+            })
+            .chain(futures_util::stream::once(async { b"event: complete\ndata:\n\n".to_vec() }));
+        HttpResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "text/event-stream; charset=utf-8".into()),
+                ("cache-control".into(), "no-cache".into()),
+                ("x-accel-buffering".into(), "no".into()),
+            ],
+            body: Body::Stream(events.boxed()),
+        }
+    }
+}
+
+/// A GraphQL request in a POST or QUERY body.
+fn body_request(request: &HttpRequest, method: &str) -> Result<async_graphql::Request, HttpResponse> {
+    if !is_json(request.header("content-type")) {
+        return Err(HttpResponse::error(415, "send the request as application/json"));
+    }
+    let req = serde_json::from_slice::<async_graphql::Request>(&request.body)
+        .map_err(|e| HttpResponse::error(400, &format!("invalid request body: {e}")))?;
+    // QUERY is safe and cacheable, like GET
+    if method == "QUERY" {
+        return refuse_mutation(req);
+    }
+    Ok(req)
+}
+
+/// Mutations only run on POST.
+fn refuse_mutation(req: async_graphql::Request) -> Result<async_graphql::Request, HttpResponse> {
+    if operation(&req) == Some(OperationType::Mutation) {
+        return Err(method_not_allowed("mutations need a POST request", "POST"));
+    }
+    Ok(req)
+}
+
+fn method_not_allowed(message: &str, allow: &str) -> HttpResponse {
+    let mut res = HttpResponse::error(405, message);
+    res.headers.push(("allow".into(), allow.into()));
+    res
+}
+
+/// Requests that never ran (syntax or validation errors) are 400 in the
+/// graphql-response+json media type; plain JSON is always 200.
+fn json_response(request: &HttpRequest, response: &async_graphql::Response) -> HttpResponse {
+    let graphql_json = request.header("accept").is_some_and(|a| a.contains("application/graphql-response+json"));
+    let never_ran = response.data == async_graphql::Value::Null && response.is_err();
+    let status = if graphql_json && never_ran { 400 } else { 200 };
+    let content_type = if graphql_json {
+        "application/graphql-response+json; charset=utf-8"
+    } else {
+        "application/json; charset=utf-8"
+    };
+    HttpResponse::new(status, content_type, serde_json::to_vec(response).unwrap_or_default())
 }
 
 /// Whether a content type is JSON (`application/json` or `*/*+json`),

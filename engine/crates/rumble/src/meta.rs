@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use toasty_core::schema::app::{FieldTy, ModelId, Schema};
+use toasty_core::schema::app::{FieldTy, ModelId, ModelRoot, Schema};
 use toasty_core::stmt::Type;
 
 use crate::Error;
@@ -159,6 +159,73 @@ pub struct ColumnHints {
     pub enums: Vec<EnumMeta>,
 }
 
+impl ModelMeta {
+    fn read(schema: &Schema, root: &ModelRoot, name: String, hints: &ColumnHints) -> Result<Self, Error> {
+        let id = root.id;
+        let fields = &root.fields;
+        let mut columns = Vec::new();
+        let mut relations = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            let name = field.name.app.clone().unwrap_or_else(|| format!("field{index}"));
+            match &field.ty {
+                FieldTy::Primitive(p) => {
+                    let kind = hints.kinds.get(&(id, index)).copied().unwrap_or_else(|| ScalarKind::from_type(&p.ty));
+                    columns.push(ColumnMeta {
+                        index,
+                        name,
+                        kind,
+                        list: matches!(p.ty, Type::List(_)),
+                        text: p.ty == Type::String && kind == ScalarKind::String && p.storage_ty.is_none(),
+                        ty: p.ty.clone(),
+                        nullable: field.nullable,
+                        primary_key: field.primary_key,
+                    })
+                }
+                FieldTy::BelongsTo(bt) => {
+                    let keys = &bt.foreign_key.fields;
+                    relations.push(RelationMeta {
+                        index,
+                        name,
+                        target: bt.target,
+                        many: false,
+                        nullable: field.nullable || keys.iter().any(|f| fields[f.source.index].nullable),
+                        source_fields: keys.iter().map(|f| f.source.index).collect(),
+                        target_fields: keys.iter().map(|f| f.target.index).collect(),
+                    })
+                }
+                FieldTy::Has(has) => {
+                    // the keys are those of the belongs-to on the other side
+                    let pair = &schema.model(has.target).fields()[has.pair_id.index];
+                    let FieldTy::BelongsTo(bt) = &pair.ty else {
+                        return Err(Error::new(format!("the pair of `{name}` is not a belongs-to relation")));
+                    };
+                    let keys = &bt.foreign_key.fields;
+                    relations.push(RelationMeta {
+                        index,
+                        name,
+                        target: has.target,
+                        many: has.is_many(),
+                        nullable: !has.is_many(),
+                        source_fields: keys.iter().map(|f| f.target.index).collect(),
+                        target_fields: keys.iter().map(|f| f.source.index).collect(),
+                    })
+                }
+                #[allow(unreachable_patterns)]
+                _ => {}
+            }
+        }
+        mark_keys(&mut columns, &relations);
+        Ok(Self {
+            id,
+            name,
+            columns,
+            relations,
+            primary_key: root.primary_key_fields().map(|f| f.id.index).collect(),
+            field_count: fields.len(),
+        })
+    }
+}
+
 impl Meta {
     /// Reads the models of `schema`. `names` overrides the name a model is
     /// addressed by (the TS host keeps its table keys, e.g. `blogPosts`);
@@ -169,121 +236,17 @@ impl Meta {
         hints: &ColumnHints,
     ) -> Result<Self, Error> {
         let mut models = Vec::new();
-        let mut by_name = HashMap::new();
         for model in schema.models() {
             let Some(root) = model.as_root() else { continue };
-            let id = model.id();
-            let name = names
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| model.name().snake_case());
-            let fields = model.fields();
-            let mut columns = Vec::new();
-            let mut relations = Vec::new();
-            for (index, field) in fields.iter().enumerate() {
-                let fname = field
-                    .name
-                    .app
-                    .clone()
-                    .unwrap_or_else(|| format!("field{index}"));
-                match &field.ty {
-                    FieldTy::Primitive(p) => {
-                        let hinted = hints.kinds.get(&(id, index)).copied();
-                        let kind = hinted.unwrap_or_else(|| ScalarKind::from_type(&p.ty));
-                        columns.push(ColumnMeta {
-                            index,
-                            name: fname,
-                            kind,
-                            list: matches!(p.ty, Type::List(_)),
-                            text: p.ty == Type::String && kind == ScalarKind::String && p.storage_ty.is_none(),
-                            ty: p.ty.clone(),
-                            nullable: field.nullable,
-                            primary_key: field.primary_key,
-                        })
-                    }
-                    FieldTy::BelongsTo(bt) => {
-                        let nullable = field.nullable
-                            || bt
-                                .foreign_key
-                                .fields
-                                .iter()
-                                .any(|f| fields[f.source.index].nullable);
-                        relations.push(RelationMeta {
-                            index,
-                            name: fname,
-                            target: bt.target,
-                            many: false,
-                            nullable,
-                            source_fields: bt
-                                .foreign_key
-                                .fields
-                                .iter()
-                                .map(|f| f.source.index)
-                                .collect(),
-                            target_fields: bt
-                                .foreign_key
-                                .fields
-                                .iter()
-                                .map(|f| f.target.index)
-                                .collect(),
-                        })
-                    }
-                    FieldTy::Has(has) => {
-                        let pair = schema.model(has.target).fields()[has.pair_id.index].clone();
-                        let FieldTy::BelongsTo(bt) = &pair.ty else {
-                            return Err(Error::new(format!(
-                                "the pair of `{fname}` is not a belongs-to relation"
-                            )));
-                        };
-                        let many = has.is_many();
-                        relations.push(RelationMeta {
-                            index,
-                            name: fname,
-                            target: has.target,
-                            many,
-                            nullable: !many,
-                            source_fields: bt
-                                .foreign_key
-                                .fields
-                                .iter()
-                                .map(|f| f.target.index)
-                                .collect(),
-                            target_fields: bt
-                                .foreign_key
-                                .fields
-                                .iter()
-                                .map(|f| f.source.index)
-                                .collect(),
-                        })
-                    }
-                    #[allow(unreachable_patterns)]
-                    _ => {}
-                }
-            }
-            let primary_key = root
-                .primary_key_fields()
-                .map(|f| f.id.index)
-                .collect::<Vec<_>>();
-            by_name.insert(name.clone(), id);
-            mark_keys(&mut columns, &relations);
-            models.push(ModelMeta {
-                id,
-                name,
-                columns,
-                relations,
-                primary_key,
-                field_count: fields.len(),
-            });
+            let name = names.get(&model.id()).cloned().unwrap_or_else(|| model.name().snake_case());
+            models.push(ModelMeta::read(schema, root, name, hints)?);
         }
         models.sort_by_key(|m| m.id.0);
         if models.iter().enumerate().any(|(i, m)| m.id.0 != i) {
             return Err(Error::new("embedded models are not supported yet"));
         }
-        Ok(Self {
-            models,
-            by_name,
-            enums: hints.enums.clone(),
-        })
+        let by_name = models.iter().map(|m| (m.name.clone(), m.id)).collect();
+        Ok(Self { models, by_name, enums: hints.enums.clone() })
     }
 
     /// The GraphQL type name of a scalar kind.

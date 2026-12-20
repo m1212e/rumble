@@ -97,6 +97,18 @@ struct Names {
 }
 
 impl Names {
+    fn of(catalog: &Catalog) -> Self {
+        let mut names = Names::default();
+        for (i, model) in catalog.models.iter().enumerate() {
+            let id = ModelId(i);
+            names.models.insert(model.name.clone(), id);
+            for (j, field) in model.fields.iter().enumerate() {
+                names.fields.insert((id, field.name.clone()), j);
+            }
+        }
+        names
+    }
+
     pub fn model(&self, name: &str) -> Result<ModelId, Error> {
         self.models
             .get(name)
@@ -167,216 +179,158 @@ impl Catalog {
     /// Builds the Toasty models, the host name of each and what the Toasty
     /// types do not tell about the columns.
     pub fn build(&self) -> Result<(ModelSet, HashMap<ModelId, String>, ColumnHints), Error> {
+        let names = Names::of(self);
         let mut hints = ColumnHints::default();
-        let mut names = Names::default();
-        for (i, model) in self.models.iter().enumerate() {
-            let id = ModelId(i);
-            names.models.insert(model.name.clone(), id);
-            for (j, field) in model.fields.iter().enumerate() {
-                names.fields.insert((id, field.name.clone()), j);
-            }
-        }
-
-        let mut models: Vec<Model> = Vec::new();
-        for (i, model) in self.models.iter().enumerate() {
-            let id = ModelId(i);
-            let mut fields = Vec::new();
-            let mut pk = Vec::new();
-            // Toasty only queries a has-many through an index on the foreign
-            // key. The index is app-level metadata here (rumble never pushes
-            // the schema), so every belongs-to key gets one.
-            let mut fk_fields = Vec::new();
-
-            for (j, f) in model.fields.iter().enumerate() {
-                let field_id = FieldId {
-                    model: id,
-                    index: j,
-                };
-                let (ty, deferred) = if let Some(bt) = &f.belongs_to {
-                    let target = names.model(&bt.target)?;
-                    let source = names.field(id, &bt.key)?;
-                    fk_fields.push(FieldId {
-                        model: id,
-                        index: source,
-                    });
-                    let target_field = names.field(target, &bt.references)?;
-                    (
-                        FieldTy::BelongsTo(BelongsTo {
-                            target,
-                            expr_ty: stmt::Type::Model(target),
-                            pair: None,
-                            foreign_key: ForeignKey {
-                                fields: vec![ForeignKeyField {
-                                    source: FieldId {
-                                        model: id,
-                                        index: source,
-                                    },
-                                    target: FieldId {
-                                        model: target,
-                                        index: target_field,
-                                    },
-                                }],
-                            },
-                        }),
-                        true,
-                    )
-                } else if let Some(hm) = f.has_many.as_ref().or(f.has_one.as_ref()) {
-                    let target = names.model(&hm.target)?;
-                    let pair = names.field(target, &hm.pair)?;
-                    let many = f.has_many.is_some();
-                    (
-                        FieldTy::Has(Has {
-                            target,
-                            expr_ty: if many {
-                                stmt::Type::List(Box::new(stmt::Type::Model(target)))
-                            } else {
-                                stmt::Type::Model(target)
-                            },
-                            cardinality: if many {
-                                Cardinality::Many {
-                                    singular: Name::new(&hm.target),
-                                }
-                            } else {
-                                Cardinality::One
-                            },
-                            pair_id: FieldId {
-                                model: target,
-                                index: pair,
-                            },
-                        }),
-                        true,
-                    )
-                } else {
-                    let ty =
-                        f.ty.as_deref()
-                            .ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
-                    let enum_kind = f.enum_.as_ref().map(|e| {
-                        let meta = EnumMeta { name: e.name.clone(), values: e.values.clone() };
-                        let index = match hints.enums.iter().position(|x| x.name == meta.name) {
-                            Some(i) => i,
-                            None => {
-                                hints.enums.push(meta);
-                                hints.enums.len() - 1
-                            }
-                        };
-                        ScalarKind::Enum(index)
-                    });
-                    let (ty, storage_ty, kind) = column_type(ty, enum_kind)
-                        .map_err(|e| Error::new(format!("{}.{}: {}", model.name, f.name, e.message())))?;
-                    hints.kinds.insert((id, j), kind);
-                    (
-                        FieldTy::Primitive(FieldPrimitive { ty, storage_ty, serialize: None }),
-                        false,
-                    )
-                };
-
-                if f.primary_key {
-                    pk.push(field_id);
-                }
-
-                fields.push(Field {
-                    id: field_id,
-                    name: FieldName {
-                        app: Some(f.name.clone()),
-                        storage: f.column.clone(),
-                    },
-                    comment: None,
-                    ty,
-                    nullable: f.nullable,
-                    primary_key: f.primary_key,
-                    auto: f.auto.then_some(AutoStrategy::Increment),
-                    versionable: false,
-                    deferred,
-                    constraints: vec![],
-                    variant: None,
-                    shared: None,
-                });
-            }
-
-            if pk.is_empty() {
-                return Err(Error::new(format!(
-                    "model `{}` has no primary key",
-                    model.name
-                )));
-            }
-
-            let pk_index = Index {
-                id: IndexId {
-                    model: id,
-                    index: 0,
-                },
-                name: None,
-                fields: pk
-                    .iter()
-                    .map(|field| IndexField {
-                        field: *field,
-                        op: IndexOp::Eq,
-                        scope: IndexScope::Partition,
-                    })
-                    .collect(),
-                unique: true,
-                primary_key: true,
-            };
-
-            let mut indices = vec![pk_index];
-            for field in fk_fields {
-                indices.push(Index {
-                    id: IndexId {
-                        model: id,
-                        index: indices.len(),
-                    },
-                    name: None,
-                    fields: vec![IndexField {
-                        field,
-                        op: IndexOp::Eq,
-                        scope: IndexScope::Partition,
-                    }],
-                    unique: false,
-                    primary_key: false,
-                });
-            }
-
-            models.push(Model::Root(ModelRoot {
-                id,
-                name: Name::new(&model.name),
-                comment: None,
-                fields,
-                primary_key: PrimaryKey {
-                    fields: pk,
-                    index: IndexId {
-                        model: id,
-                        index: 0,
-                    },
-                },
-                table_name: crate::sql_bridge::table_name(model.schema.as_deref(), &model.table),
-                indices,
-                version_field: None,
-            }));
-        }
-
-        // Point every belongs-to at the has-many that names it as its pair.
-        let pairs: Vec<(FieldId, FieldId)> = models
+        let mut models = self
+            .models
             .iter()
-            .flat_map(|m| m.fields().iter())
-            .filter_map(|f| match &f.ty {
-                FieldTy::Has(has) => Some((has.pair_id, f.id)),
-                _ => None,
-            })
-            .collect();
-        for (belongs_to, has) in pairs {
-            let model = &mut models[belongs_to.model.0];
-            if let FieldTy::BelongsTo(bt) =
-                &mut model.as_root_mut_unwrap().fields[belongs_to.index].ty
-            {
-                bt.pair = Some(has);
-            }
-        }
+            .enumerate()
+            .map(|(i, model)| model.build(ModelId(i), &names, &mut hints))
+            .collect::<Result<Vec<_>, _>>()?;
+        pair_belongs_to(&mut models);
         let mut set = ModelSet::new();
         for model in models {
             set.add(model);
         }
-
         let names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
         Ok((set, names, hints))
+    }
+}
+
+impl CatalogModel {
+    fn build(&self, id: ModelId, names: &Names, hints: &mut ColumnHints) -> Result<Model, Error> {
+        let mut fields = Vec::new();
+        let mut pk = Vec::new();
+        let mut fk_fields = Vec::new();
+        for (j, f) in self.fields.iter().enumerate() {
+            let field_id = FieldId { model: id, index: j };
+            let (ty, deferred) = if let Some(bt) = &f.belongs_to {
+                let ty = belongs_to(id, bt, names)?;
+                if let FieldTy::BelongsTo(b) = &ty {
+                    fk_fields.push(b.foreign_key.fields[0].source);
+                }
+                (ty, true)
+            } else if let Some(has) = f.has_many.as_ref().or(f.has_one.as_ref()) {
+                (has_relation(has, f.has_many.is_some(), names)?, true)
+            } else {
+                let ty = f.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
+                let primitive = primitive(ty, f.enum_.as_ref(), hints)
+                    .map_err(|e| Error::new(format!("{}.{}: {}", self.name, f.name, e.message())))?;
+                hints.kinds.insert((id, j), primitive.1);
+                (FieldTy::Primitive(primitive.0), false)
+            };
+            if f.primary_key {
+                pk.push(field_id);
+            }
+            fields.push(Field {
+                id: field_id,
+                name: FieldName { app: Some(f.name.clone()), storage: f.column.clone() },
+                comment: None,
+                ty,
+                nullable: f.nullable,
+                primary_key: f.primary_key,
+                auto: f.auto.then_some(AutoStrategy::Increment),
+                versionable: false,
+                deferred,
+                constraints: vec![],
+                variant: None,
+                shared: None,
+            });
+        }
+        if pk.is_empty() {
+            return Err(Error::new(format!("model `{}` has no primary key", self.name)));
+        }
+        Ok(Model::Root(ModelRoot {
+            id,
+            name: Name::new(&self.name),
+            comment: None,
+            fields,
+            primary_key: PrimaryKey { fields: pk.clone(), index: IndexId { model: id, index: 0 } },
+            table_name: crate::sql_bridge::table_name(self.schema.as_deref(), &self.table),
+            indices: indices(id, pk, fk_fields),
+            version_field: None,
+        }))
+    }
+}
+
+/// A plain column, and its GraphQL kind.
+fn primitive(ty: &str, enum_: Option<&CatalogEnum>, hints: &mut ColumnHints) -> Result<(FieldPrimitive, ScalarKind), Error> {
+    let enum_kind = enum_.map(|e| ScalarKind::Enum(hints.enum_index(e)));
+    let (ty, storage_ty, kind) = column_type(ty, enum_kind)?;
+    Ok((FieldPrimitive { ty, storage_ty, serialize: None }, kind))
+}
+
+impl ColumnHints {
+    /// The index of the enum, registered on first use.
+    fn enum_index(&mut self, e: &CatalogEnum) -> usize {
+        if let Some(i) = self.enums.iter().position(|x| x.name == e.name) {
+            return i;
+        }
+        self.enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone() });
+        self.enums.len() - 1
+    }
+}
+
+fn belongs_to(model: ModelId, bt: &CatalogBelongsTo, names: &Names) -> Result<FieldTy, Error> {
+    let target = names.model(&bt.target)?;
+    let source = FieldId { model, index: names.field(model, &bt.key)? };
+    let target_field = FieldId { model: target, index: names.field(target, &bt.references)? };
+    Ok(FieldTy::BelongsTo(BelongsTo {
+        target,
+        expr_ty: stmt::Type::Model(target),
+        pair: None,
+        foreign_key: ForeignKey { fields: vec![ForeignKeyField { source, target: target_field }] },
+    }))
+}
+
+fn has_relation(has: &CatalogHasMany, many: bool, names: &Names) -> Result<FieldTy, Error> {
+    let target = names.model(&has.target)?;
+    let pair_id = FieldId { model: target, index: names.field(target, &has.pair)? };
+    let (expr_ty, cardinality) = if many {
+        let singular = Name::new(&has.target);
+        (stmt::Type::List(Box::new(stmt::Type::Model(target))), Cardinality::Many { singular })
+    } else {
+        (stmt::Type::Model(target), Cardinality::One)
+    };
+    Ok(FieldTy::Has(Has { target, expr_ty, cardinality, pair_id }))
+}
+
+/// The primary key index, then one per foreign key: Toasty only queries a
+/// has-many through an index on the foreign key. The index is app-level
+/// metadata here (rumble never pushes the schema), so every belongs-to key
+/// gets one.
+fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<Index> {
+    let index = |index: usize, fields: Vec<FieldId>, primary_key: bool| Index {
+        id: IndexId { model, index },
+        name: None,
+        fields: fields
+            .into_iter()
+            .map(|field| IndexField { field, op: IndexOp::Eq, scope: IndexScope::Partition })
+            .collect(),
+        unique: primary_key,
+        primary_key,
+    };
+    let mut indices = vec![index(0, pk, true)];
+    for (i, field) in foreign_keys.into_iter().enumerate() {
+        indices.push(index(i + 1, vec![field], false));
+    }
+    indices
+}
+
+/// Points every belongs-to at the has-many that names it as its pair.
+fn pair_belongs_to(models: &mut [Model]) {
+    let pairs: Vec<(FieldId, FieldId)> = models
+        .iter()
+        .flat_map(|m| m.fields().iter())
+        .filter_map(|f| match &f.ty {
+            FieldTy::Has(has) => Some((has.pair_id, f.id)),
+            _ => None,
+        })
+        .collect();
+    for (belongs_to, has) in pairs {
+        let model = &mut models[belongs_to.model.0];
+        if let FieldTy::BelongsTo(bt) = &mut model.as_root_mut_unwrap().fields[belongs_to.index].ty {
+            bt.pair = Some(has);
+        }
     }
 }
