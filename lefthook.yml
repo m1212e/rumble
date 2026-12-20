@@ -9,6 +9,10 @@ pre-commit:
     fallow:
       glob: "*.{js,ts,cjs,mjs,jsx,tsx,svelte}"
       run: bunx fallow audit
+    rustfmt:
+      glob: "engine/**/*.rs"
+      run: cargo fmt --manifest-path engine/Cargo.toml --all
+      stage_fixed: true
 
 pre-push:
   parallel: true

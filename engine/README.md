@@ -354,7 +354,23 @@ cargo test -p rumble-rs --all-features # needs DATABASE_URL
 cd ts && bun install && bun test       # needs Postgres (DATABASE_URL or localhost)
 bun run typecheck && bun run test:workerd
 bun run test:pack                      # packed tarball in plain Node
+cargo fmt --all                        # Rust style (rustfmt.toml); the pre-commit hook runs it
 ```
+
+Where things live (every Rust module starts with a comment saying what it does):
+
+| Part                  | Rust (`crates/rumble/src`)                                           | TypeScript (`ts/src`)                    |
+| --------------------- | -------------------------------------------------------------------- | ---------------------------------------- |
+| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`       |
+| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)              |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `abilities.ts`, `filters.ts`             |
+| GraphQL schema        | `graphql/` (config, queries, live queries), `types.rs`, `fields.rs`  | `customTypes.ts`, `types.ts`             |
+| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools), `driver.ts` |
+| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                           |
+| Live queries          | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                              |
+
+The wasm bindings (`crates/rumble-wasm/src`) mirror the TS side: `builder.rs`,
+`engine.rs`, `filters.rs`.
 
 ## Waiting on Toasty
 
