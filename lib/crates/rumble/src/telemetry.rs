@@ -9,9 +9,9 @@
 //!   `graphql.subscribe.event` (one result of it), with
 //!   `graphql.operation.name`, `graphql.operation.type`, `rumble.transport`
 //!   and optionally `graphql.document` and `graphql.variables` (JSON). A
-//!   live query sharing its runs with equal ones reports its first event
+//!   query subscription sharing its runs with equal ones reports its first event
 //!   under its own span and later runs under the group's `graphql.subscribe`
-//!   span (`rumble.transport` `live`);
+//!   span (`rumble.transport` `shared`);
 //! - `rumble.abilities.prepare`, resolving the caller's abilities on a table
 //!   for an action (`rumble.table`, `rumble.action`, `rumble.abilities.*`);
 //! - `rumble.filters.apply`, running application level filters
@@ -27,7 +27,7 @@
 //!
 //! Failed spans carry `otel.status_code` `ERROR` and `otel.status_message`
 //! (the unmasked message). Internal errors are also logged as `error` events,
-//! and live queries log why they run again as `debug` events. Root spans
+//! and query subscriptions log why they run again as `debug` events. Root spans
 //! carry `rumble.instance`, the id other instances know this one by.
 
 use std::sync::Arc;

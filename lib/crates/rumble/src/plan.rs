@@ -634,7 +634,7 @@ impl Session {
         let text = match &self.tx {
             None => {
                 let window = match (&self.inner.sleep, self.transport) {
-                    (Some(sleep), "live") => Some((sleep, crate::batch::LIVE_WINDOW)),
+                    (Some(sleep), "shared") => Some((sleep, crate::batch::SUBSCRIPTION_WINDOW)),
                     _ => None,
                 };
                 self.inner.batcher.read(&self.inner.db, sql, params, window).await?

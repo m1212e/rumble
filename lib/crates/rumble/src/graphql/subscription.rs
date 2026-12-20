@@ -1,10 +1,10 @@
-//! Live queries: run once, then again after each change that concerns
+//! Query subscriptions: run once, then again after each change that concerns
 //! the result.
 
 use super::*;
 use crate::pubsub::{Change, ChangeKind};
 
-/// What a live query reads, to tell which changes concern it.
+/// What a query subscription reads, to tell which changes concern it.
 #[derive(Default)]
 struct Watch {
     /// Every model the selection reads.
@@ -142,7 +142,7 @@ impl<'a> LiveState<'a> {
             }
             let ask = self.ask.clone().expect("lists ask");
             let entered = ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await;
-            tracing::debug!(entered, "live query probed whether changed rows enter its list");
+            tracing::debug!(entered, "query subscription probed whether changed rows enter its list");
             if entered {
                 return true;
             }
@@ -155,7 +155,7 @@ impl<'a> LiveState<'a> {
         match verdict(&self.watch, &self.held, change) {
             Verdict::Skip => Some(false),
             Verdict::Run(reason) => {
-                tracing::debug!(model = %change.model, reason, "live query runs again");
+                tracing::debug!(model = %change.model, reason, "query subscription runs again");
                 Some(true)
             }
             Verdict::Ask(keys) => {
@@ -183,9 +183,9 @@ impl<'a> LiveState<'a> {
     }
 }
 
-/// A live query: runs once, then again after each change that concerns
+/// A query subscription: runs once, then again after each change that concerns
 /// its result (see [`verdict`]).
-pub(super) fn live<'a>(
+pub(super) fn subscription<'a>(
     ctx: ResolverContext<'a>,
     model: ModelId,
     single: Option<String>,

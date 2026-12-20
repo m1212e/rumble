@@ -258,7 +258,7 @@ impl Builder {
         self.schema.objects.last_mut().unwrap()
     }
 
-    /// Implements the list and single queries (and live queries) of `M`:
+    /// Implements the list and single queries (and query subscriptions) of `M`:
     /// `posts(where, orderBy, limit, offset, search)` and `post(id)`.
     pub fn implement_query<M: toasty::schema::Model>(&mut self) -> &mut QueryConfig {
         self.schema.queries.push(QueryConfig::new(M::id()));

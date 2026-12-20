@@ -42,7 +42,7 @@ pub fn pump() {
                 let pending = PENDING.with(Cell::get);
                 let in_flight = IN_FLIGHT.with(Cell::get);
                 // Tasks that wait on JS cannot progress until a promise
-                // settles, and detached tasks (live queries) may be woken by
+                // settles, and detached tasks (query subscriptions) may be woken by
                 // channels: a few extra rounds let those run first.
                 if pending == 0 || in_flight > 0 {
                     idle += 1;

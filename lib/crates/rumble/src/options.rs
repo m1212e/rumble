@@ -74,24 +74,24 @@ pub struct Options {
     /// callers over MCP are AI callers.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub mcp: Option<Toggle<McpConfig>>,
-    /// Ends every subscription (live queries and subscription fields) after
+    /// Ends every subscription (query subscriptions and subscription fields) after
     /// this many seconds with the error code `SUBSCRIPTION_EXPIRED`, so a
     /// client resubscribes and nothing outlives a forgotten or broken
     /// client. Off by default.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub max_subscription_lifetime_seconds: Option<f64>,
-    /// How long a live query waits after a change before it runs again,
+    /// How long a query subscription waits after a change before it runs again,
     /// collecting the changes that arrive meanwhile into one run (default
     /// 100). 0 runs at once.
     #[cfg_attr(feature = "ts", tsify(optional))]
-    pub live_query_debounce_ms: Option<f64>,
-    /// Lets live queries that can't differ (same query, variables and
+    pub subscription_debounce_ms: Option<f64>,
+    /// Lets query subscriptions that can't differ (same query, variables and
     /// resolved abilities, no host code reading the context) share one
     /// run per change (default true).
     #[cfg_attr(feature = "ts", tsify(optional))]
-    pub multiplex_live_queries: Option<bool>,
+    pub multiplex_subscriptions: Option<bool>,
     /// Follows writes made outside rumble (other services, migrations,
-    /// psql) through Postgres logical decoding, so live queries see them
+    /// psql) through Postgres logical decoding, so query subscriptions see them
     /// without announcing them by hand. Needs `wal_level = logical`. Off by
     /// default.
     #[cfg_attr(feature = "ts", tsify(optional))]
@@ -109,12 +109,12 @@ impl Builder {
         self.schema.errors.mask = !api_docs;
         self.max_subscription_lifetime =
             options.max_subscription_lifetime_seconds.filter(|s| *s > 0.0).map(std::time::Duration::from_secs_f64);
-        self.live_query_debounce = match options.live_query_debounce_ms {
+        self.subscription_debounce = match options.subscription_debounce_ms {
             Some(ms) if ms <= 0.0 => None,
             Some(ms) => Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
             None => Some(std::time::Duration::from_millis(100)),
         };
-        self.multiplex_live_queries = options.multiplex_live_queries.unwrap_or(true);
+        self.multiplex_subscriptions = options.multiplex_subscriptions.unwrap_or(true);
         self.change_feed = options.change_feed.and_then(Toggle::options);
         let webhooks = self.http.rest.as_mut().and_then(|r| r.webhooks.take());
         self.http = HttpConfig {

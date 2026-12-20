@@ -12,7 +12,7 @@ describe("drizzle in custom resolvers", async () => {
       db,
       context: () => ({ userId: me.id }),
       pubsub: { publish: (m) => void published.push(m), subscribe: () => {} },
-      liveQueryDebounceMs: 0,
+      subscriptionDebounceMs: 0,
     });
     r.abilityBuilder.users.allow("read");
     r.abilityBuilder.posts

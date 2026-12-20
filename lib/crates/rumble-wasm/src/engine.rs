@@ -108,8 +108,8 @@ impl Engine {
         self.inner.openapi().to_string()
     }
 
-    /// Announces that rows of `table` changed outside the engine, so live
-    /// queries reading it run again. Forwarded like the engine's own writes.
+    /// Announces that rows of `table` changed outside the engine, so query
+    /// subscriptions reading it run again. Forwarded like the engine's own writes.
     pub fn changed(&self, table: &str) {
         self.inner.changed(table);
         runtime::pump();
@@ -140,7 +140,7 @@ impl Engine {
         self.inner.active_subscriptions()
     }
 
-    /// Groups of equal live queries sharing their runs now.
+    /// Groups of equal query subscriptions sharing their runs now.
     #[wasm_bindgen(js_name = sharedSubscriptionGroups)]
     pub fn shared_subscription_groups(&self) -> usize {
         self.inner.shared_subscription_groups()
@@ -366,7 +366,7 @@ impl Transaction {
         Ok(Session { inner: tx.session().clone() })
     }
 
-    /// The host committed: announce the writes to live queries.
+    /// The host committed: announce the writes to query subscriptions.
     pub fn committed(&mut self) -> Promise {
         let tx = self.inner.take();
         runtime::spawn(async move {
@@ -394,7 +394,7 @@ fn request(
     Ok(request)
 }
 
-/// A stream of results (live query responses or server-sent events), pushed
+/// A stream of results (query subscription responses or server-sent events), pushed
 /// to JS once started.
 #[wasm_bindgen]
 pub struct Listener {

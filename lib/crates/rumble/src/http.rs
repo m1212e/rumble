@@ -229,7 +229,7 @@ impl Rumble {
             Err(e) => return self.context_failed(&e),
         };
         if subscription {
-            // live queries build the context again before each run
+            // query subscriptions build the context again before each run
             let (context, request) = (Arc::new(context), request.clone());
             let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(&request)));
             return self.sse(self.session_refreshing(ctx, "sse", refresh), gql);

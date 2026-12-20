@@ -1,10 +1,10 @@
-//! Change notifications for subscriptions and live queries.
+//! Change notifications for subscriptions and query subscriptions.
 //!
 //! The engine announces every write it makes as a change of the written
-//! model, with the primary keys of the written rows. A live query runs
+//! model, with the primary keys of the written rows. A query subscription runs
 //! again when a change concerns a row it holds; an insert, or an update of
 //! a row it does not hold, re-runs it only if the row can enter it (see
-//! `graphql::live`). A change without keys re-runs every live query that
+//! `graphql::subscription`). A change without keys re-runs every query subscription that
 //! reads the model. Writes made outside the engine are announced with
 //! [`crate::Rumble::changed`] and [`crate::Rumble::changed_rows`]. To share
 //! changes between several server instances, a host forwards announcements

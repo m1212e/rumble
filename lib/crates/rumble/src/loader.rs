@@ -347,7 +347,7 @@ impl Session {
         })
     }
 
-    /// Announces a write of these rows of `model` to live queries.
+    /// Announces a write of these rows of `model` to query subscriptions.
     pub(crate) fn changed(&self, model: ModelId, kind: crate::pubsub::ChangeKind, keys: &[Vec<Value>]) {
         let keys = keys.iter().map(|k| key_text(k)).collect();
         self.announce(crate::pubsub::Change {

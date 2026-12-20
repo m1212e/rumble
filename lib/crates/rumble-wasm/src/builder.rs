@@ -402,7 +402,7 @@ impl EngineBuilder {
     }
 
     /// `sleep(ms)` resolves after `ms`: the timer for subscription lifetimes
-    /// and live query windows. Also lets live queries share runs.
+    /// and query subscription windows. Also lets query subscriptions share runs.
     pub fn timers(&self, sleep: Function) -> Result<(), JsValue> {
         let sleep = Arc::new(SendWrapper::new(sleep));
         with(self, |b| {
@@ -416,7 +416,7 @@ impl EngineBuilder {
                     }
                 }))
             }));
-            // shared live queries run as background tasks of the runtime
+            // shared query subscriptions run as background tasks of the runtime
             b.spawn = Some(Arc::new(runtime::spawn_detached));
             Ok(())
         })

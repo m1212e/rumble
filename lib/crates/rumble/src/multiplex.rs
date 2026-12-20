@@ -1,4 +1,4 @@
-//! Shared live queries: subscriptions whose results can't differ run once
+//! Shared query subscriptions: subscriptions whose results can't differ run once
 //! and fan their results out.
 //!
 //! A subscription starts alone. After its first result its session knows
@@ -179,14 +179,14 @@ impl Rumble {
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
         // an AI member (over MCP, say) shares runs with AI callers only
-        let runner = Arc::new(Session::new(self.inner.clone(), session.ctx(), "live", None).with_ai(session.is_ai()));
+        let runner = Arc::new(Session::new(self.inner.clone(), session.ctx(), "shared", None).with_ai(session.is_ai()));
         let checker = runner.clone();
         let trace = runner.errors.clone();
         // the group's runs report under a `graphql.subscribe` span of its own
-        // (transport `live`), a trace that follows from the member that began
+        // (transport `shared`), a trace that follows from the member that began
         // it, which may end first
         let span = self.operation_span(&runner, &spec.request(), true, true);
-        tracing::debug!(groups = groups.len() + 1, "live query group starts");
+        tracing::debug!(groups = groups.len() + 1, "query subscription group starts");
         let mut results =
             crate::telemetry::in_span(span.clone(), self.schema.execute_stream(spec.request().data(runner)));
         let (tx, rx) = watch::channel(None);

@@ -27,5 +27,5 @@ Not ported, because the engine has no such code:
 ## App-shaped fixtures
 
 `fixtures/conference.test.ts` is new: a conference app shaped like CHASE
-(deep per-row rules, a conference following one live query, servers linked by
-live queries with a machine token, a server-rendered page of operations).
+(deep per-row rules, a conference following one query subscription, servers linked by
+query subscriptions with a machine token, a server-rendered page of operations).

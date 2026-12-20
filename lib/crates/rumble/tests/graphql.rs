@@ -149,7 +149,7 @@ async fn searches_with_trigrams() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn live_queries_follow_changes() {
+async fn query_subscriptions_follow_changes() {
     use futures_util::StreamExt;
     use std::time::Duration;
     let Some(mut b) = setup("live").await else { return };
@@ -214,7 +214,7 @@ async fn live_queries_follow_changes() {
     rumble.updated("posts", ["p2"]);
     let entered = next(&mut list).await.expect("the row entered");
     assert_eq!(serde_json::to_value(&entered.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }]));
-    // equal live queries share one run per change; a run still waiting
+    // equal query subscriptions share one run per change; a run still waiting
     // out its debounce window settles first
     assert_eq!(rumble.shared_subscription_groups(), 2); // the user and the list
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -639,7 +639,7 @@ async fn rest_methods_and_relation_depth() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn equal_live_queries_share_runs() {
+async fn equal_query_subscriptions_share_runs() {
     use futures_util::StreamExt;
     use std::time::Duration;
     let Some(mut b) = setup("multiplex").await else { return };
@@ -852,7 +852,7 @@ async fn a_cancelled_read_does_not_hold_up_equal_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn shared_live_queries_follow_each_members_abilities() {
+async fn shared_query_subscriptions_follow_each_members_abilities() {
     use futures_util::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -1004,7 +1004,7 @@ async fn refused_writes_are_undone_without_transactions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ai_callers_share_live_query_runs() {
+async fn ai_callers_share_query_subscription_runs() {
     use futures_util::StreamExt;
     use std::time::Duration;
     let Some(mut b) = setup("multiplex_ai").await else { return };

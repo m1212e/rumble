@@ -3,8 +3,8 @@
 //!
 //! A transaction session runs its statements through its own Toasty `Db`
 //! over that one connection. Toasty's own transactions inside it (e.g. a
-//! cascading delete) become savepoints. Writes are announced to live
-//! queries once the transaction commits.
+//! cascading delete) become savepoints. Writes are announced to query
+//! subscriptions once the transaction commits.
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -168,8 +168,8 @@ impl Session {
 
     /// Joins a transaction the host opened on a connection of `driver`
     /// (e.g. a Drizzle transaction's client). The host commits or rolls
-    /// back; call [`Transaction::commit`] after it committed, so live
-    /// queries hear of the writes.
+    /// back; call [`Transaction::commit`] after it committed, so query
+    /// subscriptions hear of the writes.
     pub async fn join(&self, driver: impl Driver) -> Result<Transaction, Error> {
         let conn = crate::sql_bridge::Bridge(driver).connect(&ConnectContext::default()).await?;
         self.transaction_on(Arc::new(tokio::sync::Mutex::new(Some(conn)))).await
@@ -257,7 +257,7 @@ impl Transaction {
     }
 
     /// Commits (when rumble opened the transaction), then announces the
-    /// writes to live queries.
+    /// writes to query subscriptions.
     pub async fn commit(mut self) -> Result<(), Error> {
         self.done = true;
         if let Some(conn) = self.owned.take() {

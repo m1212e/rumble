@@ -103,13 +103,13 @@ pub struct Builder {
     pub ai_detect: Option<AiDetect>,
     /// Ends subscriptions after this long (see [`Options`]).
     pub max_subscription_lifetime: Option<std::time::Duration>,
-    /// Waits, for subscription lifetimes and live query windows (default:
+    /// Waits, for subscription lifetimes and query subscription windows (default:
     /// tokio's timer; hosts without one, like wasm, pass theirs).
     pub sleep: Option<webhook::Sleep>,
-    /// Runs shared live queries in the background (default: `tokio::spawn`).
+    /// Runs shared query subscriptions in the background (default: `tokio::spawn`).
     pub spawn: Option<webhook::Spawn>,
-    /// Lets equal live queries share their runs (default on).
-    pub multiplex_live_queries: bool,
+    /// Lets equal query subscriptions share their runs (default on).
+    pub multiplex_subscriptions: bool,
     /// The files of GraphiQL and the API reference (compiled in with the
     /// feature `ui`; `None` serves neither page).
     pub ui_assets: Option<ui::Assets>,
@@ -117,8 +117,8 @@ pub struct Builder {
     /// (see [`change_feed`]).
     pub change_feed: Option<change_feed::ChangeFeed>,
     /// Collects the changes that arrive within this window into one run of
-    /// a live query (default 100 ms).
-    pub live_query_debounce: Option<std::time::Duration>,
+    /// a query subscription (default 100 ms).
+    pub subscription_debounce: Option<std::time::Duration>,
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
     pub on_mcp_call: Option<mcp::McpCallHook>,
@@ -182,10 +182,10 @@ impl Builder {
             max_subscription_lifetime: None,
             sleep: default_sleep(),
             spawn: default_spawn(),
-            multiplex_live_queries: true,
+            multiplex_subscriptions: true,
             change_feed: None,
             ui_assets: ui::embedded(),
-            live_query_debounce: Some(std::time::Duration::from_millis(100)),
+            subscription_debounce: Some(std::time::Duration::from_millis(100)),
             on_mcp_call: None,
             clock: default_clock(),
             atomic_writes: true,
@@ -264,7 +264,7 @@ impl Builder {
             limits: self.schema.limits.clone(),
             ai_detect: self.ai_detect,
             sleep: self.sleep.clone(),
-            debounce: self.live_query_debounce,
+            debounce: self.subscription_debounce,
             tx_connections: Default::default(),
             tx_slots: Arc::new(tokio::sync::Semaphore::new(tx_slots)),
             atomic_writes: self.atomic_writes,
@@ -285,7 +285,7 @@ impl Builder {
             sleep: self.sleep,
             active: Default::default(),
             spawn: self.spawn,
-            multiplex: self.multiplex_live_queries,
+            multiplex: self.multiplex_subscriptions,
             groups: Default::default(),
         });
         Ok(Rumble {
@@ -515,7 +515,7 @@ impl Rumble {
         Arc::new(Session::new(self.inner.clone(), ctx, transport, None))
     }
 
-    /// A session whose live queries build the context again with `refresh`
+    /// A session whose query subscriptions build the context again with `refresh`
     /// before each run, so they follow the caller's current rights (a
     /// revoked token ends them). WebSocket and SSE subscriptions get one.
     pub fn session_refreshing(&self, ctx: Ctx, transport: &'static str, refresh: session::Refresh) -> Arc<Session> {
@@ -649,7 +649,7 @@ impl Rumble {
         self.subscriptions.groups.len()
     }
 
-    /// Subscriptions running now (live queries and subscription fields, on
+    /// Subscriptions running now (query subscriptions and subscription fields, on
     /// every transport), e.g. to watch for leaks.
     pub fn active_subscriptions(&self) -> usize {
         self.subscriptions.active.load(std::sync::atomic::Ordering::Relaxed)
@@ -689,27 +689,27 @@ impl Rumble {
     }
 
     /// Announces that rows of `table` changed outside the engine, e.g. by raw
-    /// SQL, so every live query reading it runs again. Forwarded like the
+    /// SQL, so every query subscription reading it runs again. Forwarded like the
     /// engine's own writes. When you know the rows, [`Rumble::updated`],
-    /// [`Rumble::inserted`] and [`Rumble::deleted`] re-run only the live
-    /// queries they concern.
+    /// [`Rumble::inserted`] and [`Rumble::deleted`] re-run only the query
+    /// subscriptions they concern.
     pub fn changed(&self, table: &str) {
         self.inner.pubsub.publish(pubsub::Change::any(self.model_name(table)));
     }
 
     /// Announces updates of these rows (by primary key; an array of values
-    /// for composite keys): live queries holding one of them run again, and
+    /// for composite keys): query subscriptions holding one of them run again, and
     /// list queries they may now enter.
     pub fn updated<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
         self.changed_rows(table, pubsub::ChangeKind::Update, keys);
     }
 
-    /// Announces new rows: live queries they may enter run again.
+    /// Announces new rows: query subscriptions they may enter run again.
     pub fn inserted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
         self.changed_rows(table, pubsub::ChangeKind::Insert, keys);
     }
 
-    /// Announces deleted rows: live queries holding one of them run again.
+    /// Announces deleted rows: query subscriptions holding one of them run again.
     pub fn deleted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
         self.changed_rows(table, pubsub::ChangeKind::Delete, keys);
     }

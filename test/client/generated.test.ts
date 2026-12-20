@@ -13,7 +13,7 @@ describe("generated client", async () => {
   const r = await rumble({
     db,
     context: () => ({ userId: me.id }),
-    liveQueryDebounceMs: 0,
+    subscriptionDebounceMs: 0,
   });
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.posts

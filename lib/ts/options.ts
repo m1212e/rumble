@@ -168,8 +168,8 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
     rest,
     mcp: withConfirmSecret(options.mcp),
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
-    liveQueryDebounceMs: options.liveQueryDebounceMs,
-    multiplexLiveQueries: options.multiplexLiveQueries,
+    subscriptionDebounceMs: options.subscriptionDebounceMs,
+    multiplexSubscriptions: options.multiplexSubscriptions,
     changeFeed: options.changeFeed,
   });
   builder.timers(sleep);

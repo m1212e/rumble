@@ -1,5 +1,5 @@
 // App-shaped fixtures for what CHASE leans on: a whole conference following
-// one live query, servers linked by live queries with a machine token, rules
+// one query subscription, servers linked by query subscriptions with a machine token, rules
 // reaching rows through several relations, and pages that send many
 // operations at once while rendering on the server.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -124,7 +124,7 @@ describe("deep per-row rules", async () => {
   });
 });
 
-describe("a conference following one live query", async () => {
+describe("a conference following one query subscription", async () => {
   const delegates = 200;
   const a = await app({ conferences: 1, perConference: delegates + 6 });
   const query =
@@ -163,7 +163,7 @@ describe("a conference following one live query", async () => {
   }, 30_000);
 });
 
-describe("live queries of several conferences at once", async () => {
+describe("query subscriptions of several conferences at once", async () => {
   const a = await app({ conferences: 3, perConference: 20 });
 
   test("runs batched into one statement keep every caller's rows apart", async () => {
@@ -195,11 +195,11 @@ describe("live queries of several conferences at once", async () => {
   });
 });
 
-describe("servers linked by live queries", async () => {
+describe("servers linked by query subscriptions", async () => {
   // the main app, served over HTTP
   const main = await app({ conferences: 1, perConference: 10 });
   const server = Bun.serve({ port: 0, fetch: (req) => main.r.handle(req) });
-  // a second app keeps a copy of the speakers list, fed by a live query on
+  // a second app keeps a copy of the speakers list, fed by a query subscription on
   // the main app it reads with a machine token
   const mirror = await app({ conferences: 1, perConference: 10 });
   afterAll(() => server.stop(true));

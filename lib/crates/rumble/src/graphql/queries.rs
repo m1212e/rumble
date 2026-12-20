@@ -1,15 +1,15 @@
 //! The generated list, single and count queries and how they read.
 
-use super::live::{Ask, Run, live};
+use super::subscription::{Ask, Run, subscription};
 use super::*;
 
 /// The fields one `query()` adds: the list and single query, and both
-/// again as live queries.
+/// again as query subscriptions.
 pub(super) struct ModelQueries {
     pub list: Field,
     pub single: Field,
-    pub live_list: SubscriptionField,
-    pub live_single: SubscriptionField,
+    pub list_subscription: SubscriptionField,
+    pub single_subscription: SubscriptionField,
 }
 
 pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Result<ModelQueries, Error> {
@@ -30,25 +30,26 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
     let single_description = format!("Get a single {} by its id", singular(&m.name));
 
     let list = list_query(q, &list_name, type_name);
-    let mut live_list = live_list_query(q, &list_name, type_name);
+    let mut list_subscription = list_subscription(q, &list_name, type_name);
     for input in list_inputs(type_name, true, searchable) {
-        live_list = live_list.argument(input);
+        list_subscription = list_subscription.argument(input);
     }
 
     let pk: Vec<String> = m.primary_key.iter().map(|i| m.column_by_index(*i).unwrap().name.clone()).collect();
     let not_found: Arc<str> = format!("{single_name} not found").into();
     let mut single = single_query(q, &single_name, type_name, pk.clone(), not_found.clone());
-    let mut live_single = live_single_query(q, &single_name, type_name, pk.clone(), not_found);
+    let mut single_subscription = single_subscription(q, &single_name, type_name, pk.clone(), not_found);
     for name in pk {
         single = single.argument(InputValue::new(name.clone(), TypeRef::named_nn(TypeRef::ID)));
-        live_single = live_single.argument(InputValue::new(name, TypeRef::named_nn(TypeRef::ID)));
+        single_subscription = single_subscription.argument(InputValue::new(name, TypeRef::named_nn(TypeRef::ID)));
     }
 
     Ok(ModelQueries {
         list: relation_args(list, type_name, true, searchable).description(&list_description),
-        live_list: live_list.description(format!("{list_description}, again whenever they change")),
+        list_subscription: list_subscription.description(format!("{list_description}, again whenever they change")),
         single: single.description(&single_description),
-        live_single: live_single.description(format!("{single_description}, again whenever it changes")),
+        single_subscription: single_subscription
+            .description(format!("{single_description}, again whenever it changes")),
     })
 }
 
@@ -64,7 +65,7 @@ fn list_query(q: &QueryConfig, name: &str, type_name: &str) -> Field {
     })
 }
 
-fn live_list_query(q: &QueryConfig, name: &str, type_name: &str) -> SubscriptionField {
+fn list_subscription(q: &QueryConfig, name: &str, type_name: &str) -> SubscriptionField {
     let (model, action) = (q.model, q.list_action.clone());
     SubscriptionField::new(name, TypeRef::named_nn_list_nn(type_name), move |ctx| {
         let (run_action, ask_action) = (action.clone(), action.clone());
@@ -82,7 +83,7 @@ fn live_list_query(q: &QueryConfig, name: &str, type_name: &str) -> Subscription
                 may_enter(&session, model, field, action.as_deref(), &keys).await.unwrap_or(true)
             })
         });
-        live(ctx, model, None, run, Some(ask))
+        subscription(ctx, model, None, run, Some(ask))
     })
 }
 
@@ -99,7 +100,7 @@ fn single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, n
     })
 }
 
-fn live_single_query(
+fn single_subscription(
     q: &QueryConfig,
     name: &str,
     type_name: &str,
@@ -118,7 +119,7 @@ fn live_single_query(
                 Ok((FieldValue::owned_any(RowRef(row.clone())), vec![row]))
             })
         });
-        live(ctx, model, Some(watched), run, None)
+        subscription(ctx, model, Some(watched), run, None)
     })
 }
 

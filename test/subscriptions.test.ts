@@ -77,7 +77,7 @@ async function yields(it: AsyncIterator<unknown>, ms = 300) {
   ]);
 }
 
-describe("live queries", async () => {
+describe("query subscriptions", async () => {
   test("a single entity follows updates made through mutations", async () => {
     const { r, data, me } = await setup();
     const comment = data.comments[0]!;
@@ -143,7 +143,7 @@ describe("live queries", async () => {
     await sub2.return!();
   });
 
-  test("changes with ids re-run only the live queries they concern", async () => {
+  test("changes with ids re-run only the query subscriptions they concern", async () => {
     const { r, db, data, me } = await setup();
     const [mine, other] = data.comments;
     const single = r.subscribe(
@@ -186,7 +186,7 @@ describe("live queries", async () => {
     await list.return!();
   });
 
-  test("equal live queries share one run per change", async () => {
+  test("equal query subscriptions share one run per change", async () => {
     const { r, db, data, me } = await setup();
     const other = data.users.find(
       (u) => u.id !== me.id && data.posts.some((p) => p.ownerId === u.id),
@@ -374,7 +374,7 @@ describe("live queries", async () => {
     const me = data.users[0]!;
     let revoked = false;
     // the context comes from the connection params, and is built again
-    // before each run of a live query
+    // before each run of a query subscription
     const r = await rumble({
       db: seeded.db,
       context: (_request, { connectionParams }) => {
@@ -445,7 +445,7 @@ describe("live queries", async () => {
       payload: { data: { comment: { text: "ws" } } },
     });
 
-    // a revoked token ends the live query at its next run
+    // a revoked token ends the query subscription at its next run
     revoked = true;
     r.changed("comments");
     await until(4);

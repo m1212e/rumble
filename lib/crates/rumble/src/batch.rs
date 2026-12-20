@@ -1,7 +1,7 @@
 //! Reads with the same statement, sent at the same moment, go to Postgres
 //! as one.
 //!
-//! When a change reaches many live queries at once (a whole conference
+//! When a change reaches many query subscriptions at once (a whole conference
 //! following one speakers list), each group runs the same planned SQL, only
 //! with other parameters, the caller's id in a rule for instance. Each read
 //! of a statement waits a few scheduler turns for others; the first done
@@ -30,8 +30,8 @@ use crate::error::Error;
 
 /// Scheduler turns the first read of a statement waits for others.
 const TURNS: usize = 4;
-/// How long live query runs wait for others of the same statement.
-pub(crate) const LIVE_WINDOW: Duration = Duration::from_millis(5);
+/// How long query subscription runs wait for others of the same statement.
+pub(crate) const SUBSCRIPTION_WINDOW: Duration = Duration::from_millis(5);
 /// At most this many parameter sets in one statement (Postgres takes up to
 /// 65535 parameters).
 const MAX_PARAMS: usize = 30_000;
@@ -47,7 +47,7 @@ impl Batcher {
     /// The text the statement `sql` (one row, one text column) returns for
     /// `params`.
     /// `window`, if given, is how long the first read waits for others
-    /// besides the scheduler turns: live query runs pass one, since each
+    /// besides the scheduler turns: query subscription runs pass one, since each
     /// group wakes from a timer of its own.
     pub async fn read(
         &self,

@@ -18,8 +18,8 @@ use crate::meta::{Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::session::Session;
 
 mod config;
-mod live;
 mod queries;
+mod subscription;
 
 pub use config::*;
 
@@ -523,7 +523,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     for q in &config.queries {
         let fields = queries::model_queries(&meta, q, &names)?;
         query = query.field(fields.list).field(fields.single);
-        subscription = subscription.field(fields.live_list).field(fields.live_single);
+        subscription = subscription.field(fields.list_subscription).field(fields.single_subscription);
     }
     for c in &config.counts {
         query = query.field(queries::count_query(&meta, c, &names));

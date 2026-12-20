@@ -67,7 +67,7 @@ pub async fn rumble<D: Driver>(
     /// audit log of what agents did.
     #[builder(with = |f: impl Fn(crate::McpCall, &crate::Ctx) + Send + Sync + 'static| Arc::new(f) as crate::McpCallHook)]
     on_mcp_call: Option<crate::McpCallHook>,
-    /// Shares changes with other instances so their live queries see them:
+    /// Shares changes with other instances so their query subscriptions see them:
     /// [`crate::pubsub::PostgresPubSub`], [`crate::pubsub::RedisPubSub`] or your own.
     #[builder(with = |p: impl PubSubBackend| Arc::new(p) as Arc<dyn PubSubBackend>)]
     pubsub: Option<Arc<dyn PubSubBackend>>,
@@ -76,11 +76,11 @@ pub async fn rumble<D: Driver>(
     /// Ends every subscription after this long with the error code
     /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
     max_subscription_lifetime: Option<std::time::Duration>,
-    /// Collects the changes arriving within this window into one live
-    /// query run (default 100 ms; zero runs at once).
-    live_query_debounce: Option<std::time::Duration>,
-    /// Lets equal live queries share their runs (default true).
-    multiplex_live_queries: Option<bool>,
+    /// Collects the changes arriving within this window into one query
+    /// subscription run (default 100 ms; zero runs at once).
+    subscription_debounce: Option<std::time::Duration>,
+    /// Lets equal query subscriptions share their runs (default true).
+    multiplex_subscriptions: Option<bool>,
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`).
     change_feed: Option<crate::change_feed::ChangeFeed>,
@@ -99,8 +99,8 @@ pub async fn rumble<D: Driver>(
         rest: rest.map(Toggle::With),
         mcp: mcp.map(Toggle::With),
         max_subscription_lifetime_seconds: max_subscription_lifetime.map(|d| d.as_secs_f64()),
-        live_query_debounce_ms: live_query_debounce.map(|d| d.as_secs_f64() * 1000.0),
-        multiplex_live_queries,
+        subscription_debounce_ms: subscription_debounce.map(|d| d.as_secs_f64() * 1000.0),
+        multiplex_subscriptions,
         change_feed: change_feed.map(Toggle::With),
     });
     b.schema.errors.report = on_error;

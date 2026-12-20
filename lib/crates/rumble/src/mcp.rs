@@ -17,7 +17,7 @@
 //!   (`rumble://post/{id}`): `resources/read` returns the row as JSON, and
 //!   `subscriptions/listen` with `resourceSubscriptions` streams
 //!   `notifications/resources/updated` whenever a subscribed row changes
-//!   (a live query per URI, through the caller's abilities).
+//!   (a query subscription per URI, through the caller's abilities).
 //!
 //! Speaks protocol 2026-07-28 (stateless, `server/discover`) and the
 //! `initialize` based versions before it. Answers with JSON; only
@@ -834,7 +834,7 @@ impl Rumble {
 
     /// `subscriptions/listen`: acknowledges the resources it can follow,
     /// then streams `notifications/resources/updated` for each change, as
-    /// server-sent events, until the client goes away or the live queries
+    /// server-sent events, until the client goes away or the query subscriptions
     /// end (e.g. at the subscription lifetime).
     async fn listen(
         &self,
@@ -854,7 +854,7 @@ impl Rumble {
             return Err(Fail::new(
                 400,
                 -32602,
-                format!("listen to at most {MAX_LISTENED} resources per request (each is a live query)"),
+                format!("listen to at most {MAX_LISTENED} resources per request (each is a query subscription)"),
             ));
         }
         let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();

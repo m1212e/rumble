@@ -74,7 +74,7 @@ impl Rumble {
     /// Serves one WebSocket connection. `incoming` yields the client's text
     /// messages; `context` builds the request context from the payload of
     /// the client's `connection_init` (e.g. a token) and may refuse it.
-    /// Live queries call it again before each run, so they follow the
+    /// Query subscriptions call it again before each run, so they follow the
     /// caller's current rights; when it fails, they end. The
     /// returned stream yields what to send, ending when the socket should
     /// close.

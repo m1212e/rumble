@@ -26,7 +26,7 @@ pub(crate) struct Inner {
     /// Tells AI callers apart, besides requests over MCP.
     pub ai_detect: Option<crate::AiDetect>,
     pub sleep: Option<crate::webhook::Sleep>,
-    /// The window collecting changes into one live query run.
+    /// The window collecting changes into one query subscription run.
     pub debounce: Option<std::time::Duration>,
     /// Idle connections for transactions rumble opens.
     pub tx_connections: crate::tx::Idle,
@@ -38,7 +38,7 @@ pub(crate) struct Inner {
     pub batcher: crate::batch::Batcher,
 }
 
-/// Builds the caller's context again, for live queries that outlast the
+/// Builds the caller's context again, for query subscriptions that outlast the
 /// request (see [`crate::Rumble::session_refreshing`]).
 pub type Refresh = Arc<dyn Fn() -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
 
@@ -52,7 +52,7 @@ pub struct Session {
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
     /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
     pub(crate) transport: &'static str,
-    /// What the request's results depend on, to share live query reads.
+    /// What the request's results depend on, to share query subscription reads.
     touched: std::sync::Mutex<Touched>,
     /// The transaction this session runs in.
     pub(crate) tx: Option<Arc<crate::tx::TxState>>,
@@ -84,7 +84,7 @@ impl Session {
     }
 
     /// The same session for a caller who is (or is not) an AI, whatever
-    /// its transport says: a shared live query runs for its members.
+    /// its transport says: a shared query subscription runs for its members.
     pub(crate) fn with_ai(self, ai: bool) -> Self {
         *self.abilities.write().unwrap() = Arc::new(RequestAbilities::new(self.inner.abilities.clone(), ai));
         self
@@ -134,7 +134,7 @@ impl Session {
         self.abilities.read().unwrap().clone()
     }
 
-    /// Before a live query runs again: builds the context again when the
+    /// Before a query subscription runs again: builds the context again when the
     /// session can, and resolves the abilities afresh either way. Fails
     /// when the context can't be built any more (e.g. a revoked token).
     pub(crate) async fn renew(&self) -> Result<(), Error> {

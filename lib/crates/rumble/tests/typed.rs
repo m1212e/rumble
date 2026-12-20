@@ -423,7 +423,7 @@ async fn custom_fields() {
     assert_eq!(json["allPosts"], serde_json::json!([{ "id": "p3", "title": "B1" }]));
 }
 
-/// Two instances sharing changes: a live query on one sees a write on the other.
+/// Two instances sharing changes: a query subscription on one sees a write on the other.
 #[cfg(any(feature = "postgres", feature = "redis"))]
 async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble::PubSubBackend) {
     use futures_util::StreamExt;

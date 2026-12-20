@@ -66,7 +66,7 @@ const User = r.implementObject({
   },
 });
 r.implementObject({ table: "posts" });
-r.implementQuery({ table: "users" }); // users, user(id), and live: subscription { users }
+r.implementQuery({ table: "users" }); // users, user(id), and their twins: subscription { users }
 r.implementCount({ table: "posts" });
 r.mutationField("rename", {
   type: User,
@@ -130,9 +130,9 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   resubscribe. `r.activeSubscriptions()` counts what runs.
 - **Scaling query subscriptions:** equal ones (same query and variables,
   callers whose abilities resolve the same, no custom code reading the
-  context) share one run per change (`multiplexLiveQueries`, default on;
+  context) share one run per change (`multiplexSubscriptions`, default on;
   `r.sharedSubscriptionGroups()` counts the groups). Changes arriving
-  within `liveQueryDebounceMs` (default 100) cause one run, with one
+  within `subscriptionDebounceMs` (default 100) cause one run, with one
   Postgres probe for all rows that may enter a list. Changes made while a
   pubsub publish is under way go out together, merged per table. NOTIFY
   is fine for a few instances; prefer Redis for many instances or heavy
