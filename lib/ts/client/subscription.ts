@@ -1,77 +1,54 @@
-import type { Client } from "@urql/core";
+import type { Client, CombinedError } from "@urql/core";
 import type { IntrospectionQuery } from "graphql";
-import { makeGraphQLSubscriptionRequest } from "./request";
-import type {
-  ApplySelection,
-  ObjectFieldSelection,
-  Subscribeable,
-} from "./types";
-import type { ArgsSelection, UnArray } from "./utilTypes";
+import { makeGraphQLQueryRequest } from "./request";
+import type { QueryableObjectFromGeneratedTypes } from "./types";
 
+/**
+ * Subscriptions, typed like queries: awaiting one gives its first result, subscribing to it every
+ * later one. A query's subscription twin sends the current result first and again after each change.
+ */
 export function makeSubscription<
   Subscription extends Record<string, any>,
+  ForceReactivity extends boolean = false,
   IdField extends string = never,
 >({
   urqlClient,
   schema,
+  forceReactivity,
   autoIncludeIdField,
+  onError,
 }: {
   urqlClient: Client;
   schema: IntrospectionQuery;
+  forceReactivity?: ForceReactivity;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;
+  /** Hears every error result a subscription skips, keeping its last data. */
+  onError?: (error: CombinedError) => void;
 }) {
   return new Proxy(
     {},
     {
       get: (_target, prop) => {
-        return (input: Record<string, any>) => {
-          return makeGraphQLSubscriptionRequest({
-            subscriptionName: prop as string,
+        return (input?: Record<string, any>) => {
+          return makeGraphQLQueryRequest({
+            queryName: prop as string,
             input,
             client: urqlClient,
+            operationVerb: "subscription",
+            forceReactivity,
             schema,
             autoIncludeIdField,
+            onError,
           });
         };
       },
     },
-  ) as SubscriptionObject<Subscription, IdField>;
+  ) as SubscriptionObject<Subscription, ForceReactivity, IdField>;
 }
 
-// TODO use the query util types
-
-export type SubscriptionObject<Q, IdField extends string> = {
-  [Key in keyof Q]: QueryableObjectField<Q[Key], IdField>;
-};
-
-type QueryableObjectField<T, IdField extends string> = T extends (
-  p: infer QueryArgs,
-) => infer QueryResponse
-  ? <
-      Selected extends ObjectFieldSelection<
-        UnArray<NonNullable<QueryResponse>>
-      > &
-        ArgsSelection<QueryArgs>,
-    >(
-      s: Selected,
-    ) => QueryResponse extends null
-      ? Subscribeable<
-          NonNullable<QueryResponse> extends Array<any>
-            ? ApplySelection<
-                UnArray<NonNullable<QueryResponse>>,
-                Selected,
-                IdField
-              >[]
-            : ApplySelection<
-                UnArray<NonNullable<QueryResponse>>,
-                Selected,
-                IdField
-              >
-        > | null
-      : Subscribeable<
-          QueryResponse extends Array<any>
-            ? ApplySelection<UnArray<QueryResponse>, Selected, IdField>[]
-            : ApplySelection<UnArray<QueryResponse>, Selected, IdField>
-        >
-  : Subscribeable<T>;
+export type SubscriptionObject<
+  S,
+  ForceReactivity extends boolean = false,
+  IdField extends string = never,
+> = QueryableObjectFromGeneratedTypes<S, ForceReactivity, IdField>;

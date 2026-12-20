@@ -46,7 +46,7 @@ await r.clientCreator({
   apiUrl: "http://localhost/graphql",
 });
 const runtime = await import("@m1212e/rumble/client");
-if (typeof runtime.makeLiveQuery !== "function")
+if (typeof runtime.makeSubscription !== "function")
   throw new Error("client runtime");
 console.log("node ok", JSON.stringify(body));
 await pool.query("drop schema rumble_pack cascade");

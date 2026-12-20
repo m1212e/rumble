@@ -83,7 +83,7 @@ function dedupeResults(queryName: string) {
 
 /**
  * `share`, except that a subscriber joining while the source runs gets the latest value first.
- * Plain `share` gives it nothing until the next push, so a second subscriber of a live query (or
+ * Plain `share` gives it nothing until the next push, so a second subscriber of a result (or
  * one that subscribes after Svelte's subscriber started the source) saw no data until it changed.
  */
 function shareLatest<T>(source: Source<T>): Source<T> {
@@ -214,12 +214,18 @@ function makeOperation({
   };
 }
 
+/**
+ * A query or subscription result as the client hands it out: a promise of the first result that is
+ * also an observable of every later one (and a Svelte store), whose data stays reactive in Svelte.
+ * A subscription to a query's twin sends the current result first and again after each change, so
+ * it is the live version of the query.
+ */
 export function makeGraphQLQueryRequest({
   queryName,
   schema,
   input,
   client,
-  enableSubscription = false,
+  operationVerb = "query",
   forceReactivity,
   autoIncludeIdField,
   onError,
@@ -228,12 +234,12 @@ export function makeGraphQLQueryRequest({
   schema: IntrospectionQuery;
   input?: Record<string, any>;
   client: Client;
-  enableSubscription?: boolean;
+  operationVerb?: "query" | "subscription";
   forceReactivity?: boolean;
   autoIncludeIdField?: string;
   /**
-   * Hears every error result the live result skips (it keeps its last data). The first result's
-   * error also rejects the promise.
+   * Hears every error result the result skips (it keeps its last data). The first result's error
+   * also rejects the promise.
    */
   onError?: (error: CombinedError) => void;
 }) {
@@ -259,45 +265,38 @@ export function makeGraphQLQueryRequest({
   let svelteSubscriber: () => void = () => {};
 
   const { operationString, variables } = makeOperation({
-    operationVerb: "query",
+    operationVerb,
     queryName,
     input,
     schema,
     autoIncludeIdField,
   });
+  const run = () =>
+    (operationVerb === "query"
+      ? client.query(operationString, variables)
+      : client.subscription(operationString, variables)) as Source<any>;
 
-  // The promise's query. Shared, so an observable started while it is still on its way joins it
+  // The promise's request. Shared, so an observable started while it is still on its way joins it
   // rather than asking a second time: without a cache exchange, the observable's own query would
-  // go to the network too.
+  // go to the network too. A subscription stays joinable while it runs, so subscribing right after
+  // awaiting the first result keeps the one the server already serves.
   let firstResultArrived = false;
-  const firstQuery = pipe(
-    client.query(operationString, variables) as Source<any>,
+  let firstRunning = true;
+  const firstRequest = pipe(
+    run(),
+    onEnd(() => {
+      firstRunning = false;
+    }),
     share,
   );
+  const joinFirst = () =>
+    !firstResultArrived || (operationVerb === "subscription" && firstRunning);
 
-  // Once the first result is in, a (re)started observable asks again: from the cache when a
-  // subscription pushes the current state anyway, with the client's policy otherwise, its only way
-  // to refresh.
-  const laterQuery = () =>
-    client.query(
-      operationString,
-      variables,
-      enableSubscription ? { requestPolicy: "cache-first" } : undefined,
-    ) as Source<any>;
-
+  // Otherwise a (re)started observable asks again: a query with the client's policy, its only way
+  // to refresh, a subscription for the current result and what follows.
   const observableSources: Source<any>[] = [
-    lazy(() => (firstResultArrived ? laterQuery() : firstQuery)),
+    lazy(() => (joinFirst() ? firstRequest : run())),
   ];
-  if (enableSubscription) {
-    const { operationString: subOpString, variables: subVars } = makeOperation({
-      operationVerb: "subscription",
-      queryName,
-      input,
-      schema,
-      autoIncludeIdField,
-    });
-    observableSources.push(client.subscription(subOpString, subVars));
-  }
   const observable = toObservable(
     pipe(
       merge(observableSources),
@@ -336,11 +335,16 @@ export function makeGraphQLQueryRequest({
   });
 
   const promise = new Promise<any>((resolve, reject) => {
-    pipe(
-      firstQuery,
-      take(1),
+    let settled = false;
+    const first = pipe(
+      firstRequest,
       subscribe((v: any) => {
+        if (settled) return;
+        settled = true;
         firstResultArrived = true;
+        // let go of the request a tick later, never from inside its push: a streamed response
+        // torn down while it hands over a result throws its abort into nowhere
+        setTimeout(() => first.unsubscribe(), 0);
         if (v.error) {
           reject(v.error);
           return;
@@ -427,43 +431,6 @@ export function makeGraphQLMutationRequest({
 
   Object.assign(promise, asSubscribeable(observable));
   return promise;
-}
-
-export function makeGraphQLSubscriptionRequest({
-  subscriptionName,
-  input,
-  client,
-  schema,
-  autoIncludeIdField,
-}: {
-  subscriptionName: string;
-  input: Record<string, any>;
-  client: Client;
-  schema: IntrospectionQuery;
-  autoIncludeIdField?: string;
-}) {
-  const { operationString, variables } = makeOperation({
-    operationVerb: "subscription",
-    queryName: subscriptionName,
-    input,
-    schema,
-    autoIncludeIdField,
-  });
-
-  return asSubscribeable(
-    pipe(
-      client.subscription(operationString, variables) as any,
-      dedupeResults(subscriptionName),
-      map((v: any) => {
-        if (v.error) {
-          throw v.error;
-        }
-
-        return v.data?.[subscriptionName];
-      }),
-      toObservable,
-    ),
-  ) as any;
 }
 
 function stringifySelection({

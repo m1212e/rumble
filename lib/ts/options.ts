@@ -77,7 +77,7 @@ export type RumbleOptions<
    */
   isAI?: (context: Ctx) => boolean;
   /**
-   * Shares changes with other instances of the server, so live queries see
+   * Shares changes with other instances of the server, so subscriptions see
    * writes made anywhere: `postgresPubSub(pool)`, `redisPubSub(...)` or your
    * own. Not needed for a single instance.
    */

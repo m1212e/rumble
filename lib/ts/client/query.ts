@@ -19,7 +19,7 @@ export function makeQuery<
   schema: IntrospectionQuery;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;
-  /** Hears every error result a live result skips, keeping its last data. */
+  /** Hears every error result a query skips on refresh, keeping its last data. */
   onError?: (error: CombinedError) => void;
 }) {
   return new Proxy(
@@ -31,7 +31,6 @@ export function makeQuery<
             queryName: prop as string,
             input,
             client: urqlClient,
-            enableSubscription: false,
             forceReactivity,
             schema,
             autoIncludeIdField,

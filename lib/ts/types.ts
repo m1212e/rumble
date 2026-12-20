@@ -165,7 +165,7 @@ export type RequestTools<DB, Action extends string> = {
   /**
    * Runs `fn` in one transaction: the engine's reads and writes through
    * the caller's abilities and your own Drizzle queries (`drizzle`) share
-   * it. A throw rolls back. Live queries hear of the writes after commit.
+   * it. A throw rolls back. Subscriptions hear of the writes after commit.
    */
   transaction<R>(
     fn: (

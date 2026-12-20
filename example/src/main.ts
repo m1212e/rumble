@@ -105,7 +105,7 @@ r.implementObject({ table: "comments" });
 /*
 
   Queries: `implementQuery` adds a list query with where, orderBy, limit and offset arguments
-  (`users`), a single row query (`user(id)`), and a live query twin of both
+  (`users`), a single row query (`user(id)`), and a subscription twin of both
   (`subscription { users }` sends the result again whenever it may have changed).
 
 */
@@ -125,7 +125,7 @@ r.queryField("postsOfAuthor", {
 
 /*
 
-  Mutations: writes through `db` check the caller's abilities too, and live queries hear
+  Mutations: writes through `db` check the caller's abilities too, and subscriptions hear
   of them without you announcing anything.
 
 */
@@ -163,7 +163,7 @@ r.mutationField("deleteOwnPosts", {
     }),
 });
 
-// after raw SQL that bypasses rumble, announce the change so live queries run again
+// after raw SQL that bypasses rumble, announce the change so subscriptions run again
 export async function importPost(content: string) {
   const [post] = await db
     .insert(posts)
@@ -193,7 +193,7 @@ async function toRequest(req: IncomingMessage) {
 const server = createServer(async (req, res) => {
   const response = await r.handle(await toRequest(req));
   res.writeHead(response.status, Object.fromEntries(response.headers));
-  // streamed, so live queries over server-sent events work too
+  // streamed, so subscriptions over server-sent events work too
   for await (const chunk of response.body ?? []) res.write(chunk);
   res.end();
 });
@@ -203,7 +203,7 @@ server.listen(3000, () => {
 
 /*
 
-  In development, rumble writes a typed client for the API: queries, live queries,
+  In development, rumble writes a typed client for the API: queries,
   mutations and subscriptions on urql, with types from the schema.
 
 */
@@ -218,5 +218,5 @@ await r.clientCreator({
 //
 // import { client } from "./generated-client/client";
 //
-// const users = client.liveQuery.users({ id: true, name: true });
+// const users = await client.subscribe.users({ id: true, name: true });
 // users.subscribe((s) => console.info(s));

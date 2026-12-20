@@ -144,7 +144,7 @@ export function createTransport<Ctx, Event>(
 
   /**
    * Runs a subscription (or any operation) for the caller described by
-   * `context`: a live query yields its result now and again whenever it
+   * `context`: a query's subscription twin yields its result now and again whenever it
    * changes. Stop it with `break` or `return()`.
    */
   function subscribe(

@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { fromValue, makeSubject } from "wonka";
-import {
-  makeGraphQLQueryRequest,
-  makeGraphQLSubscriptionRequest,
-} from "../../lib/ts/client/request";
+import { fromValue, makeSubject, merge } from "wonka";
+import { makeGraphQLQueryRequest } from "../../lib/ts/client/request";
 
 const itemType = {
   kind: "LIST",
@@ -47,9 +44,10 @@ const schema = {
 
 function setup(initial: any[]) {
   const subject = makeSubject<any>();
+  // a query's subscription twin: the current result first, then the changes
   const client = {
-    query: () => fromValue({ data: { items: initial } }),
-    subscription: () => subject.source,
+    subscription: () =>
+      merge([fromValue({ data: { items: initial } }), subject.source]),
   } as any;
 
   const promise: any = makeGraphQLQueryRequest({
@@ -57,7 +55,7 @@ function setup(initial: any[]) {
     schema,
     input: { id: true, name: true },
     client,
-    enableSubscription: true,
+    operationVerb: "subscription",
   });
 
   const push = (items: any[]) => subject.next({ data: { items } });
@@ -66,7 +64,7 @@ function setup(initial: any[]) {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-describe("client live query deduplication", () => {
+describe("client subscription deduplication", () => {
   test("identical subscription data does not notify, changed data does", async () => {
     const { promise, push } = setup([{ id: "1", name: "a" }]);
     const result = await promise;
@@ -76,7 +74,7 @@ describe("client live query deduplication", () => {
       next: (v: any) => received.push(JSON.parse(JSON.stringify(v))),
     });
     await tick();
-    // initial value (query result and cached value collapse into one)
+    // the first result and its replay for the subscriber collapse into one
     expect(received).toEqual([[{ id: "1", name: "a" }]]);
 
     // exact same data as the last one (fresh object, deep equal) -> no update
@@ -104,7 +102,7 @@ describe("client live query deduplication", () => {
     sub.unsubscribe();
   });
 
-  test("a subscriber joining a running live query gets the current data", async () => {
+  test("a subscriber joining a running subscription gets the current data", async () => {
     const { promise, push } = setup([{ id: "1", name: "a" }]);
     const result = await promise;
 
@@ -132,22 +130,7 @@ describe("client live query deduplication", () => {
     sub2.unsubscribe();
   });
 
-  test("errors are never deduplicated", () => {
-    const subject = makeSubject<any>();
-    const client = { subscription: () => subject.source } as any;
-    const sub = makeGraphQLSubscriptionRequest({
-      subscriptionName: "items",
-      schema,
-      input: { id: true, name: true },
-      client,
-    }).subscribe({ next: () => {} });
-    // a plain subscription surfaces errors by throwing; identical errors must both get through
-    expect(() => subject.next({ error: new Error("boom") })).toThrow("boom");
-    expect(() => subject.next({ error: new Error("boom") })).toThrow("boom");
-    sub.unsubscribe();
-  });
-
-  test("a live query's failed update keeps the last data, and a repeat of it still dedupes", async () => {
+  test("a failed update keeps the last data, and a repeat of it still dedupes", async () => {
     const { promise, subject } = setup([{ id: "1", name: "a" }]);
     const result = await promise;
 
@@ -158,30 +141,6 @@ describe("client live query deduplication", () => {
     expect(() => subject.next({ error: new Error("boom") })).not.toThrow();
     subject.next({ data: { items: [{ id: "1", name: "a" }] } });
     expect(received.length).toBe(before);
-    sub.unsubscribe();
-  });
-
-  test("plain subscriptions are deduplicated too", () => {
-    const subject = makeSubject<any>();
-    const client = { subscription: () => subject.source } as any;
-    const received: any[] = [];
-    const sub = makeGraphQLSubscriptionRequest({
-      subscriptionName: "items",
-      schema,
-      input: { id: true, name: true },
-      client,
-    }).subscribe({ next: (v: any) => received.push(v) });
-
-    const push = (name: string) =>
-      subject.next({ data: { items: [{ id: "1", name }] } });
-    push("a");
-    push("a");
-    expect(received.length).toBe(1);
-    push("b");
-    push("b");
-    expect(received.length).toBe(2);
-    push("a");
-    expect(received.length).toBe(3);
     sub.unsubscribe();
   });
 });

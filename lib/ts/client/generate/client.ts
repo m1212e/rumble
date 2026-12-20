@@ -9,7 +9,6 @@ export function generateClient({
   apiUrl,
   rumbleImportPath,
   useExternalUrqlClient,
-  availableSubscriptions,
   schemaPath,
   forceReactivity,
   autoIncludeId,
@@ -17,7 +16,6 @@ export function generateClient({
   rumbleImportPath: string;
   useExternalUrqlClient: string | boolean;
   apiUrl?: string;
-  availableSubscriptions: Set<string>;
   schemaPath: string;
   forceReactivity?: boolean;
   autoIncludeId?: string | boolean;
@@ -42,7 +40,7 @@ export function generateClient({
   imports.push(`import { schema } from '${schemaPath}';`);
 
   imports.push(
-    `import { makeLiveQuery, makeMutation, makeSubscription, makeQuery } from '${rumbleImportPath}';`,
+    `import { makeMutation, makeSubscription, makeQuery } from '${rumbleImportPath}';`,
   );
 
   const forceReactivityFieldString =
@@ -80,23 +78,6 @@ const urqlClient = new Client(defaultOptions);
   code += `
 export const client = {
   /**
-   * A query and subscription combination. First queries and if exists, also subscribes to a subscription of the same name.
-   * Combines the results of both, so the result is first the query result and then live updates from the subscription.
-   * Assumes that the query and subscription return the same fields as per default when using the rumble query helpers.
-   * If no subscription with the same name exists, this will just be a query.
-   *
-   * Internally, this does some magic to make the data reactive with Svelte's reactivity system. But it can be used with other frameworks as well.
-   */
-  liveQuery: makeLiveQuery<Query${queryTypeArgs}>({
-	  urqlClient,
-	  availableSubscriptions: new Set([${availableSubscriptions
-      .values()
-      .toArray()
-      .map((value) => `"${value}"`)
-      .join(", ")}]),
-		schema,${forceReactivityFieldString}${idInclude}
-  }),
-  /**
    * A mutation that can be used to e.g. create, update or delete data.
    */
   mutate: makeMutation<Mutation${idTypeString}>({
@@ -104,11 +85,13 @@ export const client = {
 		schema,${idInclude}
   }),
   /**
-   * A continuous stream of results that updates when the server sends new data.
+   * Subscriptions. Every query has a subscription twin of the same name: it sends the current
+   * result first and again whenever it changes. Await it for the first result, subscribe to it
+   * (or read it in a Svelte effect) for the updates.
    */
-  subscribe: makeSubscription<Subscription${idTypeString}>({
+  subscribe: makeSubscription<Subscription${queryTypeArgs}>({
 	  urqlClient,
-		schema,${idInclude}
+		schema,${forceReactivityFieldString}${idInclude}
   }),
   /**
    * A one-time fetch of data.

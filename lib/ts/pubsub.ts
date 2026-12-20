@@ -1,4 +1,4 @@
-// Shares changes between server instances so live queries on one instance
+// Shares changes between server instances so subscriptions on one instance
 // see writes made on another. A single instance needs none of this.
 
 import { packChanges } from "#wasm";

@@ -5,7 +5,6 @@ import { never } from "wonka";
 import {
   makeGraphQLMutationRequest,
   makeGraphQLQueryRequest,
-  makeGraphQLSubscriptionRequest,
 } from "../../lib/ts/client/request";
 
 const graphqlSchema = buildSchema(/* GraphQL */ `
@@ -123,8 +122,9 @@ describe("undefined client arguments", () => {
       children: { __args: { limit: undefined, after: "1" }, id: true },
     };
     makeGraphQLQueryRequest({ queryName: "items", input, client, schema });
-    makeGraphQLSubscriptionRequest({
-      subscriptionName: "items",
+    makeGraphQLQueryRequest({
+      queryName: "items",
+      operationVerb: "subscription",
       input,
       client,
       schema,

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { fromValue, makeSubject } from "wonka";
+import { fromValue, makeSubject, merge } from "wonka";
 
 // Stands in for svelte's createSubscriber: the first read starts the subscription right away
 // (as an effect reading the result would), and every update() call is counted.
@@ -64,13 +64,16 @@ const schema = {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-describe("svelte subscriber of a live query", () => {
+describe("svelte subscriber of a subscription", () => {
   test("the replay on subscribing is not announced, a change is", async () => {
     const subject = makeSubject<any>();
-    // like urql's cache-and-network: every (re)start of the query replays the cached result
+    // like a query's subscription twin: every (re)start sends the current result first
     const client = {
-      query: () => fromValue({ data: { items: [{ id: "1", name: "a" }] } }),
-      subscription: () => subject.source,
+      subscription: () =>
+        merge([
+          fromValue({ data: { items: [{ id: "1", name: "a" }] } }),
+          subject.source,
+        ]),
     } as any;
 
     const result: any = await makeGraphQLQueryRequest({
@@ -78,7 +81,7 @@ describe("svelte subscriber of a live query", () => {
       schema,
       input: { id: true, name: true },
       client,
-      enableSubscription: true,
+      operationVerb: "subscription",
     });
     updates = 0;
 

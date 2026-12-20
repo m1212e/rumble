@@ -165,7 +165,7 @@ export async function rumble<
     return { table: config.table, name };
   }
 
-  /** Implements the list and single queries (and live queries) of `table`: `posts(where, orderBy, limit, offset, search)` and `post(id)`. */
+  /** Implements the list and single queries (and their subscription twins) of `table`: `posts(where, orderBy, limit, offset, search)` and `post(id)`. */
   function implementQuery<T extends Tables>(config: {
     table: T;
     listName?: string;
@@ -262,7 +262,7 @@ export async function rumble<
     createTransport<Ctx, Event>(build, options.context);
 
   /**
-   * Writes a typed client (urql, graphcache, live queries) for this API to
+   * Writes a typed client (urql, graphcache, subscriptions) for this API to
    * `outputPath`: `client.ts` and `schema.ts`. Run it in development, e.g.
    * on server start; it only rewrites files whose content changed.
    */
@@ -312,32 +312,32 @@ export async function rumble<
     handleWebSocket,
     /**
      * Announces that rows of `table` changed outside rumble (raw SQL, another
-     * service), so every live query reading it runs again. rumble's own
+     * service), so every subscription reading it runs again. rumble's own
      * writes announce themselves, with their rows. When you know the rows,
      * `updated`, `inserted` and `deleted` re-run only what they concern.
      */
     changed: (table: Tables) => build().changed(table),
     /**
      * Announces updates of these rows (primary keys; arrays for composite
-     * keys): live queries holding one of them run again, and list queries
+     * keys): subscriptions holding one of them run again, and list queries
      * they may now enter. Shared with other instances through `pubsub`.
      */
     updated: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "update", ids),
     /**
-     * Subscriptions running now (live queries and subscription fields, on
+     * Subscriptions running now (query subscriptions and subscription fields, on
      * every transport): watch it to spot clients that never stop.
      */
     activeSubscriptions: () => build().activeSubscriptions(),
     /**
-     * Groups of live queries sharing one run per change: equal queries and
+     * Groups of query subscriptions sharing one run per change: equal queries and
      * variables whose callers resolved the same abilities.
      */
     sharedSubscriptionGroups: () => build().sharedSubscriptionGroups(),
-    /** Announces new rows: live queries they may enter run again. */
+    /** Announces new rows: subscriptions they may enter run again. */
     inserted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "insert", ids),
-    /** Announces deleted rows: live queries holding one of them run again. */
+    /** Announces deleted rows: subscriptions holding one of them run again. */
     deleted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "delete", ids),
     /** The schema in SDL. */

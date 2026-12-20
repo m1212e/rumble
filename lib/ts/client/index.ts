@@ -3,7 +3,6 @@
 // finishes (TS7's incremental check emits declarations of every changed file), and every result's
 // data three times over.
 
-export { makeLiveQuery } from "./liveQuery";
 export { makeMutation } from "./mutation";
 export { nativeDateExchange } from "./nativeDateExchange";
 export { makeQuery } from "./query";

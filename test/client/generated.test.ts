@@ -67,8 +67,8 @@ describe("generated client", async () => {
     expect(one.title).toBeString();
   });
 
-  test("live queries update after a mutation", async () => {
-    const live = await client.liveQuery.post({
+  test("a query's subscription twin updates after a mutation", async () => {
+    const live = await client.subscribe.post({
       __args: { id: mine[0] },
       id: true,
       title: true,

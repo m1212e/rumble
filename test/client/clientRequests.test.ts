@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { fromValue, makeSubject } from "wonka";
+import { fromValue, makeSubject, merge } from "wonka";
 
 // Stands in for svelte's createSubscriber: the first read starts the subscription right away
 // (as an effect reading the result would), and every update() call is counted.
@@ -18,7 +18,7 @@ mock.module("svelte/reactivity", () => ({
 
 // A fresh copy: request.ts picks createSubscriber up once, when it loads, and other test files
 // may have loaded it before this mock existed.
-const freshCopy = "../../lib/ts/client/request.ts?live-query-requests-test";
+const freshCopy = "../../lib/ts/client/request.ts?requests-test";
 const {
   makeGraphQLQueryRequest,
 }: typeof import("../../lib/ts/client/request") = await import(freshCopy);
@@ -64,28 +64,35 @@ const schema = {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-type QueryCall = { context: Record<string, unknown> | undefined };
+type Call = {
+  kind: "query" | "subscription";
+  context?: Record<string, unknown>;
+};
 
-/** A client recording each query it is asked to run, answering every one with `items`. */
-function recordingClient(subscription = makeSubject<any>().source) {
-  const queries: QueryCall[] = [];
+const first = { data: { items: [{ id: "1", name: "a" }] } };
+
+/**
+ * A client recording what it is asked to run. Queries answer with `items`; subscriptions, like a
+ * query's twin, send that first and then what `updates` pushes.
+ */
+function recordingClient(updates = makeSubject<any>().source) {
+  const calls: Call[] = [];
   const client = {
-    query: (
-      _query: string,
-      _variables: unknown,
-      context?: Record<string, unknown>,
-    ) => {
-      queries.push({ context });
-      return fromValue({ data: { items: [{ id: "1", name: "a" }] } });
+    query: (_q: string, _v: unknown, context?: Record<string, unknown>) => {
+      calls.push({ kind: "query", context });
+      return fromValue(first);
     },
-    subscription: () => subscription,
+    subscription: () => {
+      calls.push({ kind: "subscription" });
+      return merge([fromValue(first), updates]);
+    },
   } as any;
-  return { client, queries };
+  return { client, calls };
 }
 
 function request(
   client: any,
-  enableSubscription: boolean,
+  operationVerb: "query" | "subscription",
   onError?: (error: any) => void,
 ) {
   return makeGraphQLQueryRequest({
@@ -93,53 +100,48 @@ function request(
     schema,
     input: { id: true, name: true },
     client,
-    enableSubscription,
+    operationVerb,
     onError,
   }) as Promise<any>;
 }
 
-/** A client whose queries answer only when told to, recording how many it was asked to run. */
+/** A client whose subscriptions answer only when told to, counting how many it was asked for. */
 function pendingClient() {
   const answers = makeSubject<any>();
-  let queries = 0;
+  let subscriptions = 0;
   const client = {
-    query: () => {
-      queries++;
+    subscription: () => {
+      subscriptions++;
       return answers.source;
     },
-    subscription: () => makeSubject<any>().source,
   } as any;
-  return { client, answer: answers.next, queries: () => queries };
+  return { client, answer: answers.next, subscriptions: () => subscriptions };
 }
 
-describe("the requests a live query makes", () => {
-  test("restarting it reads the cache, since the subscription pushes the current state", async () => {
-    const { client, queries } = recordingClient();
-    const result = await request(client, true);
-    // the first read starts the observable
+describe("the requests behind a result", () => {
+  test("a subscription asks no query: its first event answers the promise", async () => {
+    const { client, calls } = recordingClient();
+    const result = await request(client, "subscription");
     expect(result[0].name).toBe("a");
     await tick();
 
-    const policies = queries.map((call) => call.context?.requestPolicy);
-    // the promise uses the client's own policy, the observable's restart never the network
-    expect(policies).toContain(undefined);
-    expect(policies).toContain("cache-first");
-    expect(policies.filter((policy) => policy === undefined)).toHaveLength(1);
+    expect(calls.every((call) => call.kind === "subscription")).toBe(true);
   });
 
-  test("without a subscription, restarting it keeps the client's policy, its only way to refresh", async () => {
-    const { client, queries } = recordingClient();
-    const result = await request(client, false);
+  test("a restarted query keeps the client's policy, its only way to refresh", async () => {
+    const { client, calls } = recordingClient();
+    const result = await request(client, "query");
     expect(result[0].name).toBe("a");
     await tick();
 
-    expect(queries.every((call) => call.context === undefined)).toBe(true);
+    expect(calls.every((call) => call.kind === "query")).toBe(true);
+    expect(calls.every((call) => call.context === undefined)).toBe(true);
   });
 
   test("a failed update keeps the last data rather than throwing into the transport", async () => {
     const subject = makeSubject<any>();
     const { client } = recordingClient(subject.source);
-    const result = await request(client, true);
+    const result = await request(client, "subscription");
     expect(result[0].name).toBe("a");
     await tick();
 
@@ -156,16 +158,14 @@ describe("the requests a live query makes", () => {
 
   test("the first result's error still rejects", async () => {
     const client = {
-      query: () => fromValue({ error: new Error("nope") }),
-      subscription: () => makeSubject<any>().source,
+      subscription: () => fromValue({ error: new Error("nope") }),
     } as any;
-    await expect(request(client, true)).rejects.toThrow("nope");
+    await expect(request(client, "subscription")).rejects.toThrow("nope");
   });
 
-  test("subscribing before the first result joins its query rather than asking again", async () => {
-    // without a cache exchange, a second query would go to the network
-    const { client, answer, queries } = pendingClient();
-    const result = request(client, true);
+  test("subscribing before the first result joins its request rather than asking again", async () => {
+    const { client, answer, subscriptions } = pendingClient();
+    const result = request(client, "subscription");
     const seen: string[] = [];
     (result as any).subscribe((items: any) => seen.push(items?.[0]?.name));
     await tick();
@@ -173,14 +173,14 @@ describe("the requests a live query makes", () => {
     expect((await result)[0].name).toBe("a");
     await tick();
 
-    expect(queries()).toBe(1);
+    expect(subscriptions()).toBe(1);
     expect(seen).toContain("a");
   });
 
   test("subscribe answers the unsubscribe function, which also carries it as unsubscribe", async () => {
     const subject = makeSubject<any>();
     const { client } = recordingClient(subject.source);
-    const result = await request(client, true);
+    const result = await request(client, "subscription");
     const seen: string[] = [];
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
@@ -204,7 +204,9 @@ describe("the requests a live query makes", () => {
     const subject = makeSubject<any>();
     const { client } = recordingClient(subject.source);
     const errors: unknown[] = [];
-    const result = await request(client, true, (error) => errors.push(error));
+    const result = await request(client, "subscription", (error) =>
+      errors.push(error),
+    );
     result.subscribe(() => {});
     await tick();
 

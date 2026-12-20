@@ -3,8 +3,8 @@
 rumble turns your [Drizzle](https://orm.drizzle.team) schema into a GraphQL, REST and
 MCP API with abilities (inspired by [CASL](https://casl.js.org)): you say who may read
 and write which rows and columns, rumble applies it to every query, nested relations,
-live queries and writes included. It comes with a typed client generator with live
-queries.
+subscriptions and writes included. It comes with a typed client generator, and
+every query can be subscribed to for updates.
 
 One engine, written in Rust on [Toasty](https://github.com/tokio-rs/toasty),
 serves rumble for TypeScript (compiled to wasm) and for Rust. It builds the
@@ -90,7 +90,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   masks and application filters stay with the engine).
   `transaction(async ({ db, drizzle }) => ...)` runs the engine's reads and
   writes and your Drizzle queries in one transaction (node-postgres); a throw
-  rolls back, and live queries hear of the writes after commit:
+  rolls back, and subscriptions hear of the writes after commit:
 
   ```ts
   r.mutationField("publish", {
@@ -106,16 +106,17 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   ```
 - **Client generation.** `await r.clientCreator({ outputPath: "./src/generated", apiUrl })`
   writes a typed urql client (`client.query`,
-  `liveQuery`, `mutate`, `subscribe`, graphcache), importing its runtime from
+  `subscribe`, `mutate`, graphcache), importing its runtime from
   `@m1212e/rumble/client`. Run it in development, e.g. on server start.
-- **Live queries.** Every query has a subscription twin that sends the
-  result again when it may have changed. Writes carry the keys of their
-  rows: a live query runs again when it holds one of them, when a new or
+- **Query subscriptions.** Every query has a subscription twin of the same
+  name (`subscription { posts { ... } }`) that sends the result right away
+  and again when it may have changed. Writes carry the keys of their
+  rows: such a subscription runs again when it holds one of them, when a new or
   updated row passes its list filter (asked of Postgres with the row's key),
   or when the row can join a relation it reads. rumble's own writes announce
   themselves; after raw SQL call `r.updated("posts", [id])`,
   `r.inserted(...)`, `r.deleted(...)`, or `r.changed("posts")` when you
-  don't know the rows. Each instance decides for its own live queries, so
+  don't know the rows. Each instance decides for its own subscriptions, so
   with several instances pass `pubsub: postgresPubSub(pool)` or
   `redisPubSub({ publisher, subscriber })`.
 - **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* (args, ctx, tools) {...} })`
@@ -127,7 +128,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
   after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
   resubscribe. `r.activeSubscriptions()` counts what runs.
-- **Scaling live queries:** equal live queries (same query and variables,
+- **Scaling query subscriptions:** equal ones (same query and variables,
   callers whose abilities resolve the same, no custom code reading the
   context) share one run per change (`multiplexLiveQueries`, default on;
   `r.sharedSubscriptionGroups()` counts the groups). Changes arriving
@@ -140,8 +141,8 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   `{ slot, intervalMs, schema }`) follows writes made outside rumble
   through Postgres logical decoding (needs `wal_level = logical`; drop the
   slot when you turn it off).
-- **Context that follows the caller:** over WebSocket and SSE, live queries
-  and subscription fields build the context again (and re-resolve
+- **Context that follows the caller:** over WebSocket and SSE, query
+  subscriptions and subscription fields build the context again (and re-resolve
   abilities) before each run, so revoked rights apply at the next change
   and a context that throws ends the subscription.
 - **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
@@ -186,7 +187,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   queries are resources (`rumble://post/{id}`, `resources/read`), and
   `subscriptions/listen` (2026-07-28) with `resourceSubscriptions` streams
   `notifications/resources/updated` as server-sent events whenever a
-  subscribed row changes, through live queries and the caller's abilities.
+  subscribed row changes, through query subscriptions and the caller's abilities.
   `oauth: { resource, authorizationServers }` makes the endpoint an OAuth
   protected resource (RFC 9728 metadata at
   `/.well-known/oauth-protected-resource/mcp`, 401 with `WWW-Authenticate`
@@ -272,6 +273,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name   |
 | `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client` |
+| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin           |
 
 ### Using the generated client
 
@@ -280,34 +282,21 @@ An example usage might look like this:
 ```ts
 import { client } from "./generated-client/client";
 
-const users = client.liveQuery.users({
-  id: true,
-  name: true,
-});
+// once
+const posts = await client.query.posts({ id: true, title: true });
 
-users.subscribe((s) => s?.at(0));
-```
-Notice how the client offers `liveQuery` in addition to the traditional `query`, `mutation` and `subscription` operations. The live query is a hybrid query and subscription which basically performs a regular query and then checks if there is a subscription available with the same name (as it is the case when using the rumble query implementation helpers). In case there is one present, it will also subscribe. If no subscription with the same name can be found, it will perform a regular query.
-
-If you would like to ensure that there is data present before subscribing to updates, you can await the result:
-
-```ts
-// this waits for the first value to arrive
-const users = await client.liveQuery.users({
-  id: true,
-  name: true,
-});
-
-// this will guaranteed to have a value set
-users.subscribe((s) => s?.at(0));
-
-// you can directly access the values of an awaited result
-console.log(users.firstName);
+// the current result, then again whenever it changes: every query has a
+// subscription twin of the same name
+const users = await client.subscribe.users({ id: true, name: true });
+console.log(users[0]?.name); // the awaited result is the data itself
+const stop = users.subscribe((u) => console.log(u?.at(0)));
 ```
 
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A live query keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeLiveQuery` (or `makeQuery`) when you build the client yourself. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+Queries and subscriptions work alike: awaiting one gives its first result, and
+the result is also an observable (and a Svelte store) of the ones that follow.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
 
-> The client has special support for the svelte reactive state system (runes). If you run a live query which deploys a subscription inside a svelte effect context, you will get reactivity without subscribing to anything right out of the box. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
+> The client has special support for the svelte reactive state system (runes). If you read a subscription's result inside a svelte effect context, you get reactivity without subscribing to anything yourself. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
 #### Client generation without a rumble instance
 
 As an alternative to use the client generator with a fully instanciated rumble instance, you can also import the `generateFromSchema` function from rumble and pass it a standard `GraphQLSchema` object to generate the client:
@@ -440,10 +429,10 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`       |
 | Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)              |
 | Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `abilities.ts`, `filters.ts`             |
-| GraphQL schema        | `graphql/` (config, queries, live queries), `types.rs`, `fields.rs`  | `customTypes.ts`, `types.ts`             |
+| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `customTypes.ts`, `types.ts`             |
 | Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools), `driver.ts` |
 | Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                           |
-| Live queries          | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                              |
+| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                              |
 
 The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `builder.rs`,
 `engine.rs`, `filters.rs`.

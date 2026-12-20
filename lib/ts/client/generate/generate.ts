@@ -96,9 +96,6 @@ export type ${key} = ${rep};
     schemaPath: `./${schemaFileName}.js`,
     useExternalUrqlClient,
     rumbleImportPath,
-    availableSubscriptions: new Set(
-      Object.keys(schema.getSubscriptionType()?.getFields() || {}),
-    ),
     forceReactivity,
     autoIncludeId: autoIncludeIdField,
   });
