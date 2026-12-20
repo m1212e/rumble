@@ -1,6 +1,6 @@
 // Vercel Edge Functions: `?module` imports a .wasm file as a compiled module.
-import { initSync } from "../wasm/web/rumble_wasm.js";
-import module from "../wasm/web/rumble_wasm_bg.wasm?module";
+import { initSync } from "../wasm/rumble_wasm.js";
+import module from "../wasm/rumble_wasm_bg.wasm?module";
 
 initSync({ module });
 
@@ -18,7 +18,7 @@ export {
   scalarPersonName,
   scalarPhoneNumber,
   type Transaction,
-} from "../wasm/web/rumble_wasm.js";
+} from "../wasm/rumble_wasm.js";
 
 /** No package files at the edge: the API docs pages are not served. */
 export const readUiAsset:

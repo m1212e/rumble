@@ -1,8 +1,9 @@
 //! The browser UIs served with the API docs: GraphiQL on the GraphQL
 //! endpoint and the Scalar API reference on the REST base path. Their
 //! scripts are served by rumble itself (`<page>/_assets/<file>`), so the
-//! pages load nothing from a CDN. Natively they are compiled in (feature
-//! `ui`, on by default); the wasm host reads them from the package.
+//! pages load nothing from a CDN. They come from the npm packages pinned in
+//! the repository's package.json: natively `build.rs` compiles them in
+//! (feature `ui`, on by default); the wasm host reads them from the package.
 
 use std::sync::Arc;
 
@@ -20,11 +21,11 @@ pub const FILES: [&str; 5] = ["graphiql.js", "graphiql.css", "react.js", "react-
 pub(crate) fn embedded() -> Option<Assets> {
     fn bytes(name: &str) -> Option<&'static [u8]> {
         Some(match name {
-            "graphiql.js" => include_bytes!("../assets/graphiql.js.gz"),
-            "graphiql.css" => include_bytes!("../assets/graphiql.css.gz"),
-            "react.js" => include_bytes!("../assets/react.js.gz"),
-            "react-dom.js" => include_bytes!("../assets/react-dom.js.gz"),
-            "scalar.js" => include_bytes!("../assets/scalar.js.gz"),
+            "graphiql.js" => include_bytes!(concat!(env!("OUT_DIR"), "/graphiql.js.gz")),
+            "graphiql.css" => include_bytes!(concat!(env!("OUT_DIR"), "/graphiql.css.gz")),
+            "react.js" => include_bytes!(concat!(env!("OUT_DIR"), "/react.js.gz")),
+            "react-dom.js" => include_bytes!(concat!(env!("OUT_DIR"), "/react-dom.js.gz")),
+            "scalar.js" => include_bytes!(concat!(env!("OUT_DIR"), "/scalar.js.gz")),
             _ => return None,
         })
     }

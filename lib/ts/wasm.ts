@@ -1,5 +1,13 @@
-// Loads the engine. Node and Bun read the .wasm file next to the glue;
-// edge runtimes import the web build (see ../wasm/web).
+// Loads the engine on Node, Bun and Deno: reads the .wasm file next to the
+// glue (lib/wasm, built by `bun run build:wasm`). Edge runtimes import the
+// .wasm file as a module instead (wasm.workerd.ts, wasm.edge-light.ts).
+import { readFileSync } from "node:fs";
+import { initSync } from "../wasm/rumble_wasm.js";
+
+initSync({
+  module: readFileSync(new URL("../wasm/rumble_wasm_bg.wasm", import.meta.url)),
+});
+
 export type {
   Cors,
   Limits,
@@ -8,7 +16,7 @@ export type {
   RestConfig,
   Search,
   Toggle,
-} from "../wasm/node/rumble_wasm.js";
+} from "../wasm/rumble_wasm.js";
 export {
   Engine,
   EngineBuilder,
@@ -23,7 +31,7 @@ export {
   scalarPersonName,
   scalarPhoneNumber,
   type Transaction,
-} from "../wasm/node/rumble_wasm.js";
+} from "../wasm/rumble_wasm.js";
 
 /**
  * Reads a UI file (GraphiQL, the API reference) shipped with the package,

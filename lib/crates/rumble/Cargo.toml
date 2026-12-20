@@ -47,9 +47,14 @@ wasm-bindgen = { version = "=0.2.130", optional = true }
 tokio = { workspace = true, features = ["time"] }
 uuid = { version = "1", features = ["v4"] }
 
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde_json.workspace = true
+
 [features]
 default = ["ui"]
-# GraphiQL and the API reference compiled in (about 2 MB), served with the API docs
+# GraphiQL and the API reference compiled in (about 2 MB), served with the API docs;
+# build.rs takes them from the repository's npm packages (`bun install` first)
 ui = []
 # a tower::Service over plain http types
 tower = ["dep:http", "dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]

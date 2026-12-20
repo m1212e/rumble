@@ -164,7 +164,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   (development by default, like GraphiQL) `GET /api` in a browser serves a
   [Scalar](https://scalar.com) explorer.
 - **Docs UIs without CDNs:** GraphiQL and the API reference come with
-  rumble (pinned in `scripts/ui-assets.sh`) and load their files
+  rumble (their npm packages, pinned in `package.json`) and load their files
   from `<page>/_assets/`, with Scalar's telemetry, proxy and web fonts off.
   Rust compiles them in (feature `ui`, on by default, about 2 MB); the TS
   package reads them from its files on Node, Bun and Deno, so the wasm
@@ -414,7 +414,7 @@ package's channel and message format, so Rust and TS servers can mix.
 
 ```sh
 bun install
-bun run build:wasm                     # the engine as wasm, into lib/wasm (needs wasm-bindgen-cli 0.2.130)
+bun run build:wasm                     # the engine as wasm into lib/wasm, with wasm-pack (needs rustup)
 bun test                               # needs Postgres (DATABASE_URL or localhost, `bun run dev:docker`)
 bun run test:rust                      # cargo test -p rumble-rs --all-features, needs DATABASE_URL
 bun run typecheck && bun run test:workerd
@@ -422,6 +422,15 @@ bun run test:pack                      # packed tarball in plain Node
 bun run bench                          # request benchmarks against Postgres
 cargo fmt --all                        # Rust style (rustfmt.toml); the pre-commit hook runs it
 ```
+
+Everything is built from dependencies, without scripts that download things:
+`wasm-pack` is an npm dev dependency (its `wasm-opt` flags are in
+`lib/crates/rumble-wasm/Cargo.toml`, and it uses the wasm-bindgen version of
+`Cargo.lock`), and GraphiQL, React and Scalar are pinned npm dev dependencies:
+the crate's `build.rs` compiles them in (so run `bun install` before
+`cargo build`), and the TS package build gzips them into `lib/wasm/assets`.
+Both take the files listed in `lib/crates/rumble/ui-assets.json`; to update a
+UI, bump its version in `package.json`.
 
 Where things live (every Rust module starts with a comment saying what it does):
 

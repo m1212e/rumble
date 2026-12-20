@@ -27,3 +27,15 @@ futures-channel = "0.3"
 tsify = { version = "0.5", default-features = false, features = ["js"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+# `bun run build:wasm` builds this crate with wasm-pack (an npm dev dependency),
+# which runs wasm-bindgen (the version in Cargo.lock) and then wasm-opt:
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+  "-Oz",
+  "--enable-bulk-memory",
+  "--enable-nontrapping-float-to-int",
+  "--enable-sign-ext",
+  "--enable-reference-types",
+  "--enable-multivalue",
+]

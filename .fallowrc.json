@@ -12,7 +12,11 @@
     "@urql/exchange-graphcache",
     "pg",
     "drizzle-seed",
-    "mitata"
+    "mitata",
+    "@scalar/api-reference",
+    "graphiql",
+    "react",
+    "react-dom"
   ],
   "duplicates": {
     "minOccurrences": 3

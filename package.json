@@ -28,13 +28,9 @@
   },
   "files": [
     "lib/dist",
-    "lib/wasm/node/rumble_wasm.js",
-    "lib/wasm/node/rumble_wasm.d.ts",
-    "lib/wasm/node/rumble_wasm_bg.wasm",
-    "lib/wasm/node/package.json",
-    "lib/wasm/web/rumble_wasm.js",
-    "lib/wasm/web/rumble_wasm.d.ts",
-    "lib/wasm/web/rumble_wasm_bg.wasm",
+    "lib/wasm/rumble_wasm.js",
+    "lib/wasm/rumble_wasm.d.ts",
+    "lib/wasm/rumble_wasm_bg.wasm",
     "lib/wasm/assets",
     "README.md",
     "LICENSE"
@@ -47,7 +43,7 @@
     }
   },
   "scripts": {
-    "build:wasm": "scripts/build-wasm.sh",
+    "build:wasm": "wasm-pack build lib/crates/rumble-wasm --release --target web --out-dir ../../wasm --out-name rumble_wasm --no-pack && rm -f lib/wasm/.gitignore && bun scripts/ui-assets.ts",
     "build": "tsdown && bun scripts/dist-package.ts",
     "test": "bun test",
     "test:rust": "cargo test -p rumble-rs --all-features",
@@ -61,8 +57,7 @@
     "dev:docker": "docker compose -f ./dev.docker-compose.yml up",
     "dev:example": "bun ./example/src/main.ts",
     "dev:example:seed": "bun example/src/db/seed.ts",
-    "generate:address-data": "bun scripts/address-data.ts",
-    "generate:ui-assets": "scripts/ui-assets.sh"
+    "generate:address-data": "bun scripts/address-data.ts"
   },
   "dependencies": {
     "@urql/core": "^6.0.4",
@@ -91,21 +86,28 @@
     "@biomejs/biome": "^2.6.10",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/sdk-trace-base": "^2.12.1",
+    "@scalar/api-reference": "1.89.0",
     "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
-    "binaryen": "^132.0.0",
     "drizzle-kit": "1.0.0-rc.6",
     "drizzle-orm": "1.0.0-rc.6",
     "drizzle-seed": "1.0.0-rc.5",
     "fallow": "^3.54.0",
+    "graphiql": "3.9.0",
     "graphql": "^17.1.0",
     "lefthook": "^2.3.2",
     "mitata": "^1.0.34",
     "pg": "^8.23.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "svelte": "^5.60.2",
     "tsdown": "^0.23.8",
     "typescript": "^7.0.2",
+    "wasm-pack": "0.15.2",
     "workerd": "^1.20261214.1"
-  }
+  },
+  "trustedDependencies": [
+    "wasm-pack"
+  ]
 }

@@ -10,9 +10,9 @@ const config :Workerd.Config = (
 
 const worker :Workerd.Worker = (
   modules = [
-    # the bundle keeps the engine's import of ../wasm/web/..., so it sits one folder down
+    # the bundle keeps the engine's import of ../wasm/..., so it sits one folder down
     (name = "src/worker.js", esModule = embed "out/worker.js"),
-    (name = "wasm/web/rumble_wasm_bg.wasm", wasm = embed "../../lib/wasm/web/rumble_wasm_bg.wasm"),
+    (name = "wasm/rumble_wasm_bg.wasm", wasm = embed "../../lib/wasm/rumble_wasm_bg.wasm"),
   ],
   bindings = [(name = "DATABASE_URL", fromEnvironment = "DATABASE_URL")],
   compatibilityDate = "2026-09-01",
