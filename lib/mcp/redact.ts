@@ -2,10 +2,12 @@ import {
   type DocumentNode,
   type FieldNode,
   type FragmentDefinitionNode,
+  type GraphQLAbstractType,
   type GraphQLNamedType,
   type GraphQLObjectType,
   type GraphQLSchema,
   getNamedType,
+  isAbstractType,
   isEnumType,
   isObjectType,
   type OperationDefinitionNode,
@@ -101,7 +103,97 @@ function eachObject(value: ResultValue, fn: (object: ResultObject) => void) {
 
 interface Walk {
   policy: DataPolicy;
+  schema: GraphQLSchema;
   fragments: Map<string, FragmentDefinitionNode>;
+}
+
+/**
+ * An interface's or union's answer, redacted entry by entry as the type its `__typename` names.
+ * An entry that does not name one of the possible types is redacted whole: what it holds cannot
+ * be told apart.
+ */
+function redactAbstract({
+  walk,
+  selectionSet,
+  type,
+  value,
+}: {
+  walk: Walk;
+  selectionSet: SelectionSetNode;
+  type: GraphQLAbstractType;
+  value: ResultValue;
+}): ResultValue {
+  if (Array.isArray(value))
+    return value.map((item) =>
+      redactAbstract({ walk, selectionSet, type, value: item }),
+    );
+  if (!isRecord(value)) return value;
+  const typeName = value.__typename;
+  const concrete =
+    typeof typeName === "string" ? walk.schema.getType(typeName) : undefined;
+  if (!isObjectType(concrete) || !walk.schema.isSubType(type, concrete)) {
+    return REDACTED;
+  }
+  redactSelection({ walk, selectionSet, type: concrete, object: value });
+  return value;
+}
+
+/** A field's answer below an object, interface or union, redacted along its selection. */
+function redactNested({
+  walk,
+  selectionSet,
+  fieldType,
+  value,
+}: {
+  walk: Walk;
+  selectionSet: SelectionSetNode;
+  fieldType: GraphQLObjectType | GraphQLAbstractType;
+  value: ResultValue;
+}): ResultValue {
+  if (isAbstractType(fieldType)) {
+    return redactAbstract({ walk, selectionSet, type: fieldType, value });
+  }
+  eachObject(value, (child) =>
+    redactSelection({ walk, selectionSet, type: fieldType, object: child }),
+  );
+  return value;
+}
+
+/** What an assistant reads of one selected field's answer. */
+function shownValue({
+  walk,
+  node,
+  type,
+  value,
+}: {
+  walk: Walk;
+  node: FieldNode;
+  type: GraphQLObjectType;
+  value: ResultValue;
+}): ResultValue {
+  const fieldName = node.name.value;
+  const field = type.getFields()[fieldName];
+  // Validation would have refused an unknown field; never let its answer through.
+  if (!field) return redactLeaf(value);
+  const fieldType = getNamedType(field.type);
+  if (isObjectType(fieldType) || isAbstractType(fieldType)) {
+    // validation wants a selection on these; without one nothing is let through
+    return node.selectionSet
+      ? redactNested({
+          walk,
+          selectionSet: node.selectionSet,
+          fieldType,
+          value,
+        })
+      : redactLeaf(value);
+  }
+  return leafAsShown({
+    policy: walk.policy,
+    type,
+    fieldName,
+    fieldType,
+    value,
+  });
 }
 
 function redactField({
@@ -115,38 +207,9 @@ function redactField({
   type: GraphQLObjectType;
   object: ResultObject;
 }) {
-  const fieldName = node.name.value;
-  const key = node.alias?.value ?? fieldName;
-  if (fieldName === "__typename" || !(key in object)) return;
-
-  const field = type.getFields()[fieldName];
-  // Validation would have refused an unknown field; never let its answer through.
-  if (!field) {
-    object[key] = redactLeaf(object[key]);
-    return;
-  }
-  const fieldType = getNamedType(field.type);
-  const nested = node.selectionSet;
-  if (isObjectType(fieldType)) {
-    if (nested) {
-      eachObject(object[key], (child) =>
-        redactSelection({
-          walk,
-          selectionSet: nested,
-          type: fieldType,
-          object: child,
-        }),
-      );
-    }
-    return;
-  }
-  object[key] = leafAsShown({
-    policy: walk.policy,
-    type,
-    fieldName,
-    fieldType,
-    value: object[key],
-  });
+  const key = node.alias?.value ?? node.name.value;
+  if (node.name.value === "__typename" || !(key in object)) return;
+  object[key] = shownValue({ walk, node, type, value: object[key] });
 }
 
 function redactSelection({
@@ -160,7 +223,12 @@ function redactSelection({
   type: GraphQLObjectType;
   object: ResultObject;
 }) {
-  for (const node of fieldNodes({ selectionSet, fragments: walk.fragments })) {
+  for (const node of fieldNodes({
+    selectionSet,
+    fragments: walk.fragments,
+    schema: walk.schema,
+    type,
+  })) {
     redactField({ walk, node, type, object });
   }
 }
@@ -188,7 +256,7 @@ export function redactResult({
       ? schema.getMutationType()
       : schema.getQueryType();
   if (!rootType) return data;
-  const walk: Walk = { policy, fragments: fragmentsOf(document) };
+  const walk: Walk = { policy, schema, fragments: fragmentsOf(document) };
   redactSelection({
     walk,
     selectionSet: operation.selectionSet,

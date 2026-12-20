@@ -21,6 +21,12 @@ describe("answerOf", () => {
       McpRefusal,
     );
   });
+
+  it("answers null for a tool that returns nothing", () => {
+    expect(answerOf(undefined)).toEqual({
+      content: [{ type: "text", text: "null" }],
+    });
+  });
 });
 
 describe("failures", () => {

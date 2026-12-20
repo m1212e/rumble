@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   argumentProblems,
+  coercedVariables,
   singleQueryOperation,
 } from "../../../lib/mcp/operationGuard";
 import { dataPolicy } from "../../../lib/mcp/policy";
@@ -34,7 +35,7 @@ describe("argumentProblems", () => {
     ]);
     expect(
       problems(
-        "query($w: UserWhereInputArgument) { users(where: $w) { id } }",
+        "query($w: UsersWhereInputArgument) { users(where: $w) { id } }",
         {
           w: { name: { eq: "Ada" } },
         },
@@ -48,9 +49,50 @@ describe("argumentProblems", () => {
     ]);
   });
 
-  it("refuses searching an entity with redacted text, but not one without", () => {
-    expect(problems('{ users(search: "Ada") { id } }')).toHaveLength(1);
-    expect(problems('{ committees(search: "GA") { id } }')).toEqual([]);
+  it("searches only by visible columns the object shows", () => {
+    expect(problems('{ users(search: { term: "Ada" }) { id } }')).toEqual([
+      "users(search): searching User by name, internalNote is not allowed, it would compare the term with personal data (name the visible columns in fields)",
+    ]);
+    // a column the object leaves out is refused even when nothing classifies it
+    expect(
+      problems(
+        '{ users(search: { term: "x", fields: [internalNote] }) { id } }',
+      ),
+    ).toHaveLength(1);
+    expect(
+      problems('{ users(search: { term: "u1", fields: [id] }) { id } }'),
+    ).toEqual([]);
+    expect(problems('{ committees(search: { term: "GA" }) { id } }')).toEqual(
+      [],
+    );
+  });
+
+  it("checks relation filters whose objects carry a refName", () => {
+    expect(
+      problems(
+        '{ committees(where: { members: { name: { eq: "Ada" } } }) { id } }',
+      ),
+    ).toEqual([
+      "committees(where).members: filtering by User.name is not allowed, it is personal data",
+    ]);
+    expect(
+      problems(
+        '{ committees(where: { members: { id: { eq: "u" } } }) { id } }',
+      ),
+    ).toEqual([]);
+  });
+
+  it("checks fields below an interface or union, and wants their __typename", () => {
+    expect(problems("{ things { ... on Committee { id } } }")).toEqual([
+      "things: select __typename here, the answer is checked by the type of each entry",
+    ]);
+    expect(
+      problems(
+        '{ things { __typename ... on Committee { members(where: { name: { eq: "Ada" } }) { id } } } }',
+      ),
+    ).toEqual([
+      "things.members(where): filtering by User.name is not allowed, it is personal data",
+    ]);
   });
 
   it("refuses free-form arguments unless the policy allows them", () => {
@@ -77,6 +119,26 @@ describe("argumentProblems", () => {
 
   it("lets plain arguments (ids, numbers) through", () => {
     expect(problems('{ stats(conferenceId: "c") { total } }')).toEqual([]);
+  });
+});
+
+describe("coercedVariables", () => {
+  it("reads graphql 17's and graphql 16's coerced variables, and refuses anything else", () => {
+    const where = { name: { eq: "Ada" } };
+    const v17 = { variableValues: { sources: {}, coerced: { w: where } } };
+    expect(coercedVariables(v17)).toEqual({
+      variableValues: v17.variableValues,
+    });
+    // graphql 16 answers the map itself, which its getArgumentValues takes
+    expect(coercedVariables({ coerced: { w: where } })).toEqual({
+      variableValues: { w: where },
+    } as never);
+    expect(
+      coercedVariables({ errors: [{ message: "Variable $w is invalid" }] }),
+    ).toEqual({ problems: ["Variable $w is invalid"] });
+    expect(coercedVariables({})).toEqual({
+      problems: ["The variables could not be read."],
+    });
   });
 });
 

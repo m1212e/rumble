@@ -38,7 +38,9 @@ export const MAX_ANSWER_LENGTH = 200_000;
 
 /** A tool's answer: JSON as text. Refuses one too large for an assistant's context. */
 export function answerOf(value: unknown): CallToolResult {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
+  // a tool that answers nothing answers `null`; JSON.stringify(undefined) has no length
+  const text =
+    typeof value === "string" ? value : JSON.stringify(value ?? null);
   if (text.length > MAX_ANSWER_LENGTH) {
     throw new McpRefusal(
       `The answer is too large (${text.length} characters). Ask for fewer fields or rows (limit, offset, where).`,

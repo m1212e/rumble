@@ -10,6 +10,7 @@ import {
   getArgumentValues,
   getNamedType,
   getVariableValues,
+  isAbstractType,
   isEnumType,
   isInputObjectType,
   isObjectType,
@@ -19,7 +20,12 @@ import {
   type VariableValues,
 } from "graphql";
 import type { DataPolicy } from "./policy";
-import { fieldNodes, fragmentsOf } from "./selections";
+import {
+  fieldNodes,
+  fragmentsOf,
+  objectTypesOf,
+  selectsTypename,
+} from "./selections";
 
 /**
  * What an assistant may ask by, before the operation runs.
@@ -58,8 +64,59 @@ interface Guard {
   problems: string[];
 }
 
-/** The object type a rumble `where` / `orderBy` input belongs to (`UserWhereInputArgument` → `User`). */
-function entityOf({
+const entitiesBySchema = new WeakMap<
+  GraphQLSchema,
+  Map<string, GraphQLObjectType[]>
+>();
+
+/**
+ * The object types each rumble `where` / `orderBy` input filters or sorts, read off the fields
+ * taking it. rumble names the inputs after the table (`UsersWhereInputArgument`) and the
+ * objects after their `refName` (`User`), so the names cannot tell. A table with several objects
+ * has several entries.
+ */
+/** Notes the input arguments `field` takes as filtering or sorting what it answers. */
+function recordArguments({
+  schema,
+  field,
+  entities,
+}: {
+  schema: GraphQLSchema;
+  field: GraphQLField<unknown, unknown>;
+  entities: Map<string, GraphQLObjectType[]>;
+}) {
+  const answers = objectTypesOf({ schema, type: getNamedType(field.type) });
+  const inputs = field.args
+    .map((arg) => getNamedType(arg.type))
+    .filter(isInputObjectType);
+  for (const input of inputs) {
+    const known = entities.get(input.name) ?? [];
+    const added = answers.filter((entity) => !known.includes(entity));
+    if (added.length > 0) entities.set(input.name, [...known, ...added]);
+  }
+}
+
+function entitiesByInput(schema: GraphQLSchema) {
+  const cached = entitiesBySchema.get(schema);
+  if (cached) return cached;
+  const entities = new Map<string, GraphQLObjectType[]>();
+  const objects = Object.values(schema.getTypeMap())
+    .filter(isObjectType)
+    .filter((type) => !type.name.startsWith("__"));
+  for (const field of objects.flatMap((type) =>
+    Object.values(type.getFields()),
+  )) {
+    recordArguments({ schema, field, entities });
+  }
+  entitiesBySchema.set(schema, entities);
+  return entities;
+}
+
+/**
+ * The entities a rumble `where` / `orderBy` input belongs to: undefined when the input is none,
+ * an empty list when it is one but no field takes it, so nothing can tell what it filters.
+ */
+function entitiesOf({
   schema,
   inputType,
   suffix,
@@ -70,8 +127,15 @@ function entityOf({
 }) {
   if (!isInputObjectType(inputType) || !inputType.name.endsWith(suffix))
     return undefined;
-  const entity = schema.getType(inputType.name.slice(0, -suffix.length));
-  return isObjectType(entity) ? { entity, inputType } : undefined;
+  return {
+    entities: entitiesByInput(schema).get(inputType.name) ?? [],
+    inputType,
+  };
+}
+
+/** The problem with a filter or sorting no field takes as an argument. */
+function unknownEntity(path: string) {
+  return `${path}: this filter cannot be checked, no list takes it`;
 }
 
 function isVisible({
@@ -120,6 +184,29 @@ function checkWhere({
   }
 }
 
+/** Checks a `where` against every entity its input filters; refused when none is known. */
+function checkWhereOf({
+  guard,
+  entities,
+  inputType,
+  value,
+  path,
+}: {
+  guard: Guard;
+  entities: GraphQLObjectType[];
+  inputType: GraphQLInputObjectType;
+  value: unknown;
+  path: string;
+}) {
+  if (entities.length === 0) {
+    guard.problems.push(unknownEntity(path));
+    return;
+  }
+  for (const entity of entities) {
+    checkWhere({ guard, entity, inputType, value, path });
+  }
+}
+
 /** One key of a `where`: a relation is checked against its own entity, a column must be visible. */
 function checkFilterKey({
   guard,
@@ -138,14 +225,19 @@ function checkFilterKey({
 }) {
   const keyType = inputType.getFields()[key]?.type;
   const related = keyType
-    ? entityOf({
+    ? entitiesOf({
         schema: guard.schema,
         inputType: getNamedType(keyType),
         suffix: WHERE_SUFFIX,
       })
     : undefined;
   if (related) {
-    checkWhere({ guard, ...related, value: condition, path: `${path}.${key}` });
+    checkWhereOf({
+      guard,
+      ...related,
+      value: condition,
+      path: `${path}.${key}`,
+    });
   } else if (!isVisible({ guard, entity, field: key })) {
     guard.problems.push(
       `${path}: filtering by ${entity.name}.${key} is not allowed, it is personal data`,
@@ -173,27 +265,52 @@ function checkOrder({
   }
 }
 
+/** The values of an enum, as the server receives them. */
+function enumValues(type: unknown) {
+  return isEnumType(type)
+    ? type.getValues().map((value) => String(value.value ?? value.name))
+    : undefined;
+}
+
 /**
- * rumble's search compares the term with the text and id columns the table's object names, or
- * every one. This stays on the safe side: any hidden text or id field refuses the search.
+ * rumble's search compares the term with table columns: those the client names in `fields`, or
+ * every one its enum lists. Each has to be a field the object shows; a column the object leaves
+ * out, renames or redacts refuses the search, since matching rows would tell what it holds.
  */
 function checkSearch({
   guard,
   entity,
+  arg,
+  value,
   path,
 }: {
   guard: Guard;
   entity: GraphQLObjectType;
+  arg: GraphQLArgument;
+  value: unknown;
   path: string;
 }) {
-  const hidden = Object.values(entity.getFields()).some(
-    (entityField) =>
-      ["String", "ID"].includes(getNamedType(entityField.type).name) &&
-      !isVisible({ guard, entity, field: entityField.name }),
-  );
-  if (hidden) {
+  const searchInput = getNamedType(arg.type);
+  const fieldsType = isInputObjectType(searchInput)
+    ? searchInput.getFields().fields?.type
+    : undefined;
+  const all = fieldsType ? enumValues(getNamedType(fieldsType)) : undefined;
+  if (!all) {
     guard.problems.push(
-      `${path}: searching ${entity.name} is not allowed, it would compare the term with personal data`,
+      `${path}: searching ${entity.name} is not allowed, the searched columns are unknown`,
+    );
+    return;
+  }
+  const requested = isRecord(value) ? value.fields : undefined;
+  const columns = Array.isArray(requested) ? requested.map(String) : all;
+  const hidden = columns.filter(
+    (column) =>
+      !entity.getFields()[column] ||
+      !isVisible({ guard, entity, field: column }),
+  );
+  if (hidden.length > 0) {
+    guard.problems.push(
+      `${path}: searching ${entity.name} by ${hidden.join(", ")} is not allowed, it would compare the term with personal data (name the visible columns in fields)`,
     );
   }
 }
@@ -240,25 +357,30 @@ function checkArgument({
   path: string;
 }) {
   const argType = getNamedType(arg.type);
-  const where = entityOf({
+  const where = entitiesOf({
     schema: guard.schema,
     inputType: argType,
     suffix: WHERE_SUFFIX,
   });
-  if (where) return checkWhere({ guard, ...where, value, path });
-  const order = entityOf({
+  if (where) return checkWhereOf({ guard, ...where, value, path });
+  const order = entitiesOf({
     schema: guard.schema,
     inputType: argType,
     suffix: ORDER_SUFFIX,
   });
-  if (order) return checkOrder({ guard, entity: order.entity, value, path });
+  if (order) {
+    if (order.entities.length === 0) guard.problems.push(unknownEntity(path));
+    for (const entity of order.entities)
+      checkOrder({ guard, entity, value, path });
+    return;
+  }
 
   const entity = getNamedType(field.type);
   const isRumbleList = field.args.some(
     (candidate) => candidate.name === "where",
   );
   if (arg.name === "search" && isRumbleList && isObjectType(entity)) {
-    return checkSearch({ guard, entity, path });
+    return checkSearch({ guard, entity, arg, value, path });
   }
   if (!isHarmlessArgument({ guard, parentType, field, arg })) {
     guard.problems.push(
@@ -318,6 +440,64 @@ function checkFieldArguments({
   }
 }
 
+/** Checks what is selected below a field, for every object type its answer can be. */
+function checkNestedSelection({
+  guard,
+  field,
+  selectionSet,
+  path,
+}: {
+  guard: Guard;
+  field: GraphQLField<unknown, unknown>;
+  selectionSet: SelectionSetNode;
+  path: string;
+}) {
+  const fieldType = getNamedType(field.type);
+  if (isAbstractType(fieldType) && !selectsTypename(selectionSet)) {
+    guard.problems.push(
+      `${path}: select __typename here, the answer is checked by the type of each entry`,
+    );
+  }
+  for (const type of objectTypesOf({ schema: guard.schema, type: fieldType })) {
+    checkSelection({ guard, selectionSet, type, path });
+  }
+}
+
+/** Checks one selected field: whether it may be asked at all, its arguments and its selection. */
+function checkField({
+  guard,
+  type,
+  node,
+  path,
+}: {
+  guard: Guard;
+  type: GraphQLObjectType;
+  node: FieldNode;
+  path: string;
+}) {
+  const field = type.getFields()[node.name.value];
+  if (!field) return;
+  const fieldPath = path ? `${path}.${field.name}` : field.name;
+  if (
+    type === guard.schema.getQueryType() &&
+    guard.policy.hiddenQueries.has(field.name)
+  ) {
+    guard.problems.push(
+      `${fieldPath}: this query is not available to assistants`,
+    );
+    return;
+  }
+  checkFieldArguments({ guard, type, field, node, path: fieldPath });
+  if (node.selectionSet) {
+    checkNestedSelection({
+      guard,
+      field,
+      selectionSet: node.selectionSet,
+      path: fieldPath,
+    });
+  }
+}
+
 function checkSelection({
   guard,
   selectionSet,
@@ -329,30 +509,46 @@ function checkSelection({
   type: GraphQLObjectType;
   path: string;
 }) {
-  for (const node of fieldNodes({ selectionSet, fragments: guard.fragments })) {
-    const field = type.getFields()[node.name.value];
-    if (!field) continue;
-    const fieldPath = path ? `${path}.${field.name}` : field.name;
-    if (
-      type === guard.schema.getQueryType() &&
-      guard.policy.hiddenQueries.has(field.name)
-    ) {
-      guard.problems.push(
-        `${fieldPath}: this query is not available to assistants`,
-      );
-      continue;
-    }
-    checkFieldArguments({ guard, type, field, node, path: fieldPath });
-    const fieldType = getNamedType(field.type);
-    if (node.selectionSet && isObjectType(fieldType)) {
-      checkSelection({
-        guard,
-        selectionSet: node.selectionSet,
-        type: fieldType,
-        path: fieldPath,
-      });
-    }
+  for (const node of fieldNodes({
+    selectionSet,
+    fragments: guard.fragments,
+    schema: guard.schema,
+    type,
+  })) {
+    checkField({ guard, type, node, path });
   }
+}
+
+/**
+ * The variables `getVariableValues` coerced, as `getArgumentValues` of the same graphql version
+ * takes them: graphql 17 answers `{ variableValues }`, graphql 16 `{ coerced }` (the plain map its
+ * `getArgumentValues` expects). Anything else refuses the operation rather than reading the
+ * arguments without their variables.
+ */
+export function coercedVariables(
+  result: object,
+): { variableValues: VariableValues } | { problems: string[] } {
+  if ("errors" in result && Array.isArray(result.errors)) {
+    return {
+      problems: result.errors.map((error) =>
+        isRecord(error) && typeof error.message === "string"
+          ? error.message
+          : "invalid variables",
+      ),
+    };
+  }
+  if ("variableValues" in result && isRecord(result.variableValues)) {
+    // graphql 17's own shape, read through `in`
+    return {
+      variableValues: result.variableValues as unknown as VariableValues,
+    };
+  }
+  if ("coerced" in result && isRecord(result.coerced)) {
+    // graphql 16 passes this plain map to its getArgumentValues; the
+    // types are graphql 17's, which the package is built against
+    return { variableValues: result.coerced as unknown as VariableValues };
+  }
+  return { problems: ["The variables could not be read."] };
 }
 
 /**
@@ -373,12 +569,10 @@ export function argumentProblems({
   operation: OperationDefinitionNode;
   variables: Record<string, unknown>;
 }): string[] {
-  const coerced = getVariableValues(
-    schema,
-    operation.variableDefinitions ?? [],
-    variables,
+  const coerced = coercedVariables(
+    getVariableValues(schema, operation.variableDefinitions ?? [], variables),
   );
-  if (coerced.errors) return coerced.errors.map((error) => error.message);
+  if ("problems" in coerced) return coerced.problems;
 
   const rootType =
     operation.operation === "mutation"

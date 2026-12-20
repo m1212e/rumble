@@ -410,7 +410,7 @@ server.listen(3000, () => {
 
 ### Data policy
 
-`policy` decides per leaf field: `visible`, `aggregate` (counts of 1–4 read `<5`) or `redacted` (`[redacted]`, `null` stays `null`). Filtering, sorting or searching by a field that is not visible is refused before anything runs. `classificationTable({ types, fallback })` builds the classification from a table: `fallback: "redacted"` fails closed, `fallback: "visible"` redacts only what is listed. `hiddenQueries` leaves root queries out entirely (those about the caller themselves, say). Without a policy everything is visible, which only suits APIs holding nothing about people.
+`policy` decides per leaf field: `visible`, `aggregate` (counts of 1–4 read `<5`) or `redacted` (`[redacted]`, `null` stays `null`). Filtering, sorting or searching by a field that is not visible is refused before anything runs; a search may only look at columns the object shows as visible fields, so assistants name them in `search.fields` where others are hidden. Fields returning an interface or union need `__typename` in their selection: their entries are checked and redacted by the type they name. `classificationTable({ types, fallback })` builds the classification from a table: `fallback: "redacted"` fails closed, `fallback: "visible"` redacts only what is listed. `hiddenQueries` leaves root queries out entirely (those about the caller themselves, say). Without a policy everything is visible, which only suits APIs holding nothing about people.
 
 ### Use
 

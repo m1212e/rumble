@@ -17,7 +17,8 @@ import { classificationTable, dataPolicy } from "../../../lib/mcp/policy";
 
 /**
  * A small API shaped like rumble's (lists with `where`, `orderBy`, `limit`, `offset`, `search`),
- * with a person (`User`) next to things (`Committee`), for the package's tests.
+ * with a person (`User`) next to things (`Committee`), for the package's tests. Inputs are named
+ * after the tables (`users`, `committees`) and objects by their refName, as rumble does it.
  */
 const FIXTURE_SDL = /* GraphQL */ `
 	scalar DateTime
@@ -27,14 +28,19 @@ const FIXTURE_SDL = /* GraphQL */ `
 		users(
 			limit: Int
 			offset: Int
-			where: UserWhereInputArgument
-			orderBy: UserOrderInputArgument
-			search: String
+			where: UsersWhereInputArgument
+			orderBy: UsersOrderInputArgument
+			search: UsersSearchInputArgument
 		): [User!]!
-		committees(limit: Int, where: CommitteeWhereInputArgument, search: String): [Committee!]!
+		committees(
+			limit: Int
+			where: CommitteesWhereInputArgument
+			search: CommitteesSearchInputArgument
+		): [Committee!]!
 		stats(conferenceId: ID!): Stats
 		lookup(email: String): User
 		searchCommittees(term: String): [Committee!]!
+		things: [Thing!]!
 	}
 
 	type User {
@@ -49,8 +55,10 @@ const FIXTURE_SDL = /* GraphQL */ `
 		id: ID!
 		name: String!
 		conferenceId: ID!
-		members: [User!]!
+		members(where: UsersWhereInputArgument): [User!]!
 	}
+
+	union Thing = User | Committee
 
 	type Stats {
 		diet: [Int!]!
@@ -66,16 +74,18 @@ const FIXTURE_SDL = /* GraphQL */ `
 		eq: ID
 	}
 
-	input UserWhereInputArgument {
+	# named after the tables, like rumble's inputs; the objects carry a refName
+	input UsersWhereInputArgument {
 		id: IDWhere
 		name: StringWhere
-		committee: CommitteeWhereInputArgument
-		AND: [UserWhereInputArgument!]
+		committee: CommitteesWhereInputArgument
+		AND: [UsersWhereInputArgument!]
 	}
 
-	input CommitteeWhereInputArgument {
+	input CommitteesWhereInputArgument {
 		name: StringWhere
 		conferenceId: IDWhere
+		members: UsersWhereInputArgument
 	}
 
 	enum SortingParameter {
@@ -83,9 +93,31 @@ const FIXTURE_SDL = /* GraphQL */ `
 		desc
 	}
 
-	input UserOrderInputArgument {
+	input UsersOrderInputArgument {
 		id: SortingParameter
 		name: SortingParameter
+	}
+
+	# the columns search looks at; internalNote is a column the object leaves out
+	enum UsersSearchFieldEnum {
+		id
+		name
+		internalNote
+	}
+
+	input UsersSearchInputArgument {
+		term: String!
+		fields: [UsersSearchFieldEnum!]
+	}
+
+	enum CommitteesSearchFieldEnum {
+		id
+		name
+	}
+
+	input CommitteesSearchInputArgument {
+		term: String!
+		fields: [CommitteesSearchFieldEnum!]
 	}
 `;
 

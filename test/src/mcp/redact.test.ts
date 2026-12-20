@@ -45,6 +45,28 @@ describe("redactResult", () => {
     });
   });
 
+  it("redacts an interface's or union's entries as the type they name", () => {
+    expect(
+      redact({
+        query:
+          "{ things { __typename ... on User { id name } ... on Committee { id name } } }",
+        data: {
+          things: [
+            { __typename: "User", id: "u1", name: "Ada" },
+            { __typename: "Committee", id: "c1", name: "GA" },
+            { id: "x", name: "No type" },
+          ],
+        },
+      }),
+    ).toEqual({
+      things: [
+        { __typename: "User", id: "u1", name: "[redacted]" },
+        { __typename: "Committee", id: "c1", name: "GA" },
+        "[redacted]",
+      ],
+    });
+  });
+
   it("follows aliases, nesting and fragments", () => {
     expect(
       redact({
