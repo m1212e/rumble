@@ -582,11 +582,10 @@ fn check<'a>(request: &HttpRequest, method: &'a str, params: Map<String, Json>) 
         "resources/read" => params.get("uri"),
         _ => None,
     };
-    if let Some(name) = named.map(|n| n.as_str()) {
-        if request.header("mcp-name").map(decode_header).as_deref() != name {
+    if let Some(name) = named.map(|n| n.as_str())
+        && request.header("mcp-name").map(decode_header).as_deref() != name {
             return Err(mismatch("Mcp-Name does not match the request"));
         }
-    }
     Ok(Call { method, params, modern: true })
 }
 

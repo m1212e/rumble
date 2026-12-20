@@ -114,8 +114,16 @@ impl HttpResponse {
         }
     }
 
-    fn error(status: u16, message: &str) -> Self {
-        let body = serde_json::json!({ "errors": [{ "message": message }] });
+    /// 405 with the methods the route takes.
+    pub(crate) fn method_not_allowed(message: impl Into<String>, allow: &str) -> Self {
+        let mut res = Self::error(405, message);
+        res.headers.push(("allow".into(), allow.into()));
+        res
+    }
+
+    /// A JSON body with one error, as GraphQL answers.
+    pub(crate) fn error(status: u16, message: impl Into<String>) -> Self {
+        let body = serde_json::json!({ "errors": [{ "message": message.into() }] });
         Self::new(status, "application/json; charset=utf-8", body.to_string())
     }
 }
@@ -133,16 +141,15 @@ impl Rumble {
         if let Some(refused) = self.refuse(&request) {
             return secure(refused);
         }
-        if let Some(mcp) = config.mcp.as_ref() {
-            if crate::mcp::is_metadata_path(mcp, &request.url) && request.method.eq_ignore_ascii_case("GET") {
+        if let Some(mcp) = config.mcp.as_ref()
+            && crate::mcp::is_metadata_path(mcp, &request.url) && request.method.eq_ignore_ascii_case("GET") {
                 let mut response = mcp.oauth.as_ref().expect("metadata path implies oauth").metadata();
                 // any client may read it, browsers included
                 response.headers.push(("access-control-allow-origin".into(), "*".into()));
                 return secure(response);
             }
-        }
-        if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url)) {
-            if !request.method.eq_ignore_ascii_case("OPTIONS") {
+        if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url))
+            && !request.method.eq_ignore_ascii_case("OPTIONS") {
                 let mut response = match &mcp.oauth {
                     // no token: tell the client where to sign in
                     Some(oauth) if !crate::mcp::McpOAuth::has_bearer(&request) => {
@@ -152,17 +159,15 @@ impl Rumble {
                     }
                     _ => self.mcp(mcp, &request, context(&request)).await,
                 };
-                if let (Some(oauth), 401) = (&mcp.oauth, response.status) {
-                    if !response.headers.iter().any(|(k, _)| k == "www-authenticate") {
+                if let (Some(oauth), 401) = (&mcp.oauth, response.status)
+                    && !response.headers.iter().any(|(k, _)| k == "www-authenticate") {
                         response.headers.push(oauth.challenge());
                     }
-                }
                 if let (Some(cors), Some(origin)) = (&config.cors, origin) {
                     cors_headers(cors, &origin, &request, &mut response);
                 }
                 return secure(compress(config, &request, self.keep_alive(response)));
             }
-        }
         let rest = config
             .rest
             .as_ref()
@@ -185,7 +190,7 @@ impl Rumble {
         if let Some(max) = self.inner.limits.max_body_bytes {
             let declared = request.header("content-length").and_then(|l| l.trim().parse::<usize>().ok());
             if request.body.len() > max || declared.is_some_and(|l| l > max) {
-                return Some(HttpResponse::error(413, &format!("the request body is larger than {max} bytes")));
+                return Some(HttpResponse::error(413, format!("the request body is larger than {max} bytes")));
             }
         }
         if request.method.eq_ignore_ascii_case("POST") && !is_json(request.header("content-type")) {
@@ -213,7 +218,7 @@ impl Rumble {
             "OPTIONS" => return HttpResponse { status: 204, headers: vec![], body: Body::Bytes(vec![]) },
             "GET" => self.get_request(config, request).await,
             method @ ("POST" | "QUERY") => body_request(request, method),
-            _ => Err(method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
+            _ => Err(HttpResponse::method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
         };
         let gql = match gql {
             Ok(gql) => gql,
@@ -292,7 +297,7 @@ fn body_request(request: &HttpRequest, method: &str) -> Result<async_graphql::Re
         return Err(HttpResponse::error(415, "send the request as application/json"));
     }
     let req = serde_json::from_slice::<async_graphql::Request>(&request.body)
-        .map_err(|e| HttpResponse::error(400, &format!("invalid request body: {e}")))?;
+        .map_err(|e| HttpResponse::error(400, format!("invalid request body: {e}")))?;
     // QUERY is safe and cacheable, like GET
     if method == "QUERY" {
         return refuse_mutation(req);
@@ -303,16 +308,11 @@ fn body_request(request: &HttpRequest, method: &str) -> Result<async_graphql::Re
 /// Mutations only run on POST.
 fn refuse_mutation(req: async_graphql::Request) -> Result<async_graphql::Request, HttpResponse> {
     if operation(&req) == Some(OperationType::Mutation) {
-        return Err(method_not_allowed("mutations need a POST request", "POST"));
+        return Err(HttpResponse::method_not_allowed("mutations need a POST request", "POST"));
     }
     Ok(req)
 }
 
-fn method_not_allowed(message: &str, allow: &str) -> HttpResponse {
-    let mut res = HttpResponse::error(405, message);
-    res.headers.push(("allow".into(), allow.into()));
-    res
-}
 
 /// Requests that never ran (syntax or validation errors) are 400 in the
 /// graphql-response+json media type; plain JSON is always 200.

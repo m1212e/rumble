@@ -136,9 +136,6 @@ const COMPLETED: &str = "Subscription completed gracefully";
 const DELIVERY: &str = "Subscription stopped due to delivery error";
 const LIFETIME: &str = "Max subscription lifetime reached";
 
-fn error(status: u16, message: impl Into<String>) -> HttpResponse {
-    json_response(status, &json!({ "errors": [{ "message": message.into() }] }))
-}
 
 impl Rumble {
     pub(crate) async fn webhook(
@@ -153,13 +150,13 @@ impl Rumble {
         let body = || -> Result<Map<String, Json>, HttpResponse> {
             match serde_json::from_slice::<Json>(&request.body) {
                 Ok(Json::Object(body)) => Ok(body),
-                _ => Err(error(400, "send a JSON object")),
+                _ => Err(HttpResponse::error(400, "send a JSON object")),
             }
         };
         let variables = |body: &mut Map<String, Json>| match body.remove("variables") {
             Some(Json::Object(v)) => Ok(v),
             None | Some(Json::Null) => Ok(Map::new()),
-            Some(_) => Err(error(400, "`variables` must be an object")),
+            Some(_) => Err(HttpResponse::error(400, "`variables` must be an object")),
         };
         match (method, segments) {
             ("POST", []) => {
@@ -168,7 +165,7 @@ impl Rumble {
                     Err(e) => return e,
                 };
                 let (Some(Json::String(field)), Some(Json::String(url))) = (body.remove("subscription"), body.remove("url")) else {
-                    return error(400, "send `subscription` and `url`");
+                    return HttpResponse::error(400, "send `subscription` and `url`");
                 };
                 let variables = match variables(&mut body) {
                     Ok(v) => v,
@@ -198,7 +195,7 @@ impl Rumble {
                     Err(e) => return self.context_failed(&e),
                 };
                 let Some(old) = self.webhooks.take(id, None) else {
-                    return error(404, format!("no subscription `{id}`"));
+                    return HttpResponse::error(404, format!("no subscription `{id}`"));
                 };
                 old.abort.abort();
                 match self.start_hook(rest, config, id.clone(), old.url, old.field, variables, ctx, old.generation + 1) {
@@ -218,12 +215,8 @@ impl Rumble {
                 }
                 json_response(200, &json!({ "id": id }))
             }
-            ("POST", _) | ("DELETE", _) => error(404, "no such route"),
-            _ => {
-                let mut res = error(405, "use POST or DELETE");
-                res.headers.push(("allow".into(), "POST, DELETE".into()));
-                res
-            }
+            ("POST", _) | ("DELETE", _) => HttpResponse::error(404, "no such route"),
+            _ => HttpResponse::method_not_allowed("use POST or DELETE", "POST, DELETE"),
         }
     }
 
@@ -240,7 +233,7 @@ impl Rumble {
         generation: u64,
     ) -> Result<(), HttpResponse> {
         let Some(route) = self.routes.iter().find(|r| r.kind == Kind::Subscription && r.field == field) else {
-            return Err(error(404, format!("no subscription `{field}`")));
+            return Err(HttpResponse::error(404, format!("no subscription `{field}`")));
         };
         let query = route.operation(self.schema.registry(), &self.keys, rest, &variables);
         let request = async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
@@ -281,11 +274,10 @@ impl Rumble {
                 Either::Left((reason, _)) => reason,
                 Either::Right(_) => LIFETIME,
             };
-            if let Some(hook) = hooks.take(&id, Some(generation)) {
-                if let Some(message) = config.termination_message(reason) {
+            if let Some(hook) = hooks.take(&id, Some(generation))
+                && let Some(message) = config.termination_message(reason) {
                     let _ = (config.send)(hook.url, message).await;
                 }
-            }
         };
         spawn(Box::pin(async move {
             let _ = Abortable::new(task, registration).await;

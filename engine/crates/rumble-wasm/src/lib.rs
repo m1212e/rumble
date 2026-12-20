@@ -301,17 +301,15 @@ struct JsIterator(JsValue, Option<JsValue>);
 
 impl Drop for JsIterator {
     fn drop(&mut self) {
-        if let Some(controller) = &self.1 {
-            if let Ok(abort) = Reflect::get(controller, &JsValue::from_str("abort")).and_then(|f| f.dyn_into::<Function>()) {
+        if let Some(controller) = &self.1
+            && let Ok(abort) = Reflect::get(controller, &JsValue::from_str("abort")).and_then(|f| f.dyn_into::<Function>()) {
                 let _ = abort.call0(controller);
             }
-        }
-        if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>()) {
-            if let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>()) {
+        if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>())
+            && let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>()) {
                 // a generator stuck in an await rejects or never settles: fine
                 runtime::ignore(p);
             }
-        }
     }
 }
 
@@ -654,15 +652,14 @@ impl EngineBuilder {
             b.sleep = Some(Arc::new(move |d: std::time::Duration| {
                 let sleep = sleep.clone();
                 Box::pin(SendWrapper::new(async move {
-                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64)) {
-                        if let Ok(p) = p.dyn_into::<Promise>() {
+                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
+                        && let Ok(p) = p.dyn_into::<Promise>() {
                             let _ = runtime::await_js_idle(p).await;
                         }
-                    }
                 }))
             }));
             // shared live queries run as background tasks of the runtime
-            b.spawn = Some(Arc::new(|f| runtime::spawn_detached(f)));
+            b.spawn = Some(Arc::new(runtime::spawn_detached));
             Ok(())
         })
     }
@@ -792,15 +789,14 @@ impl EngineBuilder {
                         .map_err(|e| rumble::Error::new(format!("{e:?}")))
                 }))
             }),
-            spawn: Arc::new(|task| runtime::spawn_detached(task)),
+            spawn: Arc::new(runtime::spawn_detached),
             sleep: Arc::new(move |d: std::time::Duration| {
                 let sleep = sleep.clone();
                 Box::pin(SendWrapper::new(async move {
-                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64)) {
-                        if let Ok(p) = p.dyn_into::<Promise>() {
+                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
+                        && let Ok(p) = p.dyn_into::<Promise>() {
                             let _ = runtime::await_js_idle(p).await;
                         }
-                    }
                 }))
             }),
             new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),

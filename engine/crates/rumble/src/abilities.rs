@@ -435,11 +435,10 @@ impl RequestAbilities {
                 span.record("rumble.abilities.static", total - dynamic);
             }
             let mut resolved = tracing::Instrument::instrument(self.compiled.resolve(meta, model, action, ctx), span.clone()).await;
-            if self.ai {
-                if let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model)) {
+            if self.ai
+                && let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model)) {
                     resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
                 }
-            }
             match &resolved {
                 Ok(r) => {
                     span.record("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" });

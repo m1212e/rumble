@@ -210,11 +210,10 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
         let Some(span) = ctx.span(&id) else { return };
         started(&span);
         let mut ext = span.extensions_mut();
-        if let Some(Slot(route)) = ext.remove::<Slot>() {
-            if let Route::Started { hooks, id, error } = route.take() {
+        if let Some(Slot(route)) = ext.remove::<Slot>()
+            && let Route::Started { hooks, id, error } = route.take() {
                 let error = error.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL);
                 let _ = hooks.end.call2(&JsValue::NULL, &JsValue::from_f64(id), &error);
             }
-        }
     }
 }

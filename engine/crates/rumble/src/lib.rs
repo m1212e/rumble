@@ -217,23 +217,20 @@ impl Builder {
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let errors = self.schema.errors.clone();
         let search = graphql::search_columns(&self.meta, &self.schema)?;
-        if let Some(t) = self.schema.search.as_ref().and_then(|s| s.threshold) {
-            if !(0.0..=1.0).contains(&t) {
+        if let Some(t) = self.schema.search.as_ref().and_then(|s| s.threshold)
+            && !(0.0..=1.0).contains(&t) {
                 return Err(Error::new("the search threshold must be between 0 and 1"));
             }
-        }
-        if let Some(cors) = &self.http.cors {
-            if cors.credentials && cors.origins.iter().any(|o| o == "*") {
+        if let Some(cors) = &self.http.cors
+            && cors.credentials && cors.origins.iter().any(|o| o == "*") {
                 return Err(Error::new(
                     "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
                 ));
             }
-        }
-        if let Some(mcp) = &self.http.mcp {
-            if mcp.confirm_secret.is_none() && cfg!(target_arch = "wasm32") {
+        if let Some(mcp) = &self.http.mcp
+            && mcp.confirm_secret.is_none() && cfg!(target_arch = "wasm32") {
                 return Err(Error::new("mcp: set `confirmSecret` (e.g. crypto.randomUUID()) to sign confirmations"));
             }
-        }
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
         let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);

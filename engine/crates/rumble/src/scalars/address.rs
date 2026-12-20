@@ -130,11 +130,10 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
             issues.push((path, format!("{path} is required for country {cc}.")));
         }
     }
-    if let (Some(region), Some(regions)) = (&a.region, &rules.regions) {
-        if !regions.contains_key(region) {
+    if let (Some(region), Some(regions)) = (&a.region, &rules.regions)
+        && !regions.contains_key(region) {
             issues.push(("region", format!("Invalid region for country {cc}.")));
         }
-    }
     if let (Some(postal), Some(zip)) = (&a.postal_code, &rules.zip) {
         if !matches(zip, postal, true) {
             issues.push(("postalCode", with_example(format!("Invalid postal code for country {cc}."), &rules.zipex)));

@@ -235,12 +235,12 @@ impl Session {
                 let _ = toasty::sql::statement("CREATE EXTENSION IF NOT EXISTS pg_trgm").exec(&mut db).await;
                 if let Some(t) = inner.search_threshold {
                     // new connections pick it up; the current one right away
-                    let _ = toasty::sql::statement(&format!(
+                    let _ = toasty::sql::statement(format!(
                         "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trgm.similarity_threshold = {t}', current_database()); END $$"
                     ))
                     .exec(&mut db)
                     .await;
-                    let _ = toasty::sql::statement(&format!("SET pg_trgm.similarity_threshold = {t}"))
+                    let _ = toasty::sql::statement(format!("SET pg_trgm.similarity_threshold = {t}"))
                         .exec(&mut db)
                         .await;
                 }
@@ -259,16 +259,14 @@ fn int(v: &Gql) -> Option<i64> {
 /// The limit of a list read: an explicit limit wins unless the ability allows
 /// less; otherwise the default limit caps the ability limit.
 pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Option<i64>) -> Option<i64> {
-    if let Some(e) = explicit {
-        if ability.is_none_or(|a| a > e) {
+    if let Some(e) = explicit
+        && ability.is_none_or(|a| a > e) {
             return Some(e);
         }
-    }
-    if let Some(d) = default {
-        if ability.is_none_or(|a| a > d) {
+    if let Some(d) = default
+        && ability.is_none_or(|a| a > d) {
             return Some(d);
         }
-    }
     ability
 }
 

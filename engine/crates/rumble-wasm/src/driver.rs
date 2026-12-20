@@ -325,11 +325,10 @@ impl JsConnection {
 
     /// Hands the transaction's connection back (`failed`: it is broken).
     fn unpin(&mut self, failed: bool) {
-        if let Some(pinned) = self.pinned.take() {
-            if let Ok(release) = Reflect::get(&pinned, &"release".into()).and_then(|r| r.dyn_into::<Function>().map_err(Into::into)) {
+        if let Some(pinned) = self.pinned.take()
+            && let Ok(release) = Reflect::get(&pinned, &"release".into()).and_then(|r| r.dyn_into::<Function>()) {
                 let _ = release.call1(&pinned, &JsValue::from_bool(failed));
             }
-        }
     }
 
     /// Calls `query` on the JS object. The returned future is `Send` because the

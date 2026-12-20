@@ -194,11 +194,10 @@ fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations
 /// The HTTP method a mutation's name asks for, `POST` otherwise.
 fn mutation_method(name: &str) -> &'static str {
     for (prefix, method) in [("post", "POST"), ("put", "PUT"), ("patch", "PATCH"), ("delete", "DELETE")] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_uppercase() || c == '_') {
+        if let Some(rest) = name.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')) {
                 return method;
             }
-        }
     }
     "POST"
 }
@@ -297,7 +296,7 @@ impl Rumble {
         ctx: impl std::future::Future<Output = Result<crate::Ctx, crate::Error>>,
     ) -> HttpResponse {
         self.rest_inner(config, request, ctx).await.unwrap_or_else(|| {
-            json_response(404, &json!({ "errors": [{ "message": "no such route" }] }))
+            HttpResponse::error(404, "no such route")
         })
     }
 
@@ -323,67 +322,35 @@ impl Rumble {
             if wants_html && (segments.is_empty() || segments == ["docs"]) {
                 return Some(HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::explorer(&config.base_path)));
             }
-            if let [dir, name] = segments.as_slice() {
-                if dir == "_assets" {
+            if let [dir, name] = segments.as_slice()
+                && dir == "_assets" {
                     return Some(crate::ui::serve(assets, name).await);
                 }
-            }
         }
         let Some(name) = segments.first() else {
-            return Some(json_response(404, &json!({ "errors": [{ "message": "no such route" }] })));
+            return Some(HttpResponse::error(404, "no such route"));
         };
-        if segments[0] == "webhook" && self.has_subscriptions() {
-            if let Some(webhooks) = &config.webhooks {
+        if segments[0] == "webhook" && self.has_subscriptions()
+            && let Some(webhooks) = &config.webhooks {
                 return Some(self.webhook(config, webhooks, &method, &segments[1..], request, ctx).await);
             }
-        }
         let Some(route) = self
             .routes
             .iter()
             .find(|r| r.kind != Kind::Subscription && &r.field == name && r.path_args.len() == segments.len() - 1)
         else {
-            return Some(json_response(404, &json!({ "errors": [{ "message": format!("no route `{name}`") }] })));
+            return Some(HttpResponse::error(404, format!("no route `{name}`")));
         };
         let allowed: &[&str] = if route.kind == Kind::Mutation { &[route.method] } else { &["QUERY", "GET"] };
         if !allowed.contains(&method.as_str()) {
             let allow = allowed.join(", ");
-            let mut res = json_response(405, &json!({ "errors": [{ "message": format!("use {allow}") }] }));
-            res.headers.push(("allow".into(), allow));
-            return Some(res);
+            return Some(HttpResponse::method_not_allowed(format!("use {allow}"), &allow));
         }
-
         let registry = self.schema.registry();
-        let mut variables = Map::new();
-        let unknown = |k: &str| json_response(400, &json!({ "errors": [{ "message": format!("unknown argument `{k}`") }] }));
-        for (k, v) in query_params(&request.url) {
-            let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
-                return Some(unknown(&k));
-            };
-            match arg_value(registry, ty, &v) {
-                Ok(value) => {
-                    variables.insert(k, value);
-                }
-                Err(e) => {
-                    return Some(json_response(400, &json!({ "errors": [{ "message": format!("argument `{k}`: {e}") }] })));
-                }
-            }
-        }
-        if method != "GET" && !request.body.is_empty() {
-            match serde_json::from_slice::<Json>(&request.body) {
-                Ok(Json::Object(body)) => {
-                    if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
-                        return Some(unknown(k));
-                    }
-                    variables.extend(body)
-                }
-                _ => {
-                    return Some(json_response(400, &json!({ "errors": [{ "message": "send the arguments as a JSON object" }] })));
-                }
-            }
-        }
-        for (name, value) in route.path_args.iter().zip(&segments[1..]) {
-            variables.insert(name.clone(), Json::String(value.clone()));
-        }
+        let variables = match route_variables(registry, route, request, &segments[1..]) {
+            Ok(variables) => variables,
+            Err(response) => return Some(response),
+        };
         let query = route.operation(registry, &self.keys, config, &variables);
         let ctx = match ctx.await {
             Ok(c) => c,
@@ -411,68 +378,9 @@ impl Rumble {
         let mut paths = Map::new();
         let mut used = Vec::new();
         for r in self.routes.iter().filter(|r| r.kind != Kind::Subscription) {
-            let mutation = r.kind == Kind::Mutation;
-            let mut path = format!("{base}/{}", r.field);
-            for p in &r.path_args {
-                path.push_str(&format!("/{{{p}}}"));
-            }
-            let mut path_params = Vec::new();
-            let mut query_params = Vec::new();
-            let mut body = Map::new();
-            let mut required = Vec::new();
-            for (name, ty) in &r.args {
-                let schema = type_schema(registry, ty, &mut used);
-                if r.path_args.contains(name) {
-                    path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
-                    continue;
-                }
-                let complex = ty.starts_with('[')
-                    || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
-                let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
-                if complex {
-                    p["content"] = json!({ "application/json": { "schema": schema.clone() } });
-                } else {
-                    p["schema"] = schema.clone();
-                }
-                query_params.push(p);
-                body.insert(name.clone(), schema);
-                if ty.ends_with('!') {
-                    required.push(Json::String(name.clone()));
-                }
-            }
-            let output = output_schema(registry, &self.keys, &r.ty, 0, config.relation_depth, &mut used, &Hide::default());
+            let path = format!("{base}/{}{}", r.field, r.path_args.iter().map(|p| format!("/{{{p}}}")).collect::<String>());
             let tag = entity(registry, &self.routes, r);
-            let op = |id: String, parameters: Vec<Json>, with_body: bool| {
-                let mut op = json!({
-                    "operationId": id,
-                    "tags": [tag],
-                    "parameters": parameters,
-                    "responses": {
-                        "200": { "description": "", "content": { "application/json": { "schema": output } } },
-                        "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
-                    }
-                });
-                if let Some(d) = &r.description {
-                    op["description"] = Json::String(d.clone());
-                }
-                if with_body && !body.is_empty() {
-                    op["requestBody"] = json!({
-                        "required": !required.is_empty(),
-                        "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } },
-                    });
-                }
-                op
-            };
-            let mut item = Map::new();
-            if mutation {
-                item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params.clone(), true));
-            } else {
-                item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
-                let mut get_params = path_params.clone();
-                get_params.extend(query_params);
-                item.insert("get".into(), op(format!("{}_get", r.field), get_params, false));
-            }
-            paths.insert(path, Json::Object(item));
+            paths.insert(path, route_docs(registry, &self.keys, config, r, tag, &mut used));
         }
         let mut schemas = Map::new();
         let mut i = 0;
@@ -494,6 +402,97 @@ impl Rumble {
             "components": { "schemas": schemas },
         })
     }
+}
+
+/// The route's arguments from the query string, the JSON body (not on
+/// GET) and the path.
+/// The OpenAPI path item of a route: the mutation's method, or QUERY with
+/// a body and GET with query parameters.
+fn route_docs(registry: &Registry, keys: &Keys, config: &RestConfig, r: &Route, tag: String, used: &mut Vec<String>) -> Json {
+    let mut path_params = Vec::new();
+    let mut query_params = Vec::new();
+    let mut body = Map::new();
+    let mut required = Vec::new();
+    for (name, ty) in &r.args {
+        let schema = type_schema(registry, ty, used);
+        if r.path_args.contains(name) {
+            path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
+            continue;
+        }
+        let complex = ty.starts_with('[') || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
+        let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
+        if complex {
+            p["content"] = json!({ "application/json": { "schema": schema.clone() } });
+        } else {
+            p["schema"] = schema.clone();
+        }
+        query_params.push(p);
+        body.insert(name.clone(), schema);
+        if ty.ends_with('!') {
+            required.push(Json::String(name.clone()));
+        }
+    }
+    let output = output_schema(registry, keys, &r.ty, 0, config.relation_depth, used, &Hide::default());
+    let op = |id: String, parameters: Vec<Json>, with_body: bool| {
+        let mut op = json!({
+            "operationId": id,
+            "tags": [tag],
+            "parameters": parameters,
+            "responses": {
+                "200": { "description": "", "content": { "application/json": { "schema": output } } },
+                "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
+            }
+        });
+        if let Some(d) = &r.description {
+            op["description"] = Json::String(d.clone());
+        }
+        if with_body && !body.is_empty() {
+            op["requestBody"] = json!({
+                "required": !required.is_empty(),
+                "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } },
+            });
+        }
+        op
+    };
+    let mut item = Map::new();
+    if r.kind == Kind::Mutation {
+        item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params, true));
+    } else {
+        item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
+        path_params.extend(query_params);
+        item.insert("get".into(), op(format!("{}_get", r.field), path_params, false));
+    }
+    Json::Object(item)
+}
+
+fn route_variables(
+    registry: &Registry,
+    route: &Route,
+    request: &HttpRequest,
+    path: &[String],
+) -> Result<Map<String, Json>, HttpResponse> {
+    let unknown = |k: &str| HttpResponse::error(400, format!("unknown argument `{k}`"));
+    let mut variables = Map::new();
+    for (k, v) in query_params(&request.url) {
+        let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
+            return Err(unknown(&k));
+        };
+        let value = arg_value(registry, ty, &v).map_err(|e| HttpResponse::error(400, format!("argument `{k}`: {e}")))?;
+        variables.insert(k, value);
+    }
+    if !request.method.eq_ignore_ascii_case("GET") && !request.body.is_empty() {
+        let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
+            return Err(HttpResponse::error(400, "send the arguments as a JSON object"));
+        };
+        if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+            return Err(unknown(k));
+        }
+        variables.extend(body);
+    }
+    for (name, value) in route.path_args.iter().zip(path) {
+        variables.insert(name.clone(), Json::String(value.clone()));
+    }
+    Ok(variables)
 }
 
 fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, schemas: &mut Map<String, Json>) {
@@ -609,11 +608,10 @@ pub(crate) fn named_schema(registry: &Registry, name: &str, used: &mut Vec<Strin
 
 fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<String>) -> Json {
     let mut s = type_schema(registry, &f.ty, used);
-    if let (Some(d), Json::Object(m)) = (&f.description, &mut s) {
-        if !m.contains_key("$ref") {
+    if let (Some(d), Json::Object(m)) = (&f.description, &mut s)
+        && !m.contains_key("$ref") {
             m.insert("description".into(), Json::String(d.clone()));
         }
-    }
     s
 }
 

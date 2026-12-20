@@ -126,11 +126,10 @@ pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field 
         let (guard, action) = (guard.clone(), action.clone());
         FieldFuture::new(async move {
             let session = session(&ctx)?;
-            if let Some(allowed) = guard {
-                if !allowed(session.ctx()).await.map_err(gql_err)? {
+            if let Some(allowed) = guard
+                && !allowed(session.ctx()).await.map_err(gql_err)? {
                     return Err(gql_err(Error::forbidden("Not allowed")));
                 }
-            }
             let args = session
                 .list_args(model, &ctx.field().arguments()?, action.as_deref())
                 .await

@@ -131,7 +131,7 @@ impl Rumble {
                     Either::Right(Some(Event::Next(id, response))) => {
                         if response.data == async_graphql::Value::Null && response.is_err() {
                             // never ran: an `error` message ends the operation
-                            s.running.remove(&id).map(|h| h.abort());
+                            if let Some(h) = s.running.remove(&id) { h.abort() }
                             Some(text(json!({ "type": "error", "id": id, "payload": response.errors })))
                         } else {
                             Some(text(json!({ "type": "next", "id": id, "payload": response })))
@@ -220,11 +220,10 @@ where
                 None
             }
             "complete" => {
-                if let Some(id) = message.get("id").and_then(Json::as_str) {
-                    if let Some(h) = self.running.remove(id) {
+                if let Some(id) = message.get("id").and_then(Json::as_str)
+                    && let Some(h) = self.running.remove(id) {
                         h.abort();
                     }
-                }
                 None
             }
             _ => Some(WsOutput::Close(4400, "Invalid message received".into())),
