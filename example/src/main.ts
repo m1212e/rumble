@@ -118,17 +118,18 @@ r.implementQuery({ table: "posts" });
 r.implementQuery({ table: "comments" });
 r.implementCount({ table: "posts" });
 
-// your own queries read through the caller's abilities with the `db` tool
+// `guarded` reads and writes with the caller's abilities: use it wherever it can express
+// what you need, and your own drizzle instance for the rest
 r.queryField("postsOfAuthor", {
   type: [Post],
   args: { authorId: "Int" },
-  resolve: ({ args: { authorId }, db }) =>
-    db.posts.findMany({ where: { authorId } }),
+  resolve: ({ args: { authorId }, guarded }) =>
+    guarded.posts.findMany({ where: { authorId } }),
 });
 
 /*
 
-  Mutations: writes through `db` check the caller's abilities too, and subscriptions hear
+  Mutations: writes through `guarded` check the caller's abilities too, and subscriptions hear
   of them without you announcing anything.
 
 */
@@ -136,9 +137,9 @@ r.queryField("postsOfAuthor", {
 r.mutationField("updateUsername", {
   type: User,
   args: { userId: "Int", newName: "String" },
-  resolve: async ({ args: { userId, newName }, db }) => {
+  resolve: async ({ args: { userId, newName }, guarded }) => {
     // throws a NOT_FOUND error when the caller can't update that user
-    const [user] = await db.users.updateOrThrow({
+    const [user] = await guarded.users.updateOrThrow({
       where: { id: userId },
       set: { name: newName },
     });
@@ -146,18 +147,19 @@ r.mutationField("updateUsername", {
   },
 });
 
-// your own drizzle queries and rumble's writes can share one transaction
+// your own drizzle queries (`tx`, which checks no abilities) and guarded writes can share
+// one transaction
 r.mutationField("deleteOwnPosts", {
   type: "Int",
   resolve: ({ context: { userId }, transaction }) =>
-    transaction(async ({ db, abilities, drizzle }) => {
+    transaction(async ({ guarded, tx }) => {
       // the caller's ability as a drizzle condition
-      const canDelete = await abilities.posts.sql("delete");
-      const own = await drizzle.query.posts.findMany({
+      const canDelete = await guarded.posts.sql("delete");
+      const own = await tx.query.posts.findMany({
         where: { authorId: userId, RAW: canDelete },
         columns: { id: true },
       });
-      const deleted = await db.posts.delete({
+      const deleted = await guarded.posts.delete({
         where: { id: { in: own.map((p) => p.id) } },
       });
       return deleted.length;

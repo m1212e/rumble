@@ -310,7 +310,7 @@ export async function conferenceApp(
   r.mutationField("addSpeaker", {
     type: "String",
     args: { committeeId: "String", userId: "String" },
-    resolve: async ({ args, db: tools }) => {
+    resolve: async ({ args, guarded: tools }) => {
       const id = crypto.randomUUID();
       await tools.speakers.insert({
         id,

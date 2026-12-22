@@ -727,7 +727,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
     ///
     /// ```ignore
     /// r.query_field("postsOfAuthor").resolve(|r: Resolve<Me, AuthorArgs>| async move {
-    ///     r.db.find_many(Post::filter_by_author_id(r.args.author_id)).await
+    ///     r.guarded.find_many(Post::filter_by_author_id(r.args.author_id)).await
     /// });
     /// ```
     pub fn resolve<C, A, O, OK, Fut>(self, f: impl Fn(Resolve<C, A, K::Parent>) -> Fut + Send + Sync + 'static)
@@ -937,7 +937,7 @@ impl Rumble {
 ///
 /// ```ignore
 /// r.query_field("mine").resolve(|r: Resolve<Me>| async move {
-///     r.db.find_many(Post::filter_by_author_id(r.context.user_id)).await
+///     r.guarded.find_many(Post::filter_by_author_id(r.context.user_id)).await
 /// });
 /// ```
 pub struct Resolve<C, A = (), P = ()> {
@@ -947,33 +947,24 @@ pub struct Resolve<C, A = (), P = ()> {
     pub args: A,
     /// The row of the object the field is on (`()` on queries and mutations).
     pub parent: P,
-    /// Typed reads and writes through the caller's abilities.
-    pub db: Db,
-    /// The caller's ability filters, for your own Toasty queries.
-    pub abilities: Abilities,
+    /// Typed reads and writes, guarded by the caller's abilities.
+    pub guarded: Guarded,
     /// The engine's request, the low-level way to read and write.
     pub session: Arc<Session>,
 }
 
 impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
     fn new(context: Arc<C>, args: A, parent: P, session: Arc<Session>) -> Self {
-        Self {
-            context,
-            args,
-            parent,
-            db: Db { session: session.clone() },
-            abilities: Abilities { session: session.clone() },
-            session,
-        }
+        Self { context, args, parent, guarded: Guarded { session: session.clone() }, session }
     }
 
-    /// Runs `f` in a transaction: rumble's reads and writes through `tx.db`
+    /// Runs `f` in a transaction: rumble's reads and writes through `tx.guarded`
     /// and your own Toasty queries on `tx.toasty` share it. An `Err` rolls
     /// back, `Ok` commits.
     ///
     /// ```ignore
     /// r.transaction(|tx| async move {
-    ///     tx.db.delete(Post::filter_by_author_id(tx.context.user_id)).await
+    ///     tx.guarded.delete(Post::filter_by_author_id(tx.context.user_id)).await
     /// })
     /// .await
     /// ```
@@ -984,12 +975,7 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
     {
         let tx = self.session.begin().await?;
         let session = tx.session().clone();
-        let tools = Tx {
-            context: self.context.clone(),
-            db: Db { session: session.clone() },
-            abilities: Abilities { session },
-            toasty: tx.db(),
-        };
+        let tools = Tx { context: self.context.clone(), guarded: Guarded { session }, toasty: tx.db() };
         match f(tools).await {
             Ok(value) => {
                 tx.commit().await?;
@@ -1009,59 +995,36 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
 pub struct Tx<C> {
     /// The request context.
     pub context: Arc<C>,
-    /// Typed reads and writes through the caller's abilities, in the transaction.
-    pub db: Db,
-    /// The caller's ability filters, for your own Toasty queries.
-    pub abilities: Abilities,
-    /// A Toasty handle in the transaction, for your own queries.
+    /// Typed reads and writes, guarded by the caller's abilities.
+    pub guarded: Guarded,
+    /// Toasty in the transaction, for your own queries: it checks no abilities.
     pub toasty: toasty::Db,
 }
 
-/// The caller's ability filters, for your own Toasty queries.
-#[derive(Clone)]
-pub struct Abilities {
-    session: Arc<Session>,
-}
-
-impl Abilities {
-    /// The rows the caller may `action`, as a filter. Column masks and
-    /// application filters are not part of it.
-    ///
-    /// ```ignore
-    /// let mine = Post::filter(r.abilities.filter::<Post>("read").await?).exec(&mut db).await?;
-    /// ```
-    pub async fn filter<M: Model>(&self, action: impl Action) -> Result<toasty::stmt::Expr<bool>, Error> {
-        let action = action.name().to_string();
-        let resolved = self.session.ability(M::id(), &action).await?;
-        let filter = if resolved.blocked { crate::filter::never() } else { resolved.filter.clone() };
-        Ok(toasty::stmt::Expr::from_untyped(filter))
-    }
-}
-
-// ---------------------------------------------------------------- db
+// ---------------------------------------------------------------- guarded
 
 /// Typed reads and writes through the caller's abilities. Each call takes
 /// a Toasty query (`Post::all()`, `Post::filter(...)`,
 /// `Post::filter_by_author_id(id)`, with `order_by`, `limit` and `offset`).
 #[derive(Clone)]
-pub struct Db {
+pub struct Guarded {
     session: Arc<Session>,
 }
 
 type Run<T> = Box<dyn FnOnce(Arc<Session>, String) -> BoxFuture<Result<T, Error>> + Send>;
 
-/// A pending [`Db`] call: `.await` it, or change its action first.
+/// A pending [`Guarded`] call: `.await` it, or change its action first.
 ///
 /// ```ignore
-/// let drafts = r.db.find_many(Post::all()).action("edit").await?;
+/// let drafts = r.guarded.find_many(Post::all()).action("edit").await?;
 /// ```
-pub struct DbRequest<T> {
+pub struct GuardedRequest<T> {
     session: Arc<Session>,
     action: String,
     run: Run<T>,
 }
 
-impl<T> DbRequest<T> {
+impl<T> GuardedRequest<T> {
     /// Checks this action instead of the default (`read`, `create`,
     /// `update` or `delete`).
     pub fn action(mut self, action: impl Action) -> Self {
@@ -1070,11 +1033,15 @@ impl<T> DbRequest<T> {
     }
 }
 
-impl<T: Send + 'static> DbRequest<T> {
+impl<T: Send + 'static> GuardedRequest<T> {
     /// The same call with its answer passed through `f`.
-    fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> DbRequest<U> {
-        let DbRequest { session, action, run } = self;
-        DbRequest { session, action, run: Box::new(move |s, action| Box::pin(async move { f(run(s, action).await?) })) }
+    fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> GuardedRequest<U> {
+        let GuardedRequest { session, action, run } = self;
+        GuardedRequest {
+            session,
+            action,
+            run: Box::new(move |s, action| Box::pin(async move { f(run(s, action).await?) })),
+        }
     }
 }
 
@@ -1089,7 +1056,7 @@ fn non_empty<M: Model>(rows: Vec<M>, what: &str) -> Result<Vec<M>, Error> {
     if rows.is_empty() { Err(not_found::<M>(what)) } else { Ok(rows) }
 }
 
-impl<T: 'static> IntoFuture for DbRequest<T> {
+impl<T: 'static> IntoFuture for GuardedRequest<T> {
     type Output = Result<T, Error>;
     type IntoFuture = BoxFuture<Result<T, Error>>;
 
@@ -1100,7 +1067,7 @@ impl<T: 'static> IntoFuture for DbRequest<T> {
 
 /// The filter, order and page of a Toasty query on `model`.
 fn list_args(model: toasty_core::schema::app::ModelId, statement: Statement) -> Result<ListArgs, Error> {
-    let unsupported = |what: &str| Error::new(format!("rumble's db can't run {what}"));
+    let unsupported = |what: &str| Error::new(format!("`guarded` can't run {what}"));
     let Statement::Query(query) = statement else { return Err(unsupported("this statement")) };
     let ExprSet::Select(select) = query.body else { return Err(unsupported("this query")) };
     match &select.source {
@@ -1116,7 +1083,7 @@ fn list_args(model: toasty_core::schema::app::ModelId, statement: Statement) -> 
         CoreExpr::Value(Value::U64(n)) => Ok(n as i64),
         CoreExpr::Value(Value::I32(n)) => Ok(n as i64),
         CoreExpr::Value(Value::U32(n)) => Ok(n as i64),
-        other => Err(Error::new(format!("rumble's db can't page by {other:?}"))),
+        other => Err(Error::new(format!("`guarded` can't page by {other:?}"))),
     };
     let (limit, offset) = match query.limit {
         None => (None, None),
@@ -1134,14 +1101,14 @@ fn insert_rows(
 ) -> Result<Vec<Vec<(usize, CoreExpr)>>, Error> {
     let Statement::Insert(insert) = statement else { return Err(Error::new("expected an insert")) };
     let ExprSet::Values(values) = insert.source.body else {
-        return Err(Error::new("rumble's db can't run this insert"));
+        return Err(Error::new("`guarded` can't run this insert"));
     };
     let m = meta.model(model);
     values
         .rows
         .into_iter()
         .map(|row| {
-            let CoreExpr::Record(record) = row else { return Err(Error::new("rumble's db can't run this insert")) };
+            let CoreExpr::Record(record) = row else { return Err(Error::new("`guarded` can't run this insert")) };
             let mut fields = Vec::new();
             for (index, expr) in record.fields.into_iter().enumerate() {
                 if matches!(expr, CoreExpr::Default | CoreExpr::Value(Value::Null)) {
@@ -1149,7 +1116,7 @@ fn insert_rows(
                 }
                 if m.column_by_index(index).is_none() {
                     return Err(Error::new(format!(
-                        "rumble's db inserts one model at a time: insert the related rows of `{}` on their own",
+                        "`guarded` inserts one model at a time: insert the related rows of `{}` on their own",
                         m.name
                     )));
                 }
@@ -1164,17 +1131,30 @@ fn load_rows<M: Model>(meta: &Meta, rows: &[impl std::ops::Deref<Target = Row>])
     rows.iter().map(|r| load_row::<M>(meta, r)).collect()
 }
 
-impl Db {
-    fn request<T>(&self, action: &str, run: Run<T>) -> DbRequest<T> {
-        DbRequest { session: self.session.clone(), action: action.into(), run }
+impl Guarded {
+    /// The rows the caller may `action`, as a filter. Column masks and
+    /// application filters are not part of it.
+    ///
+    /// ```ignore
+    /// let mine = Post::filter(r.guarded.filter::<Post>("read").await?).exec(&mut db).await?;
+    /// ```
+    pub async fn filter<M: Model>(&self, action: impl Action) -> Result<toasty::stmt::Expr<bool>, Error> {
+        let action = action.name().to_string();
+        let resolved = self.session.ability(M::id(), &action).await?;
+        let filter = if resolved.blocked { crate::filter::never() } else { resolved.filter.clone() };
+        Ok(toasty::stmt::Expr::from_untyped(filter))
+    }
+
+    fn request<T>(&self, action: &str, run: Run<T>) -> GuardedRequest<T> {
+        GuardedRequest { session: self.session.clone(), action: action.into(), run }
     }
 
     /// Reads the rows of a query the caller may read.
     ///
     /// ```ignore
-    /// let posts = r.db.find_many(Post::filter_by_author_id(id)).await?;
+    /// let posts = r.guarded.find_many(Post::filter_by_author_id(id)).await?;
     /// ```
-    pub fn find_many<M, Q>(&self, query: Q) -> DbRequest<Vec<M>>
+    pub fn find_many<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1194,9 +1174,9 @@ impl Db {
     /// Reads the first row of a query the caller may read.
     ///
     /// ```ignore
-    /// let post = r.db.find_first(Post::filter_by_id(id)).await?;
+    /// let post = r.guarded.find_first(Post::filter_by_id(id)).await?;
     /// ```
-    pub fn find_first<M, Q>(&self, query: Q) -> DbRequest<Option<M>>
+    pub fn find_first<M, Q>(&self, query: Q) -> GuardedRequest<Option<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1218,9 +1198,9 @@ impl Db {
     /// when the caller can't read a matching row.
     ///
     /// ```ignore
-    /// let post = r.db.find_first_or_throw(Post::filter_by_id(id)).await?;
+    /// let post = r.guarded.find_first_or_throw(Post::filter_by_id(id)).await?;
     /// ```
-    pub fn find_first_or_throw<M, Q>(&self, query: Q) -> DbRequest<M>
+    pub fn find_first_or_throw<M, Q>(&self, query: Q) -> GuardedRequest<M>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1231,9 +1211,9 @@ impl Db {
     /// Counts the rows of a query the caller may read.
     ///
     /// ```ignore
-    /// let n = r.db.count(Post::all()).await?;
+    /// let n = r.guarded.count(Post::all()).await?;
     /// ```
-    pub fn count<M, Q>(&self, query: Q) -> DbRequest<u64>
+    pub fn count<M, Q>(&self, query: Q) -> GuardedRequest<u64>
     where
         M: Model,
         Q: IntoStatement<Returning = List<M>>,
@@ -1250,15 +1230,15 @@ impl Db {
     /// read it (`None` when they may not).
     ///
     /// ```ignore
-    /// let post = r.db.insert(Post::create().content("Hi")).await?;
+    /// let post = r.guarded.insert(Post::create().content("Hi")).await?;
     /// ```
-    pub fn insert<I>(&self, create: I) -> DbRequest<Option<I::Model>>
+    pub fn insert<I>(&self, create: I) -> GuardedRequest<Option<I::Model>>
     where
         I: IntoInsert,
         I::Model: Send + 'static,
     {
         let many = self.insert_many([create]);
-        DbRequest {
+        GuardedRequest {
             session: many.session,
             action: many.action,
             run: Box::new(move |s, action| {
@@ -1268,7 +1248,7 @@ impl Db {
     }
 
     /// Inserts rows the caller may create; returns those the caller may read.
-    pub fn insert_many<I>(&self, creates: impl IntoIterator<Item = I>) -> DbRequest<Vec<I::Model>>
+    pub fn insert_many<I>(&self, creates: impl IntoIterator<Item = I>) -> GuardedRequest<Vec<I::Model>>
     where
         I: IntoInsert,
         I::Model: Send + 'static,
@@ -1295,9 +1275,9 @@ impl Db {
     /// model's update builder. Returns the rows as the caller may read them.
     ///
     /// ```ignore
-    /// let users = r.db.update(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// let users = r.guarded.update(User::filter_by_id(id), |u| u.name("Ada")).await?;
     /// ```
-    pub fn update<M, Q, F>(&self, query: Q, set: F) -> DbRequest<Vec<M>>
+    pub fn update<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1312,7 +1292,7 @@ impl Db {
                 .into_iter()
                 .map(|(projection, assignment)| match (projection.as_ref(), assignment) {
                     ([index], toasty_core::stmt::Assignment::Set(expr)) => Ok((*index, expr)),
-                    _ => Err(Error::new("rumble's db only sets whole columns")),
+                    _ => Err(Error::new("`guarded` only sets whole columns")),
                 })
                 .collect::<Result<Vec<_>, _>>(),
             _ => Err(Error::new("expected an update")),
@@ -1333,9 +1313,9 @@ impl Db {
     /// row the caller may update matches.
     ///
     /// ```ignore
-    /// let users = r.db.update_or_throw(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// let users = r.guarded.update_or_throw(User::filter_by_id(id), |u| u.name("Ada")).await?;
     /// ```
-    pub fn update_or_throw<M, Q, F>(&self, query: Q, set: F) -> DbRequest<Vec<M>>
+    pub fn update_or_throw<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1347,7 +1327,7 @@ impl Db {
 
     /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
     /// row the caller may delete matches.
-    pub fn delete_or_throw<M, Q>(&self, query: Q) -> DbRequest<Vec<M>>
+    pub fn delete_or_throw<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
@@ -1359,9 +1339,9 @@ impl Db {
     /// the caller could read them before.
     ///
     /// ```ignore
-    /// let deleted = r.db.delete(Post::filter_by_id(id)).await?;
+    /// let deleted = r.guarded.delete(Post::filter_by_id(id)).await?;
     /// ```
-    pub fn delete<M, Q>(&self, query: Q) -> DbRequest<Vec<M>>
+    pub fn delete<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,

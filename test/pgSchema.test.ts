@@ -51,12 +51,12 @@ describe("pgSchema tables", async () => {
   r.implementQuery({ table: "books" });
   r.mutationField("retitle", {
     type: "Int",
-    resolve: async ({ db: tools, abilities }) => {
+    resolve: async ({ guarded }) => {
       const mine = await db
         .select()
         .from(books)
-        .where((await abilities.books.sql("read"))());
-      const updated = await tools.books.update({
+        .where((await guarded.books.sql("read"))());
+      const updated = await guarded.books.update({
         where: (b) => b.id.eq("b1"),
         set: { title: "One!" },
       });

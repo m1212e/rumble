@@ -118,31 +118,35 @@ async fn typed_db_reads_and_writes_through_abilities() {
             v.sort();
             v
         }
-        let all = r.db.find_many(Post::all().order_by(Post::fields().id().desc())).await?;
-        let paged = r.db.find_many(Post::all().order_by(Post::fields().id().asc()).limit(1).offset(1)).await?;
-        let draft = r.db.find_first(Post::filter(Post::fields().published().eq(false))).await?;
-        let count = r.db.count(Post::all()).await?;
-        let none = r.db.find_many(Post::all()).action("archive").await?;
-        let created =
-            r.db.insert(Post::create().id("n1").title("new").published(false).owner_id(r.context.id.clone())).await?;
-        let refused =
-            r.db.insert(Post::create().id("n2").title("theirs").published(false).owner_id("u2"))
-                .await
-                .map(|_| ())
-                .unwrap_err();
-        let updated = r.db.update(Post::filter(Post::fields().published().eq(false)), |u| u.title("draft")).await?;
-        let deleted = r.db.delete(Post::filter_by_id("n1")).await?;
-        let profiles = r.db.find_many(Profile::all().order_by(Profile::fields().id().asc())).await?;
-        let masked = r.db.find_many(User::all()).await.map(|_| ()).unwrap_err();
+        let all = r.guarded.find_many(Post::all().order_by(Post::fields().id().desc())).await?;
+        let paged = r.guarded.find_many(Post::all().order_by(Post::fields().id().asc()).limit(1).offset(1)).await?;
+        let draft = r.guarded.find_first(Post::filter(Post::fields().published().eq(false))).await?;
+        let count = r.guarded.count(Post::all()).await?;
+        let none = r.guarded.find_many(Post::all()).action("archive").await?;
+        let created = r
+            .guarded
+            .insert(Post::create().id("n1").title("new").published(false).owner_id(r.context.id.clone()))
+            .await?;
+        let refused = r
+            .guarded
+            .insert(Post::create().id("n2").title("theirs").published(false).owner_id("u2"))
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        let updated =
+            r.guarded.update(Post::filter(Post::fields().published().eq(false)), |u| u.title("draft")).await?;
+        let deleted = r.guarded.delete(Post::filter_by_id("n1")).await?;
+        let profiles = r.guarded.find_many(Profile::all().order_by(Profile::fields().id().asc())).await?;
+        let masked = r.guarded.find_many(User::all()).await.map(|_| ()).unwrap_err();
         // the `…_or_throw` twins: a row the caller can't see is missing
-        let found = r.db.find_first_or_throw(Post::filter_by_id("p1")).await?;
+        let found = r.guarded.find_first_or_throw(Post::filter_by_id("p1")).await?;
         let theirs = Post::filter_by_id("p3");
         let missing = [
-            r.db.find_first_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
-            r.db.update_or_throw(theirs, |u| u.title("x")).await.map(|_| ()).unwrap_err(),
-            r.db.delete_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
+            r.guarded.find_first_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
+            r.guarded.update_or_throw(theirs, |u| u.title("x")).await.map(|_| ()).unwrap_err(),
+            r.guarded.delete_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
         ];
-        let touched = r.db.update_or_throw(Post::filter_by_id("p1"), |u| u.title("A1")).await?;
+        let touched = r.guarded.update_or_throw(Post::filter_by_id("p1"), |u| u.title("A1")).await?;
         Ok(rumble::Raw(serde_json::json!({
             "all": ids(&all),
             "paged": ids(&paged),
@@ -240,7 +244,7 @@ async fn argument_doc_comments_describe_the_arguments() {
     b.implement_query::<Post>();
     b.query_field("find").resolve(|r: rumble::Resolve<(), Find>| async move {
         let limit = r.args.limit.unwrap_or(10) as usize;
-        let posts = r.db.find_many(Post::all().order_by(Post::fields().id().asc())).await?;
+        let posts = r.guarded.find_many(Post::all().order_by(Post::fields().id().asc())).await?;
         Ok(posts.into_iter().filter(|p| p.title.contains(&r.args.term)).take(limit).collect::<Vec<_>>())
     });
     let rumble = built(b);
@@ -305,13 +309,13 @@ async fn transactions_share_engine_and_toasty() {
         let fail = r.args.fail;
         r.transaction(|mut tx| async move {
             // through the caller's abilities
-            let changed = tx.db.update(Post::filter_by_id("p1"), |u| u.title("engine")).await?;
+            let changed = tx.guarded.update(Post::filter_by_id("p1"), |u| u.title("engine")).await?;
             assert_eq!(changed.len(), 1);
             assert_eq!(changed[0].title, "engine");
             // your own Toasty queries, filtered by the same ability
             Post::filter(Post::fields().id().eq("p2")).update().title("toasty").exec(&mut tx.toasty).await?;
             let mine: Vec<Post> =
-                Post::filter(tx.abilities.filter::<Post>(Action::Read).await?).exec(&mut tx.toasty).await?;
+                Post::filter(tx.guarded.filter::<Post>(Action::Read).await?).exec(&mut tx.toasty).await?;
             if fail {
                 return Err(rumble::Error::bad_request("undo")); // rolls back
             }

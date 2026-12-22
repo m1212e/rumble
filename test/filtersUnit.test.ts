@@ -21,8 +21,8 @@ async function setup() {
   let table = "posts";
   r.queryField("ids", {
     type: ["String"],
-    resolve: async ({ db }) =>
-      ((await (db as any)[table].findMany({ where: where() })) as any[])
+    resolve: async ({ guarded }) =>
+      ((await (guarded as any)[table].findMany({ where: where() })) as any[])
         .map((row) => row.id)
         .sort(),
   });
@@ -144,7 +144,7 @@ describe("has-one paths", () => {
     r.queryField("byBio", {
       type: ["String"],
       args: { bio: "String" },
-      resolve: async ({ args, db: tools }) =>
+      resolve: async ({ args, guarded: tools }) =>
         (
           await tools.people.findMany({
             where: (x) => (x as any).profile.bio.eq(args.bio),
@@ -164,8 +164,8 @@ describe("ability builder", () => {
     r.implementObject({ table: "posts" });
     r.queryField("updatable", {
       type: ["String"],
-      resolve: async ({ db }) =>
-        (await db.posts.findMany({ action: "update" })).map((x) => x.id),
+      resolve: async ({ guarded }) =>
+        (await guarded.posts.findMany({ action: "update" })).map((x) => x.id),
     });
     const res: any = await r.execute({ query: "{ updatable }" }, {});
     expect(res).toEqual({ data: { updatable: [a.id] } });

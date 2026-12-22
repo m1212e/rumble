@@ -26,7 +26,7 @@ describe("generated client", async () => {
   r.mutationField("retitle", {
     type: Post,
     args: { id: "ID", title: "String" },
-    resolve: async ({ args, db: tools }) =>
+    resolve: async ({ args, guarded: tools }) =>
       (
         await tools.posts.update({
           where: (p) => p.id.eq(args.id),

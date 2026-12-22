@@ -264,14 +264,15 @@ export type ArgsOf<A extends TypeDefs> = Simplify<
 
 export type RequestTools<DB, Action extends string> = {
   /**
-   * Reads and writes rows with the caller's abilities.
+   * Your tables, guarded by the caller's abilities. Use it for every read and
+   * write it can express, and your own Drizzle instance for the rest.
    *
    * @example
    * ```ts
-   * await db.users.findMany({ where: { id: 1 } });
+   * await guarded.users.findMany({ where: { id: 1 } });
    * ```
    */
-  db: {
+  guarded: {
     [T in TableKeys<DB>]: {
       /** Reads the matching rows the caller may read. */
       findMany(opts?: {
@@ -291,7 +292,7 @@ export type RequestTools<DB, Action extends string> = {
        *
        * @example
        * ```ts
-       * const user = await db.users.findFirstOrThrow({ where: { id: 1 } });
+       * const user = await guarded.users.findFirstOrThrow({ where: { id: 1 } });
        * ```
        */
       findFirstOrThrow(opts?: {
@@ -312,7 +313,7 @@ export type RequestTools<DB, Action extends string> = {
        *
        * @example
        * ```ts
-       * const [user] = await db.users.updateOrThrow({
+       * const [user] = await guarded.users.updateOrThrow({
        *   where: { id: 1 },
        *   set: { name: "Ada" },
        * });
@@ -328,7 +329,7 @@ export type RequestTools<DB, Action extends string> = {
        *
        * @example
        * ```ts
-       * await db.users.insert({ name: "Ada" });
+       * await guarded.users.insert({ name: "Ada" });
        * ```
        */
       insert<V extends InsertOf<DB, T> | InsertOf<DB, T>[]>(
@@ -350,41 +351,35 @@ export type RequestTools<DB, Action extends string> = {
         where: Where<DB, T>;
         action?: Action;
       }): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
-    };
-  };
-  /** The caller's abilities, for use in your own queries. */
-  abilities: {
-    [T in TableKeys<DB>]: {
-      /** Returns the caller's ability as a filter for `db`. */
+      /** Returns the caller's ability as a filter for `where`. */
       filter(action: Action): Promise<Filter>;
       /**
-       * Returns the caller's ability as a Drizzle condition. It limits rows
-       * only, not columns.
+       * Returns the caller's ability as a condition for your own Drizzle
+       * queries. It limits rows only, not columns.
        *
        * @example
        * ```ts
-       * const canRead = await abilities.users.sql("read");
-       * await drizzle.select().from(users).where(canRead());
+       * const canRead = await guarded.users.sql("read");
+       * await db.select().from(users).where(canRead());
        * ```
        */
       sql(action: Action): Promise<(table?: TableOf<DB, T>) => SQL>;
     };
   };
   /**
-   * Runs `fn` in one transaction. A throw rolls it back. Use `drizzle` for
-   * your own queries in the same transaction.
+   * Runs `fn` in one transaction. A throw rolls it back. `tx` is Drizzle's
+   * transaction, for your own queries: it checks no abilities.
    *
    * @example
    * ```ts
-   * await transaction(async ({ db }) => {
-   *   await db.users.update({ where: { id: 1 }, set: { name: "Ada" } });
+   * await transaction(async ({ guarded, tx }) => {
+   *   await guarded.users.update({ where: { id: 1 }, set: { name: "Ada" } });
+   *   await tx.insert(auditLog).values({ userId: 1 });
    * });
    * ```
    */
   transaction<R>(
-    fn: (
-      tools: RequestTools<DB, Action> & { drizzle: DrizzleTx<DB> },
-    ) => Promise<R>,
+    fn: (tools: RequestTools<DB, Action> & { tx: DrizzleTx<DB> }) => Promise<R>,
   ): Promise<R>;
 };
 
@@ -485,8 +480,8 @@ export type FieldConfig<
  * ```ts
  * r.queryField("me", {
  *   type: User,
- *   resolve: ({ context, db }) =>
- *     db.users.findFirst({ where: { id: context.userId } }),
+ *   resolve: ({ context, guarded }) =>
+ *     guarded.users.findFirst({ where: { id: context.userId } }),
  * });
  * ```
  */

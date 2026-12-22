@@ -41,8 +41,8 @@ export async function makeRumbleSeedInstance(
   r.mutationField("updateUsername", {
     type: UserRef,
     args: { userId: "String", firstName: "String" },
-    resolve: async ({ args, db }) => {
-      const [user] = await db.users.update({
+    resolve: async ({ args, guarded }) => {
+      const [user] = await guarded.users.update({
         where: (u) => u.id.eq(args.userId),
         set: { firstName: args.firstName },
       });

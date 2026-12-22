@@ -153,20 +153,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     r.implement_query::<Comment>();
     r.implement_count::<Post>();
 
-    // your own queries read through the caller's abilities with `db`
+    // your own queries read through the caller's abilities with `guarded`
     r.query_field("postsOfAuthor").resolve(|r: Resolve<Me, AuthorArgs>| async move {
-        r.db.find_many(Post::filter_by_author_id(r.args.author_id)).await
+        r.guarded.find_many(Post::filter_by_author_id(r.args.author_id)).await
     });
 
     /*
 
-      Mutations: writes through `db` check the caller's abilities too.
+      Mutations: writes through `guarded` check the caller's abilities too.
 
     */
 
     r.mutation_field("updateUsername").resolve(|r: Resolve<Me, UpdateUsername>| async move {
         // NOT_FOUND when the caller can't update that user
-        let mut users = r.db.update_or_throw(User::filter_by_id(r.args.user_id), |u| u.name(r.args.new_name)).await?;
+        let mut users =
+            r.guarded.update_or_throw(User::filter_by_id(r.args.user_id), |u| u.name(r.args.new_name)).await?;
         Ok(users.remove(0))
     });
 
@@ -174,12 +175,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     r.mutation_field("deleteOwnPosts").mcp(rumble::Mcp::Confirm).resolve(|r: Resolve<Me>| async move {
         r.transaction(|tx| async move {
             // the caller's ability as a Toasty filter
-            let can_delete = tx.abilities.filter::<Post>("delete").await?;
+            let can_delete = tx.guarded.filter::<Post>("delete").await?;
             let mut db = tx.toasty.clone();
             let own: Vec<Post> =
                 Post::filter(Post::fields().author_id().eq(tx.context.user_id).and(can_delete)).exec(&mut db).await?;
             let ids: Vec<i32> = own.iter().map(|p| p.id).collect();
-            let deleted = tx.db.delete(Post::filter(Post::fields().id().in_list(ids))).await?;
+            let deleted = tx.guarded.delete(Post::filter(Post::fields().id().in_list(ids))).await?;
             Ok(deleted.len() as i32)
         })
         .await

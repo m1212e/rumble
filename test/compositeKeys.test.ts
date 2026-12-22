@@ -53,7 +53,7 @@ describe("composite primary keys", async () => {
   r.mutationField("promote", {
     type: "Int",
     args: { projectId: "String", userName: "String" },
-    resolve: async ({ args, db: tools }) =>
+    resolve: async ({ args, guarded: tools }) =>
       (
         await tools.member.update({
           where: (m) =>

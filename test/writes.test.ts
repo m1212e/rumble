@@ -60,7 +60,7 @@ describe.each([
       type: "String",
       nullable: true,
       args: { owner: "String", text: { type: "String", nullable: true } },
-      resolve: async ({ args, db: tools }) => {
+      resolve: async ({ args, guarded: tools }) => {
         const values: Record<string, unknown> = {
           id: crypto.randomUUID(),
           title: "new",
@@ -74,7 +74,7 @@ describe.each([
     r.mutationField("deletePosts", {
       type: "Int",
       args: { owner: "String" },
-      resolve: async ({ args, db: tools }) =>
+      resolve: async ({ args, guarded: tools }) =>
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) }))
           .length,
     });
@@ -87,7 +87,7 @@ describe.each([
         text: { type: "String", nullable: true },
         owner: { type: "String", nullable: true },
       },
-      resolve: async ({ args, db: tools }) => {
+      resolve: async ({ args, guarded: tools }) => {
         const set: Record<string, unknown> = {};
         if (args.title) set.title = args.title;
         if (args.text) set.text = args.text;
@@ -102,7 +102,7 @@ describe.each([
     r.mutationField("touchEverything", {
       type: "Int",
       args: { write: "String", how: "String" },
-      resolve: async ({ args, db: tools }) => {
+      resolve: async ({ args, guarded: tools }) => {
         const where = {
           missing: undefined,
           null: null,

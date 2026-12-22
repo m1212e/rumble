@@ -47,27 +47,27 @@ describe("reads", () => {
   test("findFirst answers one row the caller may read, or nothing", async () => {
     const { run, mine, data, me } = await setup();
     const other = data.posts.find((p) => p.ownerId !== me.id)!;
-    const first = await run(({ db }) =>
-      db.posts.findFirst({ where: (p: any) => p.id.eq(mine[0]!.id) }),
+    const first = await run(({ guarded }) =>
+      guarded.posts.findFirst({ where: (p: any) => p.id.eq(mine[0]!.id) }),
     );
     expect(first).toMatchObject({ id: mine[0]!.id, title: mine[0]!.title });
     // not the caller's: none, as if it did not exist
     expect(
-      await run(({ db }) =>
-        db.posts.findFirst({ where: (p: any) => p.id.eq(other.id) }),
+      await run(({ guarded }) =>
+        guarded.posts.findFirst({ where: (p: any) => p.id.eq(other.id) }),
       ),
     ).toBeNull();
     // without options: some row of the caller's
-    const any: any = await run(({ db }) => db.posts.findFirst());
+    const any: any = await run(({ guarded }) => guarded.posts.findFirst());
     expect(mine.map((p) => p.id)).toContain(any.id);
   });
 
   test("count counts only what the caller may read", async () => {
     const { run, mine } = await setup();
-    expect(await run(({ db }) => db.posts.count())).toBe(mine.length);
+    expect(await run(({ guarded }) => guarded.posts.count())).toBe(mine.length);
     expect(
-      await run(({ db }) =>
-        db.posts.count({ where: (p: any) => p.id.eq(mine[0]!.id) }),
+      await run(({ guarded }) =>
+        guarded.posts.count({ where: (p: any) => p.id.eq(mine[0]!.id) }),
       ),
     ).toBe(1);
   });
@@ -75,9 +75,9 @@ describe("reads", () => {
   test("findMany pages with limit and offset", async () => {
     const { run, mine } = await setup();
     expect(mine.length).toBeGreaterThan(1);
-    const all: any = await run(({ db }) => db.posts.findMany());
-    const page: any = await run(({ db }) =>
-      db.posts.findMany({ limit: 1, offset: 1 }),
+    const all: any = await run(({ guarded }) => guarded.posts.findMany());
+    const page: any = await run(({ guarded }) =>
+      guarded.posts.findMany({ limit: 1, offset: 1 }),
     );
     expect(all).toHaveLength(mine.length);
     expect(page).toEqual([all[1]]);
@@ -85,17 +85,17 @@ describe("reads", () => {
 
   test("where takes a filter, a function of the fields or drizzle's filter object", async () => {
     const { run, mine } = await setup();
-    const byFilter: any = await run(async ({ db }) =>
-      db.posts.findMany({ where: Filter.always() }),
+    const byFilter: any = await run(async ({ guarded }) =>
+      guarded.posts.findMany({ where: Filter.always() }),
     );
     expect(byFilter).toHaveLength(mine.length);
-    const byObject: any = await run(({ db }) =>
-      db.posts.findMany({ where: { id: mine[0]!.id } }),
+    const byObject: any = await run(({ guarded }) =>
+      guarded.posts.findMany({ where: { id: mine[0]!.id } }),
     );
     expect(byObject.map((p: any) => p.id)).toEqual([mine[0]!.id]);
     const reject = (where: unknown, message: string) =>
       expect(
-        run(({ db }) => db.posts.findMany({ where } as any)),
+        run(({ guarded }) => guarded.posts.findMany({ where } as any)),
       ).rejects.toThrow(message);
     await reject(42, 'rumble: expected a filter for "posts", got 42');
     await reject(
@@ -116,9 +116,9 @@ describe("reads", () => {
 
   test("ability filters narrow a read to what an action allows", async () => {
     const { run, mine } = await setup();
-    const ids: any = await run(async ({ db, abilities }) => {
-      const canUpdate = await abilities.posts.filter("update");
-      return (await db.posts.findMany({ where: canUpdate })).map(
+    const ids: any = await run(async ({ guarded }) => {
+      const canUpdate = await guarded.posts.filter("update");
+      return (await guarded.posts.findMany({ where: canUpdate })).map(
         (p: any) => p.id,
       );
     });
@@ -131,8 +131,8 @@ describe("reads", () => {
     r.abilityBuilder.posts
       .filter("read")
       .by(({ entities }) => entities.filter((p) => p.id !== dropped));
-    const ids: any = await run(async ({ db }) =>
-      (await db.posts.findMany()).map((p: any) => p.id),
+    const ids: any = await run(async ({ guarded }) =>
+      (await guarded.posts.findMany()).map((p: any) => p.id),
     );
     expect(ids.sort()).toEqual(
       mine.filter((p) => p.id !== dropped).map((p) => p.id),
@@ -146,25 +146,33 @@ describe("…OrThrow", () => {
     const other = data.posts.find((p) => p.ownerId !== me.id)!;
     const where = (id: string) => ({ where: (p: any) => p.id.eq(id) });
     expect(
-      await run(({ db }) => db.posts.findFirstOrThrow(where(mine[0]!.id))),
+      await run(({ guarded }) =>
+        guarded.posts.findFirstOrThrow(where(mine[0]!.id)),
+      ),
     ).toMatchObject({ id: mine[0]!.id });
     // a row the caller can't see counts as missing
     for (const call of [
-      (db: any) => db.posts.findFirstOrThrow(where(other.id)),
-      (db: any) =>
-        db.posts.updateOrThrow({ ...where(other.id), set: { title: "x" } }),
-      (db: any) => db.posts.deleteOrThrow(where(other.id)),
+      (guarded: any) => guarded.posts.findFirstOrThrow(where(other.id)),
+      (guarded: any) =>
+        guarded.posts.updateOrThrow({
+          ...where(other.id),
+          set: { title: "x" },
+        }),
+      (guarded: any) => guarded.posts.deleteOrThrow(where(other.id)),
     ]) {
-      await expect(run(({ db }) => call(db))).rejects.toThrow(
+      await expect(run(({ guarded }) => call(guarded))).rejects.toThrow(
         "No matching `posts` row",
       );
     }
-    const [updated]: any = await run(({ db }) =>
-      db.posts.updateOrThrow({ ...where(mine[0]!.id), set: { title: "new" } }),
+    const [updated]: any = await run(({ guarded }) =>
+      guarded.posts.updateOrThrow({
+        ...where(mine[0]!.id),
+        set: { title: "new" },
+      }),
     );
     expect(updated).toMatchObject({ id: mine[0]!.id, title: "new" });
-    const deleted: any = await run(({ db }) =>
-      db.posts.deleteOrThrow(where(mine[0]!.id)),
+    const deleted: any = await run(({ guarded }) =>
+      guarded.posts.deleteOrThrow(where(mine[0]!.id)),
     );
     expect(deleted.map((p: any) => p.id)).toEqual([mine[0]!.id]);
   });
@@ -173,12 +181,12 @@ describe("…OrThrow", () => {
 describe("writes", () => {
   test("insert takes one row or many and answers in kind", async () => {
     const { run, me, db } = await setup();
-    const one: any = await run(({ db }) =>
-      db.posts.insert({ id: "new-1", title: "one", ownerId: me.id }),
+    const one: any = await run(({ guarded }) =>
+      guarded.posts.insert({ id: "new-1", title: "one", ownerId: me.id }),
     );
     expect(one).toMatchObject({ id: "new-1", title: "one" });
-    const many: any = await run(({ db }) =>
-      db.posts.insert([
+    const many: any = await run(({ guarded }) =>
+      guarded.posts.insert([
         { id: "new-2", title: "two", ownerId: me.id },
         { id: "new-3", title: "three", ownerId: me.id },
       ]),
@@ -200,15 +208,15 @@ describe("transactions", () => {
     const [a, b] = mine;
     const outcome = await run(({ transaction }) =>
       transaction(async (outer: any) => {
-        await outer.db.posts.update({
+        await outer.guarded.posts.update({
           where: (p: any) => p.id.eq(a!.id),
           set: { title: "outer" },
         });
         const inner = await outer
           .transaction(async (nested: any) => {
             // the nested tools run on the outer transaction's drizzle
-            expect(nested.drizzle).not.toBe(outer.drizzle);
-            await nested.db.posts.update({
+            expect(nested.tx).not.toBe(outer.tx);
+            await nested.guarded.posts.update({
               where: (p: any) => p.id.eq(b!.id),
               set: { title: "inner" },
             });
@@ -235,7 +243,7 @@ describe("transactions", () => {
     await run(({ transaction }) =>
       transaction((outer: any) =>
         outer.transaction((nested: any) =>
-          nested.db.posts.update({
+          nested.guarded.posts.update({
             where: (p: any) => p.id.eq(mine[0]!.id),
             set: { title: "nested commit" },
           }),

@@ -268,7 +268,7 @@ describe("hidden back relations", () => {
     r.implementObject({ table: "notes" });
     r.queryField("everyone", {
       type: [Person],
-      resolve: async ({ db: tools }) => tools.people.findMany(),
+      resolve: async ({ guarded: tools }) => tools.people.findMany(),
     });
     const res: any = await r.execute(
       { query: "{ everyone { id notes { id } } }" },

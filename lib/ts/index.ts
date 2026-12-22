@@ -366,8 +366,8 @@ export async function rumble<
    * r.mutationField("deletePost", {
    *   type: "Boolean",
    *   args: { id: "ID" },
-   *   resolve: async ({ args, db }) => {
-   *     await db.posts.delete({ where: { id: args.id } });
+   *   resolve: async ({ args, guarded }) => {
+   *     await guarded.posts.delete({ where: { id: args.id } });
    *     return true;
    *   },
    * });

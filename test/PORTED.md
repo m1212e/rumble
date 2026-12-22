@@ -21,7 +21,7 @@ something the engine no longer has.
 
 Not ported, because the engine has no such code:
 
-- customQueryHandlers: custom findMany/findFirst handlers (dropped: resolvers use `db` tools or Drizzle with `abilities.<table>.sql()`)
+- customQueryHandlers: custom findMany/findFirst handlers (dropped: resolvers use `guarded` or Drizzle with `guarded.<table>.sql()`)
 - mergeFilters, sanitizeFilterValue, unrestrictedFilterShape, distinctValuesFromSQLType: helpers for drizzle `where` objects
 - protoMapper: null-prototype rows from drizzle
 - preload: empty

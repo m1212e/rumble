@@ -35,7 +35,7 @@ async function setup(defaultLimit?: number) {
     r.queryField("check", {
       type: "Int",
       args: { action: "String" },
-      resolve: async ({ args, db: tools }) =>
+      resolve: async ({ args, guarded: tools }) =>
         (await tools.users.findMany({ action: args.action as any })).length,
     });
   };

@@ -11,8 +11,8 @@ import type { RequestTools } from "./types";
 type Fields = ReturnType<typeof createFields>;
 
 /**
- * Builds `requestTools(session)`: `db.<table>` reads and writes,
- * `abilities.<table>` filters and SQL, and `transaction`.
+ * Builds `requestTools(session)`: `guarded.<table>` reads, writes and ability
+ * conditions, and `transaction`.
  */
 export function createRequestTools<DB, Action extends string>(
   drizzle: any,
@@ -128,7 +128,7 @@ export function createRequestTools<DB, Action extends string>(
       if (drizzleTx) {
         // nested: a savepoint, the engine stays on the same connection
         return drizzleTx.transaction((inner: unknown) =>
-          fn({ ...tools, drizzle: inner }),
+          fn({ ...tools, tx: inner }),
         );
       }
       let tx: Transaction | undefined;
@@ -146,11 +146,13 @@ export function createRequestTools<DB, Action extends string>(
       return result;
     };
     const tools: any = {
-      db: perTable((table) => withOrThrow(table, tableTools(session, table))),
-      abilities: perTable((table) => abilityTools(session, table)),
+      guarded: perTable((table) => ({
+        ...withOrThrow(table, tableTools(session, table)),
+        ...abilityTools(session, table),
+      })),
       transaction,
     };
-    if (drizzleTx) tools.drizzle = drizzleTx;
+    if (drizzleTx) tools.tx = drizzleTx;
     return tools;
   };
   return requestTools;

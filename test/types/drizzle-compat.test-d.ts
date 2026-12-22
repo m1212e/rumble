@@ -25,7 +25,7 @@ type DrizzleWhere<T extends Table> = NonNullable<
   NonNullable<Parameters<DB["query"][T]["findMany"]>[0]>["where"]
 >;
 
-type Tools = RequestTools<DB, "read" | "update" | "delete">["db"];
+type Tools = RequestTools<DB, "read" | "update" | "delete">["guarded"];
 type Opts<T extends Table, M extends keyof Tools[T]> = NonNullable<
   Parameters<Extract<Tools[T][M], (...args: any[]) => any>>[0]
 >;
@@ -120,7 +120,7 @@ export async function drizzleCompat() {
   r.queryField("run", {
     type: "JSON",
     nullable: true,
-    resolve: async ({ db: tools }) => {
+    resolve: async ({ guarded: tools }) => {
       await tools.posts.findMany({ where: { id: "p" } });
       await tools.posts.findFirst({ where: { title: { like: "%a%" } } });
       await tools.posts.count({ where: { author: { email: "e" } } });

@@ -340,7 +340,7 @@ describe("what drizzle rejects, rumble rejects", () => {
   test.each(rejected)("tools: %s (%s)", async (_n, table, where) => {
     const w = where(rows);
     await expect(
-      r.tools(({ db }) => db[table].findMany({ where: w })),
+      r.tools(({ guarded }) => guarded[table].findMany({ where: w })),
     ).rejects.toThrow();
   });
   test.each(rejected)("abilities: %s (%s)", async (_n, table, where) => {
@@ -357,11 +357,13 @@ describe("harness", () => {
 
   test("tools read and count", async () => {
     expect(
-      await r.tools(async ({ db }) =>
-        sorted(await db.posts.findMany({ where: own })),
+      await r.tools(async ({ guarded }) =>
+        sorted(await guarded.posts.findMany({ where: own })),
       ),
     ).toEqual(one(rows).sort());
-    expect(await r.tools(({ db }) => db.posts.count({ where: own }))).toBe(3);
+    expect(
+      await r.tools(({ guarded }) => guarded.posts.count({ where: own })),
+    ).toBe(3);
   });
 
   test("abilities read", async () => {
@@ -374,13 +376,13 @@ describe("harness", () => {
     const want = one(fresh.rows).sort();
     const w = (f: any) => f.id.in(want);
     expect(
-      await tools(async ({ db }) =>
-        sorted(await db.posts.update({ where: w, set: untouched.posts })),
+      await tools(async ({ guarded }) =>
+        sorted(await guarded.posts.update({ where: w, set: untouched.posts })),
       ),
     ).toEqual(want);
     expect(
-      await tools(async ({ db }) =>
-        sorted(await db.posts.delete({ where: w })),
+      await tools(async ({ guarded }) =>
+        sorted(await guarded.posts.delete({ where: w })),
       ),
     ).toEqual(want);
     expect(await drizzleIds(fresh.db, "posts", { id: { in: want } })).toEqual(
@@ -393,8 +395,8 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
   test.each(cases)("findMany: %s (%s)", async (_n, table, where) => {
     const w = where(rows);
     const expected = await drizzleIds(db, table, w);
-    const got = await r.tools(async ({ db }) =>
-      sorted(await db[table].findMany({ where: w })),
+    const got = await r.tools(async ({ guarded }) =>
+      sorted(await guarded[table].findMany({ where: w })),
     );
     expect(got).toEqual(expected);
   });
@@ -402,15 +404,17 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
   test.each(cases)("count: %s (%s)", async (_n, table, where) => {
     const w = where(rows);
     const expected = await drizzleIds(db, table, w);
-    const got = await r.tools(({ db }) => db[table].count({ where: w }));
+    const got = await r.tools(({ guarded }) =>
+      guarded[table].count({ where: w }),
+    );
     expect(got).toBe(expected.length);
   });
 
   test.each(cases)("findFirst: %s (%s)", async (_n, table, where) => {
     const w = where(rows);
     const expected = await drizzleIds(db, table, w);
-    const got: any = await r.tools(({ db }) =>
-      db[table].findFirst({ where: w }),
+    const got: any = await r.tools(({ guarded }) =>
+      guarded[table].findFirst({ where: w }),
     );
     if (expected.length === 0) expect(got ?? null).toBeNull();
     else expect(expected).toContain(got?.id);
@@ -433,8 +437,8 @@ describe("writes: update and delete change exactly drizzle's rows", () => {
     const w = where(fresh.rows);
     const expected = await drizzleIds(fresh.db, table, w);
     const { tools } = await rumbleOn(fresh.db);
-    const updated = await tools(async ({ db }) =>
-      sorted(await db[table].update({ where: w, set: untouched[table] })),
+    const updated = await tools(async ({ guarded }) =>
+      sorted(await guarded[table].update({ where: w, set: untouched[table] })),
     );
     expect(updated).toEqual(expected);
   });
@@ -445,8 +449,8 @@ describe("writes: update and delete change exactly drizzle's rows", () => {
     const expected = await drizzleIds(fresh.db, table, w);
     const before = sorted(fresh.rows[table]);
     const { tools } = await rumbleOn(fresh.db);
-    const deleted = await tools(async ({ db }) =>
-      sorted(await db[table].delete({ where: w })),
+    const deleted = await tools(async ({ guarded }) =>
+      sorted(await guarded[table].delete({ where: w })),
     );
     expect(deleted).toEqual(expected);
     // and nothing else: what is left is what drizzle leaves

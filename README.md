@@ -73,10 +73,10 @@ r.mutationField("rename", {
   type: User,
   args: { id: "String", name: "String" },
   // one named parameter: parent, args, context and the request tools;
-  // db reads and writes through the caller's abilities
+  // `guarded` reads and writes through the caller's abilities
   // (updateOrThrow: NOT_FOUND when the caller can't update that user)
-  resolve: async ({ args, db }) => {
-    const [user] = await db.users.updateOrThrow({
+  resolve: async ({ args, guarded }) => {
+    const [user] = await guarded.users.updateOrThrow({
       where: { id: args.id }, // drizzle's filter object
       set: { firstName: args.name },
     });
@@ -87,12 +87,15 @@ r.mutationField("rename", {
 Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
 ```
 
-- **Drizzle in resolvers.** `await abilities.posts.sql("read")` is the
+- **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
+  tells subscriptions of its writes: use it wherever it can express what you
+  need. For joins, aggregates and the like use your own Drizzle instance, which
+  checks nothing by itself: `await guarded.posts.sql("read")` is the
   caller's ability as a Drizzle condition: `where: { RAW: canRead }` in
   relational queries, `.where(canRead())` in selects (rows only; column
   masks and application filters stay with the engine).
-  `transaction(async ({ db, drizzle }) => ...)` runs the engine's reads and
-  writes and your Drizzle queries in one transaction (node-postgres); a throw
+  `transaction(async ({ guarded, tx }) => ...)` runs guarded reads and writes
+  and your Drizzle queries (on `tx`) in one transaction (node-postgres); a throw
   rolls back, and subscriptions hear of the writes after commit:
 
   ```ts
@@ -100,9 +103,9 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
     type: Post,
     args: { id: "ID" },
     resolve: ({ args: { id }, context, transaction }) =>
-      transaction(async ({ db, drizzle }) => {
-        const [post] = await db.posts.update({ where: { id }, set: { published: true } });
-        await drizzle.insert(auditLog).values({ postId: id, by: context.userId });
+      transaction(async ({ guarded, tx }) => {
+        const [post] = await guarded.posts.update({ where: { id }, set: { published: true } });
+        await tx.insert(auditLog).values({ postId: id, by: context.userId });
         return post;
       }),
   });
@@ -267,23 +270,23 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 
 ### Coming from rumble 0.x (Pothos and Yoga)
 
-| Before (Pothos and Yoga)                         | Now                                                                                 |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                     |
-| `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)     |
-| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, db }) => ... })` |
-| `createYoga()`                                   | `handle(request)`, a fetch handler                                                  |
-| `createSofa()`                                   | `rest: true`                                                                        |
-| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                              |
-| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`                                 |
-| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction                      |
-| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                               |
-| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                           |
-| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                              |
-| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                 |
-| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                    |
-| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                  |
-| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                            |
+| Before (Pothos and Yoga)                         | Now                                                                                      |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
+| `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
+| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
+| `createYoga()`                                   | `handle(request)`, a fetch handler                                                       |
+| `createSofa()`                                   | `rest: true`                                                                             |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                                   |
+| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await guarded.posts.sql("read") }`                                        |
+| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ guarded, tx }) => ...)`, one transaction                           |
+| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                                    |
+| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                                |
+| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
+| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
+| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |
+| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |
+| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                                 |
 
 ### Using the generated client
 
@@ -343,7 +346,7 @@ r.implement_object::<Post>();
 r.implement_query::<Post>();
 
 r.query_field("myPosts").resolve(|r: Resolve<Me>| async move {
-    r.db.find_many(Post::filter_by_author_id(r.context.user_id)).await
+    r.guarded.find_many(Post::filter_by_author_id(r.context.user_id)).await
 });
 
 let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
@@ -370,10 +373,10 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
 });
 ```
 
-`r.db` reads and writes through the caller's abilities
+`r.guarded` reads and writes through the caller's abilities
 (`find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
 `NOT_FOUND` instead of answering nothing, like TS' `…OrThrow`), and
-`r.transaction(|tx| ...)` shares one transaction between `tx.db` and your own
+`r.transaction(|tx| ...)` shares one transaction between `tx.guarded` and your own
 Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
 column grant read as `None` when they are an `Option`; otherwise reading the
 row fails. Offer a mutation to AI agents with `.mcp(rumble::Mcp::Confirm)`.

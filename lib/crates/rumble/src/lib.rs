@@ -93,7 +93,7 @@ pub use telemetry::TelemetryConfig;
 pub use toasty_core::stmt::{Expr, Value};
 internal! { use tx::Transaction; }
 pub use typed::{
-    Abilities, Action, Actions, CountBuilder, Db, DbRequest, FieldBuilder, FilterArgs, FilterBuilder, IntoOutput, Mcp,
+    Action, Actions, CountBuilder, FieldBuilder, FilterArgs, FilterBuilder, Guarded, GuardedRequest, IntoOutput, Mcp,
     ModelAbilities, ObjectBuilder, QueryBuilder, Resolve, RuleBuilder, SubscriptionBuilder, Tx,
 };
 pub use webhook::{Termination, WebhookConfig};

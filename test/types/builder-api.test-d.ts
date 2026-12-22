@@ -138,11 +138,18 @@ export async function builderApi() {
       expectTypeOf(params.args).not.toBeAny();
       expectTypeOf(params.args).toEqualTypeOf<{ readonly n: number }>();
       expectTypeOf(params.context).toEqualTypeOf<{ userId: string }>();
-      expectTypeOf(params.db.users.findMany).returns.toEqualTypeOf<
+      expectTypeOf(params.guarded.users.findMany).returns.toEqualTypeOf<
         Promise<UserRow[]>
       >();
-      expectTypeOf(params.abilities.users.filter).toBeFunction();
+      expectTypeOf(params.guarded.users.filter).toBeFunction();
       expectTypeOf(params.transaction).toBeFunction();
+      // the unguarded drizzle is only there in a transaction, as `tx`
+      expectTypeOf(params).not.toHaveProperty("db");
+      expectTypeOf(params).not.toHaveProperty("tx");
+      params.transaction(async ({ guarded, tx }) => {
+        expectTypeOf(guarded).toEqualTypeOf<typeof params.guarded>();
+        expectTypeOf(tx.query.users.findMany).toBeFunction();
+      });
       return params.args.n;
     },
   });
@@ -292,7 +299,7 @@ export async function builderApi() {
   // object refs: rows of the table or their keys
   r.queryField("userRow", {
     type: User,
-    resolve: async ({ db }) => (await db.users.findMany())[0]!,
+    resolve: async ({ guarded }) => (await guarded.users.findMany())[0]!,
   });
   r.queryField("userKey", {
     type: User,
@@ -300,13 +307,13 @@ export async function builderApi() {
   });
   r.queryField("userList", {
     type: [User],
-    resolve: ({ db }) => db.users.findMany(),
+    resolve: ({ guarded }) => guarded.users.findMany(),
   });
   r.queryField("userKeys", { type: [User], resolve: () => ["u1", "u2"] });
   r.queryField("wrongRow", {
     type: User,
     // @ts-expect-error a post is no user
-    resolve: async ({ db }) => (await db.posts.findMany())[0]!,
+    resolve: async ({ guarded }) => (await guarded.posts.findMany())[0]!,
   });
   r.queryField("partialRow", {
     type: User,
@@ -410,11 +417,11 @@ export async function builderApi() {
   r.subscriptionField("ticks", {
     type: "Int",
     args: { from: "Int" },
-    subscribe: async function* ({ args, context, signal, db }) {
+    subscribe: async function* ({ args, context, signal, guarded }) {
       expectTypeOf(args).toEqualTypeOf<{ readonly from: number }>();
       expectTypeOf(context).toEqualTypeOf<{ userId: string }>();
       expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
-      expectTypeOf(db.users.findMany).toBeFunction();
+      expectTypeOf(guarded.users.findMany).toBeFunction();
       yield args.from;
     },
   });
@@ -673,16 +680,18 @@ export async function builderApi() {
 
   r.queryField("orThrow", {
     type: "String",
-    resolve: async ({ db }) => {
-      const user = await db.users.findFirstOrThrow({ where: { id: "u1" } });
+    resolve: async ({ guarded }) => {
+      const user = await guarded.users.findFirstOrThrow({
+        where: { id: "u1" },
+      });
       expectTypeOf(user).not.toBeUndefined();
       expectTypeOf(user.id).toEqualTypeOf<string>();
-      const [first] = await db.users.updateOrThrow({
+      const [first] = await guarded.users.updateOrThrow({
         where: { id: "u1" },
         set: { firstName: "Ada" },
       });
       expectTypeOf(first.id).toEqualTypeOf<string>();
-      const [gone] = await db.users.deleteOrThrow({ where: { id: "u1" } });
+      const [gone] = await guarded.users.deleteOrThrow({ where: { id: "u1" } });
       return gone.id;
     },
   });

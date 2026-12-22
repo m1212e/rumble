@@ -240,7 +240,7 @@ async fn failed_fields_null_up_to_the_nearest_nullable_parent() {
         if id == "u2" { Err(Error::new("lenient failed")) } else { Ok(Some(id)) }
     });
     b.query_field("me")
-        .resolve(|r: rumble::Resolve<Me>| async move { r.db.find_first(User::filter_by_id(&r.context.id)).await });
+        .resolve(|r: rumble::Resolve<Me>| async move { r.guarded.find_first(User::filter_by_id(&r.context.id)).await });
     let rumble = built(b);
 
     // a nullable field takes the error alone; a non-null one nulls its
@@ -388,7 +388,7 @@ async fn ability_filters_reach_the_hosts_own_queries() {
     b.query_field("mine").resolve(|r: rumble::Resolve<Me, ()>| async move {
         let posts: Vec<Post> = r
             .transaction(|mut tx| async move {
-                Ok(Post::filter(tx.abilities.filter::<Post>("read").await?).exec(&mut tx.toasty).await?)
+                Ok(Post::filter(tx.guarded.filter::<Post>("read").await?).exec(&mut tx.toasty).await?)
             })
             .await?;
         let mut ids: Vec<String> = posts.into_iter().map(|p| p.id).collect();
@@ -397,7 +397,7 @@ async fn ability_filters_reach_the_hosts_own_queries() {
     });
     b.query_field("deletable").resolve(|r: rumble::Resolve<Me, ()>| async move {
         // no rule grants `delete`: the filter matches nothing
-        let filter = r.abilities.filter::<Post>("delete").await?;
+        let filter = r.guarded.filter::<Post>("delete").await?;
         let posts: Vec<Post> =
             r.transaction(|mut tx| async move { Ok(Post::filter(filter).exec(&mut tx.toasty).await?) }).await?;
         Ok(posts.len() as i32)

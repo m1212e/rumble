@@ -67,7 +67,7 @@ async function makeInstance(
   r.mutationField("renameBook", {
     type: "Int",
     args: { id: "String", title: "String" },
-    resolve: async ({ args, db: tools }) =>
+    resolve: async ({ args, guarded: tools }) =>
       (
         await tools.book.update({
           where: (b) => b.id.eq(args.id),
@@ -78,7 +78,7 @@ async function makeInstance(
   r.mutationField("deleteBook", {
     type: "Int",
     args: { id: "ID" },
-    resolve: async ({ args, db: tools }) =>
+    resolve: async ({ args, guarded: tools }) =>
       (
         await tools.book.update({
           where: (b) => b.id.eq(args.id),

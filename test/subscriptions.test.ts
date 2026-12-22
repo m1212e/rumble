@@ -40,7 +40,7 @@ async function setup(
   r.mutationField("setCommentText", {
     type: "Int",
     args: { id: "String", text: "String" },
-    resolve: async ({ args, db: tools }) =>
+    resolve: async ({ args, guarded: tools }) =>
       (
         await tools.comments.update({
           where: (c) => c.id.eq(args.id),

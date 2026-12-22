@@ -32,15 +32,15 @@ describe("drizzle in custom resolvers", async () => {
     const { r, db, me, data } = await setup();
     r.queryField("check", {
       type: "String",
-      resolve: async ({ abilities }) => {
-        const canRead = await abilities.posts.sql("read");
+      resolve: async ({ guarded }) => {
+        const canRead = await guarded.posts.sql("read");
         const selected = await db.select().from(schema.posts).where(canRead());
         const related = await db.query.posts.findMany({
           where: { RAW: canRead },
           with: { comments: true },
         });
         const comments = await db.query.comments.findMany({
-          where: { RAW: await abilities.comments.sql("read") },
+          where: { RAW: await guarded.comments.sql("read") },
         });
         return JSON.stringify({ selected, related, comments });
       },
@@ -67,12 +67,12 @@ describe("drizzle in custom resolvers", async () => {
       type: "Boolean",
       args: { fail: "Boolean" },
       resolve: ({ args, transaction }) =>
-        transaction(async ({ db: tools, drizzle }) => {
+        transaction(async ({ guarded: tools, tx }) => {
           await tools.posts.update({
             where: (p) => p.id.eq(post.id),
             set: { title: "inside" },
           });
-          await drizzle
+          await tx
             .update(schema.users)
             .set({ firstName: "Tx" })
             .where(eq(schema.users.id, me.id));
@@ -116,7 +116,7 @@ describe("drizzle in custom resolvers", async () => {
       type: "Int",
       resolve: ({ transaction }) =>
         transaction(
-          async ({ db: tools }) =>
+          async ({ guarded: tools }) =>
             (
               await tools.posts.update({
                 where: (p) => p.id.eq(other.id),
@@ -166,7 +166,7 @@ describe("drizzle in custom resolvers", async () => {
     r.abilityBuilder.posts.allow("delete");
     r.mutationField("clear", {
       type: "Int",
-      resolve: async ({ db: tools }) =>
+      resolve: async ({ guarded: tools }) =>
         // deleting posts deletes their comments first, in a transaction
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(me.id) }))
           .length,
@@ -255,7 +255,7 @@ describe("the transactions rumble opens for writes", async () => {
     r.mutationField("createPost", {
       type: "Boolean",
       args: { id: "String", owner: "String" },
-      resolve: async ({ args, db: tools }) => {
+      resolve: async ({ args, guarded: tools }) => {
         await tools.posts.insert({
           id: args.id,
           title: "t",
@@ -343,7 +343,7 @@ describe("the transactions rumble opens for writes", async () => {
     r.mutationField("both", {
       type: "String",
       resolve: ({ transaction }) =>
-        transaction(async ({ db: tools }) => {
+        transaction(async ({ guarded: tools }) => {
           const results = await Promise.allSettled(
             [
               [ok, me.id],

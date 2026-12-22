@@ -3,7 +3,7 @@
  * typecheck`); nothing here runs. Ported from main's
  * test/src/types/api-types.test-d.ts onto the current API: Pothos, drizzle
  * `pubsub`, `query` handlers and `$inferContext` are gone; resolvers take one
- * named parameter (`({ parent, args, context, db })`); field types are
+ * named parameter (`({ parent, args, context, guarded })`); field types are
  * built-in scalar names, type refs or object refs, required unless
  * `nullable: true`; a `where` is Drizzle's filter object (see
  * drizzle-compat.test-d.ts), a Filter, or a function of the typed fields
@@ -227,7 +227,7 @@ export async function apiTypes() {
       ids: { type: ["ID"], nullable: true },
       at: { type: "DateTime", nullable: true },
     },
-    resolve: async ({ args, context: ctx, db, abilities }) => {
+    resolve: async ({ args, context: ctx, guarded }) => {
       expectTypeOf(args).toEqualTypeOf<
         Readonly<{
           q: string;
@@ -238,31 +238,31 @@ export async function apiTypes() {
       >();
       expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
       expectTypeOf(
-        db.users.findMany({ where: (u) => u.email.ilike(args.q) }),
+        guarded.users.findMany({ where: (u) => u.email.ilike(args.q) }),
       ).toEqualTypeOf<Promise<UserRow[]>>();
-      expectTypeOf(db.users.findFirst()).toEqualTypeOf<
+      expectTypeOf(guarded.users.findFirst()).toEqualTypeOf<
         Promise<UserRow | undefined>
       >();
-      expectTypeOf(db.users.count()).toEqualTypeOf<Promise<number>>();
+      expectTypeOf(guarded.users.count()).toEqualTypeOf<Promise<number>>();
       // one row in, one row out; a list in, a list out
-      expectTypeOf(db.users.insert({ id: "u", email: "e" })).toEqualTypeOf<
+      expectTypeOf(guarded.users.insert({ id: "u", email: "e" })).toEqualTypeOf<
         Promise<UserRow | undefined>
       >();
-      expectTypeOf(db.users.insert([{ id: "u", email: "e" }])).toEqualTypeOf<
-        Promise<UserRow[]>
-      >();
+      expectTypeOf(
+        guarded.users.insert([{ id: "u", email: "e" }]),
+      ).toEqualTypeOf<Promise<UserRow[]>>();
       // @ts-expect-error email is required
-      db.users.insert({ id: "u" });
+      guarded.users.insert({ id: "u" });
       // @ts-expect-error update sets columns of the table
-      db.users.update({ where: (u) => u.id.eq("u"), set: { title: "x" } });
+      guarded.users.update({ where: (u) => u.id.eq("u"), set: { title: "x" } });
       // @ts-expect-error an action that doesn't exist
-      db.users.findMany({ action: "publish" });
-      expectTypeOf(abilities.users.filter("read")).toEqualTypeOf<
+      guarded.users.findMany({ action: "publish" });
+      expectTypeOf(guarded.users.filter("read")).toEqualTypeOf<
         Promise<Filter>
       >();
-      const canRead = await abilities.users.sql("read");
+      const canRead = await guarded.users.sql("read");
       expectTypeOf(canRead()).toEqualTypeOf<SQL>();
-      return db.users.findMany();
+      return guarded.users.findMany();
     },
   });
   r.mutationField("rename", {
@@ -406,7 +406,7 @@ export async function apiTypes() {
   r.queryField("users", {
     type: [User],
     // @ts-expect-error a list field answers a list
-    resolve: ({ db }) => db.users.findFirst(),
+    resolve: ({ guarded }) => guarded.users.findFirst(),
   });
   // enum results take the enum's values
   r.queryField("mood", { type: Mood, resolve: () => "ok" });
