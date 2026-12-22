@@ -134,6 +134,15 @@ async fn typed_db_reads_and_writes_through_abilities() {
         let deleted = r.db.delete(Post::filter_by_id("n1")).await?;
         let profiles = r.db.find_many(Profile::all().order_by(Profile::fields().id().asc())).await?;
         let masked = r.db.find_many(User::all()).await.map(|_| ()).unwrap_err();
+        // the `…_or_throw` twins: a row the caller can't see is missing
+        let found = r.db.find_first_or_throw(Post::filter_by_id("p1")).await?;
+        let theirs = Post::filter_by_id("p3");
+        let missing = [
+            r.db.find_first_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
+            r.db.update_or_throw(theirs, |u| u.title("x")).await.map(|_| ()).unwrap_err(),
+            r.db.delete_or_throw(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
+        ];
+        let touched = r.db.update_or_throw(Post::filter_by_id("p1"), |u| u.title("A1")).await?;
         Ok(rumble::Raw(serde_json::json!({
             "all": ids(&all),
             "paged": ids(&paged),
@@ -146,6 +155,9 @@ async fn typed_db_reads_and_writes_through_abilities() {
             "deleted": ids(&deleted),
             "profiles": profiles.iter().map(|p| (p.handle.clone(), p.bio.clone())).collect::<Vec<_>>(),
             "masked": masked.message(),
+            "found": found.id,
+            "missing": missing.iter().map(|e| (e.code(), e.message().to_string())).collect::<Vec<_>>(),
+            "touched": ids(&touched),
         })))
     });
     let rumble = built(b);
@@ -166,6 +178,17 @@ async fn typed_db_reads_and_writes_through_abilities() {
         out["masked"],
         "Not allowed to read `name` of this `user` (make the field an `Option` to read the row without it)"
     );
+    assert_eq!(out["found"], "p1");
+    assert_eq!(
+        out["missing"],
+        serde_json::json!([
+            ["NOT_FOUND", "No matching `Post` row to read."],
+            ["NOT_FOUND", "No matching `Post` row to update."],
+            ["NOT_FOUND", "No matching `Post` row to delete."],
+        ]),
+        "{out}"
+    );
+    assert_eq!(out["touched"], serde_json::json!(["p1"]));
     // the same rule for the typed parent of an object field
     let res =
         rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), r#"{ user(id: "u1") { id loud } }"#).await;

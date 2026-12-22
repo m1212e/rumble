@@ -669,6 +669,24 @@ export async function builderApi() {
     }),
   });
 
+  // ─── …OrThrow variants answer rows that are there ─────────────────────────
+
+  r.queryField("orThrow", {
+    type: "String",
+    resolve: async ({ db }) => {
+      const user = await db.users.findFirstOrThrow({ where: { id: "u1" } });
+      expectTypeOf(user).not.toBeUndefined();
+      expectTypeOf(user.id).toEqualTypeOf<string>();
+      const [first] = await db.users.updateOrThrow({
+        where: { id: "u1" },
+        set: { firstName: "Ada" },
+      });
+      expectTypeOf(first.id).toEqualTypeOf<string>();
+      const [gone] = await db.users.deleteOrThrow({ where: { id: "u1" } });
+      return gone.id;
+    },
+  });
+
   // ─── argument doc comments reach the resolver ──────────────────────────────
 
   // ArgsOf keeps each key's declaration (a homomorphic mapped type), so a doc

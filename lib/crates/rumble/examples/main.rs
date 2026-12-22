@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rumble::{Error, Outcome, RequestHead, Resolve};
+use rumble::{Outcome, RequestHead, Resolve};
 use toasty_driver_postgresql::PostgreSQL;
 
 /*
@@ -165,8 +165,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     */
 
     r.mutation_field("updateUsername").resolve(|r: Resolve<Me, UpdateUsername>| async move {
-        let users = r.db.update(User::filter_by_id(r.args.user_id), |u| u.name(r.args.new_name)).await?;
-        users.into_iter().next().ok_or_else(|| Error::not_found("No such user."))
+        // NOT_FOUND when the caller can't update that user
+        let mut users = r.db.update_or_throw(User::filter_by_id(r.args.user_id), |u| u.name(r.args.new_name)).await?;
+        Ok(users.remove(0))
     });
 
     // your own Toasty queries and rumble's writes can share one transaction

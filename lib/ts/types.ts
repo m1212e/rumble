@@ -285,6 +285,19 @@ export type RequestTools<DB, Action extends string> = {
         where?: Where<DB, T>;
         action?: Action;
       }): Promise<RowOf<DB, T> | undefined>;
+      /**
+       * Like `findFirst`, but throws a `NOT_FOUND` error when the caller
+       * can't read a matching row.
+       *
+       * @example
+       * ```ts
+       * const user = await db.users.findFirstOrThrow({ where: { id: 1 } });
+       * ```
+       */
+      findFirstOrThrow(opts?: {
+        where?: Where<DB, T>;
+        action?: Action;
+      }): Promise<RowOf<DB, T>>;
       /** Counts the matching rows the caller may read. */
       count(opts?: { where?: Where<DB, T> }): Promise<number>;
       /** Updates the matching rows the caller may update and returns them. */
@@ -293,6 +306,23 @@ export type RequestTools<DB, Action extends string> = {
         set: Partial<RowOf<DB, T>>;
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
+      /**
+       * Like `update`, but throws a `NOT_FOUND` error when no row the caller
+       * may update matches.
+       *
+       * @example
+       * ```ts
+       * const [user] = await db.users.updateOrThrow({
+       *   where: { id: 1 },
+       *   set: { name: "Ada" },
+       * });
+       * ```
+       */
+      updateOrThrow(opts: {
+        where: Where<DB, T>;
+        set: Partial<RowOf<DB, T>>;
+        action?: Action;
+      }): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
       /**
        * Inserts one or more rows the caller may create and returns them.
        *
@@ -312,6 +342,14 @@ export type RequestTools<DB, Action extends string> = {
         where: Where<DB, T>;
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
+      /**
+       * Like `delete`, but throws a `NOT_FOUND` error when no row the caller
+       * may delete matches.
+       */
+      deleteOrThrow(opts: {
+        where: Where<DB, T>;
+        action?: Action;
+      }): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
     };
   };
   /** The caller's abilities, for use in your own queries. */

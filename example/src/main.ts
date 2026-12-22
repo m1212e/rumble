@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { RumbleError, rumble } from "../../lib/ts";
+import { rumble } from "../../lib/ts";
 import { relations } from "./db/relations";
 import { posts } from "./db/schema";
 
@@ -137,13 +137,11 @@ r.mutationField("updateUsername", {
   type: User,
   args: { userId: "Int", newName: "String" },
   resolve: async ({ args: { userId, newName }, db }) => {
-    const [user] = await db.users.update({
+    // throws a NOT_FOUND error when the caller can't update that user
+    const [user] = await db.users.updateOrThrow({
       where: { id: userId },
       set: { name: newName },
     });
-    if (!user) {
-      throw new RumbleError("No such user.", { code: "NOT_FOUND" });
-    }
     return user;
   },
 });

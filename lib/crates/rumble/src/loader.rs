@@ -876,7 +876,8 @@ impl Session {
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone()]);
         let limit = resolve_limit(ability.limit, args.limit, None);
-        let mut rows = self.select(model, filter, &args.order, limit, args.offset).await?;
+        let rows = self.select(model, filter, &args.order, limit, args.offset).await?;
+        let mut rows = self.app_filter(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
         Ok(rows)
     }

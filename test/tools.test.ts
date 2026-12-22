@@ -124,6 +124,50 @@ describe("reads", () => {
     });
     expect(ids.sort()).toEqual(mine.map((p) => p.id));
   });
+
+  test("application filters apply to reads in resolvers too", async () => {
+    const { r, run, mine } = await setup();
+    const dropped = mine[0]!.id;
+    r.abilityBuilder.posts
+      .filter("read")
+      .by(({ entities }) => entities.filter((p) => p.id !== dropped));
+    const ids: any = await run(async ({ db }) =>
+      (await db.posts.findMany()).map((p: any) => p.id),
+    );
+    expect(ids.sort()).toEqual(
+      mine.filter((p) => p.id !== dropped).map((p) => p.id),
+    );
+  });
+});
+
+describe("…OrThrow", () => {
+  test("they answer like their plain twins, or throw NOT_FOUND", async () => {
+    const { run, mine, data, me } = await setup();
+    const other = data.posts.find((p) => p.ownerId !== me.id)!;
+    const where = (id: string) => ({ where: (p: any) => p.id.eq(id) });
+    expect(
+      await run(({ db }) => db.posts.findFirstOrThrow(where(mine[0]!.id))),
+    ).toMatchObject({ id: mine[0]!.id });
+    // a row the caller can't see counts as missing
+    for (const call of [
+      (db: any) => db.posts.findFirstOrThrow(where(other.id)),
+      (db: any) =>
+        db.posts.updateOrThrow({ ...where(other.id), set: { title: "x" } }),
+      (db: any) => db.posts.deleteOrThrow(where(other.id)),
+    ]) {
+      await expect(run(({ db }) => call(db))).rejects.toThrow(
+        "No matching `posts` row",
+      );
+    }
+    const [updated]: any = await run(({ db }) =>
+      db.posts.updateOrThrow({ ...where(mine[0]!.id), set: { title: "new" } }),
+    );
+    expect(updated).toMatchObject({ id: mine[0]!.id, title: "new" });
+    const deleted: any = await run(({ db }) =>
+      db.posts.deleteOrThrow(where(mine[0]!.id)),
+    );
+    expect(deleted.map((p: any) => p.id)).toEqual([mine[0]!.id]);
+  });
 });
 
 describe("writes", () => {

@@ -74,13 +74,14 @@ r.mutationField("rename", {
   args: { id: "String", name: "String" },
   // one named parameter: parent, args, context and the request tools;
   // db reads and writes through the caller's abilities
-  resolve: async ({ args, db }) =>
-    (
-      await db.users.update({
-        where: { id: args.id }, // drizzle's filter object
-        set: { firstName: args.name },
-      })
-    )[0],
+  // (updateOrThrow: NOT_FOUND when the caller can't update that user)
+  resolve: async ({ args, db }) => {
+    const [user] = await db.users.updateOrThrow({
+      where: { id: args.id }, // drizzle's filter object
+      set: { firstName: args.name },
+    });
+    return user;
+  },
 });
 
 Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
@@ -369,7 +370,9 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
 });
 ```
 
-`r.db` reads and writes through the caller's abilities, and
+`r.db` reads and writes through the caller's abilities
+(`find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
+`NOT_FOUND` instead of answering nothing, like TS' `…OrThrow`), and
 `r.transaction(|tx| ...)` shares one transaction between `tx.db` and your own
 Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
 column grant read as `None` when they are an `Option`; otherwise reading the

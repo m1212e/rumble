@@ -1070,6 +1070,25 @@ impl<T> DbRequest<T> {
     }
 }
 
+impl<T: Send + 'static> DbRequest<T> {
+    /// The same call with its answer passed through `f`.
+    fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> DbRequest<U> {
+        let DbRequest { session, action, run } = self;
+        DbRequest { session, action, run: Box::new(move |s, action| Box::pin(async move { f(run(s, action).await?) })) }
+    }
+}
+
+/// The `NOT_FOUND` error of the `…_or_throw` calls.
+fn not_found<M: Model>(what: &str) -> Error {
+    let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("row");
+    Error::not_found(format!("No matching `{name}` row to {what}."))
+}
+
+/// `rows`, or `NOT_FOUND` when there are none.
+fn non_empty<M: Model>(rows: Vec<M>, what: &str) -> Result<Vec<M>, Error> {
+    if rows.is_empty() { Err(not_found::<M>(what)) } else { Ok(rows) }
+}
+
 impl<T: 'static> IntoFuture for DbRequest<T> {
     type Output = Result<T, Error>;
     type IntoFuture = BoxFuture<Result<T, Error>>;
@@ -1195,6 +1214,20 @@ impl Db {
         )
     }
 
+    /// Like [`find_first`](Self::find_first), but fails with `NOT_FOUND`
+    /// when the caller can't read a matching row.
+    ///
+    /// ```ignore
+    /// let post = r.db.find_first_or_throw(Post::filter_by_id(id)).await?;
+    /// ```
+    pub fn find_first_or_throw<M, Q>(&self, query: Q) -> DbRequest<M>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        self.find_first(query).then(|row| row.ok_or_else(|| not_found::<M>("read")))
+    }
+
     /// Counts the rows of a query the caller may read.
     ///
     /// ```ignore
@@ -1294,6 +1327,32 @@ impl Db {
                 })
             }),
         )
+    }
+
+    /// Like [`update`](Self::update), but fails with `NOT_FOUND` when no
+    /// row the caller may update matches.
+    ///
+    /// ```ignore
+    /// let users = r.db.update_or_throw(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// ```
+    pub fn update_or_throw<M, Q, F>(&self, query: Q, set: F) -> DbRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+        F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+    {
+        self.update(query, set).then(|rows| non_empty(rows, "update"))
+    }
+
+    /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
+    /// row the caller may delete matches.
+    pub fn delete_or_throw<M, Q>(&self, query: Q) -> DbRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        self.delete(query).then(|rows| non_empty(rows, "delete"))
     }
 
     /// Deletes the rows of a query the caller may delete; returns them as

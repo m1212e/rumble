@@ -85,6 +85,26 @@ export function createRequestTools<DB, Action extends string>(
     };
   };
 
+  /** `tools` plus the `…OrThrow` variants of its reads and writes. */
+  const withOrThrow = (table: string, tools: any) => {
+    const notFound = (what: string) => {
+      throw new RumbleError(`No matching \`${table}\` row to ${what}.`, {
+        code: "NOT_FOUND",
+      });
+    };
+    const nonEmpty = (what: string) => (rows: any[]) =>
+      rows.length > 0 ? rows : notFound(what);
+    return {
+      ...tools,
+      findFirstOrThrow: async (opts?: any) =>
+        (await tools.findFirst(opts)) ?? notFound("read"),
+      updateOrThrow: async (opts: any) =>
+        nonEmpty("update")(await tools.update(opts)),
+      deleteOrThrow: async (opts: any) =>
+        nonEmpty("delete")(await tools.delete(opts)),
+    };
+  };
+
   const abilityTools = (session: Session, table: string) => ({
     filter: (action: string) => session.filter(table, action),
     sql: async (action: string) => {
@@ -126,7 +146,7 @@ export function createRequestTools<DB, Action extends string>(
       return result;
     };
     const tools: any = {
-      db: perTable((table) => tableTools(session, table)),
+      db: perTable((table) => withOrThrow(table, tableTools(session, table))),
       abilities: perTable((table) => abilityTools(session, table)),
       transaction,
     };
