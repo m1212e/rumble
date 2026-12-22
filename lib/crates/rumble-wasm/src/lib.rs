@@ -9,12 +9,14 @@ mod builder;
 mod driver;
 mod engine;
 mod filters;
+mod options;
 mod runtime;
 mod tracing_js;
 
 pub use builder::*;
 pub use engine::*;
 pub use filters::*;
+pub use options::*;
 
 use std::cell::RefCell;
 use std::rc::Rc;

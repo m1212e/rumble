@@ -2170,6 +2170,8 @@ dependencies = [
  "js-sys",
  "rumble-rs",
  "send_wrapper",
+ "serde",
+ "serde-wasm-bindgen",
  "serde_json",
  "toasty-core",
  "toasty-sql",

@@ -2,6 +2,7 @@
 // spans by id; this keeps the OpenTelemetry span (and start time) per id.
 
 import type { Span, Tracer } from "@opentelemetry/api";
+import type { Telemetry } from "#wasm";
 
 /** A logger rumble writes one line per operation to. pino fits as is. */
 export type RumbleLogger = {
@@ -94,21 +95,6 @@ export type LoggerOptions = {
    * @default true
    */
   includeVariables?: IncludeVariables;
-};
-
-type Hooks = {
-  start(
-    parent: number | null,
-    name: string,
-    attributes: Record<string, unknown>,
-  ): number;
-  set(id: number, attributes: Record<string, unknown>): void;
-  end(id: number, error: string | null): void;
-
-  /** The trace of a running span, for error reports. */
-  traceId(id: number): string | undefined;
-  includeDocument: boolean;
-  includeVariables: boolean;
 };
 
 const VARIABLE = "graphql.variables.";
@@ -212,7 +198,7 @@ function logOperation(
 export async function telemetryHooks(
   otel: OtelOptions | undefined,
   logger: LoggerOptions | undefined,
-): Promise<Hooks | undefined> {
+): Promise<Telemetry | undefined> {
   const tracing = !!otel && (otel.enabled ?? true);
   const logging = !!logger && (logger.enabled ?? true);
   if (!tracing && !logging) {

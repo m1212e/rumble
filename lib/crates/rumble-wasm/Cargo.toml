@@ -13,7 +13,10 @@ crate-type = ["cdylib", "rlib"]
 rumble = { package = "rumble-rs", path = "../rumble", default-features = false, features = ["ts", "internal"] }
 toasty-core.workspace = true
 toasty-sql.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# passes JS functions through serde, which tsify reads options with
+serde-wasm-bindgen = "0.6"
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
 tokio.workspace = true
 async-trait.workspace = true

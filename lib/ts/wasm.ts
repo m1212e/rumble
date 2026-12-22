@@ -13,17 +13,21 @@ initSync({
 
 export type {
   Cors,
+  EngineOptions,
   Limits,
   McpConfig,
   Options,
   RestConfig,
   Search,
+  Telemetry,
   Toggle,
+  Webhooks,
 } from "../wasm/rumble_wasm.js";
 
 export {
+  createBuilder,
   Engine,
-  EngineBuilder,
+  type EngineBuilder,
   type FieldPath,
   Filter,
   GrantAnswer,

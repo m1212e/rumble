@@ -5,8 +5,9 @@ import module from "../wasm/rumble_wasm_bg.wasm";
 initSync({ module });
 
 export {
+  createBuilder,
   Engine,
-  EngineBuilder,
+  type EngineBuilder,
   type FieldPath,
   Filter,
   GrantAnswer,

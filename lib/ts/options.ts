@@ -2,11 +2,12 @@
 
 import { omit } from "es-toolkit";
 import {
-  type EngineBuilder,
+  type EngineOptions,
   type Options,
   type RestConfig,
   readUiAsset,
   type Toggle,
+  type Webhooks,
 } from "#wasm";
 import { nanoid, postJson, sleep } from "./helpers";
 import { batchedPublish, type PubSub } from "./pubsub";
@@ -166,59 +167,33 @@ export type RumbleOptions<
 
 type AnyOptions = RumbleOptions<any, any, any, any>;
 
-/** Applies the engine-wide options to the builder. */
-export async function configure(builder: EngineBuilder, options: AnyOptions) {
+/** Translates the options of `rumble()` for the engine. */
+export async function toEngineOptions(options: AnyOptions) {
+  const { rest, pubsub } = options;
+  const instance = nanoid();
+  const report = options.onError ?? logError;
+  const onError = (message: string) => report(message, {});
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
 
-  const { rest } = options;
-  builder.configure({
-    defaultLimit: options.defaultLimit,
-    search: options.search,
-    apiDocs,
-    limits: options.limits,
-    cors: options.cors,
-    compression: options.compression,
-    // the webhooks hold functions, which the engine gets below
-    rest: typeof rest === "object" ? omit(rest, ["webhooks"]) : rest,
-    mcp: options.mcp,
-    maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
-    subscriptionDebounceMs: options.subscriptionDebounceMs,
-    multiplexSubscriptions: options.multiplexSubscriptions,
-    changeFeed: options.changeFeed,
-  });
+  const engineOptions: EngineOptions = {
+    data: {
+      ...options,
+      apiDocs,
+      // the webhooks hold functions, the engine gets them below
+      rest: typeof rest === "object" ? omit(rest, ["webhooks"]) : rest,
+    },
+    sleep,
+    onError: report,
+    onMcpCall: options.onMcpCall,
+    onChange: pubsub && batchedPublish(pubsub, instance, onError),
+    isAI: options.isAI,
+    readUiAsset: apiDocs ? readUiAsset : undefined,
+    telemetry: await telemetryHooks(options.otel, options.logger),
+    webhooks: typeof rest === "object" ? webhooks(rest.webhooks) : undefined,
+  };
 
-  builder.timers(sleep);
-
-  if (apiDocs && readUiAsset) {
-    builder.uiAssets(readUiAsset);
-  }
-
-  if (typeof rest === "object" && rest.webhooks) {
-    configureWebhooks(builder, rest.webhooks);
-  }
-
-  const report = options.onError ?? logError;
-  builder.onError(report);
-
-  if (options.onMcpCall) {
-    builder.onMcpCall(options.onMcpCall);
-  }
-
-  const onError = (message: string) => report(message, {});
-  await configureTelemetry(builder, options);
-
-  const instance = nanoid();
-  const pubsub = options.pubsub;
-  if (pubsub) {
-    builder.onChange(batchedPublish(pubsub, instance, onError));
-  }
-
-  if (options.isAI) {
-    builder.isAI(options.isAI);
-  }
-
-  return { apiDocs, onError, instance };
+  return { engineOptions, onError, instance };
 }
 
 function logError(message: string, info: ErrorInfo) {
@@ -229,33 +204,19 @@ function logError(message: string, info: ErrorInfo) {
   );
 }
 
-async function configureTelemetry(builder: EngineBuilder, options: AnyOptions) {
-  const hooks = await telemetryHooks(options.otel, options.logger);
-  if (!hooks) {
-    return;
+function webhooks(
+  option: boolean | WebhookOptions | undefined,
+): Webhooks | undefined {
+  if (!option) {
+    return undefined;
   }
 
-  builder.telemetry(
-    hooks.start,
-    hooks.set,
-    hooks.end,
-    hooks.includeDocument,
-    hooks.includeVariables,
-    hooks.traceId,
-  );
-}
+  const options = option === true ? {} : option;
 
-function configureWebhooks(
-  builder: EngineBuilder,
-  option: true | WebhookOptions,
-) {
-  const hooks = option === true ? {} : option;
-  const seconds = hooks.maxSubscriptionWebhookLifetimeSeconds;
-  builder.webhooks(
-    hooks.send ?? postJson,
-    sleep,
-    () => nanoid(),
-    seconds !== undefined ? seconds * 1000 : undefined,
-    hooks.terminationMessage,
-  );
+  return {
+    send: options.send ?? postJson,
+    newId: () => nanoid(),
+    maxLifetimeSeconds: options.maxSubscriptionWebhookLifetimeSeconds,
+    termination: options.terminationMessage,
+  };
 }

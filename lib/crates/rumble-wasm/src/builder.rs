@@ -215,24 +215,28 @@ fn pairs(fields: Array) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A builder for the models of `catalog` (JSON), which it reaches through a
+/// JS driver.
+#[wasm_bindgen(js_name = createBuilder, unchecked_return_type = "Promise<EngineBuilder>")]
+pub fn create_builder(catalog: String, driver: JsValue, options: tsify::Ts<EngineOptions>) -> Promise {
+    console_error_panic_hook::set_once();
+
+    runtime::spawn(async move {
+        let catalog = Catalog::from_json(&catalog).map_err(err)?;
+        let options = options.to_rust().map_err(err)?;
+        // writes run in transactions when the driver can hold a
+        // connection for one (`begin`); a single shared connection can't
+        let atomic = js_sys::Reflect::get(&driver, &"begin".into()).is_ok_and(|b| b.is_function());
+        let driver = driver::JsDriver::new(driver);
+        let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
+        builder.atomic_writes = atomic;
+        options.apply(&mut builder).map_err(err)?;
+        Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
+    })
+}
+
 #[wasm_bindgen]
 impl EngineBuilder {
-    /// Connects to the models of `catalog` (JSON) through a JS driver.
-    pub fn create(catalog: String, driver: JsValue) -> Promise {
-        console_error_panic_hook::set_once();
-
-        runtime::spawn(async move {
-            let catalog = Catalog::from_json(&catalog).map_err(err)?;
-            // writes run in transactions when the driver can hold a
-            // connection for one (`begin`); a single shared connection can't
-            let atomic = js_sys::Reflect::get(&driver, &"begin".into()).is_ok_and(|b| b.is_function());
-            let driver = driver::JsDriver::new(driver);
-            let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
-            builder.atomic_writes = atomic;
-            Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
-        })
-    }
-
     pub fn path(&self, model: &str, segments: Vec<String>) -> Result<FieldPath, JsValue> {
         with(self, |b| {
             let id = b.model(model)?;
@@ -392,153 +396,6 @@ impl EngineBuilder {
         })
     }
 
-    /// Reports the engine's spans: `start(parent, name, attributes) => id`,
-    /// `set(id, attributes)`, `end(id, error)`, `traceId(id)`.
-    pub fn telemetry(
-        &self,
-        start: Function,
-        set: Function,
-        end: Function,
-        include_document: bool,
-        include_variables: bool,
-        trace_id: Option<Function>,
-    ) -> Result<(), JsValue> {
-        let hooks = tracing_js::Hooks {
-            start: SendWrapper::new(start),
-            set: SendWrapper::new(set),
-            end: SendWrapper::new(end),
-            trace_id: trace_id.map(SendWrapper::new),
-        };
-
-        with(self, |b| {
-            tracing_js::register(&b.instance, hooks);
-            b.telemetry.include_document = include_document;
-            b.telemetry.include_variables = include_variables;
-            Ok(())
-        })
-    }
-
-    /// Sees every change this instance makes (a table name), to share it
-    /// with other instances through a broker.
-    #[wasm_bindgen(js_name = onChange)]
-    pub fn on_change(&self, f: Function) -> Result<(), JsValue> {
-        let f = SendWrapper::new(f);
-
-        with(self, |b| {
-            b.on_change = Some(Arc::new(move |table: &str| {
-                let _ = f.call1(&JsValue::NULL, &JsValue::from_str(table));
-            }));
-
-            Ok(())
-        })
-    }
-
-    /// The engine-wide options that are data (see `rumble::Options`).
-    pub fn configure(&self, options: tsify::Ts<rumble::Options>) -> Result<(), JsValue> {
-        let options = options.to_rust().map_err(err)?;
-
-        with(self, |b| {
-            b.configure(options);
-            Ok(())
-        })
-    }
-
-    /// `sleep(ms)` resolves after `ms`: the timer for subscription lifetimes
-    /// and query subscription windows. Also lets query subscriptions share runs.
-    pub fn timers(&self, sleep: Function) -> Result<(), JsValue> {
-        let sleep = Arc::new(SendWrapper::new(sleep));
-
-        with(self, |b| {
-            b.sleep = Some(Arc::new(move |d: std::time::Duration| {
-                let sleep = sleep.clone();
-
-                Box::pin(SendWrapper::new(async move {
-                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
-                        && let Ok(p) = p.dyn_into::<Promise>()
-                    {
-                        let _ = runtime::await_js_idle(p).await;
-                    }
-                }))
-            }));
-
-            // shared query subscriptions run as background tasks of the runtime
-            b.spawn = Some(Arc::new(runtime::spawn_detached));
-            Ok(())
-        })
-    }
-
-    /// `read(name)` resolves to a UI file (gzipped bytes) or `undefined`:
-    /// GraphiQL and the API reference, served with the API docs.
-    #[wasm_bindgen(js_name = uiAssets)]
-    pub fn ui_assets(&self, read: Function) -> Result<(), JsValue> {
-        let read = Arc::new(SendWrapper::new(read));
-
-        with(self, |b| {
-            b.ui_assets = Some(Arc::new(move |name: String| {
-                let read = read.clone();
-
-                Box::pin(SendWrapper::new(async move {
-                    let p = read.call1(&JsValue::NULL, &JsValue::from_str(&name)).ok()?;
-                    let value = match p.dyn_into::<Promise>() {
-                        Ok(p) => runtime::await_js(p).await.ok()?,
-                        Err(v) => v,
-                    };
-
-                    value.dyn_into::<js_sys::Uint8Array>().ok().map(|a| a.to_vec())
-                }))
-            }));
-
-            Ok(())
-        })
-    }
-
-    /// `report(message)` sees every internal error.
-    #[wasm_bindgen(js_name = onError)]
-    pub fn on_error(&self, report: Function) -> Result<(), JsValue> {
-        let f = SendWrapper::new(report);
-
-        with(self, |b| {
-            b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
-                let info = js_sys::Object::new();
-                // reports run inside the operation's span
-                if let Some(id) = tracing_js::current_trace_id() {
-                    let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
-                }
-
-                let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
-            }));
-
-            Ok(())
-        })
-    }
-
-    /// `hook(call, ctx)` sees every MCP tool call.
-    #[wasm_bindgen(js_name = onMcpCall)]
-    pub fn on_mcp_call(&self, hook: Function) -> Result<(), JsValue> {
-        let f = SendWrapper::new(hook);
-
-        with(self, |b| {
-            b.on_mcp_call = Some(Arc::new(move |call: rumble::McpCall, ctx: &rumble::Ctx| {
-                let info = js_sys::Object::new();
-                let set = |k: &str, v: &JsValue| {
-                    let _ = Reflect::set(&info, &JsValue::from_str(k), v);
-                };
-
-                set("tool", &JsValue::from_str(&call.tool));
-                set("arguments", &json_to_js(&call.arguments).unwrap_or(JsValue::NULL));
-                set("outcome", &JsValue::from_str(call.outcome));
-
-                if let Some(e) = &call.error {
-                    set("error", &JsValue::from_str(e));
-                }
-
-                let _ = f.call2(&JsValue::NULL, &info, &ctx_js(ctx));
-            }));
-
-            Ok(())
-        })
-    }
-
     /// Hides `columns` of a model, or the whole model without them, from AI callers.
     #[wasm_bindgen(js_name = hideFromAI)]
     pub fn hide_from_ai(&self, model: &str, columns: Option<Vec<String>>) -> Result<(), JsValue> {
@@ -547,90 +404,6 @@ impl EngineBuilder {
             b.abilities.hide_from_ai(id, columns);
             Ok(())
         })
-    }
-
-    /// `isAI(ctx)` tells AI callers apart; requests over MCP always are.
-    #[wasm_bindgen(js_name = isAI)]
-    pub fn is_ai(&self, f: Function) -> Result<(), JsValue> {
-        let f = SendWrapper::new(f);
-        let f: rumble::AiDetect = Arc::new(move |ctx: &rumble::Ctx| {
-            f.call1(&JsValue::NULL, &ctx_js(ctx)).map(|v| v.is_truthy()).unwrap_or(false)
-        });
-
-        with(self, |b| {
-            b.ai_detect = Some(f);
-            Ok(())
-        })
-    }
-
-    /// Delivers subscriptions to webhooks under the REST base path (call
-    /// after `configure`). `send(url, body)` POSTs JSON and rejects on failure;
-    /// `sleep(ms)` and `newId()` back the lifetime and ids. `termination`:
-    /// `undefined`/`false` none, `true` the reason, a string, or a function
-    /// of the reason.
-    pub fn webhooks(
-        &self,
-        send: Function,
-        sleep: Function,
-        new_id: Function,
-        max_lifetime_ms: Option<f64>,
-        termination: JsValue,
-    ) -> Result<(), JsValue> {
-        let send = Arc::new(SendWrapper::new(send));
-        let sleep = Arc::new(SendWrapper::new(sleep));
-        let new_id = SendWrapper::new(new_id);
-        let termination = if termination.is_function() {
-            let f = SendWrapper::new(termination.unchecked_into::<Function>());
-
-            Some(rumble::Termination::Custom(Arc::new(move |reason: &str| {
-                f.call1(&JsValue::NULL, &JsValue::from_str(reason))
-                    .ok()
-                    .and_then(|v| js_to_json(&v).ok())
-                    .unwrap_or(serde_json::Value::Null)
-            })))
-        } else if let Some(text) = termination.as_string() {
-            Some(rumble::Termination::Text(text))
-        } else if termination.as_bool() == Some(true) {
-            Some(rumble::Termination::Reason)
-        } else {
-            None
-        };
-
-        let config = rumble::WebhookConfig {
-            send: Arc::new(move |url: String, body: serde_json::Value| {
-                let send = send.clone();
-
-                Box::pin(SendWrapper::new(async move {
-                    let body = json_to_js(&body).map_err(|e| rumble::Error::new(format!("{e:?}")))?;
-
-                    call_js(&send, &Array::of2(&JsValue::from_str(&url), &body))
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| rumble::Error::new(format!("{e:?}")))
-                }))
-            }),
-            spawn: Arc::new(runtime::spawn_detached),
-            sleep: Arc::new(move |d: std::time::Duration| {
-                let sleep = sleep.clone();
-
-                Box::pin(SendWrapper::new(async move {
-                    if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
-                        && let Ok(p) = p.dyn_into::<Promise>()
-                    {
-                        let _ = runtime::await_js_idle(p).await;
-                    }
-                }))
-            }),
-            new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),
-            max_lifetime: max_lifetime_ms.map(|ms| std::time::Duration::from_millis(ms as u64)),
-            termination,
-        };
-
-        let mut guard = self.inner.borrow_mut();
-        let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
-        let rest = b.http.rest.as_mut().ok_or_else(|| err("webhooks need the REST API"))?;
-        rest.webhooks = Some(config);
-        Ok(())
     }
 
     /// Exposes a model as an object type with extra fields.

@@ -2,7 +2,7 @@
 // the engine; queries, abilities and the GraphQL schema all live in Rust.
 
 import { upperFirst } from "es-toolkit";
-import { type Engine, EngineBuilder, type Session } from "#wasm";
+import { createBuilder, type Engine, type Session } from "#wasm";
 import { createAbilityBuilder } from "./abilities";
 import { catalogFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
@@ -10,7 +10,7 @@ import { customTypes, graphqlType, typePairs } from "./customTypes";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields } from "./filters";
-import { configure, type RumbleOptions } from "./options";
+import { type RumbleOptions, toEngineOptions } from "./options";
 import { applyRelationFilters } from "./relationFilters";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
@@ -107,12 +107,13 @@ export async function rumble<
   }
 
   const { catalog, columns } = catalogFromDrizzle(relations);
-  const builder: EngineBuilder = await EngineBuilder.create(
+  const { engineOptions, onError, instance } = await toEngineOptions(options);
+  const builder = await createBuilder(
     JSON.stringify(catalog),
     toDriver(options.db),
+    engineOptions,
   );
 
-  const { onError, instance } = await configure(builder, options);
   const pubsub = options.pubsub;
 
   let engine: Engine | undefined;

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
-use js_sys::{Function, Object, Reflect};
+use js_sys::{Object, Reflect};
 use send_wrapper::SendWrapper;
 use serde_json::Value as Json;
 use tracing::field::{Field, Visit};
@@ -17,14 +17,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 use wasm_bindgen::JsValue;
 
-/// `start(parent, name, attributes) => id`, `set(id, attributes)`,
-/// `end(id, error)` and `traceId(id)`.
-pub struct Hooks {
-    pub start: SendWrapper<Function>,
-    pub set: SendWrapper<Function>,
-    pub end: SendWrapper<Function>,
-    pub trace_id: Option<SendWrapper<Function>>,
-}
+use crate::Telemetry as Hooks;
 
 fn engines() -> &'static Mutex<HashMap<String, Arc<Hooks>>> {
     static ENGINES: OnceLock<Mutex<HashMap<String, Arc<Hooks>>>> = OnceLock::new();
@@ -57,7 +50,7 @@ pub fn current_trace_id() -> Option<String> {
         let registry = d.downcast_ref::<tracing_subscriber::Registry>()?;
         let span = registry.span(&id)?;
         let (hooks, id) = started(&span)?;
-        hooks.trace_id.as_ref()?.call1(&JsValue::NULL, &JsValue::from_f64(id)).ok()?.as_string()
+        hooks.trace_id.call1(&JsValue::NULL, &JsValue::from_f64(id)).ok()?.as_string()
     })
 }
 
