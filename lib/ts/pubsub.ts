@@ -157,9 +157,11 @@ export function batchedPublish(
       queue = [];
 
       for (const message of packChanges(instance, batch)) {
-        await Promise.resolve(pubsub.publish(message)).catch((e) =>
-          onError(`pubsub publish failed: ${e}`),
-        );
+        try {
+          await pubsub.publish(message);
+        } catch (e) {
+          onError(`pubsub publish failed: ${e}`);
+        }
       }
     }
 

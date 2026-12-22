@@ -134,10 +134,7 @@ describe("batchedPublish", () => {
     expect(sent).toEqual(["inst:posts"]);
   });
 
-  // BUG: lib/ts/pubsub.ts:126 wraps only the result of `publish` in a promise;
-  // a `publish` that throws synchronously (allowed: it may return void) rejects
-  // `flush` unhandled and leaves `sending` true, so nothing is published again.
-  test.failing("a publish throwing synchronously is reported and later changes still go out", async () => {
+  test("a publish throwing synchronously is reported and later changes still go out", async () => {
     const sent: string[] = [];
     const errors: string[] = [];
     let fail = true;
