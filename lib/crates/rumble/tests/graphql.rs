@@ -446,7 +446,7 @@ async fn reports_spans() {
         arg_descriptions: vec![],
         description: None,
         resolve: Arc::new(|_| Box::pin(async { Err(rumble::Error::internal("disk on fire")) })),
-        mcp: None,
+        mcp: false,
     });
     let rumble = b.finish().unwrap();
     let request = async_graphql::Request::new(

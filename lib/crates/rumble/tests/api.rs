@@ -512,7 +512,7 @@ async fn only_flagged_mutations_become_mcp_tools() {
     b.abilities::<User>().allow("read");
     b.implement_object::<User>();
     b.implement_query::<User>();
-    b.mutation_field("archive").mcp(rumble::Mcp::Allow).resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
+    b.mutation_field("archive").mcp().resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
     b.mutation_field("purge").resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
     let rumble = built(b);
     let req = http::Request::post("/mcp")

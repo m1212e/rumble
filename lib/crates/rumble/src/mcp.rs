@@ -3,8 +3,7 @@
 //!
 //! - Every root query field is a tool (`posts`, `post`, `postsCount`, your
 //!   own query fields); mutation fields with [`McpConfig::mutations`], or
-//!   one by one ([`crate::McpTool`], optionally confirmed: the first call
-//!   answers with a preview, the agent calls again with `confirm: true`).
+//!   one by one ([`crate::CustomField::mcp`]).
 //! - Tool arguments are the field's arguments, as JSON Schema. A call runs
 //!   the field through the normal engine with the caller's context, so
 //!   abilities, masks and app filters apply. Related rows come in full for
@@ -69,11 +68,6 @@ pub struct McpConfig {
     /// hidden there.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub oauth: Option<McpOAuth>,
-    /// Signs the tokens that confirm a tool call after its preview. Set the
-    /// same secret on every instance serving the endpoint, so a preview of
-    /// one instance confirms on another (default: a secret per instance).
-    #[cfg_attr(feature = "ts", tsify(optional))]
-    pub confirm_secret: Option<String>,
 }
 
 /// One tool call over MCP, for an audit log (see `Builder::on_mcp_call`).
@@ -83,8 +77,7 @@ pub struct McpCall {
     pub tool: String,
     /// The arguments as the agent sent them.
     pub arguments: Json,
-    /// `done`, `preview` (a confirmed tool that was not confirmed yet) or
-    /// `failed`.
+    /// `done` or `failed`.
     pub outcome: &'static str,
     /// What failed, for `failed`.
     pub error: Option<String>,
@@ -177,7 +170,6 @@ impl Default for McpConfig {
             instructions: None,
             allowed_origins: vec![],
             oauth: None,
-            confirm_secret: None,
         }
     }
 }
@@ -385,14 +377,9 @@ impl Engine {
     fn tool_routes<'a>(&'a self, config: &'a McpConfig) -> impl Iterator<Item = &'a Route> {
         self.routes.iter().filter(move |r| match r.kind {
             Kind::Query => true,
-            Kind::Mutation => config.mutations || self.mcp_tools.contains_key(&r.field),
+            Kind::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
             Kind::Subscription => false,
         } && !self.ai_hide.types.contains(named(&r.ty)))
-    }
-
-    /// Whether `route` runs only once the agent confirms it.
-    fn confirms(&self, route: &Route) -> bool {
-        route.kind == Kind::Mutation && self.mcp_tools.get(&route.field).is_some_and(|t| t.confirm)
     }
 
     fn mcp_tools(&self, config: &McpConfig) -> Vec<Json> {
@@ -417,16 +404,6 @@ impl Engine {
                     }
                     i += 1;
                 }
-                let confirm = self.confirms(r);
-                if confirm {
-                    props.insert(
-                        CONFIRM.into(),
-                        json!({
-                            "type": "string",
-                            "description": "Leave out to get a preview of what would happen and a confirmation token; send that token, with the same arguments, once the user agreed."
-                        }),
-                    );
-                }
                 let mut input = json!({ "type": "object", "properties": props, "required": required });
                 if !defs.is_empty() {
                     input["$defs"] = Json::Object(defs);
@@ -445,7 +422,8 @@ impl Engine {
                     "annotations": {
                         "readOnlyHint": query,
                         "idempotentHint": query,
-                        "destructiveHint": !query && (confirm || r.field.starts_with("delete")),
+                        // clients may ask the user before they run one of these
+                        "destructiveHint": !query,
                         "openWorldHint": false,
                     },
                 })
@@ -481,48 +459,12 @@ impl Engine {
         ctx: Ctx,
     ) -> (Json, &'static str, Option<String>) {
         let failed = |message: String| (tool_error(&message), "failed", Some(message));
-        let mut args = match sent {
+        let args = match sent {
             Json::Object(a) => a.clone(),
             Json::Null => Map::new(),
             _ => return failed("send the arguments as an object".into()),
         };
-        // a confirmed tool runs with the token its preview handed out
-        let mut claimed = None;
-        if self.confirms(route) {
-            let secret = self.mcp_secret(config);
-            let now = self.clock.as_ref().map_or(0.0, |c| c());
-            let plain = args_without_confirm(&args);
-            match args.remove(CONFIRM) {
-                None => {
-                    let token = confirm_token(&secret, &route.field, &plain, now + CONFIRM_MS, &self.nonce());
-                    return (preview(route, &args, &token), "preview", None);
-                }
-                Some(Json::String(sent)) if valid_token(&secret, &route.field, &plain, &sent, now) => {
-                    let expires = sent.split('.').next().and_then(|e| e.parse().ok()).unwrap_or(0.0);
-                    if !self.mcp_confirmed.claim(&sent, expires, now) {
-                        return failed(format!(
-                            "this confirmation of `{}` was used already: preview it again",
-                            route.field
-                        ));
-                    }
-                    claimed = Some(sent);
-                }
-                Some(_) => {
-                    return failed(format!(
-                        "`{}` needs the confirmation token of a preview with the same arguments, at most 10 minutes old: call it without `{CONFIRM}` for one",
-                        route.field
-                    ));
-                }
-            }
-        }
-        // a failed call may be confirmed again
-        let release = |claimed: &Option<String>| {
-            if let Some(token) = claimed {
-                self.mcp_confirmed.release(token);
-            }
-        };
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
-            release(&claimed);
             return failed(format!("unknown argument `{k}`"));
         }
         let query =
@@ -534,7 +476,6 @@ impl Engine {
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
         let errors: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
         if !errors.is_empty() && value.is_null() {
-            release(&claimed);
             return failed(errors.join("\n"));
         }
         let mut text = serde_json::to_string(&value).unwrap_or_default();
@@ -547,16 +488,6 @@ impl Engine {
             "isError": false,
         });
         (result, "done", None)
-    }
-
-    fn mcp_secret(&self, config: &McpConfig) -> String {
-        config.confirm_secret.clone().unwrap_or_else(|| self.mcp_secret.clone())
-    }
-
-    /// Different for every preview of this instance.
-    fn nonce(&self) -> String {
-        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        format!("{}{:x}", self.inner.instance, COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 
     /// MCP clients are programs, which send no `Origin`. A browser page may
@@ -629,109 +560,6 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-/// A secret of this instance, for confirmation tokens. On wasm the host
-/// passes one (`confirmSecret`): there is no random source here.
-pub(crate) fn default_secret() -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        uuid::Uuid::new_v4().to_string()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        String::new()
-    }
-}
-
-/// How long a confirmation token works.
-const CONFIRM_MS: f64 = 10.0 * 60.0 * 1000.0;
-
-/// Confirmation tokens in use or used, until they expire.
-#[derive(Default)]
-pub(crate) struct Used(std::sync::Mutex<std::collections::HashMap<String, f64>>);
-
-impl Used {
-    /// Claims `token` (valid until `expires`); false when it was claimed.
-    pub(crate) fn claim(&self, token: &str, expires: f64, now: f64) -> bool {
-        let mut used = self.0.lock().unwrap();
-        used.retain(|_, until| *until > now);
-        if used.contains_key(token) {
-            return false;
-        }
-        used.insert(token.to_owned(), expires);
-        true
-    }
-
-    /// Gives a claimed token back, e.g. when its call failed.
-    pub(crate) fn release(&self, token: &str) {
-        self.0.lock().unwrap().remove(token);
-    }
-}
-
-/// The argument a confirmed tool runs with.
-const CONFIRM: &str = "confirm";
-
-/// What a confirmed tool would do, instead of doing it.
-fn preview(route: &Route, args: &Map<String, Json>, token: &str) -> Json {
-    let text = format!(
-        "Nothing happened yet. `{}` would run with {}. Show this to the user, and once they agree call the tool again with the same arguments and `\"confirm\": \"{token}\"`.",
-        route.field,
-        Json::Object(args.clone())
-    );
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": { "preview": true, "tool": route.field, "arguments": args, "confirm": token },
-        "isError": false,
-    })
-}
-
-fn args_without_confirm(args: &Map<String, Json>) -> Map<String, Json> {
-    let mut args = args.clone();
-    args.remove(CONFIRM);
-    args
-}
-
-/// JSON with object keys sorted, so equal arguments sign alike.
-fn canonical(value: &Json) -> String {
-    match value {
-        Json::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let parts: Vec<String> =
-                keys.into_iter().map(|k| format!("{}:{}", Json::String(k.clone()), canonical(&map[k]))).collect();
-            format!("{{{}}}", parts.join(","))
-        }
-        Json::Array(items) => format!("[{}]", items.iter().map(canonical).collect::<Vec<_>>().join(",")),
-        other => other.to_string(),
-    }
-}
-
-/// The token confirming `tool` with `args` until `expires`
-/// (`<expires>.<nonce>.<hmac>`): only a preview can hand it out. It shows
-/// the agent saw the preview; whether a person agreed is up to the agent
-/// and its client.
-fn confirm_token(secret: &str, tool: &str, args: &Map<String, Json>, expires: f64, nonce: &str) -> String {
-    format!("{expires:.0}.{nonce}.{}", sign(secret, tool, args, &format!("{expires:.0}"), nonce))
-}
-
-fn sign(secret: &str, tool: &str, args: &Map<String, Json>, expires: &str, nonce: &str) -> String {
-    use hmac::{Hmac, Mac};
-    let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("any key length");
-    for part in [tool, &canonical(&Json::Object(args.clone())), expires, nonce] {
-        mac.update(part.as_bytes());
-        mac.update(&[0]);
-    }
-    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Whether `token` confirms `tool` with `args` now.
-fn valid_token(secret: &str, tool: &str, args: &Map<String, Json>, token: &str, now: f64) -> bool {
-    let mut parts = token.splitn(3, '.');
-    let (Some(expires), Some(nonce), Some(mac)) = (parts.next(), parts.next(), parts.next()) else { return false };
-    let Ok(until) = expires.parse::<f64>() else { return false };
-    // a host without a clock reads 0: tokens then don't expire
-    (now == 0.0 || until > now) && sign(secret, tool, args, expires, nonce) == mac
 }
 
 fn tool_error(message: &str) -> Json {

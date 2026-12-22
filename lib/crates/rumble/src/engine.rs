@@ -55,32 +55,10 @@ pub struct Builder {
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
     pub on_mcp_call: Option<mcp::McpCallHook>,
-    /// Milliseconds since the Unix epoch (default: the system clock; hosts
-    /// without one, like wasm, pass theirs). Dates MCP confirmations.
-    pub clock: Option<Clock>,
     /// Whether the driver can run a transaction on a connection of its own
     /// (default true). Writes then happen entirely or not at all; without,
     /// a refused write is undone by a compensating statement.
     pub atomic_writes: bool,
-}
-
-/// Milliseconds since the Unix epoch.
-pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
-
-fn default_clock() -> Option<Clock> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Some(Arc::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64() * 1000.0)
-                .unwrap_or(0.0)
-        }))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
-    }
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -124,7 +102,6 @@ impl Builder {
             ui_assets: ui::embedded(),
             subscription_debounce: Some(std::time::Duration::from_millis(100)),
             on_mcp_call: None,
-            clock: default_clock(),
             atomic_writes: true,
         })
     }
@@ -181,12 +158,6 @@ impl Builder {
                 "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
             ));
         }
-        if let Some(mcp) = &self.http.mcp
-            && mcp.confirm_secret.is_none()
-            && cfg!(target_arch = "wasm32")
-        {
-            return Err(Error::new("mcp: set `confirmSecret` (e.g. crypto.randomUUID()) to sign confirmations"));
-        }
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
         let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
@@ -227,7 +198,7 @@ impl Builder {
             change_feed::start(&inner, feed, spawn, sleep.clone(), errors.report.clone());
         }
         let mcp_tools =
-            Arc::new(self.schema.mutation_fields.iter().filter_map(|f| f.mcp.map(|t| (f.name.clone(), t))).collect());
+            Arc::new(self.schema.mutation_fields.iter().filter(|f| f.mcp).map(|f| f.name.clone()).collect());
         let subscriptions = Arc::new(Subscriptions {
             max_lifetime: self.max_subscription_lifetime,
             sleep: self.sleep,
@@ -247,9 +218,6 @@ impl Builder {
             ai_hide,
             mcp_call_hook: self.on_mcp_call,
             mcp_tools,
-            mcp_secret: mcp::default_secret(),
-            mcp_confirmed: Default::default(),
-            clock: self.clock,
             subscriptions,
             ui: self.ui_assets,
         })
@@ -365,12 +333,7 @@ pub struct Engine {
     /// Sees every MCP tool call.
     pub(crate) mcp_call_hook: Option<mcp::McpCallHook>,
     /// Mutation fields offered as MCP tools one by one.
-    pub(crate) mcp_tools: Arc<std::collections::HashMap<String, McpTool>>,
-    /// Signs MCP confirmation tokens when the config sets no secret.
-    pub(crate) mcp_secret: String,
-    /// Confirmation tokens used on this instance (each works once).
-    pub(crate) mcp_confirmed: Arc<mcp::Used>,
-    pub(crate) clock: Option<Clock>,
+    pub(crate) mcp_tools: Arc<std::collections::HashSet<String>>,
     pub(crate) subscriptions: Arc<Subscriptions>,
     pub(crate) ui: Option<ui::Assets>,
 }

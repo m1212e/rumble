@@ -60,19 +60,9 @@ pub struct CustomField {
     pub arg_descriptions: Vec<(String, String)>,
     pub description: Option<String>,
     pub resolve: Resolver,
-    /// A mutation offered to AI agents as an MCP tool (see [`McpTool`]).
-    pub mcp: Option<McpTool>,
-}
-
-/// A mutation field offered as an MCP tool, without turning on every
-/// mutation (`mcp.mutations`).
-#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct McpTool {
-    /// The first call answers with a preview of what would run; the agent
-    /// has to call again with `confirm: true`. For changes that reach
-    /// people (messages, invitations) or can't be undone.
-    pub confirm: bool,
+    /// Offers a mutation to AI agents as an MCP tool, without turning on
+    /// every mutation (`mcp.mutations`).
+    pub mcp: bool,
 }
 
 pub type Guard = Arc<dyn Fn(Ctx) -> BoxFuture<Result<bool, Error>> + Send + Sync>;

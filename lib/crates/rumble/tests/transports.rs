@@ -52,11 +52,11 @@ struct Field<'b> {
     args: Vec<(String, String)>,
     output: Option<String>,
     description: Option<String>,
-    mcp: Option<rumble::McpTool>,
+    mcp: bool,
 }
 
 fn field<'b>(b: &'b mut Builder, place: Place, name: &str) -> Field<'b> {
-    Field { b, place, name: name.into(), args: vec![], output: None, description: None, mcp: None }
+    Field { b, place, name: name.into(), args: vec![], output: None, description: None, mcp: false }
 }
 
 impl Field<'_> {
@@ -70,10 +70,6 @@ impl Field<'_> {
     }
     fn description(mut self, text: &str) -> Self {
         self.description = Some(text.into());
-        self
-    }
-    fn mcp(mut self, confirm: bool) -> Self {
-        self.mcp = Some(rumble::McpTool { confirm });
         self
     }
     fn resolve<T: serde::Serialize, F>(self, f: impl Fn(Call) -> F + Send + Sync + 'static)
@@ -1528,7 +1524,7 @@ async fn mcp_tools_list_and_call() {
                         }
                     })
                 }),
-                mcp: None,
+                mcp: false,
             });
             b.http.mcp = Some(config);
             b.on_mcp_call = Some(Arc::new(move |call: rumble::McpCall, _: &Ctx| {
@@ -1566,7 +1562,7 @@ async fn mcp_tools_list_and_call() {
         tool("deletePost")["annotations"],
         json!({ "readOnlyHint": false, "idempotentHint": false, "destructiveHint": true, "openWorldHint": false })
     );
-    assert_eq!(tool("publish")["annotations"]["destructiveHint"], false);
+    assert_eq!(tool("publish")["annotations"]["destructiveHint"], true);
     assert_eq!(tool("publish")["description"], "Publishes a post.");
     assert_eq!(tool("deletePost")["description"], "Runs the mutation `deletePost`, returning Boolean!.");
     assert_eq!(tool("postsCount")["description"], "Reads `postsCount`, returning Int!.");
@@ -1996,139 +1992,6 @@ async fn mcp_listens_to_resources() {
     let (status, res) =
         rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen", "params": {} })).await;
     assert_eq!((status, res["error"]["code"].as_i64()), (200, Some(-32601)));
-}
-
-/// A confirmation token expires 10 minutes after its preview, by the
-/// engine's clock.
-#[tokio::test(flavor = "multi_thread")]
-async fn mcp_confirmations_expire() {
-    static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
-    let mut b = open("mcp_expiry").await;
-    b.http.mcp = Some(McpConfig::default());
-    b.clock = Some(Arc::new(|| NOW.load(Ordering::SeqCst) as f64));
-    field(&mut b, Place::Mutation, "notify")
-        .arg("id", "ID!")
-        .returns("Boolean!")
-        .mcp(true)
-        .resolve(|_: Call| async { Ok(true) });
-    let r = b.finish().unwrap();
-    let (_, preview) = rpc(&r, &[], tool_call(1, "notify", json!({ "id": "u4" }))).await;
-    let token = preview["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    NOW.fetch_add(11 * 60 * 1000, Ordering::SeqCst);
-    let (_, late) = rpc(&r, &[], tool_call(2, "notify", json!({ "id": "u4", "confirm": token }))).await;
-    assert_eq!(late["result"]["isError"], true, "{late}");
-    assert!(late["result"]["content"][0]["text"].as_str().unwrap().contains("10 minutes"), "{late}");
-}
-
-/// Confirmation tokens: signed with a shared secret they confirm on every
-/// instance; with an instance's own secret, only there.
-#[tokio::test(flavor = "multi_thread")]
-async fn mcp_confirmations_across_instances() {
-    let url = fresh("mcp_confirm");
-    let sent: Arc<Mutex<Vec<String>>> = Default::default();
-    let engine = |secret: Option<&'static str>, clock: bool| {
-        let (url, sent) = (url.clone(), sent.clone());
-        async move {
-            let mut b = builder(&url).await;
-            read_all(&mut b);
-            b.http.mcp = Some(McpConfig { confirm_secret: secret.map(Into::into), ..Default::default() });
-            if !clock {
-                b.clock = None;
-            }
-            let sent2 = sent.clone();
-            field(&mut b, Place::Mutation, "invite")
-                .arg("email", "String!")
-                .arg("tags", "[String!]")
-                .arg("meta", "JSON")
-                .returns("Boolean!")
-                .mcp(true)
-                .resolve(move |r: Call| {
-                    let sent = sent2.clone();
-                    async move {
-                        sent.lock().unwrap().push(r.args.0["email"].as_str().unwrap().to_string());
-                        Ok(true)
-                    }
-                });
-            field(&mut b, Place::Mutation, "mark").returns("Boolean!").mcp(false).resolve(|_: Call| async { Ok(true) });
-            b.finish().unwrap()
-        }
-    };
-    let call = |r: &Engine, args: Json| {
-        let (r, req) = (r.clone(), tool_call(1, "invite", args));
-        async move { rpc(&r, &[], req).await.1["result"].clone() }
-    };
-    let a = engine(Some("shared"), true).await;
-    let b = engine(Some("shared"), true).await;
-    let c = engine(None, true).await;
-
-    let (_, list) = rpc(&a, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
-    let tools = list["result"]["tools"].as_array().unwrap();
-    let invite = tools.iter().find(|t| t["name"] == "invite").unwrap();
-    assert_eq!(invite["inputSchema"]["properties"]["confirm"]["type"], "string");
-    assert_eq!(invite["inputSchema"]["required"], json!(["email"]), "confirm is optional");
-    assert_eq!(invite["annotations"]["destructiveHint"], true);
-    let mark = tools.iter().find(|t| t["name"] == "mark").unwrap();
-    assert!(mark["inputSchema"]["properties"].get("confirm").is_none());
-    assert_eq!(mark["annotations"]["destructiveHint"], false);
-    // a plain tool runs at once
-    let (_, marked) = rpc(&a, &[], tool_call(1, "mark", json!({}))).await;
-    assert_eq!(marked["result"]["structuredContent"]["result"], true);
-
-    let preview = call(&a, json!({ "email": "x@y" })).await;
-    let structured = &preview["structuredContent"];
-    assert_eq!((structured["preview"].as_bool(), structured["tool"].as_str()), (Some(true), Some("invite")));
-    assert_eq!(structured["arguments"], json!({ "email": "x@y" }));
-    let token = structured["confirm"].as_str().unwrap().to_string();
-    assert!(preview["content"][0]["text"].as_str().unwrap().contains(&token));
-    assert_eq!(token.split('.').count(), 3, "{token}");
-    // another instance with its own secret can't confirm it
-    let other = call(&c, json!({ "email": "x@y", "confirm": token })).await;
-    assert_eq!(other["isError"], true, "{other}");
-    for forged in ["", "x", "1.2", "soon.n.mac", &format!("{token}0")] {
-        let res = call(&a, json!({ "email": "x@y", "confirm": forged })).await;
-        assert_eq!(res["isError"], true, "{forged}");
-    }
-    let res = call(&a, json!({ "email": "x@y", "confirm": token, "extra": 1 })).await;
-    assert_eq!(res["isError"], true, "different arguments: {res}");
-    assert!(sent.lock().unwrap().is_empty());
-    // the same secret: confirmed on another instance
-    let done = call(&b, json!({ "confirm": token, "email": "x@y" })).await;
-    assert_eq!(done["structuredContent"]["result"], true, "{done}");
-    assert_eq!(*sent.lock().unwrap(), vec!["x@y".to_string()]);
-    let again = call(&b, json!({ "email": "x@y", "confirm": token })).await;
-    assert!(again["content"][0]["text"].as_str().unwrap().contains("used already"), "{again}");
-
-    // a token with an unknown argument is used and given back
-    let preview = call(&a, json!({ "email": "z@y", "nope": 1 })).await;
-    let token = preview["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    for _ in 0..2 {
-        let res = call(&a, json!({ "email": "z@y", "nope": 1, "confirm": token })).await;
-        assert_eq!(res["content"][0]["text"], "unknown argument `nope`", "{res}");
-    }
-
-    // without a clock tokens don't expire, and still work once
-    let d = engine(None, false).await;
-    let preview = call(&d, json!({ "email": "n@c" })).await;
-    let token = preview["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    assert!(token.starts_with("600000."), "expires 10 minutes after 0: {token}");
-    assert_eq!(call(&d, json!({ "email": "n@c", "confirm": token })).await["structuredContent"]["result"], true);
-    assert_eq!(call(&d, json!({ "email": "n@c", "confirm": token })).await["isError"], true);
-
-    // tokens sign the arguments whatever their key order, but lists in order
-    let preview = call(&a, json!({ "email": "l@c", "tags": ["a", "b"], "meta": { "x": 1, "y": [true, null] } })).await;
-    let token = preview["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    let reordered = call(
-        &a,
-        json!({ "tags": ["b", "a"], "meta": { "y": [true, null], "x": 1 }, "email": "l@c", "confirm": token }),
-    )
-    .await;
-    assert!(reordered["content"][0]["text"].as_str().unwrap().contains("needs the confirmation token"), "{reordered}");
-    let same = call(
-        &a,
-        json!({ "meta": { "y": [true, null], "x": 1 }, "tags": ["a", "b"], "confirm": token, "email": "l@c" }),
-    )
-    .await;
-    assert_eq!(same["structuredContent"]["result"], true, "{same}");
 }
 
 // ---------------------------------------------------------------------------

@@ -194,9 +194,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool; mutations one by
-  one with `mcp: "allow"` on the mutation field (`mcp: "confirm"`: the first call
-  answers with a preview, the agent calls again with its token), or all
-  with `mutations: true`. Calls run through the caller's abilities, with the
+  one with `mcp: true` on the mutation field, or all with `mutations: true`
+  (marked with `destructiveHint`, so clients can ask the user first). Calls run through the caller's abilities, with the
   context built as for any request (`extra.mcp` is `true`). Single-row
   queries are resources (`rumble://post/{id}`, `resources/read`), and
   `subscriptions/listen` (2026-07-28) with `resourceSubscriptions` streams
@@ -387,7 +386,7 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
 `r.transaction(|tx| ...)` shares one transaction between `tx.guarded` and your own
 Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
 column grant read as `None` when they are an `Option`; otherwise reading the
-row fails. Offer a mutation to AI agents with `.mcp(rumble::Mcp::Confirm)`.
+row fails. Offer a mutation to AI agents with `.mcp()`.
 
 The features `axum` and `tower` serve rumble over HTTP, and `postgres` and
 `redis` add `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share

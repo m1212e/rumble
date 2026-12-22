@@ -559,15 +559,14 @@ export type MutationFieldConfig<
   R = ResolverResult<DB, S, N>,
 > = FieldConfig<null, A, S, Ctx, DB, Action, N, R> & {
   /**
-   * Offers this mutation to AI agents as an MCP tool. With `"confirm"` the
-   * agent first gets a preview to show the user and runs it on a second call.
+   * Offers this mutation to AI agents as an MCP tool.
    *
    * @example
    * ```ts
-   * r.mutationField("deletePost", { mcp: "confirm", ... });
+   * r.mutationField("deletePost", { mcp: true, ... });
    * ```
    */
-  mcp?: "allow" | "confirm";
+  mcp?: boolean;
 };
 
 export type SubscriptionFieldConfig<

@@ -786,11 +786,11 @@ async fn mcp_tools_and_ai_privacy() {
 }
 
 /// Letting an agent act for a person: OAuth sign-in, mutations offered one
-/// by one (confirmed ones preview first), hidden columns that can't be
+/// by one, hidden columns that can't be
 /// probed, and every call logged.
 #[cfg(feature = "tower")]
 #[tokio::test(flavor = "multi_thread")]
-async fn mcp_confirmation_oauth_and_audit() {
+async fn mcp_oauth_and_audit() {
     use rumble::{McpConfig, McpOAuth};
     use std::sync::Mutex;
     #[derive(rumble::Args)]
@@ -821,7 +821,7 @@ async fn mcp_confirmation_oauth_and_audit() {
     b.implement_object::<User>();
     b.implement_query::<User>();
     let sent2 = sent.clone();
-    b.mutation_field("notify").mcp(rumble::Mcp::Confirm).resolve(move |r: rumble::Resolve<(), Notify>| {
+    b.mutation_field("notify").mcp().resolve(move |r: rumble::Resolve<(), Notify>| {
         let sent = sent2.clone();
         async move {
             if r.args.id == "fail" {
@@ -874,7 +874,7 @@ async fn mcp_confirmation_oauth_and_audit() {
         Some(r#"Bearer resource_metadata="https://app.example.org/.well-known/oauth-protected-resource/mcp""#)
     );
 
-    // only the opted-in mutation is a tool; it previews until confirmed
+    // only the opted-in mutation is a tool
     let (_, _, list) = send(request(
         "POST",
         "/mcp",
@@ -885,38 +885,12 @@ async fn mcp_confirmation_oauth_and_audit() {
     let names: Vec<&str> =
         list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"notify") && !names.contains(&"wipe"), "{names:?}");
-    let (_, _, preview) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
-    assert_eq!(preview["result"]["structuredContent"]["preview"], true, "{preview}");
-    assert!(sent.lock().unwrap().is_empty());
-    // `confirm` must be the preview's token, for the same arguments, once
-    let token = preview["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    let (_, _, guessed) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": true }))).await;
-    assert_eq!(guessed["result"]["isError"], true, "{guessed}");
-    let (_, _, other) = send(tool("notify", serde_json::json!({ "id": "u2", "confirm": token }))).await;
-    assert_eq!(other["result"]["isError"], true, "{other}");
-    assert!(sent.lock().unwrap().is_empty());
-    let (_, _, done) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token }))).await;
+    let (_, _, done) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
     assert_eq!(done["result"]["structuredContent"]["result"], true, "{done}");
+    let (_, _, failed) = send(tool("notify", serde_json::json!({ "id": "fail" }))).await;
+    assert_eq!(failed["result"]["isError"], true, "{failed}");
+    assert_eq!(failed["result"]["content"][0]["text"], "the mail server is down");
     assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string()]);
-    let (_, _, again) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token }))).await;
-    assert_eq!(again["result"]["isError"], true, "{again}");
-    // the same action again: a new preview, a new token
-    let (_, _, preview2) = send(tool("notify", serde_json::json!({ "id": "u1" }))).await;
-    let token2 = preview2["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    assert_ne!(token, token2);
-    let (_, _, done2) = send(tool("notify", serde_json::json!({ "id": "u1", "confirm": token2 }))).await;
-    assert_eq!(done2["result"]["structuredContent"]["result"], true, "{done2}");
-    // a call that failed may be confirmed again
-    let (_, _, preview3) = send(tool("notify", serde_json::json!({ "id": "fail" }))).await;
-    let token3 = preview3["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    for _ in 0..2 {
-        let (_, _, failed) = send(tool("notify", serde_json::json!({ "id": "fail", "confirm": token3 }))).await;
-        let text = failed["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        // the resolver's own error, both times: the token was not used up
-        assert_eq!(failed["result"]["isError"], true, "{failed}");
-        assert_eq!(text, "the mail server is down");
-    }
-    assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string(), "u1".to_string()]);
 
     // a column hidden from AI can't be filtered by
     let (_, _, probe) = send(tool("users", serde_json::json!({ "where": { "name": { "eq": "Ada" } } }))).await;
@@ -924,19 +898,7 @@ async fn mcp_confirmation_oauth_and_audit() {
 
     assert_eq!(
         *log.lock().unwrap(),
-        vec![
-            ("notify".to_string(), "preview"),
-            ("notify".to_string(), "failed"),
-            ("notify".to_string(), "failed"),
-            ("notify".to_string(), "done"),
-            ("notify".to_string(), "failed"),
-            ("notify".to_string(), "preview"),
-            ("notify".to_string(), "done"),
-            ("notify".to_string(), "preview"),
-            ("notify".to_string(), "failed"),
-            ("notify".to_string(), "failed"),
-            ("users".to_string(), "failed")
-        ]
+        vec![("notify".to_string(), "done"), ("notify".to_string(), "failed"), ("users".to_string(), "failed")]
     );
 }
 

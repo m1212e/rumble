@@ -172,7 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // your own Toasty queries and rumble's writes can share one transaction
-    r.mutation_field("deleteOwnPosts").mcp(rumble::Mcp::Confirm).resolve(|r: Resolve<Me>| async move {
+    r.mutation_field("deleteOwnPosts").mcp().resolve(|r: Resolve<Me>| async move {
         r.transaction(|tx| async move {
             // the caller's ability as a Toasty filter
             let can_delete = tx.guarded.filter::<Post>("delete").await?;

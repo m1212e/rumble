@@ -60,16 +60,12 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
     })
 }
 
-/// `mcp: "allow"` or `mcp: "confirm"` of a mutation field.
-fn mcp_tool(value: JsValue) -> Result<Option<rumble::McpTool>, JsValue> {
+/// `mcp` of a mutation field: whether it is an MCP tool.
+fn mcp_tool(value: JsValue) -> Result<bool, JsValue> {
     if value.is_undefined() || value.is_null() {
-        return Ok(None);
+        return Ok(false);
     }
-    match value.as_string().as_deref() {
-        Some("allow") => Ok(Some(rumble::McpTool { confirm: false })),
-        Some("confirm") => Ok(Some(rumble::McpTool { confirm: true })),
-        _ => Err(JsValue::from_str("rumble: `mcp` of a field is \"allow\" or \"confirm\"")),
-    }
+    value.as_bool().ok_or_else(|| JsValue::from_str("rumble: `mcp` of a field is true or false"))
 }
 
 /// A JS async iterator as a stream. Dropping the stream aborts the
@@ -213,7 +209,6 @@ impl EngineBuilder {
             let driver = driver::JsDriver::new(driver);
             let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
             builder.atomic_writes = atomic;
-            builder.clock = Some(Arc::new(js_sys::Date::now));
             Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
         })
     }

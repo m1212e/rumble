@@ -5,8 +5,8 @@ import { type McpCall, RumbleError, rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
 
 // What makes it safe to let an agent act for a person: hidden columns can't
-// be probed, mutations are offered one by one and can ask for confirmation,
-// sign-in with OAuth, and a log of every call.
+// be probed, mutations are offered one by one, sign-in with OAuth, and a log
+// of every call.
 
 const person = pg.pgTable("person", {
   id: pg.text().primaryKey(),
@@ -51,7 +51,7 @@ async function makeInstance(oauth = false) {
   r.mutationField("rename", {
     type: "Boolean",
     args: { id: "ID", name: "String" },
-    mcp: "allow",
+    mcp: true,
     resolve: ({ args }) => {
       renamed.push(args.name);
       return true;
@@ -60,7 +60,7 @@ async function makeInstance(oauth = false) {
   r.mutationField("sendLetter", {
     type: "Boolean",
     args: { id: "ID" },
-    mcp: "confirm",
+    mcp: true,
     resolve: ({ args }) => {
       renamed.push(`letter to ${args.id}`);
       return true;
@@ -108,58 +108,32 @@ describe("mcp safety", () => {
     expect(res.data.people).toEqual([{ id: "p1" }]);
   });
 
-  test("mutations are tools only when opted in, confirmed ones need the preview's token", async () => {
+  test("mutations are tools only when opted in", async () => {
     const { r, renamed, calls } = await makeInstance();
     const { body } = await call(r, "tools/list", {});
     const names = body.result.tools.map((t: any) => t.name);
     expect(names).toEqual(expect.arrayContaining(["rename", "sendLetter"]));
     expect(names).not.toContain("wipe");
     const letter = body.result.tools.find((t: any) => t.name === "sendLetter");
-    expect(letter.inputSchema.properties.confirm.type).toBe("string");
     expect(letter.annotations.destructiveHint).toBe(true);
 
     expect(
       (await tool(r, "rename", { id: "p1", name: "Ada L." })).isError,
     ).toBe(false);
-    const preview = await tool(r, "sendLetter", { id: "p1" });
-    const token = preview.structuredContent.confirm;
-    expect(preview.structuredContent).toEqual({
-      preview: true,
-      tool: "sendLetter",
-      arguments: { id: "p1" },
-      confirm: expect.any(String),
-    });
-    expect(renamed).toEqual(["Ada L."]);
-    // a made-up confirmation, or the token for other arguments, does nothing
-    expect(
-      (await tool(r, "sendLetter", { id: "p1", confirm: true })).isError,
-    ).toBe(true);
-    expect(
-      (await tool(r, "sendLetter", { id: "p2", confirm: token })).isError,
-    ).toBe(true);
-    expect(renamed).toEqual(["Ada L."]);
-    const sent = await tool(r, "sendLetter", { id: "p1", confirm: token });
+    const sent = await tool(r, "sendLetter", { id: "p1" });
     expect(sent.structuredContent.result).toBe(true);
     expect(renamed).toEqual(["Ada L.", "letter to p1"]);
-    // each token works once
-    expect(
-      (await tool(r, "sendLetter", { id: "p1", confirm: token })).isError,
-    ).toBe(true);
     expect((await tool(r, "wipe", {})) ?? "unknown").toBe("unknown");
 
     // every call is in the log, with the caller's context
     expect(calls.map(([c]) => [c.tool, c.outcome])).toEqual([
       ["rename", "done"],
-      ["sendLetter", "preview"],
-      ["sendLetter", "failed"],
-      ["sendLetter", "failed"],
       ["sendLetter", "done"],
-      ["sendLetter", "failed"],
     ]);
     expect(calls[0]![1]).toEqual({ user: "anonymous" });
   });
 
-  test('a mutation\'s mcp is "allow" or "confirm"', async () => {
+  test("a mutation's mcp is true or false", async () => {
     const r = await rumble({
       db: await makeDBForTest(DDL, relations),
       mcp: true,
@@ -167,10 +141,10 @@ describe("mcp safety", () => {
     expect(() =>
       r.mutationField("old", {
         type: "Boolean",
-        mcp: true as never,
+        mcp: "confirm" as never,
         resolve: () => true,
       }),
-    ).toThrow('`mcp` of a field is "allow" or "confirm"');
+    ).toThrow("`mcp` of a field is true or false");
   });
 
   test("failed calls are logged with their error", async () => {

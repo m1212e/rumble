@@ -267,7 +267,7 @@ export async function apiTypes() {
   r.mutationField("rename", {
     type: "Int",
     args: { id: "ID", name: "String" },
-    mcp: "confirm",
+    mcp: true,
     resolve: ({ args }) => {
       expectTypeOf(args).toEqualTypeOf<
         Readonly<{ id: string; name: string }>
@@ -549,7 +549,7 @@ const logger = { info: () => {}, error: () => {} };
     expectTypeOf(info.traceId).toEqualTypeOf<string | undefined>();
   },
   onMcpCall: (call, ctx) => {
-    expectTypeOf(call.outcome).toEqualTypeOf<"done" | "preview" | "failed">();
+    expectTypeOf(call.outcome).toEqualTypeOf<"done" | "failed">();
     expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
   },
   isAI: (ctx) => ctx.userId === "agent",

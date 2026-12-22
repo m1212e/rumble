@@ -20,7 +20,7 @@ import {
 export type McpCall = {
   tool: string;
   arguments: unknown;
-  outcome: "done" | "preview" | "failed";
+  outcome: "done" | "failed";
   error?: string;
 };
 
@@ -154,18 +154,6 @@ export type RumbleOptions<
 
 type AnyOptions = RumbleOptions<any, any, any, any>;
 
-/** MCP confirmation tokens are signed with a random secret by default. */
-function withConfirmSecret(mcp: AnyOptions["mcp"]): AnyOptions["mcp"] {
-  if (!mcp) {
-    return mcp;
-  }
-  const config = mcp === true ? {} : mcp;
-  return {
-    ...config,
-    confirmSecret: config.confirmSecret ?? crypto.randomUUID(),
-  } as AnyOptions["mcp"];
-}
-
 /** Applies the engine-wide options to the builder. */
 export async function configure(builder: EngineBuilder, options: AnyOptions) {
   const apiDocs =
@@ -180,7 +168,7 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
     compression: options.compression,
     // the webhooks hold functions, which the engine gets below
     rest: typeof rest === "object" ? omit(rest, ["webhooks"]) : rest,
-    mcp: withConfirmSecret(options.mcp),
+    mcp: options.mcp,
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
     subscriptionDebounceMs: options.subscriptionDebounceMs,
     multiplexSubscriptions: options.multiplexSubscriptions,

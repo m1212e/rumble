@@ -636,32 +636,21 @@ export async function builderApi() {
 
   // ─── mcp only on mutations ─────────────────────────────────────────────────
 
-  r.mutationField("mcpAllow", {
+  r.mutationField("mcpTool", {
     type: "Boolean",
-    mcp: "allow",
-    resolve: () => true,
-  });
-  r.mutationField("mcpConfirm", {
-    type: "Boolean",
-    mcp: "confirm",
-    resolve: () => true,
-  });
-  r.mutationField("mcpTypo", {
-    type: "Boolean",
-    // @ts-expect-error only "allow" or "confirm"
-    mcp: "confrim",
+    mcp: true,
     resolve: () => true,
   });
   r.mutationField("mcpOldShape", {
     type: "Boolean",
-    // @ts-expect-error the old boolean form is gone
-    mcp: true,
+    // @ts-expect-error `mcp` is a boolean
+    mcp: "confirm",
     resolve: () => true,
   });
   r.queryField("mcpQuery", {
     type: "Boolean",
     // @ts-expect-error queries are MCP tools anyway; mcp does nothing here
-    mcp: "allow",
+    mcp: true,
     resolve: () => true,
   });
   r.implementObject({
@@ -670,7 +659,7 @@ export async function builderApi() {
       x: t.field({
         type: "Boolean",
         // @ts-expect-error object fields are no MCP tools
-        mcp: "confirm",
+        mcp: true,
         resolve: () => true,
       }),
     }),

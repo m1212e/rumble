@@ -18,7 +18,6 @@ use toasty::stmt::{IntoExpr, IntoInsert, IntoStatement, List};
 use toasty_core::stmt::{Direction, Expr as CoreExpr, ExprSet, Limit, Source, Statement, Value};
 
 use crate::abilities::{Ctx, FilterRows, Grant, Outcome, Rule, RuleId};
-use crate::graphql::McpTool;
 use crate::loader::{ListArgs, Row};
 use crate::meta::Meta;
 use crate::{BoxFuture, Error, Json, OutputType, ResolveParams, Rumble, Session};
@@ -589,17 +588,6 @@ impl CountBuilder<'_> {
 
 // ---------------------------------------------------------------- fields
 
-/// Offers a mutation to AI agents as an MCP tool (see
-/// [`FieldBuilder::mcp`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mcp {
-    /// The agent calls it like any tool.
-    Allow,
-    /// The first call answers with a preview; the agent has to call again
-    /// with `confirm: true`. For changes that reach people or can't be undone.
-    Confirm,
-}
-
 /// Where a field lives, and what its resolver gets as `parent`.
 pub trait FieldKind: 'static {
     /// The `parent` of the resolver: the row on object fields, `()` elsewhere.
@@ -662,7 +650,7 @@ pub struct FieldBuilder<'r, K> {
     output: Option<crate::Output>,
     args: Vec<(String, String)>,
     description: Option<String>,
-    mcp: Option<McpTool>,
+    mcp: bool,
     _kind: PhantomData<fn() -> K>,
 }
 
@@ -670,10 +658,10 @@ impl FieldBuilder<'_, MutationField> {
     /// Offers this mutation to AI agents as an MCP tool.
     ///
     /// ```ignore
-    /// r.mutation_field("deleteOwnPosts").mcp(rumble::Mcp::Confirm).resolve(...);
+    /// r.mutation_field("deleteOwnPosts").mcp().resolve(...);
     /// ```
-    pub fn mcp(mut self, mcp: Mcp) -> Self {
-        self.mcp = Some(McpTool { confirm: mcp == Mcp::Confirm });
+    pub fn mcp(mut self) -> Self {
+        self.mcp = true;
         self
     }
 }
@@ -688,7 +676,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
             output: None,
             args: vec![],
             description: None,
-            mcp: None,
+            mcp: false,
             _kind: PhantomData,
         }
     }
