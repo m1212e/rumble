@@ -131,6 +131,32 @@ type Entry = {
 
 type Api = typeof import("@opentelemetry/api");
 
+/** A variable as a span attribute, which can't be an object or a bigint. */
+function spanValue(value: unknown): any {
+  if (typeof value === "bigint") {
+    return String(value);
+  }
+
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+
+  try {
+    return JSON.stringify(value, (_, v) =>
+      typeof v === "bigint" ? String(v) : v,
+    );
+  } catch {
+    // e.g. circular
+    return String(value);
+  }
+}
+
+/** The ids of a span, unless it is a no-op one (no OpenTelemetry SDK runs). */
+function validContext(api: Api | undefined, span: Span | undefined) {
+  const context = span?.spanContext();
+  return context && api?.isSpanContextValid(context) ? context : undefined;
+}
+
 /** Span attributes with the variables flattened as `graphql.variables.*`. */
 function spanAttributes(
   attributes: Record<string, unknown>,
@@ -139,8 +165,7 @@ function spanAttributes(
   const { rest, variables } = filterVariables(attributes, include);
   const attrs: Record<string, any> = { ...rest };
   for (const [k, v] of Object.entries(variables ?? {})) {
-    attrs[`${VARIABLE}${k}`] =
-      typeof v === "object" && v !== null ? JSON.stringify(v) : v;
+    attrs[`${VARIABLE}${k}`] = spanValue(v);
   }
 
   return attrs;
@@ -157,6 +182,7 @@ function endSpan(api: Api, span: Span, error: string | null) {
 
 /** Logs a finished operation. */
 function logOperation(
+  api: Api | undefined,
   logger: LoggerOptions,
   entry: Entry,
   error: string | null,
@@ -177,8 +203,8 @@ function logOperation(
     fields["graphql.variables"] = variables;
   }
 
-  if (entry.span && (logger.injectTraceId ?? true)) {
-    const sc = entry.span.spanContext();
+  const sc = validContext(api, entry.span);
+  if (sc && (logger.injectTraceId ?? true)) {
     Object.assign(fields, {
       trace_id: sc.traceId,
       span_id: sc.spanId,
@@ -251,7 +277,7 @@ export async function telemetryHooks(
       entry.span?.setAttributes(attributes as Record<string, any>);
     },
     traceId(id) {
-      return spans.get(id)?.span?.spanContext().traceId;
+      return validContext(api, spans.get(id)?.span)?.traceId;
     },
     end(id, error) {
       const entry = spans.get(id);
@@ -266,7 +292,7 @@ export async function telemetryHooks(
       }
 
       if (logging && OPERATION_SPANS.has(entry.name)) {
-        logOperation(logger!, entry, error);
+        logOperation(api, logger!, entry, error);
       }
     },
   };

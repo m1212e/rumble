@@ -127,6 +127,9 @@ struct LiveState<'a> {
     session: Arc<Session>,
     rx: tokio::sync::broadcast::Receiver<Arc<Change>>,
     index: usize,
+
+    /// Results the subscriber got from shared runs before this one.
+    earlier: usize,
     held: HashSet<(String, String)>,
     watch: Arc<Watch>,
     run: Run<'a>,
@@ -230,6 +233,7 @@ pub(super) fn subscription<'a>(
             rx: session.inner.pubsub.subscribe(),
             session,
             index: 0,
+            earlier: ctx.ctx.data_opt::<crate::multiplex::EarlierEvents>().map_or(0, |e| e.0),
             held: HashSet::new(),
             watch: Arc::new(watch),
             run,
@@ -254,7 +258,7 @@ pub(super) fn subscription<'a>(
                 }
             }
 
-            let event = crate::telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = s.index);
+            let event = crate::telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = s.earlier + s.index);
             let item = tracing::Instrument::instrument((s.run)(s.session.clone(), s.field), event.clone()).await;
             let item = match item {
                 Ok((value, rows)) => {

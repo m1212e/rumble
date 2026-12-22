@@ -17,7 +17,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 use wasm_bindgen::JsValue;
 
-use crate::Telemetry as Hooks;
+use crate::{Telemetry as Hooks, json_to_js};
 
 fn engines() -> &'static Mutex<HashMap<String, Arc<Hooks>>> {
     static ENGINES: OnceLock<Mutex<HashMap<String, Arc<Hooks>>>> = OnceLock::new();
@@ -106,14 +106,7 @@ impl Attrs {
             "graphql.variables" => {
                 let vars = value.as_str().and_then(|v| serde_json::from_str::<Json>(v).ok());
                 if let Some(Json::Object(vars)) = vars {
-                    for (k, v) in vars {
-                        let v = match v {
-                            v @ (Json::String(_) | Json::Bool(_) | Json::Number(_)) => v,
-                            other => Json::from(other.to_string()),
-                        };
-
-                        self.attrs.push((format!("graphql.variables.{k}"), v));
-                    }
+                    self.attrs.extend(vars.into_iter().map(|(k, v)| (format!("graphql.variables.{k}"), v)));
                 }
             }
             _ => self.attrs.push((name.to_owned(), value)),
@@ -123,13 +116,7 @@ impl Attrs {
     fn js(&mut self) -> JsValue {
         let out = Object::new();
         for (k, v) in self.attrs.drain(..) {
-            let v = match v {
-                Json::String(s) => JsValue::from_str(&s),
-                Json::Bool(b) => JsValue::from_bool(b),
-                Json::Number(n) => JsValue::from_f64(n.as_f64().unwrap_or_default()),
-                other => JsValue::from_str(&other.to_string()),
-            };
-
+            let v = json_to_js(&v).unwrap_or(JsValue::NULL);
             let _ = Reflect::set(&out, &JsValue::from_str(&k), &v);
         }
 

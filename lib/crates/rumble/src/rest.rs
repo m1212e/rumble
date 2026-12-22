@@ -103,13 +103,15 @@ impl Route {
         let pass: Vec<String> = given.iter().map(|(n, _)| format!("{n}: ${n}")).collect();
 
         format!(
-            "{} {}{{ {}{} {} }}",
+            "{} {}{} {{ {}{} {} }}",
             match self.kind {
                 Kind::Query => "query",
                 Kind::Mutation => "mutation",
                 Kind::Subscription => "subscription",
             },
-            if decls.is_empty() { String::new() } else { format!("({}) ", decls.join(", ")) },
+            // names the operation in spans and logs
+            self.field,
+            if decls.is_empty() { String::new() } else { format!("({})", decls.join(", ")) },
             self.field,
             if pass.is_empty() { String::new() } else { format!("({})", pass.join(", ")) },
             selection(registry, keys, &self.ty, 0, relation_depth, hide),

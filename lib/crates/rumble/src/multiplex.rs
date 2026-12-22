@@ -61,6 +61,10 @@ impl Spec {
     }
 }
 
+/// Data of a request that goes on with a subscription: how many results the
+/// subscriber got before it.
+pub(crate) struct EarlierEvents(pub usize);
+
 /// The groups running on this instance.
 #[derive(Default)]
 pub(crate) struct Groups(Mutex<HashMap<String, Weak<Group>>>);
@@ -116,14 +120,25 @@ impl Engine {
         let this = self.clone();
         let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
 
-        stream::unfold(State::Alone { stream: alone, first: true }, move |state| {
+        stream::unfold((State::Alone { stream: alone, first: true }, 0), move |(state, events)| {
             let (this, session, spec) = (this.clone(), session.clone(), spec.clone());
-            async move { this.step(state, &session, &spec).await }
+
+            async move {
+                let (response, state) = this.step(state, events, &session, &spec).await?;
+                Some((response, (state, events + 1)))
+            }
         })
         .boxed()
     }
 
-    async fn step(&self, state: State, session: &Arc<Session>, spec: &Spec) -> Option<(Response, State)> {
+    /// The next result, after `events` earlier ones.
+    async fn step(
+        &self,
+        state: State,
+        events: usize,
+        session: &Arc<Session>,
+        spec: &Spec,
+    ) -> Option<(Response, State)> {
         match state {
             State::Done => None,
             State::Alone { mut stream, first } => {
@@ -165,8 +180,9 @@ impl Engine {
                     // its abilities changed: run alone again, and maybe join another group
                     drop(group);
 
-                    let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
-                    return Box::pin(self.step(State::Alone { stream: alone, first: true }, session, spec)).await;
+                    let request = spec.request().data(session.clone()).data(EarlierEvents(events));
+                    let alone = State::Alone { stream: self.schema.execute_stream(request).boxed(), first: true };
+                    return Box::pin(self.step(alone, events, session, spec)).await;
                 }
 
                 Some((clone_response(&run.response), State::Member { group, results }))

@@ -504,10 +504,7 @@ describe("telemetry hooks", () => {
     });
   });
 
-  // BUG: spanAttributes (lib/ts/telemetry.ts) passes bigints through and
-  // JSON.stringify throws on them, so the span loses them (the old
-  // attributeValue rendered 10n as "10" and { id: 1n } as '{"id":"1"}').
-  test.failing("bigints a redactor returns survive as strings", async () => {
+  test("bigints a redactor returns survive as strings", async () => {
     const { tracer, spans } = hookSetup();
     const h = (await telemetryHooks(
       {
@@ -525,10 +522,7 @@ describe("telemetry hooks", () => {
     });
   });
 
-  // BUG: spanAttributes (lib/ts/telemetry.ts) JSON.stringifies objects
-  // without a guard: a circular value a redactor returns throws in the
-  // engine's start hook, and the operation's span is lost.
-  test.failing("a circular value a redactor returns does not lose the span", async () => {
+  test("a circular value a redactor returns does not lose the span", async () => {
     const { tracer, spans } = hookSetup();
     const circular: any = { a: 1 };
     circular.self = circular;
@@ -717,11 +711,7 @@ describe("telemetry hooks", () => {
     }
   });
 
-  // BUG: logOperation (lib/ts/telemetry.ts) injects the ids of a span
-  // context that is not valid: with tracing on but no SDK registered, every
-  // log line gets the all-zero trace id. The old traceCorrelationFields
-  // left them out ("returns nothing for an invalid span context").
-  test.failing("no trace ids from an invalid span context", async () => {
+  test("no trace ids from an invalid span context", async () => {
     const logger = { info: mock(() => {}), error: mock(() => {}) };
     // no tracer and no global provider: the API's no-op tracer
     const h = (await telemetryHooks({}, { logger }))!;
@@ -912,15 +902,13 @@ describe("telemetry is uniform across transports", async () => {
 
   test("the operation spans carry the same attribute keys everywhere", () => {
     const keys = runs.map(([, run]) =>
-      Object.keys(run.ops()[0]!.attributes)
-        // REST and MCP send anonymous operations, see the next test
-        .filter((k) => k !== "graphql.operation.name")
-        .sort(),
+      Object.keys(run.ops()[0]!.attributes).sort(),
     );
 
     for (const k of keys) {
       expect(k).toEqual([
         "graphql.document",
+        "graphql.operation.name",
         "graphql.operation.type",
         "graphql.variables.limit",
         "rumble.transport",
@@ -928,12 +916,7 @@ describe("telemetry is uniform across transports", async () => {
     }
   });
 
-  // BUG: the REST and MCP transports run anonymous operations (the
-  // documents rumble builds for them have no name), so their spans and log
-  // lines lack graphql.operation.name, while lib/crates/rumble/src/telemetry.rs
-  // promises the same attributes for every transport (the old suite asserted
-  // identical keys for GraphQL, REST and WebSocket).
-  test.failing("REST and MCP operations carry an operation name", () => {
+  test("REST and MCP operations carry an operation name", () => {
     for (const [, run] of runs) {
       expect(run.ops()[0]!.attributes["graphql.operation.name"]).toBeString();
     }
@@ -975,12 +958,9 @@ describe("telemetry is uniform across transports", async () => {
       const [fields, message] = lines[0]!;
       expect(message).toBe("graphql execute completed");
 
-      expect(
-        Object.keys(fields)
-          .filter((k) => k !== "graphql.operation.name")
-          .sort(),
-      ).toEqual([
+      expect(Object.keys(fields).sort()).toEqual([
         "durationMs",
+        "graphql.operation.name",
         "graphql.operation.type",
         "graphql.variables",
         "rumble.transport",
@@ -1045,12 +1025,7 @@ describe("telemetry through the engine", () => {
     expect(logged()[0]![0]["graphql.variables"]).toMatchObject({ n: 2 });
   });
 
-  // BUG: the wasm bridge (lib/crates/rumble-wasm/src/tracing_js.rs, Attrs::put)
-  // flattens nested variables to JSON text before lib/ts/telemetry.ts hands
-  // them to `includeVariables` and the logger: a redactor can't drop
-  // `input.password`, and log lines hold strings instead of the objects
-  // (the old variableLogField logged the variables as they came).
-  test.failing("redactors and logs see nested variables as objects", async () => {
+  test("redactors and logs see nested variables as objects", async () => {
     const seen: unknown[] = [];
     const log = hookSetup();
     const { r } = await engineSetup({
@@ -1354,11 +1329,7 @@ describe("telemetry through the engine", () => {
     ]);
   });
 
-  // BUG: with shared runs (lib/crates/rumble/src/graphql/subscription.rs:229)
-  // a subscriber's own run after a failed shared run reports
-  // rumble.subscription.event_index 0 although it is its second event; the
-  // old suite counted the events of one subscription (0, 1, 2, ...).
-  test.failing("event indexes count the events of one subscription", async () => {
+  test("event indexes count the events of one subscription", async () => {
     const { tracer, spans } = hookSetup();
     const { db, data } = await makeSeededDBInstanceForTest();
     const r = await rumble({ db, otel: { tracer } });
