@@ -8,6 +8,7 @@ import {
   readUiAsset,
   type Toggle,
 } from "#wasm";
+import { sleep } from "./helpers";
 import { batchedPublish, type PubSub } from "./pubsub";
 import {
   type LoggerOptions,
@@ -165,15 +166,6 @@ async function postJson(url: string, body: unknown) {
       `Failed to send data to ${url}: ${res.status} ${res.statusText}`,
     );
   }
-}
-
-/** Like es-toolkit's `delay`, without keeping the process alive. */
-function sleep(ms: number) {
-  return new Promise<void>((resolve) => {
-    // longer than setTimeout's limit would fire at once
-    const timer: any = setTimeout(resolve, Math.min(ms, 2 ** 31 - 1));
-    timer?.unref?.();
-  });
 }
 
 /** MCP confirmation tokens are signed with a random secret by default. */
