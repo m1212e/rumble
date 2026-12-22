@@ -1,9 +1,11 @@
 // The generated client against a real server on the engine.
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { rumble } from "../../lib/ts";
 import { makeSeededDBInstanceForTest } from "../db/db";
+import { listen } from "../serve";
 
 process.env.NODE_ENV ??= "development";
 
@@ -34,11 +36,11 @@ describe("generated client", async () => {
         })
       )[0],
   });
-  const server = Bun.serve({ port: 0, fetch: r.handle });
+  const server = await listen(r.handleNode);
   // inside the package, so the generated code finds its dependencies
   const dir = await mkdtemp(join(import.meta.dir, ".generated-"));
   afterAll(async () => {
-    server.stop(true);
+    server.stop();
     await rm(dir, { recursive: true, force: true });
   });
   await r.clientCreator({

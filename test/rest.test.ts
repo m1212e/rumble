@@ -3,6 +3,7 @@ import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
+import { serve } from "./serve";
 
 // REST routes derived from the schema (what createSofa did before).
 
@@ -377,13 +378,10 @@ describe("webhooks", () => {
     const hits: Hit[] = [];
     let wake = () => {};
     let failing = false;
-    const server = Bun.serve({
-      port: 0,
-      async fetch(req) {
-        hits.push({ path: new URL(req.url).pathname, body: await req.json() });
-        wake();
-        return new Response(null, { status: failing ? 500 : 200 });
-      },
+    const server = await serve(async (req) => {
+      hits.push({ path: new URL(req.url).pathname, body: await req.json() });
+      wake();
+      return new Response(null, { status: failing ? 500 : 200 });
     });
     const next = async (): Promise<Hit> => {
       const deadline = Date.now() + 3000;
@@ -397,13 +395,13 @@ describe("webhooks", () => {
       return hits.shift()!;
     };
     return {
-      url: (path: string) => `http://localhost:${server.port}${path}`,
+      url: (path: string) => `${server.url}${path}`,
       next,
       hits,
       fail: () => {
         failing = true;
       },
-      stop: () => server.stop(true),
+      stop: () => server.stop(),
     };
   }
   const json = (

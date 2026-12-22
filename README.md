@@ -38,6 +38,7 @@ to one query per relation level and records a `rumble.plan.fallback` span.
 ## TypeScript
 
 ```ts
+import { createServer } from "node:http";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { rumble } from "@m1212e/rumble";
 
@@ -84,7 +85,8 @@ r.mutationField("rename", {
   },
 });
 
-Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
+// GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
+createServer(r.handleNode).listen(3000);
 ```
 
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
@@ -151,9 +153,12 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   subscriptions and subscription fields build the context again (and re-resolve
   abilities) before each run, so revoked rights apply at the next change
   and a context that throws ends the subscription.
+- **HTTP:** `r.handleNode` serves Node's `http` and Express
+  (`app.use(r.handleNode)`), `r.handle` everything that takes a fetch handler
+  (`Request` in, `Response` out).
 - **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
   for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
-  for handler style servers like Bun. The context gets the client's
+  for servers with socket handlers. The context gets the client's
   `connectionParams`.
 - **REST** (`rest: true` or `rest: { basePath, relationDepth, webhooks }`):
   one route per root field, in SOFA's shape. Queries answer `QUERY` with
@@ -275,7 +280,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 | `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
-| `createYoga()`                                   | `handle(request)`, a fetch handler                                                       |
+| `createServer(createYoga())`                     | `createServer(r.handleNode)`, or `r.handle` as a fetch handler                           |
 | `createSofa()`                                   | `rest: true`                                                                             |
 | `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                                   |
 | `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await guarded.posts.sql("read") }`                                        |

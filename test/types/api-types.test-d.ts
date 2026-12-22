@@ -63,6 +63,7 @@ export async function apiTypes() {
     | "build"
     | "execute"
     | "handle"
+    | "handleNode"
     | "clientCreator"
     | "subscribe"
     | "websocket"

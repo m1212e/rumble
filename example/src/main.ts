@@ -1,5 +1,4 @@
-import { createServer, type IncomingMessage } from "node:http";
-import { buffer } from "node:stream/consumers";
+import { createServer } from "node:http";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { rumble } from "../../lib/ts";
 import { relations } from "./db/relations";
@@ -147,7 +146,7 @@ r.mutationField("updateUsername", {
   },
 });
 
-// your own drizzle queries (`tx`, which checks no abilities) and guarded writes can share
+// your own drizzle queries and guarded writes can share
 // one transaction
 r.mutationField("deleteOwnPosts", {
   type: "Int",
@@ -172,34 +171,12 @@ export async function importPost(content: string) {
     .insert(posts)
     .values({ content })
     .returning({ id: posts.id });
+
+  // manually notify subscribers about changes to this entity
   r.inserted("posts", [post!.id]);
 }
 
-/*
-
-  `handle` is a fetch handler (Request in, Response out) for GraphQL over GET and POST,
-  subscriptions over server-sent events, GraphiQL, REST and MCP. With Bun or Deno pass it
-  to the server directly (`Bun.serve({ fetch: r.handle })`); here we bridge node:http.
-
-*/
-
-// node:http hands over its request as a stream: turn it into a fetch Request
-async function toRequest(req: IncomingMessage) {
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  return new Request(`http://${req.headers.host}${req.url}`, {
-    method: req.method,
-    headers: req.headers as Record<string, string>,
-    body: hasBody ? new Uint8Array(await buffer(req)) : undefined,
-  });
-}
-
-const server = createServer(async (req, res) => {
-  const response = await r.handle(await toRequest(req));
-  res.writeHead(response.status, Object.fromEntries(response.headers));
-  // streamed, so subscriptions over server-sent events work too
-  for await (const chunk of response.body ?? []) res.write(chunk);
-  res.end();
-});
+const server = createServer(r.handleNode);
 server.listen(3000, () => {
   console.info("Visit http://localhost:3000/graphql (REST at /api)");
 });

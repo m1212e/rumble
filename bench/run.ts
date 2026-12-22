@@ -12,7 +12,7 @@ import { makeInstance, type Scenario } from "./instance";
 import { assertOk, queries } from "./queries";
 
 const { values } = parseArgs({
-  args: Bun.argv.slice(2),
+  args: process.argv.slice(2),
   options: { filter: { type: "string" } },
 });
 const url =

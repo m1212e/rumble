@@ -6,6 +6,8 @@
  * Per country: required fields, postal code pattern and example, and regions with their
  * names, region codes upper-cased and ISO 3166-2 ids used where available.
  */
+import { writeFile } from "node:fs/promises";
+
 const SERVICE_URL = "https://chromium-i18n.appspot.com/ssl-address/data";
 const OUT_FILE = new URL(
   "../lib/crates/rumble/src/scalars/address_data.json",
@@ -110,5 +112,5 @@ for (const code of countryCodes) {
   };
 }
 
-await Bun.write(OUT_FILE, JSON.stringify(data));
+await writeFile(OUT_FILE, JSON.stringify(data));
 console.log(`Wrote rules for ${countryCodes.length} countries`);

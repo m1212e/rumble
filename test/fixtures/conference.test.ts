@@ -2,7 +2,9 @@
 // one query subscription, servers linked by query subscriptions with a machine token, rules
 // reaching rows through several relations, and pages that send many
 // operations at once while rendering on the server.
+
 import { afterAll, describe, expect, test } from "bun:test";
+import { listen } from "../serve";
 import { conferenceApp, MACHINE_TOKEN } from "./conference";
 
 const apps: { close(): Promise<void> }[] = [];
@@ -212,14 +214,14 @@ describe("query subscriptions of several conferences at once", async () => {
 describe("servers linked by query subscriptions", async () => {
   // the main app, served over HTTP
   const main = await app({ conferences: 1, perConference: 10 });
-  const server = Bun.serve({ port: 0, fetch: (req) => main.r.handle(req) });
+  const server = await listen(main.r.handleNode);
   // a second app keeps a copy of the speakers list, fed by a query subscription on
   // the main app it reads with a machine token
   const mirror = await app({ conferences: 1, perConference: 10 });
-  afterAll(() => server.stop(true));
+  afterAll(() => server.stop());
 
   test("a change on the main app reaches the clients of the second", async () => {
-    const res = await fetch(`http://localhost:${server.port}/graphql`, {
+    const res = await fetch(`${server.url}/graphql`, {
       method: "POST",
       headers: {
         "content-type": "application/json",

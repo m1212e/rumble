@@ -763,7 +763,7 @@ async function overEveryTransport() {
       );
       const deadline = Date.now() + 3000;
       while (!sent.some((m) => m.type === "complete") && Date.now() < deadline)
-        await Bun.sleep(10);
+        await new Promise((r) => setTimeout(r, 10));
       expect(sent.map((m) => m.type)).toEqual([
         "connection_ack",
         "next",
