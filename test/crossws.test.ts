@@ -77,6 +77,19 @@ describe("websocketHooks", async () => {
     for (const c of both) c.socket.close();
   });
 
+  test("reads binary frames too", async () => {
+    const c = await connected("a");
+    const message = {
+      type: "subscribe",
+      id: "1",
+      payload: { query: "{ caller }" },
+    };
+    c.socket.send(new TextEncoder().encode(JSON.stringify(message)));
+    await until(() => c.messages.length === 3);
+    expect(c.messages[1].payload.data.caller).toBe("/graphql a");
+    c.socket.close();
+  });
+
   test("a subscription stops when its client goes away", async () => {
     const c = await connected("a");
     const query = `subscription { comment(id: "${comment.id}") { text } }`;

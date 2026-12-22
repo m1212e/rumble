@@ -160,10 +160,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **WebSockets** (`graphql-transport-ws`): `r.websocketHooks` are hooks for
   [crossws](https://crossws.h3.dev), which serves them next to HTTP:
   `serve({ fetch: r.handle, websocket: r.websocketHooks })` from
-  `crossws/server` (install `crossws` and `srvx`). To wire sockets yourself
-  use `r.handleWebSocket(socket, request)` for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
-  for servers with socket handlers. The context gets the client's
-  `connectionParams`.
+  `crossws/server` (install `crossws` and `srvx`). For a server you already
+  have, pass the hooks to one of crossws' adapters. The context gets the
+  client's `connectionParams`.
 - **REST** (`rest: true` or `rest: { basePath, relationDepth, webhooks }`):
   one route per root field, in SOFA's shape. Queries answer `QUERY` with
   the arguments as a JSON body (and `GET` with a query string). Mutations

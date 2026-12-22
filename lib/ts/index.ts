@@ -346,14 +346,10 @@ export async function rumble<
     return e;
   };
 
-  const {
-    execute,
-    handle,
-    subscribe,
-    websocket,
-    handleWebSocket,
-    websocketHooks,
-  } = createTransport<Ctx, Event>(build, options.context);
+  const { execute, handle, subscribe, websocketHooks } = createTransport<
+    Ctx,
+    Event
+  >(build, options.context);
 
   async function clientCreator(
     config: Omit<ClientOptions, "schema" | "rumbleImportPath"> & {
@@ -516,31 +512,6 @@ export async function rumble<
      * ```
      */
     subscribe,
-    /**
-     * Serves the API over a WebSocket on servers with socket handlers.
-     * Create it in `open` and pass it every message and the close.
-     *
-     * @example
-     * ```ts
-     * const conn = r.websocket(ws, upgradeRequest);
-     * conn.message(data);
-     * conn.close();
-     * ```
-     */
-    websocket,
-    /**
-     * Serves the API over a standard `WebSocket`, as Deno, Cloudflare Workers
-     * and `ws` provide.
-     *
-     * @example
-     * ```ts
-     * const { socket, response } = Deno.upgradeWebSocket(request, {
-     *   protocol: WEBSOCKET_PROTOCOL,
-     * });
-     * r.handleWebSocket(socket, request);
-     * ```
-     */
-    handleWebSocket,
     /**
      * Serves the API over WebSockets with [crossws](https://crossws.h3.dev),
      * on every runtime it supports.

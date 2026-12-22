@@ -1,5 +1,5 @@
 // The transports' own plumbing: server-sent event streams ending and being
-// aborted, the in-process subscription iterator, and standard WebSockets.
+// aborted, and the in-process subscription iterator.
 import { describe, expect, test } from "bun:test";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
@@ -136,103 +136,5 @@ describe("subscribe, in process", () => {
     } as any))
       results.push(result);
     expect(results).toEqual([{ data: { whoami: "t" } }]);
-  });
-});
-
-describe("handleWebSocket", () => {
-  /** A standard WebSocket: the server side as Deno or `ws` give it. */
-  function standardSocket() {
-    const listeners: Record<string, ((event: any) => void)[]> = {};
-    const sent: any[] = [];
-    const closed: [number?, string?][] = [];
-    return {
-      sent,
-      closed,
-      socket: {
-        send: (data: string) => sent.push(JSON.parse(data)),
-        close: (code?: number, reason?: string) => closed.push([code, reason]),
-        addEventListener: (type: string, listener: (event: any) => void) => {
-          listeners[type] ??= [];
-          listeners[type].push(listener);
-        },
-      },
-      emit: (type: string, event?: unknown) => {
-        for (const l of listeners[type] ?? []) l(event);
-      },
-    };
-  }
-
-  test("wires message and close events, text and binary frames alike", async () => {
-    const { r, data } = await setup();
-    const ws = standardSocket();
-    r.handleWebSocket(ws.socket as any);
-    const encode = (m: unknown) => new TextEncoder().encode(JSON.stringify(m));
-
-    // connection params reach the context
-    ws.emit("message", {
-      data: JSON.stringify({
-        type: "connection_init",
-        payload: { token: "abc" },
-      }),
-    });
-    await until(() => ws.sent.length === 1);
-    expect(ws.sent[0]).toEqual({ type: "connection_ack" });
-
-    // a Uint8Array frame
-    ws.emit("message", {
-      data: encode({
-        type: "subscribe",
-        id: "q",
-        payload: { query: "{ whoami }" },
-      }),
-    });
-    await until(() => ws.sent.some((m) => m.type === "complete"));
-    expect(ws.sent.slice(1)).toEqual([
-      { type: "next", id: "q", payload: { data: { whoami: "abc" } } },
-      { type: "complete", id: "q" },
-    ]);
-
-    // an ArrayBuffer frame
-    const comment = data.comments[0]!;
-    ws.emit("message", {
-      data: encode({
-        type: "subscribe",
-        id: "s",
-        payload: {
-          query: `subscription { comment(id: "${comment.id}") { text } }`,
-        },
-      }).buffer,
-    });
-    await until(() => ws.sent.some((m) => m.id === "s"));
-    expect(ws.sent.find((m) => m.id === "s")).toEqual({
-      type: "next",
-      id: "s",
-      payload: { data: { comment: { text: comment.text } } },
-    });
-    expect(r.activeSubscriptions()).toBe(1);
-
-    // the socket closing stops what runs on it
-    ws.emit("close");
-    await until(() => r.activeSubscriptions() === 0);
-    expect(ws.closed).toEqual([]);
-  });
-
-  test("refuses a page of another site", async () => {
-    const { r } = await setup();
-    const ws = standardSocket();
-    r.handleWebSocket(
-      ws.socket as any,
-      new Request("http://api/graphql", {
-        headers: { origin: "https://evil.example", host: "api" },
-      }),
-    );
-    expect(ws.closed).toEqual([[4403, "Forbidden"]]);
-    // its events do nothing
-    ws.emit("message", {
-      data: JSON.stringify({ type: "connection_init" }),
-    });
-    ws.emit("close");
-    await new Promise((r) => setTimeout(r, 20));
-    expect(ws.sent).toEqual([]);
   });
 });

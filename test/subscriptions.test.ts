@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { type PubSub, postgresPubSub, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
+import { openSocket } from "./openSocket";
 
 const url =
   process.env.DATABASE_URL ??
@@ -425,7 +426,7 @@ describe("query subscriptions", async () => {
         });
       }
     };
-    const conn = r.websocket(socket);
+    const conn = openSocket(r, socket);
     conn.message(
       JSON.stringify({ type: "connection_init", payload: { token: "secret" } }),
     );
@@ -473,7 +474,7 @@ describe("query subscriptions", async () => {
     conn.close();
 
     // a refused connection is closed with 4403
-    const refused = r.websocket(socket);
+    const refused = openSocket(r, { ...socket });
     refused.message(
       JSON.stringify({ type: "connection_init", payload: { token: "nope" } }),
     );

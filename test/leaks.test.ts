@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
+import { openSocket } from "./openSocket";
 
 const tick = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -52,7 +53,10 @@ describe("subscriptions leave nothing behind", () => {
     await reader.read();
 
     const sent: string[] = [];
-    const ws = r.websocket({ send: (d) => sent.push(d), close: () => {} });
+    const ws = openSocket(r, {
+      send: (d) => sent.push(d),
+      close: () => {},
+    });
     ws.message(JSON.stringify({ type: "connection_init" }));
     ws.message(
       JSON.stringify({ type: "subscribe", id: "1", payload: { query } }),

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
+import { openSocket } from "./openSocket";
 
 // Ported from cors.test.ts and armor.test.ts, plus the HTTP basics yoga did.
 
@@ -365,18 +366,22 @@ describe("secure defaults", () => {
       };
     };
     const evil = socket();
-    r.websocket(
-      evil,
-      new Request("http://api/graphql", {
-        headers: { origin: ORIGIN, host: "api" },
+    openSocket(
+      r,
+      Object.assign(evil, {
+        request: new Request("http://api/graphql", {
+          headers: { origin: ORIGIN, host: "api" },
+        }),
       }),
     );
     expect(evil.closed).toEqual([[4403, "Forbidden"]]);
     const silent = socket();
-    r.websocket(
-      silent,
-      new Request("http://api/graphql", {
-        headers: { origin: "http://api", host: "api" },
+    openSocket(
+      r,
+      Object.assign(silent, {
+        request: new Request("http://api/graphql", {
+          headers: { origin: "http://api", host: "api" },
+        }),
       }),
     );
     expect(silent.closed).toEqual([]);

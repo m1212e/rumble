@@ -26,16 +26,6 @@ export type GraphQLResponse = {
 /** The WebSocket subprotocol to accept when you upgrade a connection. */
 export const WEBSOCKET_PROTOCOL = "graphql-transport-ws";
 
-type WebSocketLike = {
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-  addEventListener(
-    type: "message",
-    listener: (event: { data: unknown }) => void,
-  ): void;
-  addEventListener(type: "close", listener: () => void): void;
-};
-
 /** What we use of a crossws `Peer`, so crossws stays optional. */
 type WebSocketPeer = {
   request?: Request;
@@ -172,58 +162,30 @@ export function createTransport<Ctx, Event>(
     };
   }
 
-  function websocket(
-    socket: {
-      send(data: string): void;
-      close(code?: number, reason?: string): void;
-    },
-    request?: Request,
-    event?: Event,
-  ) {
+  /** Connects a peer to the engine, unless another site's page opened it. */
+  function connect(peer: WebSocketPeer) {
     const e = engine();
+    const { request } = peer;
     const origin = request?.headers.get("origin") ?? undefined;
     const host =
       request?.headers.get("host") ??
       (request ? new URL(request.url).host : undefined);
     if (!e.websocketOriginAllowed(origin, host)) {
-      // another site's page: it would act with this browser's cookies
-      socket.close(4403, "Forbidden");
-      return { message: () => {}, close: () => {} };
+      // it would act with this browser's cookies
+      peer.close(4403, "Forbidden");
+      return undefined;
     }
-    const conn = e.websocket(
+    return e.websocket(
       (connectionParams: Record<string, unknown> | null) =>
         makeContext(request ?? new Request("http://localhost/"), {
           connectionParams: connectionParams ?? undefined,
-          event,
         }),
-      (data: string) => socket.send(data),
-      (code: number, reason: string) => socket.close(code, reason),
+      (data: string) => peer.send(data),
+      (code: number, reason: string) => peer.close(code, reason),
     );
-    return {
-      message: (data: string | ArrayBuffer | Uint8Array) =>
-        conn.receive(
-          typeof data === "string" ? data : new TextDecoder().decode(data),
-        ),
-      close: () => conn.close(),
-    };
   }
 
-  function handleWebSocket(
-    socket: WebSocketLike,
-    request?: Request,
-    event?: Event,
-  ) {
-    const conn = websocket(socket, request, event);
-    socket.addEventListener("message", (event: { data: unknown }) =>
-      conn.message(event.data as string | ArrayBuffer),
-    );
-    socket.addEventListener("close", () => conn.close());
-  }
-
-  const connections = new WeakMap<
-    WebSocketPeer,
-    ReturnType<typeof websocket>
-  >();
+  const connections = new WeakMap<WebSocketPeer, ReturnType<typeof connect>>();
   const websocketHooks = {
     upgrade(request: Request) {
       const offered = request.headers.get("sec-websocket-protocol") ?? "";
@@ -233,10 +195,10 @@ export function createTransport<Ctx, Event>(
         : undefined;
     },
     open(peer: WebSocketPeer) {
-      connections.set(peer, websocket(peer, peer.request));
+      connections.set(peer, connect(peer));
     },
     message(peer: WebSocketPeer, message: { text(): string }) {
-      connections.get(peer)?.message(message.text());
+      connections.get(peer)?.receive(message.text());
     },
     close(peer: WebSocketPeer) {
       connections.get(peer)?.close();
@@ -247,8 +209,6 @@ export function createTransport<Ctx, Event>(
     execute,
     handle,
     subscribe,
-    websocket,
-    handleWebSocket,
     websocketHooks,
   };
 }

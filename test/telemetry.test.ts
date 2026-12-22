@@ -15,6 +15,7 @@ import {
 import { RumbleError, rumble } from "../lib/ts";
 import { telemetryHooks } from "../lib/ts/telemetry";
 import { makeSeededDBInstanceForTest } from "./db/db";
+import { openSocket } from "./openSocket";
 
 // Ported in spirit from telemetry.test.ts, tracing.test.ts and
 // telemetryUniformity.test.ts: the engine reports spans, the TS package maps
@@ -749,7 +750,7 @@ async function overEveryTransport() {
     }),
     websocket: await run(async (r) => {
       const sent: any[] = [];
-      const conn = r.websocket({
+      const conn = openSocket(r, {
         send: (d) => sent.push(JSON.parse(d)),
         close: () => {},
       });

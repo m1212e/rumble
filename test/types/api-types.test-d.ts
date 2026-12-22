@@ -65,8 +65,6 @@ export async function apiTypes() {
     | "handle"
     | "clientCreator"
     | "subscribe"
-    | "websocket"
-    | "handleWebSocket"
     | "websocketHooks"
     | "changed"
     | "updated"
