@@ -62,6 +62,17 @@ pub fn pump() {
     PUMPING.with(|p| p.set(false));
 }
 
+/// Calls `f` where tokio can spawn, then runs what it spawned.
+pub fn enter<T>(f: impl FnOnce() -> T) -> T {
+    let result = RT.with(|rt| {
+        let _guard = rt.enter();
+        f()
+    });
+
+    pump();
+    result
+}
+
 /// A future for a JS promise that pumps the runtime once the promise settles.
 pub fn await_js(promise: Promise) -> JsFuture {
     IN_FLIGHT.with(|n| n.set(n.get() + 1));

@@ -1,9 +1,9 @@
-//! The engine-wide options from JS, as one object: data and callbacks. Its
-//! TypeScript type is generated from these structs; callbacks are required
-//! there (if need be as `undefined`), so forgetting one is a type error.
+//! The options of `rumble()` that aren't plain data: callbacks and host
+//! functions. Their TypeScript types are generated from these structs.
 
 use std::time::Duration;
 
+use rumble::Toggle;
 use serde::{Deserialize, Deserializer};
 use wasm_bindgen::JsCast;
 
@@ -30,35 +30,48 @@ impl<T> std::ops::Deref for Js<T> {
     }
 }
 
-/// The engine-wide options.
+/// What the engine reads from the options of `rumble()` besides the data
+/// ([`rumble::Options`]): the callbacks, and what the TS package adds. The
+/// latter is required (if need be as `undefined`).
 #[derive(Deserialize, tsify::Tsify)]
 #[serde(rename_all = "camelCase")]
-pub struct EngineOptions {
-    /// The options that are data. Other fields in here are ignored.
-    pub data: rumble::Options,
+pub struct JsOptions {
+    /// Sees every internal error (default: logs with `console.error`).
+    #[tsify(optional, type = "(message: string, info: { traceId?: string }) => void")]
+    pub on_error: Option<Js<Function>>,
+
+    /// Sees every MCP tool call.
+    #[tsify(optional, type = "(call: any, context: any) => void")]
+    pub on_mcp_call: Option<Js<Function>>,
+
+    /// Tells AI callers apart; requests over MCP always are.
+    #[serde(rename = "isAI")]
+    #[tsify(optional, type = "(context: any) => boolean")]
+    pub is_ai: Option<Js<Function>>,
+
+    /// Shares changes with other instances.
+    #[tsify(
+        optional,
+        type = "{ publish(message: string): unknown; subscribe(onMessage: (message: string) => void): unknown }"
+    )]
+    pub pubsub: Option<Js<pubsub::PubSub>>,
+
+    #[tsify(optional, type = "boolean | { webhooks?: Toggle<WebhookOptions> }")]
+    pub rest: Option<Toggle<RestCallbacks>>,
 
     /// Resolves after `ms`: the timer for subscription lifetimes, debouncing
     /// and keep-alives.
     #[tsify(type = "(ms: number) => Promise<void>")]
     pub sleep: Js<Function>,
 
-    /// Sees every internal error.
-    #[tsify(type = "(message: string, info: { traceId?: string }) => void")]
-    pub on_error: Js<Function>,
+    /// Makes a random id, for this instance and for webhook subscriptions.
+    /// Rust has no source of randomness here.
+    #[tsify(type = "() => string")]
+    pub new_id: Js<Function>,
 
-    /// Sees every MCP tool call.
-    #[tsify(type = "((call: any, context: any) => void) | undefined")]
-    pub on_mcp_call: Option<Js<Function>>,
-
-    /// Sees every change this instance makes, to share it with other
-    /// instances through a broker.
-    #[tsify(type = "((change: string) => void) | undefined")]
-    pub on_change: Option<Js<Function>>,
-
-    /// Tells AI callers apart; requests over MCP always are.
-    #[serde(rename = "isAI")]
-    #[tsify(type = "((context: any) => boolean) | undefined")]
-    pub is_ai: Option<Js<Function>>,
+    /// How webhooks are sent by default: POSTs `body` as JSON, rejects on failure.
+    #[tsify(type = "(url: string, body: unknown) => Promise<void>")]
+    pub post_json: Js<Function>,
 
     /// Resolves to a UI file (gzipped bytes) or `undefined`: GraphiQL and the
     /// API reference, served with the API docs.
@@ -67,9 +80,36 @@ pub struct EngineOptions {
 
     #[tsify(type = "Telemetry | undefined")]
     pub telemetry: Option<Telemetry>,
+}
 
-    #[tsify(type = "Webhooks | undefined")]
-    pub webhooks: Option<Webhooks>,
+/// The part of the REST options that holds callbacks.
+#[derive(Default, Deserialize)]
+pub struct RestCallbacks {
+    webhooks: Option<Toggle<WebhookOptions>>,
+}
+
+/// Configures webhook subscriptions (`rest: { webhooks: { ... } }`).
+#[derive(Default, Deserialize, tsify::Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookOptions {
+    /// Ends each webhook subscription after this many seconds.
+    #[tsify(optional, type = "number")]
+    pub max_subscription_webhook_lifetime_seconds: Option<f64>,
+
+    /// Sends a last message to the webhook when its subscription ends.
+    ///
+    /// @example
+    /// ```ts
+    /// terminationMessage: (reason) => ({ reason, at: Date.now() }),
+    /// ```
+    #[tsify(optional, type = "boolean | string | ((reason: string) => unknown)")]
+    pub termination_message: Option<Js<JsValue>>,
+
+    /// Delivers a message to the webhook URL. Throw to end the subscription.
+    ///
+    /// @default a JSON `POST` with `fetch`
+    #[tsify(optional, type = "(url: string, body: unknown) => Promise<void>")]
+    pub send: Option<Js<Function>>,
 }
 
 /// Receives the engine's spans.
@@ -94,44 +134,28 @@ pub struct Telemetry {
     pub include_variables: bool,
 }
 
-/// Delivers subscriptions to webhooks under the REST base path.
-#[derive(Deserialize, tsify::Tsify)]
-#[serde(rename_all = "camelCase")]
-pub struct Webhooks {
-    /// POSTs `body` as JSON, rejects on failure.
-    #[tsify(type = "(url: string, body: unknown) => Promise<void>")]
-    pub send: Js<Function>,
-
-    /// Makes the id of a new subscription.
-    #[tsify(type = "() => string")]
-    pub new_id: Js<Function>,
-
-    #[tsify(type = "number | undefined")]
-    pub max_lifetime_seconds: Option<f64>,
-
-    /// The last message: none, the reason, a text, or built from the reason.
-    #[tsify(type = "boolean | string | ((reason: string) => unknown) | undefined")]
-    pub termination: Option<Js<JsValue>>,
-}
-
-impl EngineOptions {
-    pub fn apply(self, b: &mut Builder) -> Result<(), rumble::Error> {
+impl JsOptions {
+    /// Returns the pubsub, for closing it.
+    pub fn apply(self, mut data: rumble::Options, b: &mut Builder) -> Option<Arc<pubsub::JsPubSub>> {
         let sleep = sleep(self.sleep);
-        b.configure(self.data);
+        let api_docs = *data.api_docs.get_or_insert_with(in_development);
+        b.configure(data);
 
-        if let Some(webhooks) = self.webhooks {
-            let rest = b.http.rest.as_mut().ok_or_else(|| rumble::Error::new("webhooks need the REST API"))?;
-            rest.webhooks = Some(webhooks.config(sleep.clone()));
+        if let Some(webhooks) = self.rest.and_then(Toggle::options).and_then(|r| r.webhooks).and_then(Toggle::options)
+            && let Some(rest) = &mut b.http.rest
+        {
+            rest.webhooks = Some(webhooks.config(sleep.clone(), self.new_id.clone(), self.post_json));
         }
 
+        // before the telemetry, which tells engines apart by it
+        b.instance = new_id(&self.new_id);
         b.sleep = Some(sleep);
         // shared query subscriptions run as background tasks of the runtime
         b.spawn = Some(Arc::new(runtime::spawn_detached));
         b.schema.errors.report = Some(report(self.on_error));
         b.on_mcp_call = self.on_mcp_call.map(on_mcp_call);
-        b.on_change = self.on_change.map(on_change);
         b.ai_detect = self.is_ai.map(is_ai);
-        b.ui_assets = self.read_ui_asset.map(read_ui_asset);
+        b.ui_assets = self.read_ui_asset.filter(|_| api_docs).map(read_ui_asset);
 
         if let Some(telemetry) = self.telemetry {
             b.telemetry.include_document = telemetry.include_document;
@@ -139,13 +163,27 @@ impl EngineOptions {
             tracing_js::register(&b.instance, telemetry);
         }
 
-        Ok(())
+        let pubsub = self.pubsub.map(|p| Arc::new(pubsub::JsPubSub::new(p)));
+        b.pubsub = pubsub.clone().map(|p| p as Arc<dyn rumble::pubsub::PubSubBackend>);
+        pubsub
     }
 }
 
-impl Webhooks {
-    fn config(self, sleep: Sleep) -> rumble::WebhookConfig {
-        let Webhooks { send, new_id, max_lifetime_seconds, termination } = self;
+/// Whether `NODE_ENV` is `development`, where the runtime has it.
+fn in_development() -> bool {
+    ["process", "env", "NODE_ENV"]
+        .iter()
+        .try_fold(js_sys::global().into(), |value: JsValue, key| Reflect::get(&value, &JsValue::from_str(key)))
+        .is_ok_and(|env| env == "development")
+}
+
+fn new_id(f: &Function) -> String {
+    f.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()
+}
+
+impl WebhookOptions {
+    fn config(self, sleep: Sleep, id: Js<Function>, post_json: Js<Function>) -> rumble::WebhookConfig {
+        let send = self.send.unwrap_or(post_json);
 
         rumble::WebhookConfig {
             send: Arc::new(move |url: String, body: serde_json::Value| {
@@ -162,9 +200,11 @@ impl Webhooks {
             }),
             spawn: Arc::new(runtime::spawn_detached),
             sleep,
-            new_id: Arc::new(move || new_id.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()),
-            max_lifetime: max_lifetime_seconds.map(|s| Duration::from_millis((s * 1000.0) as u64)),
-            termination: termination.and_then(termination_message),
+            new_id: Arc::new(move || new_id(&id)),
+            max_lifetime: self
+                .max_subscription_webhook_lifetime_seconds
+                .map(|s| Duration::from_millis((s * 1000.0) as u64)),
+            termination: self.termination_message.and_then(termination_message),
         }
     }
 }
@@ -202,11 +242,29 @@ fn sleep(f: Js<Function>) -> Sleep {
     })
 }
 
-fn report(f: Js<Function>) -> Arc<dyn Fn(&rumble::Error) + Send + Sync> {
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error, variadic)]
+    fn console_error(args: &Array);
+}
+
+/// Reports errors to `on_error`, or logs them.
+fn report(on_error: Option<Js<Function>>) -> Arc<dyn Fn(&rumble::Error) + Send + Sync> {
     Arc::new(move |e| {
-        let info = js_sys::Object::new();
         // reports run inside the operation's span
-        if let Some(id) = tracing_js::current_trace_id() {
+        let trace_id = tracing_js::current_trace_id();
+
+        let Some(f) = &on_error else {
+            let args = Array::of2(&"rumble:".into(), &e.message().into());
+            if let Some(id) = trace_id {
+                args.push(&format!("(trace {id})").into());
+            }
+
+            return console_error(&args);
+        };
+
+        let info = js_sys::Object::new();
+        if let Some(id) = trace_id {
             let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
         }
 
@@ -230,12 +288,6 @@ fn on_mcp_call(f: Js<Function>) -> rumble::McpCallHook {
         }
 
         let _ = f.call2(&JsValue::NULL, &info, &ctx_js(ctx));
-    })
-}
-
-fn on_change(f: Js<Function>) -> Arc<dyn Fn(&str) + Send + Sync> {
-    Arc::new(move |change| {
-        let _ = f.call1(&JsValue::NULL, &JsValue::from_str(change));
     })
 }
 

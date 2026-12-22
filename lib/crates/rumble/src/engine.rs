@@ -283,6 +283,8 @@ fn forward(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     handle.spawn(async move {
         while let Some(first) = rx.recv().await {
+            backend.collect().await;
+
             let mut batch = vec![first];
             while let Ok(more) = rx.try_recv() {
                 batch.push(more);
@@ -329,11 +331,11 @@ fn listen(
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| Error::new("pubsub needs a tokio runtime: build the schema inside one"))?;
 
-    let own = format!("{instance}:");
     let deliver = Arc::new(move |message: &str| {
         let Some(inner) = inner.upgrade() else { return };
         match message.split_once(':') {
-            Some((_, changes)) if !message.starts_with(&own) => inner.pubsub.receive(&instance, changes),
+            // this instance's own changes were delivered already
+            Some((from, changes)) if !from.is_empty() && from != instance => inner.pubsub.receive(&instance, changes),
             _ => {}
         }
     });

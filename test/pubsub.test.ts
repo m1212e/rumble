@@ -5,7 +5,6 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
 import { type PubSub, postgresPubSub, redisPubSub, rumble } from "../lib/ts";
-import { batchedPublish } from "../lib/ts/pubsub";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
@@ -25,151 +24,143 @@ async function until(check: () => boolean, ms = 3000) {
   }
 }
 
-const microtasks = async () => {
-  for (let i = 0; i < 10; i++) {
-    await Promise.resolve();
-  }
-};
-
 function deferred() {
   let resolve!: () => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<void>((res, rej) => {
+  const promise = new Promise<void>((res) => {
     resolve = res;
-    reject = rej;
   });
 
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
 
-describe("batchedPublish", () => {
+describe("publishing changes", () => {
+  /** An instance publishing with `publish`; messages without its id. */
+  async function publisher(publish: (message: string) => void | Promise<void>) {
+    const errors: string[] = [];
+    const { db } = await makeSeededDBInstanceForTest();
+    const r = await rumble({
+      db,
+      pubsub: {
+        publish: (m) => publish(m.slice(m.indexOf(":") + 1)),
+        subscribe: () => {},
+      },
+      onError: (m) => errors.push(m),
+    });
+
+    r.abilityBuilder.users.allow("read");
+    r.implementObject({ table: "users" });
+    r.implementQuery({ table: "users" });
+    return { r, errors };
+  }
+
+  const idle = () => new Promise((r) => setTimeout(r, 50));
+
   test("the changes of one tick go out as one packed message, merged per model", async () => {
     const sent: string[] = [];
-    const publish = batchedPublish(
-      { publish: (m) => void sent.push(m), subscribe: () => {} },
-      "inst",
-      () => {},
-    );
-
-    publish('users;update;["a"]');
-    publish('users;update;["b"]');
-    publish("posts");
+    const { r } = await publisher((m) => void sent.push(m));
+    r.updated("users", ["a"]);
+    r.updated("users", ["b"]);
+    r.changed("posts");
     expect(sent).toEqual([]); // not before the tick is over
-    await microtasks();
-    expect(sent).toEqual(['inst:users;update;["a","b"]\nposts']);
+    await idle();
+    expect(sent).toEqual(['users;update;["a","b"]\nposts']);
   });
 
   test("changes made while a publish is under way go out together next", async () => {
     const sent: string[] = [];
     const gates: ReturnType<typeof deferred>[] = [];
-    const publish = batchedPublish(
-      {
-        publish: (m) => {
-          sent.push(m);
+    const { r } = await publisher((m) => {
+      sent.push(m);
 
-          const gate = deferred();
-          gates.push(gate);
-          return gate.promise;
-        },
-        subscribe: () => {},
-      },
-      "inst",
-      () => {},
-    );
+      const gate = deferred();
+      gates.push(gate);
+      return gate.promise;
+    });
 
-    publish('users;update;["a"]');
-    await microtasks();
-    expect(sent).toEqual(['inst:users;update;["a"]']);
+    r.updated("users", ["a"]);
+    await idle();
+    expect(sent).toEqual(['users;update;["a"]']);
 
     // the first publish is still on its way
-    publish('users;update;["b"]');
-    publish('users;update;["c"]');
-    await microtasks();
+    r.updated("users", ["b"]);
+    r.updated("users", ["c"]);
+    await idle();
     expect(sent).toHaveLength(1);
 
     gates[0]!.resolve();
-    await microtasks();
-
-    expect(sent).toEqual([
-      'inst:users;update;["a"]',
-      'inst:users;update;["b","c"]',
-    ]);
+    await idle();
+    expect(sent).toEqual(['users;update;["a"]', 'users;update;["b","c"]']);
 
     gates[1]!.resolve();
-    await microtasks();
+    await idle();
 
     // idle again: the next change goes out on its own
-    publish("posts");
-    await microtasks();
-    expect(sent.at(-1)).toBe("inst:posts");
+    r.changed("posts");
+    await idle();
+    expect(sent.at(-1)).toBe("posts");
   });
 
-  test("a failed publish is reported and later changes still go out", async () => {
-    const sent: string[] = [];
-    const errors: string[] = [];
-    let fail = true;
-    const publish = batchedPublish(
-      {
-        publish: async (m) => {
-          if (fail) {
-            throw new Error("broker down");
-          }
-
-          sent.push(m);
-        },
-        subscribe: () => {},
+  test.each([
+    ["rejecting", () => Promise.reject(new Error("broker down"))],
+    [
+      "throwing",
+      () => {
+        throw new Error("broker down");
       },
-      "inst",
-      (e) => errors.push(e),
-    );
+    ],
+  ])(
+    "a %s publish is reported and later changes still go out",
+    async (_, failing) => {
+      const sent: string[] = [];
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown) => unhandled.push(e);
+      process.on("unhandledRejection", onUnhandled);
 
-    publish("users");
-    await microtasks();
-    expect(errors).toEqual(["pubsub publish failed: Error: broker down"]);
-    expect(sent).toEqual([]);
+      try {
+        let fail = true;
+        const { r, errors } = await publisher((m) =>
+          fail ? failing() : void sent.push(m),
+        );
 
-    fail = false;
-    publish("posts");
-    await microtasks();
-    expect(sent).toEqual(["inst:posts"]);
-  });
+        r.changed("users");
+        await idle();
+        expect(errors).toEqual(["pubsub publish failed: Error: broker down"]);
 
-  test("a publish throwing synchronously is reported and later changes still go out", async () => {
-    const sent: string[] = [];
-    const errors: string[] = [];
-    let fail = true;
-    const unhandled: unknown[] = [];
-    const onUnhandled = (e: unknown) => unhandled.push(e);
-    process.on("unhandledRejection", onUnhandled);
+        fail = false;
+        r.changed("posts");
+        await idle();
+        expect(sent).toEqual(["posts"]);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
 
-    try {
-      const publish = batchedPublish(
-        {
-          publish: (m) => {
-            if (fail) {
-              throw new Error("not connected");
-            }
+  test("a pubsub may be an instance of a class", async () => {
+    class Broker implements PubSub {
+      sent: string[] = [];
 
-            sent.push(m);
-          },
-          subscribe: () => {},
-        },
-        "inst",
-        (e) => errors.push(e),
-      );
+      publish(message: string) {
+        this.sent.push(message);
+      }
 
-      publish("users");
-      await microtasks();
-      await new Promise((r) => setTimeout(r, 0));
-      fail = false;
-      publish("posts");
-      await microtasks();
-      expect(unhandled).toEqual([]);
-      expect(errors).toEqual(["pubsub publish failed: Error: not connected"]);
-      expect(sent).toEqual(["inst:posts"]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
+      subscribe() {
+        return () => void this.sent.push("stopped");
+      }
     }
+
+    const { db } = await makeSeededDBInstanceForTest();
+    const pubsub = new Broker();
+    const r = await rumble({ db, pubsub });
+    r.abilityBuilder.users.allow("read");
+    r.implementObject({ table: "users" });
+    r.implementQuery({ table: "users" });
+    r.changed("users");
+    await until(() => pubsub.sent.length > 0);
+    expect(pubsub.sent[0]).toEndWith(":users");
+    await r.close();
+    expect(pubsub.sent.at(-1)).toBe("stopped");
   });
 });
 
@@ -516,21 +507,26 @@ describe("an instance with a pubsub", () => {
     expect(broker.stopped()).toBe(1);
   });
 
-  test("a failing subscribe is reported, and close still works", async () => {
-    const errors: string[] = [];
-    const { r } = await setup(
-      {
-        publish: () => {},
-        subscribe: async () => {
-          throw new Error("no broker");
-        },
+  test.each([
+    ["rejecting", () => Promise.reject(new Error("no broker"))],
+    [
+      "throwing",
+      () => {
+        throw new Error("no broker");
       },
-      (m) => errors.push(m),
-    );
+    ],
+  ])(
+    "a %s subscribe is reported, and close still works",
+    async (_, subscribe) => {
+      const errors: string[] = [];
+      const { r } = await setup({ publish: () => {}, subscribe }, (m) =>
+        errors.push(m),
+      );
 
-    r.build();
-    await until(() => errors.length > 0);
-    expect(errors).toEqual(["pubsub subscribe failed: Error: no broker"]);
-    await r.close();
-  });
+      r.build();
+      await until(() => errors.length > 0);
+      expect(errors).toEqual(["pubsub subscribe failed: Error: no broker"]);
+      await r.close();
+    },
+  );
 });

@@ -12,7 +12,6 @@ export {
   Filter,
   GrantAnswer,
   Listener,
-  packChanges,
   Session,
   scalarAddressInput,
   scalarEmailAddress,

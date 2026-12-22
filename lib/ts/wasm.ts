@@ -13,7 +13,6 @@ initSync({
 
 export type {
   Cors,
-  EngineOptions,
   Limits,
   McpConfig,
   Options,
@@ -21,7 +20,7 @@ export type {
   Search,
   Telemetry,
   Toggle,
-  Webhooks,
+  WebhookOptions,
 } from "../wasm/rumble_wasm.js";
 
 export {
@@ -32,7 +31,6 @@ export {
   Filter,
   GrantAnswer,
   Listener,
-  packChanges,
   Session,
   scalarAddressInput,
   scalarEmailAddress,

@@ -5,6 +5,7 @@ use super::*;
 #[wasm_bindgen]
 pub struct EngineBuilder {
     inner: Rc<RefCell<Option<Builder>>>,
+    pubsub: Option<Arc<pubsub::JsPubSub>>,
 }
 
 fn with<T>(b: &EngineBuilder, f: impl FnOnce(&mut Builder) -> Result<T, rumble::Error>) -> Result<T, JsValue> {
@@ -218,20 +219,26 @@ fn pairs(fields: Array) -> Vec<(String, String)> {
 /// A builder for the models of `catalog` (JSON), which it reaches through a
 /// JS driver.
 #[wasm_bindgen(js_name = createBuilder, unchecked_return_type = "Promise<EngineBuilder>")]
-pub fn create_builder(catalog: String, driver: JsValue, options: tsify::Ts<EngineOptions>) -> Promise {
+pub fn create_builder(
+    catalog: String,
+    driver: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Options & JsOptions")] options: JsValue,
+) -> Promise {
     console_error_panic_hook::set_once();
 
     runtime::spawn(async move {
         let catalog = Catalog::from_json(&catalog).map_err(err)?;
-        let options = options.to_rust().map_err(err)?;
+        // one object, read as its data and as its callbacks
+        let data: rumble::Options = serde_wasm_bindgen::from_value(options.clone())?;
+        let options: JsOptions = serde_wasm_bindgen::from_value(options)?;
         // writes run in transactions when the driver can hold a
         // connection for one (`begin`); a single shared connection can't
         let atomic = js_sys::Reflect::get(&driver, &"begin".into()).is_ok_and(|b| b.is_function());
         let driver = driver::JsDriver::new(driver);
         let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
         builder.atomic_writes = atomic;
-        options.apply(&mut builder).map_err(err)?;
-        Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))) }.into())
+        let pubsub = options.apply(data, &mut builder);
+        Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))), pubsub }.into())
     })
 }
 
@@ -508,7 +515,8 @@ impl EngineBuilder {
 
     pub fn build(&self) -> Result<Engine, JsValue> {
         let builder = self.inner.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
-        let rumble = builder.finish().map_err(err)?;
-        Ok(Engine { inner: rumble })
+        // the pubsub runs as tasks of the runtime
+        let rumble = runtime::enter(|| builder.finish()).map_err(err)?;
+        Ok(Engine { inner: rumble, pubsub: self.pubsub.clone() })
     }
 }

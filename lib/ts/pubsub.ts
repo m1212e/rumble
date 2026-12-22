@@ -1,8 +1,6 @@
 // Shares changes between server instances so subscriptions on one instance
 // see writes made on another. A single instance needs none of this.
 
-import { packChanges } from "#wasm";
-
 /**
  * Shares changes between server instances, so subscriptions see writes made
  * on any instance. Use `postgresPubSub` or `redisPubSub`, or implement it
@@ -132,47 +130,5 @@ export function redisPubSub(options: {
         subscriber.unsubscribe(channel);
       };
     },
-  };
-}
-
-/**
- * Publishes this instance's changes. Changes made while a publish is under
- * way go out together next, packed into as few messages as fit (Postgres
- * NOTIFY carries 8000 bytes).
- */
-export function batchedPublish(
-  pubsub: PubSub,
-  instance: string,
-  onError: (message: string) => void,
-) {
-  let queue: string[] = [];
-  let sending = false;
-  const flush = async () => {
-    sending = true;
-    // the changes of this tick go out together
-    await Promise.resolve();
-
-    while (queue.length > 0) {
-      const batch = queue;
-      queue = [];
-
-      for (const message of packChanges(instance, batch)) {
-        try {
-          await pubsub.publish(message);
-        } catch (e) {
-          onError(`pubsub publish failed: ${e}`);
-        }
-      }
-    }
-
-    sending = false;
-  };
-
-  return (change: string) => {
-    queue.push(change);
-
-    if (!sending) {
-      void flush();
-    }
   };
 }

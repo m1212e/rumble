@@ -5,6 +5,7 @@ use super::*;
 #[wasm_bindgen]
 pub struct Engine {
     pub(crate) inner: rumble::Engine,
+    pub(crate) pubsub: Option<Arc<pubsub::JsPubSub>>,
 }
 
 impl Drop for Engine {
@@ -157,10 +158,10 @@ impl Engine {
         self.inner.shared_subscription_groups()
     }
 
-    /// Delivers a change another instance announced.
-    pub fn notify(&self, table: &str) {
-        self.inner.notify(table);
-        runtime::pump();
+    /// Stops listening to the pubsub.
+    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
+    pub fn close(&self) -> Promise {
+        self.pubsub.as_ref().map_or_else(|| Promise::resolve(&JsValue::UNDEFINED), |p| p.close())
     }
 
     /// Executes a request that may be a subscription; `start` the returned

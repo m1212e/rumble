@@ -10,6 +10,7 @@ mod driver;
 mod engine;
 mod filters;
 mod options;
+mod pubsub;
 mod runtime;
 mod tracing_js;
 
@@ -107,13 +108,6 @@ fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFu
 
 fn scalar_err(e: rumble::Error) -> JsValue {
     err(e.message())
-}
-
-/// Packs change announcements into as few broker messages as fit:
-/// `<instance>:<change>\n<change>…`, same model changes merged.
-#[wasm_bindgen(js_name = packChanges)]
-pub fn pack_changes(instance: &str, changes: Vec<String>) -> Vec<String> {
-    rumble::pubsub::pack(instance, changes)
 }
 
 /// Validates an email address and lowercases it, as the `EmailAddress` scalar does.

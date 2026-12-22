@@ -210,6 +210,10 @@ pub type Deliver = Arc<dyn Fn(&str) + Send + Sync>;
 pub trait PubSubBackend: Send + Sync + 'static {
     async fn publish(&self, message: String) -> Result<(), crate::Error>;
 
+    /// Runs after a change and before its message is packed: the changes made
+    /// until it returns join that message. Returns at once by default.
+    async fn collect(&self) {}
+
     /// Delivers the messages of every instance until the connection ends.
     async fn subscribe(&self, deliver: Deliver) -> Result<(), crate::Error>;
 }

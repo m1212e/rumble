@@ -1,21 +1,9 @@
-// The options of rumble() and how they configure the engine.
+// The options of rumble(). The engine reads them itself (options.rs in
+// rumble-wasm); `otel` and `logger` become its `telemetry`.
 
-import { omit } from "es-toolkit";
-import {
-  type EngineOptions,
-  type Options,
-  type RestConfig,
-  readUiAsset,
-  type Toggle,
-  type Webhooks,
-} from "#wasm";
-import { nanoid, postJson, sleep } from "./helpers";
-import { batchedPublish, type PubSub } from "./pubsub";
-import {
-  type LoggerOptions,
-  type OtelOptions,
-  telemetryHooks,
-} from "./telemetry";
+import type { Options, RestConfig, Toggle, WebhookOptions } from "#wasm";
+import type { PubSub } from "./pubsub";
+import type { LoggerOptions, OtelOptions } from "./telemetry";
 
 /** An MCP tool call, as passed to `onMcpCall`. */
 export type McpCall = {
@@ -29,29 +17,6 @@ export type McpCall = {
 export type ErrorInfo = {
   /** The OpenTelemetry trace id of the failed operation, when `otel` is on. */
   traceId?: string;
-};
-
-/** Configures webhook subscriptions (`rest: { webhooks: { ... } }`). */
-export type WebhookOptions = {
-  /** Ends each webhook subscription after this many seconds. */
-  maxSubscriptionWebhookLifetimeSeconds?: number;
-
-  /**
-   * Sends a last message to the webhook when its subscription ends.
-   *
-   * @example
-   * ```ts
-   * terminationMessage: (reason) => ({ reason, at: Date.now() }),
-   * ```
-   */
-  terminationMessage?: boolean | string | ((reason: string) => unknown);
-
-  /**
-   * Delivers a message to the webhook URL. Throw to end the subscription.
-   *
-   * @default a JSON `POST` with `fetch`
-   */
-  send?: (url: string, body: unknown) => Promise<void>;
 };
 
 /** The options you pass to `rumble()`. */
@@ -164,59 +129,3 @@ export type RumbleOptions<
    */
   logger?: LoggerOptions;
 };
-
-type AnyOptions = RumbleOptions<any, any, any, any>;
-
-/** Translates the options of `rumble()` for the engine. */
-export async function toEngineOptions(options: AnyOptions) {
-  const { rest, pubsub } = options;
-  const instance = nanoid();
-  const report = options.onError ?? logError;
-  const onError = (message: string) => report(message, {});
-  const apiDocs =
-    options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
-
-  const engineOptions: EngineOptions = {
-    data: {
-      ...options,
-      apiDocs,
-      // the webhooks hold functions, the engine gets them below
-      rest: typeof rest === "object" ? omit(rest, ["webhooks"]) : rest,
-    },
-    sleep,
-    onError: report,
-    onMcpCall: options.onMcpCall,
-    onChange: pubsub && batchedPublish(pubsub, instance, onError),
-    isAI: options.isAI,
-    readUiAsset: apiDocs ? readUiAsset : undefined,
-    telemetry: await telemetryHooks(options.otel, options.logger),
-    webhooks: typeof rest === "object" ? webhooks(rest.webhooks) : undefined,
-  };
-
-  return { engineOptions, onError, instance };
-}
-
-function logError(message: string, info: ErrorInfo) {
-  console.error(
-    "rumble:",
-    message,
-    ...(info.traceId ? [`(trace ${info.traceId})`] : []),
-  );
-}
-
-function webhooks(
-  option: boolean | WebhookOptions | undefined,
-): Webhooks | undefined {
-  if (!option) {
-    return undefined;
-  }
-
-  const options = option === true ? {} : option;
-
-  return {
-    send: options.send ?? postJson,
-    newId: () => nanoid(),
-    maxLifetimeSeconds: options.maxSubscriptionWebhookLifetimeSeconds,
-    termination: options.terminationMessage,
-  };
-}

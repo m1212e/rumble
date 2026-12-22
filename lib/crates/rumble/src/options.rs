@@ -4,12 +4,15 @@
 //! Options that are functions (context, error reports, pubsub, telemetry)
 //! stay with each host.
 
-use serde::{Deserialize, Serialize};
+use std::marker::PhantomData;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{Builder, Cors, HttpConfig, Limits, McpConfig, RestConfig, Search};
 
 /// `true` for the defaults, `false` for off, or the options themselves.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 #[serde(untagged)]
 pub enum Toggle<T> {
@@ -25,6 +28,32 @@ impl<T: Default> Toggle<T> {
             Toggle::On(false) => None,
             Toggle::With(t) => Some(t),
         }
+    }
+}
+
+/// By hand, as deriving it for an untagged enum copies the value first, which
+/// JS functions among the options don't survive.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Toggle<T> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct ToggleVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ToggleVisitor<T> {
+            type Value = Toggle<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false or an object of options")
+            }
+
+            fn visit_bool<E: de::Error>(self, on: bool) -> Result<Self::Value, E> {
+                Ok(Toggle::On(on))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, options: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(options)).map(Toggle::With)
+            }
+        }
+
+        de.deserialize_any(ToggleVisitor(PhantomData))
     }
 }
 

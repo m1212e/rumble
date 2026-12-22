@@ -2,7 +2,7 @@
 // the engine; queries, abilities and the GraphQL schema all live in Rust.
 
 import { upperFirst } from "es-toolkit";
-import { createBuilder, type Engine, type Session } from "#wasm";
+import { createBuilder, type Engine, readUiAsset, type Session } from "#wasm";
 import { createAbilityBuilder } from "./abilities";
 import { catalogFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
@@ -10,8 +10,10 @@ import { customTypes, graphqlType, typePairs } from "./customTypes";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields } from "./filters";
-import { type RumbleOptions, toEngineOptions } from "./options";
+import { nanoid, postJson, sleep } from "./helpers";
+import type { RumbleOptions } from "./options";
 import { applyRelationFilters } from "./relationFilters";
+import { telemetryHooks } from "./telemetry";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
 import type {
@@ -40,6 +42,7 @@ export type {
   RestConfig,
   Search,
   Toggle,
+  WebhookOptions,
 } from "#wasm";
 
 export type { AbilityBuilder } from "./abilities";
@@ -47,12 +50,7 @@ export { type Driver, pgDriver } from "./driver";
 export { RumbleError, type RumbleErrorCode } from "./error";
 export { and, Filter, not, or } from "./filters";
 
-export type {
-  ErrorInfo,
-  McpCall,
-  RumbleOptions,
-  WebhookOptions,
-} from "./options";
+export type { ErrorInfo, McpCall, RumbleOptions } from "./options";
 
 export { type PubSub, postgresPubSub, redisPubSub } from "./pubsub";
 
@@ -107,14 +105,18 @@ export async function rumble<
   }
 
   const { catalog, columns } = catalogFromDrizzle(relations);
-  const { engineOptions, onError, instance } = await toEngineOptions(options);
   const builder = await createBuilder(
     JSON.stringify(catalog),
     toDriver(options.db),
-    engineOptions,
+    {
+      ...options,
+      sleep,
+      newId: () => nanoid(),
+      postJson,
+      readUiAsset,
+      telemetry: await telemetryHooks(options.otel, options.logger),
+    },
   );
-
-  const pubsub = options.pubsub;
 
   let engine: Engine | undefined;
   const pathFn = (model: string, segments: string[]) =>
@@ -359,31 +361,9 @@ export async function rumble<
     builder.mutationField(fieldDef(name, config));
   }
 
-  let unsubscribe: Promise<unknown> | undefined;
   const build = () => {
-    if (engine) {
-      return engine;
-    }
-
-    const e = builder.build();
-    engine = e;
-
-    if (pubsub) {
-      unsubscribe = Promise.resolve(
-        pubsub.subscribe((message) => {
-          const i = message.indexOf(":");
-          // this instance's own changes were delivered already
-          if (i > 0 && message.slice(0, i) !== instance) {
-            e.notify(message.slice(i + 1));
-          }
-        }),
-      ).catch((err) => {
-        onError(`pubsub subscribe failed: ${err}`);
-        return undefined;
-      });
-    }
-
-    return e;
+    engine ??= builder.build();
+    return engine;
   };
 
   const { execute, handle, subscribe, websocketHooks } = createTransport<
@@ -625,10 +605,7 @@ export async function rumble<
 
     /** Stops listening to `pubsub`. Call it before closing its connections. */
     close: async () => {
-      const stop = await unsubscribe;
-      if (typeof stop === "function") {
-        stop();
-      }
+      await engine?.close();
     },
   };
 }
