@@ -411,15 +411,6 @@ export async function rumble<
   const { execute, handle, subscribe, websocket, handleWebSocket } =
     createTransport<Ctx, Event>(build, options.context);
 
-  /**
-   * Generates a typed client for this API. Run it in development, e.g. on
-   * server start.
-   *
-   * @example
-   * ```ts
-   * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
-   * ```
-   */
   async function clientCreator(
     config: Omit<ClientOptions, "schema" | "rumbleImportPath"> & {
       /**
@@ -470,11 +461,71 @@ export async function rumble<
     build: () => {
       build();
     },
+    /**
+     * Runs a GraphQL operation in process, as the caller `context` describes.
+     *
+     * @example
+     * ```ts
+     * const { data } = await r.execute({ query: "{ users { id } }" }, ctx);
+     * ```
+     */
     execute,
+    /**
+     * Serves the API over HTTP. Pass it to your server as the fetch handler.
+     *
+     * Pass the framework's event as second argument to read it in `context`.
+     *
+     * @example
+     * ```ts
+     * serve({ fetch: r.handle });
+     * ```
+     */
     handle,
+    /**
+     * Generates a typed client for this API. Run it in development, e.g. on
+     * server start.
+     *
+     * @example
+     * ```ts
+     * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
+     * ```
+     */
     clientCreator,
+    /**
+     * Runs a subscription in process, as the caller `context` describes. Stop
+     * it with `break`.
+     *
+     * @example
+     * ```ts
+     * const query = "subscription { users { id } }";
+     * for await (const { data } of r.subscribe({ query }, ctx)) console.log(data);
+     * ```
+     */
     subscribe,
+    /**
+     * Serves the API over a WebSocket on servers with socket handlers.
+     * Create it in `open` and pass it every message and the close.
+     *
+     * @example
+     * ```ts
+     * const conn = r.websocket(ws, upgradeRequest);
+     * conn.message(data);
+     * conn.close();
+     * ```
+     */
     websocket,
+    /**
+     * Serves the API over a standard `WebSocket`, as Deno, Cloudflare Workers
+     * and `ws` provide.
+     *
+     * @example
+     * ```ts
+     * const { socket, response } = Deno.upgradeWebSocket(request, {
+     *   protocol: WEBSOCKET_PROTOCOL,
+     * });
+     * r.handleWebSocket(socket, request);
+     * ```
+     */
     handleWebSocket,
     /**
      * Tells subscriptions that a table changed outside rumble, e.g. after raw

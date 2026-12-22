@@ -262,7 +262,7 @@ serve({ port: 3000, fetch: r.handle });
   server's origin or the CORS origins and closed when `connection_init`
   doesn't come within 3 s, `nosniff` on every response and a strict
   Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
-  every 15 s on event streams so proxies keep quiet subscriptions open. All
+  every 5 s on event streams so proxies and servers keep quiet subscriptions open. All
   are in `limits`. Responses over 1 KiB are gzipped for clients that accept
   it (`compression: false` when a proxy in front compresses).
 - **Edge:** the package resolves a workerd or Vercel Edge build of the engine

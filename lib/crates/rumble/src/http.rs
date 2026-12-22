@@ -195,12 +195,12 @@ impl Engine {
         None
     }
 
-    /// Sends a comment every 15 seconds on event streams, so proxies don't
-    /// cut quiet subscriptions.
+    /// Sends a comment every 5 seconds on event streams, so proxies and servers
+    /// (Bun closes idle connections after 10) don't cut quiet subscriptions.
     fn keep_alive(&self, mut response: HttpResponse) -> HttpResponse {
         let Some(sleep) = self.inner.sleep.clone() else { return response };
         if let Body::Stream(events) = response.body {
-            response.body = Body::Stream(pinging(events, sleep, std::time::Duration::from_secs(15)));
+            response.body = Body::Stream(pinging(events, sleep, std::time::Duration::from_secs(5)));
         }
         response
     }

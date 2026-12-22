@@ -279,10 +279,10 @@ fn stream(res: HttpResponse) -> BoxStream<'static, Vec<u8>> {
     }
 }
 
-/// A sleep that turns the 15 s keep-alive of event streams into 40 ms.
+/// A sleep that turns the 5 s keep-alive of event streams into 40 ms.
 fn quick_pings() -> rumble::webhook::Sleep {
     Arc::new(|d: Duration| {
-        let d = if d == Duration::from_secs(15) { Duration::from_millis(40) } else { d };
+        let d = if d == Duration::from_secs(5) { Duration::from_millis(40) } else { d };
         Box::pin(tokio::time::sleep(d))
     })
 }

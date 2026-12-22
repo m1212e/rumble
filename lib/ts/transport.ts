@@ -82,14 +82,6 @@ export function createTransport<Ctx, Event>(
   const makeContext = (request: Request, extra: ContextExtra<Event>) =>
     buildContext ? buildContext(request, extra) : ({} as Ctx);
 
-  /**
-   * Runs a GraphQL operation in process, as the caller `context` describes.
-   *
-   * @example
-   * ```ts
-   * const { data } = await r.execute({ query: "{ users { id } }" }, ctx);
-   * ```
-   */
   async function execute(
     request: GraphQLRequest,
     context: Ctx,
@@ -105,17 +97,6 @@ export function createTransport<Ctx, Event>(
     return JSON.parse(result);
   }
 
-  /**
-   * Serves the API over HTTP. Pass it to your server as the fetch handler.
-   * [srvx](https://srvx.h3.dev) serves it on every runtime.
-   *
-   * Pass the framework's event as second argument to read it in `context`.
-   *
-   * @example
-   * ```ts
-   * serve({ fetch: r.handle });
-   * ```
-   */
   async function handle(request: Request, event?: Event): Promise<Response> {
     const e = engine();
     const headers = [...request.headers].flat();
@@ -158,16 +139,6 @@ export function createTransport<Ctx, Event>(
     });
   }
 
-  /**
-   * Runs a subscription in process, as the caller `context` describes. Stop
-   * it with `break`.
-   *
-   * @example
-   * ```ts
-   * const query = "subscription { users { id } }";
-   * for await (const { data } of r.subscribe({ query }, ctx)) console.log(data);
-   * ```
-   */
   function subscribe(
     request: GraphQLRequest,
     context: Ctx,
@@ -194,17 +165,6 @@ export function createTransport<Ctx, Event>(
     };
   }
 
-  /**
-   * Serves the API over a WebSocket on servers with socket handlers.
-   * Create it in `open` and pass it every message and the close.
-   *
-   * @example
-   * ```ts
-   * const conn = r.websocket(ws, upgradeRequest);
-   * conn.message(data);
-   * conn.close();
-   * ```
-   */
   function websocket(
     socket: {
       send(data: string): void;
@@ -241,18 +201,6 @@ export function createTransport<Ctx, Event>(
     };
   }
 
-  /**
-   * Serves the API over a standard `WebSocket`, as Deno, Cloudflare Workers
-   * and `ws` provide.
-   *
-   * @example
-   * ```ts
-   * const { socket, response } = Deno.upgradeWebSocket(request, {
-   *   protocol: WEBSOCKET_PROTOCOL,
-   * });
-   * r.handleWebSocket(socket, request);
-   * ```
-   */
   function handleWebSocket(
     socket: WebSocketLike,
     request?: Request,

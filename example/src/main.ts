@@ -176,7 +176,7 @@ export async function importPost(content: string) {
   r.inserted("posts", [post!.id]);
 }
 
-// srvx runs the fetch handler on Node, Deno and other runtimes
+// srvx runs the fetch handler on Node, Deno and other runtimes, feel free to use any other handle() compatible server
 serve({ port: 3000, fetch: r.handle });
 console.info("Visit http://localhost:3000/graphql (REST at /api)");
 
