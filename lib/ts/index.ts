@@ -408,7 +408,7 @@ export async function rumble<
     return e;
   };
 
-  const { execute, handle, handleNode, subscribe, websocket, handleWebSocket } =
+  const { execute, handle, subscribe, websocket, handleWebSocket } =
     createTransport<Ctx, Event>(build, options.context);
 
   /**
@@ -472,7 +472,6 @@ export async function rumble<
     },
     execute,
     handle,
-    handleNode,
     clientCreator,
     subscribe,
     websocket,

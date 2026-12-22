@@ -13,7 +13,7 @@ cd "$WORK"
 cat > package.json <<JSON
 { "name": "pack-smoke", "private": true, "type": "module" }
 JSON
-npm install --silent --no-audit --no-fund "./$TARBALL" drizzle-orm@1.0.0-rc.6 graphql pg @types/pg typescript@5 @types/node@22 >/dev/null
+npm install --silent --no-audit --no-fund "./$TARBALL" drizzle-orm@1.0.0-rc.6 graphql pg srvx @types/pg typescript@5 @types/node@22 >/dev/null
 NODE_ENV=development node app.mjs
 npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --skipLibCheck --types node app.ts
 echo "types ok"

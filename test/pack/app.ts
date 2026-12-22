@@ -1,5 +1,4 @@
 // Type-checks against the published .d.ts files.
-import { createServer } from "node:http";
 import { RumbleError, rumble } from "@m1212e/rumble";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -25,7 +24,6 @@ export async function setup() {
     .when(({ userId }) => r.fields.person.id.eq(userId));
   r.implementObject({ table: "person" });
   const handler: (req: Request) => Promise<Response> = r.handle;
-  createServer(r.handleNode);
   return { handler, error: new RumbleError("no", { code: "FORBIDDEN" }) };
 }
 

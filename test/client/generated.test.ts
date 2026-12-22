@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { rumble } from "../../lib/ts";
 import { makeSeededDBInstanceForTest } from "../db/db";
-import { listen } from "../serve";
+import { serve } from "../serve";
 
 process.env.NODE_ENV ??= "development";
 
@@ -36,7 +36,7 @@ describe("generated client", async () => {
         })
       )[0],
   });
-  const server = await listen(r.handleNode);
+  const server = await serve(r.handle);
   // inside the package, so the generated code finds its dependencies
   const dir = await mkdtemp(join(import.meta.dir, ".generated-"));
   afterAll(async () => {
@@ -45,7 +45,7 @@ describe("generated client", async () => {
   });
   await r.clientCreator({
     outputPath: dir,
-    apiUrl: `http://localhost:${server.port}/graphql`,
+    apiUrl: `${server.url}/graphql`,
     rumbleImportPath: join(import.meta.dir, "../../lib/ts/client/index.ts"),
   });
   const { client } = await import(join(dir, "client.ts"));

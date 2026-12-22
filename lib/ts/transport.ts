@@ -3,7 +3,6 @@
 
 import type { Engine, Listener } from "#wasm";
 import { readBody, tooLarge } from "./body";
-import { toNodeHandler } from "./node";
 
 /** A GraphQL operation to run, as sent over HTTP. */
 export type GraphQLRequest = {
@@ -107,14 +106,14 @@ export function createTransport<Ctx, Event>(
   }
 
   /**
-   * Serves the API over HTTP on servers that speak web `Request` and
-   * `Response`. On Node's `http` or Express use `handleNode`.
+   * Serves the API over HTTP. Pass it to your server as the fetch handler.
+   * [srvx](https://srvx.h3.dev) serves it on every runtime.
    *
    * Pass the framework's event as second argument to read it in `context`.
    *
    * @example
    * ```ts
-   * export default { fetch: r.handle };
+   * serve({ fetch: r.handle });
    * ```
    */
   async function handle(request: Request, event?: Event): Promise<Response> {
@@ -266,23 +265,5 @@ export function createTransport<Ctx, Event>(
     socket.addEventListener("close", () => conn.close());
   }
 
-  /**
-   * Serves the API over HTTP on Node's `http` server, or as middleware in
-   * Express.
-   *
-   * @example
-   * ```ts
-   * createServer(r.handleNode).listen(3000);
-   * ```
-   */
-  const handleNode = toNodeHandler((request) => handle(request));
-
-  return {
-    execute,
-    handle,
-    handleNode,
-    subscribe,
-    websocket,
-    handleWebSocket,
-  };
+  return { execute, handle, subscribe, websocket, handleWebSocket };
 }

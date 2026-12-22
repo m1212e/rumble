@@ -1,11 +1,10 @@
 // A plain Node consumer of the packed package.
-import { once } from "node:events";
-import { createServer } from "node:http";
 import { rumble } from "@m1212e/rumble";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import pgClient from "pg";
+import { serve } from "srvx";
 
 const url =
   process.env.DATABASE_URL ??
@@ -37,11 +36,11 @@ const res = await r.handle(
 const body = await res.json();
 if (body.data?.person?.name !== "Ada")
   throw new Error(`unexpected answer ${JSON.stringify(body)}`);
-// served by Node's http server; a subscription stops with its client
-const server = createServer(r.handleNode).listen(0);
-await once(server, "listening");
+// served by srvx; a subscription stops with its client
+const server = serve({ port: 0, silent: true, fetch: r.handle });
+await server.ready();
 const post = (query, init) =>
-  fetch(`http://localhost:${server.address().port}/graphql`, {
+  fetch(new URL("/graphql", server.url), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -63,7 +62,7 @@ for (let i = 0; r.activeSubscriptions() > 0; i++) {
   if (i > 100) throw new Error("the subscription outlived its client");
   await new Promise((done) => setTimeout(done, 20));
 }
-server.close();
+await server.close(true);
 // the docs pages' files ship in the package
 const page = await r.handle(
   new Request("http://localhost/graphql/_assets/graphiql.js"),

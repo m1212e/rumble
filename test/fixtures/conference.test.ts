@@ -4,7 +4,7 @@
 // operations at once while rendering on the server.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { listen } from "../serve";
+import { serve } from "../serve";
 import { conferenceApp, MACHINE_TOKEN } from "./conference";
 
 const apps: { close(): Promise<void> }[] = [];
@@ -214,7 +214,7 @@ describe("query subscriptions of several conferences at once", async () => {
 describe("servers linked by query subscriptions", async () => {
   // the main app, served over HTTP
   const main = await app({ conferences: 1, perConference: 10 });
-  const server = await listen(main.r.handleNode);
+  const server = await serve(main.r.handle);
   // a second app keeps a copy of the speakers list, fed by a query subscription on
   // the main app it reads with a machine token
   const mirror = await app({ conferences: 1, perConference: 10 });

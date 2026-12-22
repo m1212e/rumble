@@ -38,8 +38,8 @@ to one query per relation level and records a `rumble.plan.fallback` span.
 ## TypeScript
 
 ```ts
-import { createServer } from "node:http";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { serve } from "srvx";
 import { rumble } from "@m1212e/rumble";
 
 const db = drizzle({ client: pool, relations });
@@ -86,7 +86,7 @@ r.mutationField("rename", {
 });
 
 // GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
-createServer(r.handleNode).listen(3000);
+serve({ port: 3000, fetch: r.handle });
 ```
 
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
@@ -153,9 +153,10 @@ createServer(r.handleNode).listen(3000);
   subscriptions and subscription fields build the context again (and re-resolve
   abilities) before each run, so revoked rights apply at the next change
   and a context that throws ends the subscription.
-- **HTTP:** `r.handleNode` serves Node's `http` and Express
-  (`app.use(r.handleNode)`), `r.handle` everything that takes a fetch handler
-  (`Request` in, `Response` out).
+- **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).
+  [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
+  `serve({ fetch: r.handle })`. In Express, mount it before body parsers:
+  `app.use(toNodeHandler(r.handle))`, from `srvx/node`.
 - **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
   for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
   for servers with socket handlers. The context gets the client's
@@ -280,7 +281,7 @@ createServer(r.handleNode).listen(3000);
 | `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
-| `createServer(createYoga())`                     | `createServer(r.handleNode)`, or `r.handle` as a fetch handler                           |
+| `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
 | `createSofa()`                                   | `rest: true`                                                                             |
 | `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                                   |
 | `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await guarded.posts.sql("read") }`                                        |

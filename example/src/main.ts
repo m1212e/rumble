@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { serve } from "srvx";
 import { rumble } from "../../lib/ts";
 import { relations } from "./db/relations";
 import { posts } from "./db/schema";
@@ -176,10 +176,9 @@ export async function importPost(content: string) {
   r.inserted("posts", [post!.id]);
 }
 
-const server = createServer(r.handleNode);
-server.listen(3000, () => {
-  console.info("Visit http://localhost:3000/graphql (REST at /api)");
-});
+// srvx runs the fetch handler on Node, Deno and other runtimes
+serve({ port: 3000, fetch: r.handle });
+console.info("Visit http://localhost:3000/graphql (REST at /api)");
 
 /*
 
