@@ -6,3 +6,18 @@ export function sleep(ms: number) {
     timer?.unref?.();
   });
 }
+
+/** POSTs `body` as JSON; throws unless the answer is a 2xx. */
+export async function postJson(url: string, body: unknown) {
+  const res = await fetch(url, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json" },
+  });
+  await res.body?.cancel();
+  if (!res.ok) {
+    throw new Error(
+      `Failed to send data to ${url}: ${res.status} ${res.statusText}`,
+    );
+  }
+}

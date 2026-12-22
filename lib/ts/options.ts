@@ -8,7 +8,7 @@ import {
   readUiAsset,
   type Toggle,
 } from "#wasm";
-import { sleep } from "./helpers";
+import { postJson, sleep } from "./helpers";
 import { batchedPublish, type PubSub } from "./pubsub";
 import {
   type LoggerOptions,
@@ -153,20 +153,6 @@ export type RumbleOptions<
 };
 
 type AnyOptions = RumbleOptions<any, any, any, any>;
-
-async function postJson(url: string, body: unknown) {
-  const res = await fetch(url, {
-    method: "POST",
-    body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
-  });
-  await res.body?.cancel();
-  if (!res.ok) {
-    throw new Error(
-      `Failed to send data to ${url}: ${res.status} ${res.statusText}`,
-    );
-  }
-}
 
 /** MCP confirmation tokens are signed with a random secret by default. */
 function withConfirmSecret(mcp: AnyOptions["mcp"]): AnyOptions["mcp"] {
