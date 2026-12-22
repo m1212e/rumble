@@ -164,15 +164,6 @@ export async function rumble<
 
   const objectFieldBuilder = { field: (config: unknown) => config } as any;
 
-  /**
-   * Exposes a table as a GraphQL object type with its columns and relations.
-   * Use the returned ref as a field `type`.
-   *
-   * @example
-   * ```ts
-   * const User = r.implementObject({ table: "users" });
-   * ```
-   */
   function implementObject<T extends Tables>(config: {
     table: T;
     /**
@@ -221,15 +212,6 @@ export async function rumble<
     return { table: config.table, name };
   }
 
-  /**
-   * Adds a list query and a by-id query for a table, plus matching
-   * subscriptions.
-   *
-   * @example
-   * ```ts
-   * r.implementQuery({ table: "posts" }); // posts(...) and post(id)
-   * ```
-   */
   function implementQuery<T extends Tables>(config: {
     table: T;
     /** Renames the list query. */
@@ -259,14 +241,6 @@ export async function rumble<
     );
   }
 
-  /**
-   * Adds a count query for a table, e.g. `postsCount(where)`.
-   *
-   * @example
-   * ```ts
-   * r.implementCount({ table: "posts" });
-   * ```
-   */
   function implementCount<T extends Tables>(config: {
     table: T;
     /** Renames the query. */
@@ -289,14 +263,6 @@ export async function rumble<
     );
   }
 
-  /**
-   * Adds a query field with your own resolver.
-   *
-   * @example
-   * ```ts
-   * r.queryField("hello", { type: "String", resolve: () => "hi" });
-   * ```
-   */
   function queryField<
     const A extends InputDefs = NoArgs,
     const S extends FieldType = FieldType,
@@ -311,19 +277,6 @@ export async function rumble<
     builder.queryField(fieldDef(name, config));
   }
 
-  /**
-   * Adds a subscription field whose events you produce yourself.
-   *
-   * @example
-   * ```ts
-   * r.subscriptionField("tick", {
-   *   type: "Int",
-   *   subscribe: async function* () {
-   *     yield 1;
-   *   },
-   * });
-   * ```
-   */
   function subscriptionField<
     const A extends InputDefs = NoArgs,
     const S extends FieldType = FieldType,
@@ -358,21 +311,6 @@ export async function rumble<
     });
   }
 
-  /**
-   * Adds a mutation field with your own resolver.
-   *
-   * @example
-   * ```ts
-   * r.mutationField("deletePost", {
-   *   type: "Boolean",
-   *   args: { id: "ID" },
-   *   resolve: async ({ args, guarded }) => {
-   *     await guarded.posts.delete({ where: { id: args.id } });
-   *     return true;
-   *   },
-   * });
-   * ```
-   */
   function mutationField<
     const A extends InputDefs = NoArgs,
     const S extends FieldType = FieldType,
@@ -438,6 +376,14 @@ export async function rumble<
   }
 
   return {
+    /**
+     * Defines who may do what, per table. Nothing is allowed until you allow it.
+     *
+     * @example
+     * ```ts
+     * r.abilityBuilder.users.allow("read");
+     * ```
+     */
     abilityBuilder,
     /**
      * Builds filters outside a `where` callback.
@@ -450,11 +396,73 @@ export async function rumble<
     fields: new Proxy({} as any, { get: (_, t: string) => fields.of(t) }) as {
       [T in Tables]: FieldsOf<DB, T>;
     },
+    /**
+     * Exposes a table as a GraphQL object type with its columns and relations.
+     * Use the returned ref as a field `type`.
+     *
+     * @example
+     * ```ts
+     * const User = r.implementObject({ table: "users" });
+     * ```
+     */
     implementObject,
+    /**
+     * Adds a list query and a by-id query for a table, plus matching
+     * subscriptions.
+     *
+     * @example
+     * ```ts
+     * r.implementQuery({ table: "posts" }); // posts(...) and post(id)
+     * ```
+     */
     implementQuery,
+    /**
+     * Adds a count query for a table, e.g. `postsCount(where)`.
+     *
+     * @example
+     * ```ts
+     * r.implementCount({ table: "posts" });
+     * ```
+     */
     implementCount,
+    /**
+     * Adds a query field with your own resolver.
+     *
+     * @example
+     * ```ts
+     * r.queryField("hello", { type: "String", resolve: () => "hi" });
+     * ```
+     */
     queryField,
+    /**
+     * Adds a mutation field with your own resolver.
+     *
+     * @example
+     * ```ts
+     * r.mutationField("deletePost", {
+     *   type: "Boolean",
+     *   args: { id: "ID" },
+     *   resolve: async ({ args, guarded }) => {
+     *     await guarded.posts.delete({ where: { id: args.id } });
+     *     return true;
+     *   },
+     * });
+     * ```
+     */
     mutationField,
+    /**
+     * Adds a subscription field whose events you produce yourself.
+     *
+     * @example
+     * ```ts
+     * r.subscriptionField("tick", {
+     *   type: "Int",
+     *   subscribe: async function* () {
+     *     yield 1;
+     *   },
+     * });
+     * ```
+     */
     subscriptionField,
     ...customTypes(builder, ensureNotBuilt),
     /** Builds the schema now instead of on the first request, to fail early. */

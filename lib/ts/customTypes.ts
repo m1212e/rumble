@@ -83,15 +83,6 @@ export function customTypes(
   builder: EngineBuilder,
   ensureNotBuilt: (what: string) => void,
 ) {
-  /**
-   * Adds a custom scalar. `parse` validates incoming values and sets the
-   * TypeScript type your resolvers see; throw a `RumbleError` to reject one.
-   *
-   * @example
-   * ```ts
-   * const Cents = r.scalar("Cents", { parse: (v) => Math.round(Number(v)) });
-   * ```
-   */
   function scalar<const N extends string, T>(
     name: N,
     config: {
@@ -100,15 +91,6 @@ export function customTypes(
       serialize: (value: T) => unknown;
     },
   ): TypeRef<N, T>;
-  /**
-   * Adds a custom scalar. `parse` validates incoming values and sets the
-   * TypeScript type your resolvers see; throw a `RumbleError` to reject one.
-   *
-   * @example
-   * ```ts
-   * const Cents = r.scalar("Cents", { parse: (v) => Math.round(Number(v)) });
-   * ```
-   */
   function scalar<const N extends string, T>(
     name: N,
     config: {
@@ -136,6 +118,15 @@ export function customTypes(
   }
 
   return {
+    /**
+     * Adds a custom scalar. `parse` validates incoming values and sets the
+     * TypeScript type your resolvers see; throw a `RumbleError` to reject one.
+     *
+     * @example
+     * ```ts
+     * const Cents = r.scalar("Cents", { parse: (v) => Math.round(Number(v)) });
+     * ```
+     */
     scalar,
 
     /**
