@@ -1189,7 +1189,7 @@ async fn webhook_requests_and_terminations() {
     let res = send(&r, post("/api/webhook", r#"{"subscription":"ticks","url":"http://h/t"}"#)).await;
     assert_eq!(res.status, 200, "{}", text(&res));
     let id = body(&res)["id"].as_str().unwrap().to_string();
-    assert_eq!(id.len(), 36, "a UUID by default: {id}");
+    assert_eq!(id.len(), 30, "a nanoid by default: {id}");
     assert_eq!(delivery(&mut rx).await.1, json!({ "data": { "ticks": 1 } }));
     assert_eq!(delivery(&mut rx).await.1, json!({ "data": { "ticks": 2 } }));
     assert_eq!(

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
+import { nanoid } from "../lib/ts/helpers";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 
 // A pool driver opens a transaction per write (`begin`); a driver without
@@ -66,7 +67,7 @@ describe.each([
       args: { owner: "String", text: { type: "String", nullable: true } },
       resolve: async ({ args, guarded: tools }) => {
         const values: Record<string, unknown> = {
-          id: crypto.randomUUID(),
+          id: nanoid(),
           title: "new",
           ownerId: args.owner,
         };

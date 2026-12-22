@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { rumble } from "../lib/ts";
+import { nanoid } from "../lib/ts/helpers";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
@@ -287,7 +288,7 @@ describe("the transactions rumble opens for writes", async () => {
 
   test("no more at once than the pool has connections", async () => {
     const { r, me, count, max, stats } = await setup();
-    const ids = Array.from({ length: max * 4 }, () => crypto.randomUUID());
+    const ids = Array.from({ length: max * 4 }, () => nanoid());
     const results: any[] = await Promise.all(
       ids.map((id) =>
         r.execute(
@@ -318,7 +319,7 @@ describe("the transactions rumble opens for writes", async () => {
       };
       return connection;
     });
-    const id = crypto.randomUUID();
+    const id = nanoid();
     const res: any = await r.execute(
       { query: `mutation { createPost(id: "${id}", owner: "${me.id}") }` },
       { userId: me.id },
@@ -334,7 +335,7 @@ describe("the transactions rumble opens for writes", async () => {
     const other = data.users.find((u) => u.id !== me.id)!;
     const res: any = await r.execute(
       {
-        query: `mutation { createPost(id: "${crypto.randomUUID()}", owner: "${other.id}") }`,
+        query: `mutation { createPost(id: "${nanoid()}", owner: "${other.id}") }`,
       },
       { userId: me.id },
     );
@@ -346,8 +347,8 @@ describe("the transactions rumble opens for writes", async () => {
   test("writes inside one transaction take turns: a refused one undoes only itself", async () => {
     const { r, me, data, count } = await setup();
     const other = data.users.find((u) => u.id !== me.id)!;
-    const ok = crypto.randomUUID();
-    const refused = crypto.randomUUID();
+    const ok = nanoid();
+    const refused = nanoid();
     r.mutationField("both", {
       type: "String",
       resolve: ({ transaction }) =>

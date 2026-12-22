@@ -8,7 +8,7 @@ import {
   readUiAsset,
   type Toggle,
 } from "#wasm";
-import { postJson, sleep } from "./helpers";
+import { nanoid, postJson, sleep } from "./helpers";
 import { batchedPublish, type PubSub } from "./pubsub";
 import {
   type LoggerOptions,
@@ -188,7 +188,7 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
   }
   const onError = (message: string) => report(message, {});
   await configureTelemetry(builder, options);
-  const instance = crypto.randomUUID();
+  const instance = nanoid();
   const pubsub = options.pubsub;
   if (pubsub) {
     builder.onChange(batchedPublish(pubsub, instance, onError));
@@ -231,7 +231,7 @@ function configureWebhooks(
   builder.webhooks(
     hooks.send ?? postJson,
     sleep,
-    () => crypto.randomUUID(),
+    () => nanoid(),
     seconds !== undefined ? seconds * 1000 : undefined,
     hooks.terminationMessage,
   );

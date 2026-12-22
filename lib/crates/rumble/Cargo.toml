@@ -45,7 +45,7 @@ wasm-bindgen = { version = "=0.2.130", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["time"] }
-uuid = { version = "1", features = ["v4"] }
+nanoid = "0.5"
 
 [build-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

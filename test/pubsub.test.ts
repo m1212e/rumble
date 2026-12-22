@@ -427,7 +427,7 @@ describe("an instance with a pubsub", () => {
     expect(broker.published).toHaveLength(1);
     const [message] = broker.published;
     const instance = message!.slice(0, message!.indexOf(":"));
-    expect(instance).toMatch(/^[0-9a-f-]{36}$/);
+    expect(instance).toMatch(/^[6-9B-DGHJ-NP-RTWb-dghjkmnp-rtwz]{30}$/);
     expect(message!.slice(instance.length + 1).split("\n")).toEqual([
       'comments;insert;["c1"]',
       'comments;update;["c2"]',
