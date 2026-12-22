@@ -18,10 +18,10 @@ describe("own types", async () => {
     },
   });
   const Point = r.objectType("Point", {
-    fields: { x: "Float!", y: "Float!", mood: r.nonNull(Mood) },
+    fields: { x: "Float", y: "Float", mood: Mood },
   });
   const PointInput = r.inputType("PointInput", {
-    fields: { x: "Float!", y: "Float!" },
+    fields: { x: "Float", y: "Float" },
     validate: (p) => {
       if (p.x < 0) throw new RumbleError("x must not be negative");
       return { ...p, length: Math.hypot(p.x, p.y) };
@@ -29,9 +29,10 @@ describe("own types", async () => {
   });
 
   r.queryField("feel", {
-    type: r.list(r.nonNull(Mood)),
-    args: { mood: r.nonNull(Mood), price: Cents },
-    resolve: (_root, args) => {
+    type: [Mood],
+    nullable: true,
+    args: { mood: Mood, price: { type: Cents, nullable: true } },
+    resolve: ({ args }) => {
       // the arg types follow from the refs
       const mood: "HAPPY" | "SAD" = args.mood;
       const price: number | null | undefined = args.price;
@@ -39,9 +40,9 @@ describe("own types", async () => {
     },
   });
   r.queryField("point", {
-    type: r.nonNull(Point),
-    args: { at: r.nonNull(PointInput) },
-    resolve: (_root, { at }) => ({
+    type: Point,
+    args: { at: PointInput },
+    resolve: ({ args: { at } }) => ({
       x: at.x,
       y: at.length,
       mood: "HAPPY",
@@ -49,9 +50,19 @@ describe("own types", async () => {
   });
   r.queryField("badMood", {
     type: Mood,
-    resolve: () => "ANGRY",
+    // not a value of the enum: rumble refuses it at runtime
+    resolve: () => "ANGRY" as any,
   });
   const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
+
+  test("a scalar needs parse", async () => {
+    const { db } = await makeSeededDBInstanceForTest();
+    const fresh = await rumble({ db });
+    // @ts-expect-error parse is required
+    expect(() => fresh.scalar("Loose", {})).toThrow(
+      'rumble: scalar "Loose" needs a `parse` function',
+    );
+  });
 
   test("show up in the schema", () => {
     const sdl = r.sdl();

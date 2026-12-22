@@ -4,7 +4,7 @@ use super::*;
 
 #[wasm_bindgen]
 pub struct Engine {
-    pub(crate) inner: rumble::Rumble,
+    pub(crate) inner: rumble::Engine,
 }
 
 impl Drop for Engine {

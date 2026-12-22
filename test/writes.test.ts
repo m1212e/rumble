@@ -2,11 +2,40 @@ import { describe, expect, test } from "bun:test";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
-describe("writes through abilities", async () => {
+// A pool driver opens a transaction per write (`begin`); a driver without
+// `begin` can't hold a connection, so a refused insert is deleted again and
+// a refused update restored. Both must leave the same state behind.
+describe.each([
+  ["a pool (transactions)", false],
+  ["a driver without begin (undo)", true],
+] as const)("writes through abilities, on %s", async (_name, noBegin) => {
   const setup = async () => {
     const { db, data } = await makeSeededDBInstanceForTest();
     const me = data.users[0]!;
-    const r = await rumble({ db, context: () => ({ userId: me.id }) });
+    const pool = db.$client as any;
+    const begins: number[] = [];
+    // the drizzle instance with another client under it: one that can't take
+    // a connection of its own, or the pool, counting the connections taken
+    const client = noBegin
+      ? { query: (q: unknown) => pool.query(q) }
+      : new Proxy(pool, {
+          get: (target, key) =>
+            key === "connect"
+              ? (...args: unknown[]) => {
+                  // pool.query connects with a callback; a transaction without
+                  if (args.length === 0) begins.push(Date.now());
+                  return target.connect(...args);
+                }
+              : Reflect.get(target, key),
+        });
+    const driverDb = new Proxy(db, {
+      get: (target, key) =>
+        key === "$client" ? client : Reflect.get(target, key),
+    });
+    const r = await rumble({
+      db: driverDb,
+      context: () => ({ userId: me.id }),
+    });
     r.abilityBuilder.users.allow("read");
     r.abilityBuilder.posts
       .allow("read")
@@ -29,8 +58,9 @@ describe("writes through abilities", async () => {
     r.implementQuery({ table: "posts" });
     r.mutationField("createPost", {
       type: "String",
-      args: { owner: "String!", text: "String" },
-      resolve: async (_root, args, _ctx, { db: tools }) => {
+      nullable: true,
+      args: { owner: "String", text: { type: "String", nullable: true } },
+      resolve: async ({ args, db: tools }) => {
         const values: Record<string, unknown> = {
           id: crypto.randomUUID(),
           title: "new",
@@ -42,16 +72,22 @@ describe("writes through abilities", async () => {
       },
     });
     r.mutationField("deletePosts", {
-      type: "Int!",
-      args: { owner: "String!" },
-      resolve: async (_root, args, _ctx, { db: tools }) =>
+      type: "Int",
+      args: { owner: "String" },
+      resolve: async ({ args, db: tools }) =>
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) }))
           .length,
     });
     r.mutationField("updatePost", {
       type: "String",
-      args: { id: "String!", title: "String", text: "String", owner: "String" },
-      resolve: async (_root, args, _ctx, { db: tools }) => {
+      nullable: true,
+      args: {
+        id: "String",
+        title: { type: "String", nullable: true },
+        text: { type: "String", nullable: true },
+        owner: { type: "String", nullable: true },
+      },
+      resolve: async ({ args, db: tools }) => {
         const set: Record<string, unknown> = {};
         if (args.title) set.title = args.title;
         if (args.text) set.text = args.text;
@@ -64,22 +100,22 @@ describe("writes through abilities", async () => {
       },
     });
     r.mutationField("touchEverything", {
-      type: "Int!",
-      args: { how: "String!" },
-      resolve: async (_root, args, _ctx, { db: tools }) => {
+      type: "Int",
+      args: { write: "String", how: "String" },
+      resolve: async ({ args, db: tools }) => {
         const where = {
           missing: undefined,
           null: null,
           nothing: () => undefined,
         }[args.how as "missing" | "null" | "nothing"];
         const write =
-          args.how === "delete" ? tools.posts.delete : tools.posts.update;
+          args.write === "delete" ? tools.posts.delete : tools.posts.update;
         return (await (write as any)({ where, set: { title: "all" } })).length;
       },
     });
     const run = (query: string) =>
       r.execute({ query }, { userId: me.id }) as Promise<any>;
-    return { run, me, data, db };
+    return { run, me, data, db, begins };
   };
 
   test("inserts a row the caller may create, returning what it may read", async () => {
@@ -152,10 +188,39 @@ describe("writes through abilities", async () => {
   });
 
   test("updates and deletes need a where", async () => {
-    const { run } = await setup();
-    for (const how of ["missing", "null", "nothing", "delete"]) {
-      const res = await run(`mutation { touchEverything(how: "${how}") }`);
-      expect(res.errors?.[0]?.message).toMatch(/needs `where`/);
-    }
+    const { run, db } = await setup();
+    const { posts } = await import("./db/schema");
+    const before = await db.select().from(posts).orderBy(posts.id);
+    for (const write of ["update", "delete"])
+      for (const how of ["missing", "null", "nothing"]) {
+        const res = await run(
+          `mutation { touchEverything(write: "${write}", how: "${how}") }`,
+        );
+        expect(res.errors?.[0]?.message).toMatch(/needs `where`/);
+      }
+    // and nothing was touched
+    expect(await db.select().from(posts).orderBy(posts.id)).toEqual(before);
+  });
+
+  test("a refused write opens a transaction only where the driver can", async () => {
+    const { run, data, begins } = await setup();
+    const other = data.users[1]!;
+    await run(`mutation { createPost(owner: "${other.id}") }`);
+    expect(begins.length).toBe(noBegin ? 0 : 1);
+  });
+
+  test("a refused update leaves the row exactly as it was", async () => {
+    const { run, me, data, db } = await setup();
+    const { posts } = await import("./db/schema");
+    const { eq } = await import("drizzle-orm");
+    const post = data.posts.find((p) => p.ownerId === me.id)!;
+    const other = data.users.find((u) => u.id !== me.id)!;
+    // title and owner in one write: the title would stay without the undo
+    const res = await run(
+      `mutation { updatePost(id: "${post.id}", title: "stolen", owner: "${other.id}") }`,
+    );
+    expect(res.errors[0].message).toMatch(/Not allowed to update/);
+    const [row] = await db.select().from(posts).where(eq(posts.id, post.id));
+    expect(row).toEqual(post);
   });
 });

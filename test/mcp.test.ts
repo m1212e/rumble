@@ -55,8 +55,8 @@ async function makeInstance(hideNotes = false) {
   r.implementQuery({ table: "person" });
   r.implementQuery({ table: "note" });
   r.queryField("viaMcp", {
-    type: "Boolean!",
-    resolve: (_r, _a, ctx) => ctx.viaMcp,
+    type: "Boolean",
+    resolve: ({ context: ctx }) => ctx.viaMcp,
   });
   return Object.assign(r, { sqlDb: db });
 }
@@ -299,5 +299,89 @@ describe("mcp", () => {
     });
     expect(bad.status).toBe(400);
     expect(bad.body.error.code).toBe(-32020);
+  });
+});
+
+describe("mcp safety at the door", () => {
+  const tools = (
+    r: { handle(req: Request): Promise<Response> },
+    origin?: string,
+  ) =>
+    r.handle(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(origin ? { origin } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+  const instance = async (options: {
+    allowedOrigins?: string[];
+    cors?: string[];
+  }) => {
+    const db = await makeDBForTest(DDL, relations);
+    const r = await rumble({
+      db,
+      mcp: options.allowedOrigins
+        ? { allowedOrigins: options.allowedOrigins }
+        : true,
+      cors: options.cors ? { origins: options.cors } : undefined,
+    });
+    r.abilityBuilder.person.allow("read");
+    r.implementObject({ table: "person" });
+    r.implementQuery({ table: "person" });
+    return r;
+  };
+
+  test("browser origins only when listed, never by Host", async () => {
+    const r = await instance({
+      allowedOrigins: ["https://app.example"],
+      cors: ["https://cors.example"],
+    });
+    // programs send no origin
+    expect((await tools(r)).status).toBe(200);
+    expect((await tools(r, "https://app.example")).status).toBe(200);
+    // the CORS origins count too
+    expect((await tools(r, "https://cors.example")).status).toBe(200);
+    // DNS rebinding: the page's origin is the host it calls
+    const rebound = await tools(r, "http://localhost");
+    expect(rebound.status).toBe(403);
+    expect((await rebound.json()).error.message).toBe("origin not allowed");
+    expect((await tools(r, "https://evil.example")).status).toBe(403);
+  });
+
+  test("CORS `*` lets no site in", async () => {
+    const r = await instance({ cors: ["*"] });
+    expect((await tools(r, "https://evil.example")).status).toBe(403);
+    expect((await tools(r)).status).toBe(200);
+  });
+
+  test("subscriptions/listen follows at most 100 resources", async () => {
+    const r = await makeInstance();
+    const listen = (n: number) =>
+      modern(r, 1, "subscriptions/listen", {
+        notifications: {
+          resourceSubscriptions: Array.from(
+            { length: n },
+            (_, i) => `rumble://person/p${i}`,
+          ),
+        },
+      });
+    const tooMany = await listen(101);
+    expect(tooMany.status).toBe(400);
+    const body = await tooMany.json();
+    expect(body.error.code).toBe(-32602);
+    expect(body.error.message).toContain("at most 100");
+    expect(r.activeSubscriptions()).toBe(0);
+    // 100 are fine: acknowledged as a stream
+    const ok = await listen(100);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toContain("text/event-stream");
+    await ok.body!.cancel();
+    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++)
+      await new Promise((done) => setTimeout(done, 20));
+    expect(r.activeSubscriptions()).toBe(0);
   });
 });

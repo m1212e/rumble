@@ -31,8 +31,8 @@ describe("drizzle in custom resolvers", async () => {
   test("ability filters are Drizzle conditions", async () => {
     const { r, db, me, data } = await setup();
     r.queryField("check", {
-      type: "String!",
-      resolve: async (_root, _args, _ctx, { abilities }) => {
+      type: "String",
+      resolve: async ({ abilities }) => {
         const canRead = await abilities.posts.sql("read");
         const selected = await db.select().from(schema.posts).where(canRead());
         const related = await db.query.posts.findMany({
@@ -64,9 +64,9 @@ describe("drizzle in custom resolvers", async () => {
     const { r, db, me, data } = await setup(published);
     const post = data.posts.find((p) => p.ownerId === me.id)!;
     r.mutationField("retitle", {
-      type: "Boolean!",
-      args: { fail: "Boolean!" },
-      resolve: (_root, args, _ctx, { transaction }) =>
+      type: "Boolean",
+      args: { fail: "Boolean" },
+      resolve: ({ args, transaction }) =>
         transaction(async ({ db: tools, drizzle }) => {
           await tools.posts.update({
             where: (p) => p.id.eq(post.id),
@@ -113,8 +113,8 @@ describe("drizzle in custom resolvers", async () => {
     const { r, me, data } = await setup();
     const other = data.posts.find((p) => p.ownerId !== me.id)!;
     r.mutationField("steal", {
-      type: "Int!",
-      resolve: (_root, _args, _ctx, { transaction }) =>
+      type: "Int",
+      resolve: ({ transaction }) =>
         transaction(
           async ({ db: tools }) =>
             (
@@ -165,8 +165,8 @@ describe("drizzle in custom resolvers", async () => {
     };
     r.abilityBuilder.posts.allow("delete");
     r.mutationField("clear", {
-      type: "Int!",
-      resolve: async (_root, _args, _ctx, { db: tools }) =>
+      type: "Int",
+      resolve: async ({ db: tools }) =>
         // deleting posts deletes their comments first, in a transaction
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(me.id) }))
           .length,
@@ -208,5 +208,159 @@ describe("drizzle in custom resolvers", async () => {
       ),
     );
     expect(most).toBeGreaterThan(1);
+  });
+});
+
+describe("the transactions rumble opens for writes", async () => {
+  /** rumble over the seeded pool, seeing the connections it takes for transactions. */
+  const setup = async (wrap?: (connection: any) => any) => {
+    const { db, data } = await makeSeededDBInstanceForTest();
+    const me = data.users[0]!;
+    const pool = db.$client as any;
+    let held = 0;
+    let most = 0;
+    const released: (boolean | undefined)[] = [];
+    const client = new Proxy(pool, {
+      get: (target, key) =>
+        key === "connect"
+          ? async (...args: unknown[]) => {
+              // pool.query connects with a callback; a transaction without
+              if (args.length) return target.connect(...args);
+              const connection = await target.connect();
+              held++;
+              most = Math.max(most, held);
+              const release = connection.release.bind(connection);
+              connection.release = (failed?: boolean) => {
+                held--;
+                released.push(failed);
+                return release(failed);
+              };
+              return wrap ? wrap(connection) : connection;
+            }
+          : Reflect.get(target, key),
+    });
+    const r = await rumble({
+      db: new Proxy(db, {
+        get: (target, key) =>
+          key === "$client" ? client : Reflect.get(target, key),
+      }),
+      context: () => ({ userId: me.id }),
+    });
+    r.abilityBuilder.posts.allow("read");
+    r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
+      where: (p) => p.ownerId.eq(userId),
+    }));
+    r.implementObject({ table: "posts" });
+    r.implementQuery({ table: "posts" });
+    r.mutationField("createPost", {
+      type: "Boolean",
+      args: { id: "String", owner: "String" },
+      resolve: async ({ args, db: tools }) => {
+        await tools.posts.insert({
+          id: args.id,
+          title: "t",
+          text: "x",
+          ownerId: args.owner,
+        } as any);
+        return true;
+      },
+    });
+    const count = async (ids: string[]) =>
+      (await db.query.posts.findMany({ where: { id: { in: ids } } })).map(
+        (p) => p.id,
+      );
+    return {
+      r,
+      me,
+      data,
+      count,
+      max: pool.options.max as number,
+      stats: () => ({ most, held, released }),
+    };
+  };
+
+  test("no more at once than the pool has connections", async () => {
+    const { r, me, count, max, stats } = await setup();
+    const ids = Array.from({ length: max * 4 }, () => crypto.randomUUID());
+    const results: any[] = await Promise.all(
+      ids.map((id) =>
+        r.execute(
+          { query: `mutation { createPost(id: "${id}", owner: "${me.id}") }` },
+          { userId: me.id },
+        ),
+      ),
+    );
+    expect(results.every((res) => res.errors === undefined)).toBe(true);
+    expect((await count(ids)).sort()).toEqual(ids.sort());
+    expect(stats().most).toBeGreaterThan(0);
+    expect(stats().most).toBeLessThanOrEqual(max);
+    expect(stats().held).toBe(0);
+  });
+
+  test("a connection that breaks mid-way is released as broken", async () => {
+    // from the insert on, the connection is gone: the rollback fails too
+    const { r, me, count, stats } = await setup((connection) => {
+      const query = connection.query.bind(connection);
+      let dead = false;
+      connection.query = (q: any, ...rest: unknown[]) => {
+        if (/^\s*insert/i.test(String(q?.text ?? q))) dead = true;
+        return dead
+          ? Promise.reject(new Error("Connection terminated unexpectedly"))
+          : query(q, ...rest);
+      };
+      return connection;
+    });
+    const id = crypto.randomUUID();
+    const res: any = await r.execute(
+      { query: `mutation { createPost(id: "${id}", owner: "${me.id}") }` },
+      { userId: me.id },
+    );
+    expect(res.errors?.[0]).toBeDefined();
+    expect(await count([id])).toEqual([]);
+    expect(stats().held).toBe(0);
+    expect(stats().released).toEqual([true]);
+  });
+
+  test("a failed write on a working connection hands it back as fine", async () => {
+    const { r, me, data, stats } = await setup();
+    const other = data.users.find((u) => u.id !== me.id)!;
+    const res: any = await r.execute(
+      {
+        query: `mutation { createPost(id: "${crypto.randomUUID()}", owner: "${other.id}") }`,
+      },
+      { userId: me.id },
+    );
+    expect(res.errors?.[0]?.message).toMatch(/Not allowed to create/);
+    // rolled back, not closed
+    expect(stats().released).toEqual([undefined]);
+  });
+
+  test("writes inside one transaction take turns: a refused one undoes only itself", async () => {
+    const { r, me, data, count } = await setup();
+    const other = data.users.find((u) => u.id !== me.id)!;
+    const ok = crypto.randomUUID();
+    const refused = crypto.randomUUID();
+    r.mutationField("both", {
+      type: "String",
+      resolve: ({ transaction }) =>
+        transaction(async ({ db: tools }) => {
+          const results = await Promise.allSettled(
+            [
+              [ok, me.id],
+              [refused, other.id],
+            ].map(([id, ownerId]) =>
+              tools.posts.insert({ id, title: "t", text: "x", ownerId } as any),
+            ),
+          );
+          return results.map((r) => r.status).join(",");
+        }),
+    });
+    const res: any = await r.execute(
+      { query: "mutation { both }" },
+      { userId: me.id },
+    );
+    expect(res.errors).toBeUndefined();
+    expect(res.data.both).toBe("fulfilled,rejected");
+    expect(await count([ok, refused])).toEqual([ok]);
   });
 });

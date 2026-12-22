@@ -14,9 +14,9 @@ async function setup(
   r.implementQuery({ table: "comments" });
   let stopped = 0;
   r.subscriptionField("waiting", {
-    type: "Int!",
+    type: "Int",
     // waits for an event that never comes, until the client stops
-    subscribe: async function* (_args, _ctx, _tools, signal) {
+    subscribe: async function* ({ signal }) {
       try {
         yield 1;
         await new Promise((resolve) =>

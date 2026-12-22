@@ -26,8 +26,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      # service containers take no command: set wal_level for the change feed tests and restart
+      - name: Enable logical decoding
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "alter system set wal_level = logical"
+          docker restart ${{ job.services.postgres.id }}
+          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
       - uses: ./.github/actions/build-wasm
       - name: Run tests
         run: bun test
       - name: Run Rust tests
         run: bun run test:rust
+
+  # Rumble takes Drizzle's relational `where` objects and has to type and
+  # run them as Drizzle does. This runs the compatibility spec against the
+  # pinned Drizzle and against the newest release on its line (the `rc`
+  # dist-tag while 1.0 is a release candidate; move it with the pin), so a
+  # Drizzle change to filter types or semantics shows up here.
+  drizzle-compat:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        drizzle: [pinned, rc]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: ./.github/actions/build-wasm
+      - name: Install the newest drizzle-orm on the line
+        if: matrix.drizzle != 'pinned'
+        run: |
+          bun add -d drizzle-orm@${{ matrix.drizzle }}
+          bun pm ls | grep drizzle-orm
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Run the Drizzle compatibility spec
+        run: bun test test/drizzleCompat.test.ts

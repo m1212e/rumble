@@ -28,6 +28,15 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
   return JSON.stringify(introspection, null, minify ? undefined : 2);
 }
 
+/**
+ * Writes a typed client for any GraphQL schema. With a rumble instance, use
+ * `r.clientCreator` instead.
+ *
+ * @example
+ * ```ts
+ * await generateFromSchema({ schema, outputPath: "./src/generated" });
+ * ```
+ */
 export async function generateFromSchema({
   outputPath,
   schema,
@@ -39,14 +48,39 @@ export async function generateFromSchema({
   autoIncludeIdField,
   minifySchema = false,
 }: {
+  /** The schema to generate the client for. */
   schema: GraphQLSchema;
+  /** The folder to write the client to. */
   outputPath: string;
+  /**
+   * Where the generated code imports the client runtime from.
+   *
+   * @default "@m1212e/rumble/client"
+   */
   rumbleImportPath?: string;
+  /** The URL the client sends its requests to. */
   apiUrl?: string;
+  /**
+   * Uses your own urql client. Pass the module that exports it as
+   * `urqlClient`.
+   */
   useExternalUrqlClient?: boolean | string;
+  /**
+   * Clears `outputPath` before writing.
+   *
+   * @default true
+   */
   removeExisting?: boolean;
+  /**
+   * Resolves queries to a store to subscribe to, instead of to their data.
+   */
   forceReactivity?: boolean;
+  /**
+   * Adds the id field to every selection, so caches can match rows. Pass a
+   * name if your id field is not `id`.
+   */
   autoIncludeIdField?: string | boolean;
+  /** Writes the schema file on one line instead of indented. */
   minifySchema?: boolean;
 }) {
   if (removeExisting) {

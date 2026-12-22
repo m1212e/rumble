@@ -26,7 +26,7 @@ tracing = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
 futures-channel = { version = "0.3", optional = true }
-http = { version = "1", optional = true }
+http = "1"
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 bytes = { version = "1", optional = true }
@@ -36,8 +36,8 @@ phonenumber = { version = "0.3.10", default-features = false }
 unicode-general-category = "1.1"
 unicode-normalization = "0.1"
 regex-lite = "0.1"
-hmac = "0.12"
-sha2 = { version = "0.10", default-features = false }
+hmac = "0.13"
+sha2 = { version = "0.11", default-features = false }
 tokio-postgres = { version = "0.7", optional = true }
 redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
 tsify = { version = "0.5", default-features = false, features = ["js"], optional = true }
@@ -57,12 +57,15 @@ default = ["ui"]
 # build.rs takes them from the repository's npm packages (`bun install` first)
 ui = []
 # a tower::Service over plain http types
-tower = ["dep:http", "dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]
+tower = ["dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]
 axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["dep:tokio-postgres"]
 redis = ["dep:redis"]
 # TypeScript types of the options (tsify), for the wasm package
 ts = ["dep:tsify", "dep:wasm-bindgen"]
+# the engine below the Rust API (Builder, Engine, catalogs, raw fields), for
+# the wasm crate and the engine's own tests
+internal = []
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true
@@ -70,9 +73,42 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 futures-util = { version = "0.3", features = ["std"] }
 futures-channel = "0.3"
 tower = { version = "0.5", features = ["util"] }
-tokio-tungstenite = "0.28"
+tokio-tungstenite = "0.30"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 axum = { version = "0.8", features = ["ws"] }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
+
+[[example]]
+name = "main"
+required-features = ["axum"]
+
+# the engine's own tests, below the Rust API
+[[test]]
+name = "graphql"
+required-features = ["internal"]
+
+[[test]]
+name = "reads"
+required-features = ["internal"]
+
+[[test]]
+name = "perf"
+required-features = ["internal"]
+
+[[test]]
+name = "transports"
+required-features = ["internal", "axum"]
+
+[[test]]
+name = "api_pubsub"
+required-features = ["internal"]
+
+[[test]]
+name = "api_tx"
+required-features = ["internal"]
+
+[[test]]
+name = "api"
+required-features = ["tower"]

@@ -16,16 +16,18 @@ export async function makeRumbleSeedInstance(
   const UserRef = r.implementObject({
     refName: "User",
     table: "users",
-    fields: {
-      fullName: {
+    fields: (t) => ({
+      fullName: t.field({
         type: "String",
-        resolve: (user) => `${user.firstName} ${user.lastName}`,
-      },
-      firstName: {
+        nullable: true,
+        resolve: ({ parent: user }) => `${user.firstName} ${user.lastName}`,
+      }),
+      firstName: t.field({
         type: "String",
-        resolve: (user) => user.firstName,
-      },
-    },
+        nullable: true,
+        resolve: ({ parent: user }) => user.firstName,
+      }),
+    }),
   });
   r.implementQuery({ table: "users" });
   r.implementCount({ table: "users" });
@@ -38,8 +40,8 @@ export async function makeRumbleSeedInstance(
 
   r.mutationField("updateUsername", {
     type: UserRef,
-    args: { userId: "String!", firstName: "String!" },
-    resolve: async (_root, args, _ctx, { db }) => {
+    args: { userId: "String", firstName: "String" },
+    resolve: async ({ args, db }) => {
       const [user] = await db.users.update({
         where: (u) => u.id.eq(args.userId),
         set: { firstName: args.firstName },

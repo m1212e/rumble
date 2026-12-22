@@ -24,6 +24,8 @@ pub struct ResolveParams {
     pub session: Arc<Session>,
     /// The parent row as JSON, for fields on object types.
     pub parent: Option<serde_json::Value>,
+    /// The parent row as loaded, with its column mask.
+    pub row: Option<Arc<crate::loader::Row>>,
     pub args: serde_json::Value,
 }
 
@@ -42,6 +44,8 @@ pub struct SubscriptionDef {
     pub name: String,
     pub output: Output,
     pub args: Vec<(String, String)>,
+    /// Argument name and description.
+    pub arg_descriptions: Vec<(String, String)>,
     pub description: Option<String>,
     pub subscribe: Subscriber,
 }
@@ -52,6 +56,8 @@ pub struct CustomField {
     pub output: Output,
     /// Argument name and GraphQL type, e.g. `("id", "ID!")`.
     pub args: Vec<(String, String)>,
+    /// Argument name and description.
+    pub arg_descriptions: Vec<(String, String)>,
     pub description: Option<String>,
     pub resolve: Resolver,
     /// A mutation offered to AI agents as an MCP tool (see [`McpTool`]).
@@ -188,7 +194,7 @@ impl CountConfig {
         let allowed = Arc::new(allowed);
         self.is_allowed = Some(Arc::new(move |ctx: Ctx| {
             let allowed = allowed.clone();
-            Box::pin(async move { Ok(crate::context::<C>(&ctx).map(|c| allowed(c)).unwrap_or(false)) })
+            Box::pin(async move { Ok(crate::typed::context::<C>(&ctx).map(|c| allowed(c)).unwrap_or(false)) })
         }));
         self
     }

@@ -3,33 +3,89 @@
 
 import type { Span, Tracer } from "@opentelemetry/api";
 
-/** pino or any logger with these methods. */
+/** A logger rumble writes one line per operation to. pino fits as is. */
 export type RumbleLogger = {
   info(fields: Record<string, unknown>, message: string): void;
   error(fields: Record<string, unknown>, message: string): void;
 };
 
 type Variables = Record<string, unknown>;
-/** `false` drops variables, a function may redact or drop them. */
+/**
+ * Records operation variables. Pass a function to redact them.
+ *
+ * @example
+ * ```ts
+ * const r = await rumble({
+ *   db,
+ *   logger: { logger, includeVariables: ({ password, ...rest }) => rest },
+ * });
+ * ```
+ */
 export type IncludeVariables =
   boolean | ((variables: Variables) => Variables | undefined);
 
+/**
+ * Traces every operation with OpenTelemetry.
+ *
+ * @example
+ * ```ts
+ * const r = await rumble({ db, otel: { tracer: trace.getTracer("api") } });
+ * ```
+ */
 export type OtelOptions = {
+  /**
+   * Turns tracing on or off without removing the options.
+   *
+   * @default true
+   */
   enabled?: boolean;
-  /** Defaults to the global tracer provider's `rumble` tracer. */
+  /** The tracer to use. Leave it out to use the global tracer provider. */
   tracer?: Tracer;
-  /** Attaches the operation source as `graphql.document` (may hold user data). Default true. */
+  /**
+   * Adds the GraphQL document to each span. Turn it off if documents may
+   * hold user data.
+   *
+   * @default true
+   */
   includeDocument?: boolean;
-  /** Attaches variables as `graphql.variables.<name>`. Default true. */
+  /**
+   * Adds the operation variables to each span. Pass a function to redact
+   * them.
+   *
+   * @default true
+   */
   includeVariables?: IncludeVariables;
 };
 
+/**
+ * Logs one line per finished operation.
+ *
+ * @example
+ * ```ts
+ * const r = await rumble({ db, logger: { logger: pino() } });
+ * ```
+ */
 export type LoggerOptions = {
+  /**
+   * Turns logging on or off without removing the options.
+   *
+   * @default true
+   */
   enabled?: boolean;
+  /** The logger to write to. */
   logger: RumbleLogger;
-  /** Adds `trace_id`, `span_id` and `trace_flags` when tracing is on. Default true. */
+  /**
+   * Adds the trace id to each line, so logs and traces link up. Needs `otel`.
+   *
+   * @default true
+   */
   injectTraceId?: boolean;
-  /** Adds the variables as `graphql.variables`. Default true. */
+  /**
+   * Adds the operation variables to each line. Pass a function to redact
+   * them.
+   *
+   * @default true
+   */
   includeVariables?: IncludeVariables;
 };
 

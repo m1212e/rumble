@@ -4,24 +4,26 @@
 import type { Engine, Listener } from "#wasm";
 import { readBody, tooLarge } from "./body";
 
+/** A GraphQL operation to run, as sent over HTTP. */
 export type GraphQLRequest = {
   query: string;
   variables?: Record<string, unknown> | null;
   operationName?: string | null;
 };
 
+/** The result of a GraphQL operation. */
 export type GraphQLResponse = {
   data?: any;
   errors?: {
     message: string;
     path?: (string | number)[];
     locations?: unknown;
-    /** `code` names the kind of error, e.g. `FORBIDDEN` or `TIMEOUT`. */
+    /** Holds the error `code`; check it to tell kinds of errors apart. */
     extensions?: Record<string, unknown>;
   }[];
 };
 
-/** The WebSocket subprotocol rumble speaks. */
+/** The WebSocket subprotocol to accept when you upgrade a connection. */
 export const WEBSOCKET_PROTOCOL = "graphql-transport-ws";
 
 type WebSocketLike = {
@@ -80,7 +82,14 @@ export function createTransport<Ctx, Event>(
   const makeContext = (request: Request, extra: ContextExtra<Event>) =>
     buildContext ? buildContext(request, extra) : ({} as Ctx);
 
-  /** Runs a GraphQL request for the caller described by `context`. */
+  /**
+   * Runs a GraphQL operation in process, as the caller `context` describes.
+   *
+   * @example
+   * ```ts
+   * const { data } = await r.execute({ query: "{ users { id } }" }, ctx);
+   * ```
+   */
   async function execute(
     request: GraphQLRequest,
     context: Ctx,
@@ -97,8 +106,14 @@ export function createTransport<Ctx, Event>(
   }
 
   /**
-   * Answers GraphQL over HTTP: GET, POST, CORS and, with `apiDocs`, GraphiQL.
-   * `event` reaches `context`, e.g. `handle(event.request, event)` in SvelteKit.
+   * Serves the API over HTTP. Pass it to your server as the fetch handler.
+   *
+   * Pass the framework's event as second argument to read it in `context`.
+   *
+   * @example
+   * ```ts
+   * Bun.serve({ fetch: r.handle });
+   * ```
    */
   async function handle(request: Request, event?: Event): Promise<Response> {
     const e = engine();
@@ -143,9 +158,14 @@ export function createTransport<Ctx, Event>(
   }
 
   /**
-   * Runs a subscription (or any operation) for the caller described by
-   * `context`: a query's subscription twin yields its result now and again whenever it
-   * changes. Stop it with `break` or `return()`.
+   * Runs a subscription in process, as the caller `context` describes. Stop
+   * it with `break`.
+   *
+   * @example
+   * ```ts
+   * const query = "subscription { users { id } }";
+   * for await (const { data } of r.subscribe({ query }, ctx)) console.log(data);
+   * ```
    */
   function subscribe(
     request: GraphQLRequest,
@@ -174,11 +194,15 @@ export function createTransport<Ctx, Event>(
   }
 
   /**
-   * Serves GraphQL over a WebSocket (protocol `graphql-transport-ws`, as
-   * spoken by the `graphql-ws` client) for runtimes with handler style
-   * sockets, like Bun: create the connection in `open`, pass it each
-   * `message` and call `close` when the socket closes. `request` is the
-   * upgrade request, for the context.
+   * Serves the API over a WebSocket on servers with socket handlers, like
+   * Bun. Create it in `open` and pass it every message and the close.
+   *
+   * @example
+   * ```ts
+   * const conn = r.websocket(ws, upgradeRequest);
+   * conn.message(data);
+   * conn.close();
+   * ```
    */
   function websocket(
     socket: {
@@ -217,9 +241,16 @@ export function createTransport<Ctx, Event>(
   }
 
   /**
-   * Serves GraphQL over a standard `WebSocket` (Deno, Cloudflare Workers,
-   * Node's `ws`), wiring its events. Accept the upgrade with the
-   * `graphql-transport-ws` protocol.
+   * Serves the API over a standard `WebSocket`, as Deno, Cloudflare Workers
+   * and `ws` provide.
+   *
+   * @example
+   * ```ts
+   * const { socket, response } = Deno.upgradeWebSocket(request, {
+   *   protocol: WEBSOCKET_PROTOCOL,
+   * });
+   * r.handleWebSocket(socket, request);
+   * ```
    */
   function handleWebSocket(
     socket: WebSocketLike,

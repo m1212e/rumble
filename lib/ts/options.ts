@@ -14,7 +14,7 @@ import {
   telemetryHooks,
 } from "./telemetry";
 
-/** One MCP tool call, as `onMcpCall` sees it. */
+/** An MCP tool call, as passed to `onMcpCall`. */
 export type McpCall = {
   tool: string;
   arguments: unknown;
@@ -22,93 +22,131 @@ export type McpCall = {
   error?: string;
 };
 
-/** What `onError` learns about an error besides its message. */
+/** Extra details `onError` gets about an error. */
 export type ErrorInfo = {
-  /** The OpenTelemetry trace of the failed operation, with `otel` on. */
+  /** The OpenTelemetry trace id of the failed operation, when `otel` is on. */
   traceId?: string;
 };
 
+/** Configures webhook subscriptions (`rest: { webhooks: { ... } }`). */
 export type WebhookOptions = {
-  /** Stops a subscription after this many seconds. */
+  /** Ends each webhook subscription after this many seconds. */
   maxSubscriptionWebhookLifetimeSeconds?: number;
   /**
-   * Sends `{ extensions: { webhook: { termination } } }` when a subscription
-   * stops: `true` with `{ reason }`, a string as the reason, or a function
-   * of the reason building `termination`.
+   * Sends a last message to the webhook when its subscription ends.
+   *
+   * @example
+   * ```ts
+   * terminationMessage: (reason) => ({ reason, at: Date.now() }),
+   * ```
    */
   terminationMessage?: boolean | string | ((reason: string) => unknown);
-  /** Delivers one message; throw to stop the subscription. Default: `fetch` POST of JSON. */
+  /**
+   * Delivers a message to the webhook URL. Throw to end the subscription.
+   *
+   * @default a JSON `POST` with `fetch`
+   */
   send?: (url: string, body: unknown) => Promise<void>;
 };
 
-/**
- * The options of `rumble()`. Those that are data (`rest`, `mcp`, `cors`,
- * `limits`, `search`, ...) are the engine's `Options`, typed from its Rust
- * source; the rest are functions and types only TypeScript knows.
- */
+/** The options you pass to `rumble()`. */
 export type RumbleOptions<
   DB,
   Ctx,
   Action extends string,
   Event = unknown,
 > = Omit<Options, "rest"> & {
-  /** A drizzle instance created with `relations` (node-postgres). */
+  /**
+   * Your Drizzle instance, created with `relations`.
+   *
+   * @example
+   * ```ts
+   * db: drizzle({ client: pool, relations }),
+   * ```
+   */
   db: DB;
   /**
-   * Builds the context of a request; ability rules and resolvers get it.
-   * For a WebSocket, `request` is the upgrade request and `connectionParams`
-   * what the client sent when connecting (e.g. a token). `event` is what
-   * you passed to `handle` besides the request, e.g. SvelteKit's
-   * `RequestEvent` with its `locals`.
+   * Builds the per-request context that ability rules and resolvers receive.
+   *
+   * @example
+   * ```ts
+   * context: async (request) => ({ userId: await userFrom(request) }),
+   * ```
    */
   context?: (
     request: Request,
     extra: {
       event?: Event;
       connectionParams?: Record<string, unknown>;
-      /** The request came over MCP: an AI agent calls. */
+      /** Whether the request came in over MCP. */
       mcp?: boolean;
     },
   ) => Ctx | Promise<Ctx>;
   /**
-   * Tells AI callers apart by their context, e.g. an agent's token on the
-   * GraphQL endpoint. Requests over MCP always are AI callers. AI callers
-   * never see what `abilityBuilder.<table>.hideFromAI()` hides.
+   * Marks requests as coming from an AI agent, so `hideFromAI()` applies to
+   * them. MCP requests always count as AI.
+   *
+   * @example
+   * ```ts
+   * isAI: (ctx) => ctx.agent,
+   * ```
    */
   isAI?: (context: Ctx) => boolean;
   /**
-   * Shares changes with other instances of the server, so subscriptions see
-   * writes made anywhere: `postgresPubSub(pool)`, `redisPubSub(...)` or your
-   * own. Not needed for a single instance.
+   * Shares changes between server instances so subscriptions see writes
+   * from all of them. Only needed when you run more than one instance.
+   *
+   * @example
+   * ```ts
+   * pubsub: postgresPubSub(pool),
+   * ```
    */
   pubsub?: PubSub;
-  /** The actions abilities can grant. */
+  /**
+   * The actions your ability rules can allow.
+   *
+   * @default ["read", "create", "update", "delete"]
+   */
   actions?: readonly Action[];
   /**
-   * Sees every unexpected error (anything but a `RumbleError`: database
-   * failures, bugs in resolvers). Clients get "Unexpected error." for them
-   * unless `apiDocs` is on. Defaults to logging with `console.error`.
-   * `info.traceId` names the OpenTelemetry trace of the failed operation
-   * (with `otel` on), so the log line and the trace find each other.
+   * Receives unexpected errors (anything but a `RumbleError`), e.g. to send
+   * them to your error tracker.
+   *
+   * @default logs with `console.error`
    */
   onError?: (message: string, info: ErrorInfo) => void;
   /**
-   * Sees every MCP tool call with the caller's context, e.g. for an audit
-   * log of what agents did. `outcome` is `done`, `preview` (a mutation with
-   * `mcp: { confirm: true }` that was not confirmed yet) or `failed`.
+   * Runs after every MCP tool call, e.g. to keep an audit log of what agents
+   * did.
    */
   onMcpCall?: (call: McpCall, ctx: Ctx) => void;
-  /** As in `Options`, plus `webhooks`: subscriptions delivered to URLs, as SOFA did (`POST {basePath}/webhook`). */
+  /**
+   * Serves a REST API next to GraphQL. Add `webhooks` to let clients
+   * subscribe with a callback URL.
+   *
+   * @example
+   * ```ts
+   * rest: { basePath: "/api", webhooks: true },
+   * ```
+   */
   rest?: Toggle<RestConfig & { webhooks?: boolean | WebhookOptions }>;
   /**
-   * OpenTelemetry tracing: spans for operations (`graphql.execute`,
-   * `graphql.subscribe`, `graphql.subscribe.event`), ability checks
-   * (`rumble.abilities.prepare`) and application filters
-   * (`rumble.filters.apply`), the same for every transport
-   * (`rumble.transport`). Needs `@opentelemetry/api`.
+   * Traces operations with OpenTelemetry. Needs `@opentelemetry/api`.
+   *
+   * @example
+   * ```ts
+   * otel: { tracer: trace.getTracer("api") },
+   * ```
    */
   otel?: OtelOptions;
-  /** Structured logs of every operation, e.g. with pino. */
+  /**
+   * Logs every operation through your logger.
+   *
+   * @example
+   * ```ts
+   * logger: { logger: pino() },
+   * ```
+   */
   logger?: LoggerOptions;
 };
 

@@ -12,11 +12,16 @@ async function makeAddressTestInstance(db: any, userId: string) {
     db,
     context: () => ({ userId }),
   });
-  r.queryField("ping", { type: "String", resolve: () => "pong" });
+  r.queryField("ping", {
+    type: "String",
+    nullable: true,
+    resolve: () => "pong",
+  });
   r.mutationField("submitAddress", {
     type: "Address",
-    args: { address: "AddressInput!" },
-    resolve: (_root, args) => args.address,
+    nullable: true,
+    args: { address: "AddressInput" },
+    resolve: ({ args }) => args.address,
   });
   return {
     executor: ({

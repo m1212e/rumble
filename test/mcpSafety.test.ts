@@ -49,24 +49,24 @@ async function makeInstance(oauth = false) {
   r.implementQuery({ table: "person" });
   const renamed: string[] = [];
   r.mutationField("rename", {
-    type: "Boolean!",
-    args: { id: "ID!", name: "String!" },
-    mcp: true,
-    resolve: (_p, args) => {
+    type: "Boolean",
+    args: { id: "ID", name: "String" },
+    mcp: "allow",
+    resolve: ({ args }) => {
       renamed.push(args.name);
       return true;
     },
   });
   r.mutationField("sendLetter", {
-    type: "Boolean!",
-    args: { id: "ID!" },
-    mcp: { confirm: true },
-    resolve: (_p, args) => {
+    type: "Boolean",
+    args: { id: "ID" },
+    mcp: "confirm",
+    resolve: ({ args }) => {
       renamed.push(`letter to ${args.id}`);
       return true;
     },
   });
-  r.mutationField("wipe", { type: "Boolean!", resolve: () => true });
+  r.mutationField("wipe", { type: "Boolean", resolve: () => true });
   return { r, calls, renamed };
 }
 
@@ -157,6 +157,20 @@ describe("mcp safety", () => {
       ["sendLetter", "failed"],
     ]);
     expect(calls[0]![1]).toEqual({ user: "anonymous" });
+  });
+
+  test('a mutation\'s mcp is "allow" or "confirm"', async () => {
+    const r = await rumble({
+      db: await makeDBForTest(DDL, relations),
+      mcp: true,
+    });
+    expect(() =>
+      r.mutationField("old", {
+        type: "Boolean",
+        mcp: true as never,
+        resolve: () => true,
+      }),
+    ).toThrow('`mcp` of a field is "allow" or "confirm"');
   });
 
   test("failed calls are logged with their error", async () => {

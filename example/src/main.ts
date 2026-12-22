@@ -22,8 +22,8 @@ export const db = drizzle(
 
 /*
 
-  Next, we create a rumble instance. It loads the engine, so it is awaited. The instance
-  offers everything to describe abilities, objects, queries and mutations.
+  Next, we create a rumble instance.
+  It offers everything to describe abilities, objects, queries and mutations.
 
 */
 
@@ -37,10 +37,7 @@ const r = await rumble({
   },
   // GraphiQL, introspection and the REST explorer; on by default when NODE_ENV is "development"
   apiDocs: true,
-  // fuzzy search (pg_trgm) on list queries
-  // search: true,
-  // a REST API from the same schema: QUERY or GET /api/users, GET /api/user/{id}, /api/openapi.json
-  rest: true,
+  // ...other global options go here
 });
 
 /*
@@ -54,7 +51,7 @@ const r = await rumble({
 // users can see and edit themselves
 r.abilityBuilder.users
   .allow(["read", "update", "delete"])
-  .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+  .when(({ userId }) => ({ where: { id: userId } }));
 
 // everyone can read posts
 r.abilityBuilder.posts.allow("read");
@@ -62,13 +59,13 @@ r.abilityBuilder.posts.allow("read");
 // only the author can update or delete a post
 r.abilityBuilder.posts
   .allow(["update", "delete"])
-  .when(({ userId }) => ({ where: (p) => p.authorId.eq(userId) }));
+  .when(({ userId }) => ({ where: { authorId: userId } }));
 
 // a condition can decide more elaborately: a filter, "allow" for everything, or nothing
 r.abilityBuilder.comments.allow("read").when(({ userId }) => {
-  if (userId === 1) return "allow";
-  if (userId === 2) return { where: (c) => c.post.authorId.eq(userId) };
-  return undefined;
+  if (userId === 1) return "allow"; // everything is allowed
+  if (userId === 2) return { where: { post: { authorId: userId } } }; // something allowed under a certain condition
+  return undefined; // nothing is allowed
 });
 
 // you can also grant only some columns, for every row or per condition
@@ -79,7 +76,10 @@ r.abilityBuilder.comments.allow("read").when(({ userId }) => {
 r.abilityBuilder.posts
   .filter("read")
   .prefetch(async ({ context: _context }) => ({ somePrefetch: "data" }))
-  .by(({ entities, prefetched: _prefetched }) => entities);
+  .by(({ entities, prefetched: _prefetched }) => {
+    // we could do some filtering based on what _prefetched contains
+    return entities;
+  });
 
 /*
 
@@ -90,23 +90,26 @@ r.abilityBuilder.posts
 
 const User = r.implementObject({
   table: "users",
-  fields: {
-    greeting: {
-      type: "String!",
-      args: { amount: "Int!" },
-      resolve: (user, { amount }) =>
-        `Hello ${user.name}, you have provided the number: ${amount}`,
-    },
-  },
+  fields: (t) => ({
+    // some custom field, next to the default ones
+    greeting: t.field({
+      type: "String",
+
+      args: { amount: { type: "Int", nullable: true, description: "abc" } },
+      resolve: ({ parent: user, args: { amount } }) => {
+        // return {text: `Hello ${user.name}, you have provided the number: ${amount}`};
+        return `Hello ${user.name}, you have provided the number: ${amount}`;
+      },
+    }),
+  }),
 });
 const Post = r.implementObject({ table: "posts" });
 r.implementObject({ table: "comments" });
 
 /*
 
-  Queries: `implementQuery` adds a list query with where, orderBy, limit and offset arguments
-  (`users`), a single row query (`user(id)`), and a subscription twin of both
-  (`subscription { users }` sends the result again whenever it may have changed).
+  Queries: `implementQuery` adds a list query with where, orderBy, limit and offset arguments,
+  and a single row query, and a subscription twin of both.
 
 */
 
@@ -118,9 +121,9 @@ r.implementCount({ table: "posts" });
 // your own queries read through the caller's abilities with the `db` tool
 r.queryField("postsOfAuthor", {
   type: [Post],
-  args: { authorId: "Int!" },
-  resolve: (_root, { authorId }, _ctx, { db }) =>
-    db.posts.findMany({ where: (p) => p.authorId.eq(authorId) }),
+  args: { authorId: "Int" },
+  resolve: ({ args: { authorId }, db }) =>
+    db.posts.findMany({ where: { authorId } }),
 });
 
 /*
@@ -132,10 +135,10 @@ r.queryField("postsOfAuthor", {
 
 r.mutationField("updateUsername", {
   type: User,
-  args: { userId: "Int!", newName: "String!" },
-  resolve: async (_root, { userId, newName }, _ctx, { db }) => {
+  args: { userId: "Int", newName: "String" },
+  resolve: async ({ args: { userId, newName }, db }) => {
     const [user] = await db.users.update({
-      where: (u) => u.id.eq(userId),
+      where: { id: userId },
       set: { name: newName },
     });
     if (!user) {
@@ -147,8 +150,8 @@ r.mutationField("updateUsername", {
 
 // your own drizzle queries and rumble's writes can share one transaction
 r.mutationField("deleteOwnPosts", {
-  type: "Int!",
-  resolve: (_root, _args, { userId }, { transaction }) =>
+  type: "Int",
+  resolve: ({ context: { userId }, transaction }) =>
     transaction(async ({ db, abilities, drizzle }) => {
       // the caller's ability as a drizzle condition
       const canDelete = await abilities.posts.sql("delete");
@@ -157,7 +160,7 @@ r.mutationField("deleteOwnPosts", {
         columns: { id: true },
       });
       const deleted = await db.posts.delete({
-        where: (p) => p.id.in(own.map((p) => p.id)),
+        where: { id: { in: own.map((p) => p.id) } },
       });
       return deleted.length;
     }),

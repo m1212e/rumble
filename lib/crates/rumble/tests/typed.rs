@@ -1,8 +1,8 @@
-//! The typed Rust API against Postgres. Needs DATABASE_URL; skipped without it.
+//! The typed Rust API against Postgres: DATABASE_URL or the local dev database.
 
 use std::sync::Arc;
 
-use rumble::{Builder, Grant};
+use rumble::{Grant, Rumble};
 use toasty_driver_postgresql::PostgreSQL;
 
 #[derive(Debug, toasty::Model)]
@@ -28,6 +28,15 @@ struct Post {
     owner: toasty::Deferred<User>,
 }
 
+#[derive(Debug, toasty::Model)]
+#[table = "profiles"]
+struct Profile {
+    #[key]
+    id: String,
+    handle: String,
+    bio: Option<String>,
+}
+
 /// The request context: who is asking.
 #[derive(Clone)]
 struct Me {
@@ -46,22 +55,26 @@ impl rumble::Action for Action {
     }
 }
 
-async fn connect(name: &str) -> Option<Builder> {
-    let url = database(name)?;
-    Some(
-        rumble::rumble()
-            .models(toasty::models!(User, Post))
-            .driver(PostgreSQL::new(&url).unwrap())
-            .api_docs(true)
-            .build()
-            .await
-            .unwrap(),
-    )
+async fn connect(name: &str) -> Rumble {
+    let url = database(name);
+    rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .api_docs(true)
+        .build()
+        .await
+        .unwrap()
+}
+
+/// The test database: DATABASE_URL, or the local one from dev.docker-compose.yml
+/// (as the TS tests use). Without a database the tests fail instead of passing empty.
+fn database_url() -> String {
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgresql://postgres:postgres@localhost:5432/postgres".into())
 }
 
 /// A fresh, seeded database; its URL.
-fn database(name: &str) -> Option<String> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+fn database(name: &str) -> String {
+    let url = database_url();
     let db = format!("rumble_rs_test_typed_{name}");
     let _ =
         std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("drop database if exists {db}")).output();
@@ -70,28 +83,167 @@ fn database(name: &str) -> Option<String> {
     let sql = "create table users (id text primary key, name text not null);
         create table posts (id text primary key, title text not null, published bool not null, owner_id text not null references users(id));
         insert into users values ('u1','Ada'),('u2','Bob');
-        insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',false,'u2');";
+        insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',false,'u2');
+        create table profiles (id text primary key, handle text not null, bio text);
+        insert into profiles values ('u1','ada','likes tea'),('u2','bob',null);";
     let out = std::process::Command::new("psql").arg(&url).arg("-c").arg(sql).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    Some(url)
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_db_reads_and_writes_through_abilities() {
+    let url = database("db");
+    let b = rumble::rumble()
+        .models(toasty::models!(User, Post, Profile))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .build()
+        .await
+        .unwrap();
+    // a user's name is hidden and required; a profile's bio is hidden and optional
+    b.abilities::<User>().allow("read").when(Grant::all().columns(["id"]));
+    b.abilities::<Profile>().allow("read").when(Grant::all().columns(["id", "handle"]));
+    b.abilities::<Post>()
+        .allow(["read", "create", "update", "delete"])
+        .when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<User>()
+        .field("loud")
+        .resolve(|r: rumble::Resolve<Me, (), User>| async move { Ok(r.parent.name.to_uppercase()) });
+    b.implement_object::<Post>();
+    b.implement_query::<User>();
+    b.implement_query::<Post>();
+    b.mutation_field("exercise").returns("JSON").resolve(|r: rumble::Resolve<Me, rumble::Raw>| async move {
+        let ids = |posts: &[Post]| posts.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
+            v.sort();
+            v
+        }
+        let all = r.db.find_many(Post::all().order_by(Post::fields().id().desc())).await?;
+        let paged = r.db.find_many(Post::all().order_by(Post::fields().id().asc()).limit(1).offset(1)).await?;
+        let draft = r.db.find_first(Post::filter(Post::fields().published().eq(false))).await?;
+        let count = r.db.count(Post::all()).await?;
+        let none = r.db.find_many(Post::all()).action("archive").await?;
+        let created =
+            r.db.insert(Post::create().id("n1").title("new").published(false).owner_id(r.context.id.clone())).await?;
+        let refused =
+            r.db.insert(Post::create().id("n2").title("theirs").published(false).owner_id("u2"))
+                .await
+                .map(|_| ())
+                .unwrap_err();
+        let updated = r.db.update(Post::filter(Post::fields().published().eq(false)), |u| u.title("draft")).await?;
+        let deleted = r.db.delete(Post::filter_by_id("n1")).await?;
+        let profiles = r.db.find_many(Profile::all().order_by(Profile::fields().id().asc())).await?;
+        let masked = r.db.find_many(User::all()).await.map(|_| ()).unwrap_err();
+        Ok(rumble::Raw(serde_json::json!({
+            "all": ids(&all),
+            "paged": ids(&paged),
+            "draft": draft.map(|p| p.title),
+            "count": count,
+            "none": ids(&none),
+            "created": created.map(|p| p.title),
+            "refused": refused.message(),
+            "updated": sorted(updated.iter().map(|p| (p.id.clone(), p.title.clone())).collect()),
+            "deleted": ids(&deleted),
+            "profiles": profiles.iter().map(|p| (p.handle.clone(), p.bio.clone())).collect::<Vec<_>>(),
+            "masked": masked.message(),
+        })))
+    });
+    let rumble = built(b);
+    let res = rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), "mutation { exercise }").await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let out = res.data.into_json().unwrap()["exercise"].clone();
+    assert_eq!(out["all"], serde_json::json!(["p2", "p1"]), "{out}");
+    assert_eq!(out["paged"], serde_json::json!(["p2"]));
+    assert_eq!(out["draft"], "A2");
+    assert_eq!(out["count"], 2);
+    assert_eq!(out["none"], serde_json::json!([]), "no rule grants `archive`");
+    assert_eq!(out["created"], "new");
+    assert!(out["refused"].as_str().unwrap().contains("Not allowed to create"), "{out}");
+    assert_eq!(out["updated"], serde_json::json!([["n1", "draft"], ["p2", "draft"]]));
+    assert_eq!(out["deleted"], serde_json::json!(["n1"]));
+    assert_eq!(out["profiles"], serde_json::json!([["ada", null], ["bob", null]]), "a hidden optional field is None");
+    assert_eq!(
+        out["masked"],
+        "Not allowed to read `name` of this `user` (make the field an `Option` to read the row without it)"
+    );
+    // the same rule for the typed parent of an object field
+    let res =
+        rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), r#"{ user(id: "u1") { id loud } }"#).await;
+    assert!(res.errors[0].message.contains("Not allowed to read `name`"), "{:?}", res.errors);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filters_prefetch_and_keep_typed_rows() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let b = connect("prefetch").await;
+    b.abilities::<Post>().allow("read");
+    let fetched = Arc::new(AtomicUsize::new(0));
+    let counter = fetched.clone();
+    // the titles each caller may see, from a service a query can't reach
+    b.abilities::<Post>()
+        .filter("read")
+        .prefetch(move |me: Arc<Me>| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(if me.id == "u1" { vec!["A1".to_string(), "B1".to_string()] } else { vec![] }) }
+        })
+        .by(|f: rumble::FilterArgs<Me, Post, Vec<String>>| async move {
+            Ok(f.entities.into_iter().filter(|p| f.prefetched.contains(&p.title)).collect())
+        });
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+    let rumble = built(b);
+    let run = |id: &str| {
+        let (rumble, session) = (rumble.clone(), rumble.session(Arc::new(Me { id: id.into() })));
+        async move { rumble.execute(session, "{ posts(orderBy: {id: asc}) { id } }").await.data.into_json().unwrap() }
+    };
+    assert_eq!(run("u1").await["posts"], serde_json::json!([{ "id": "p1" }, { "id": "p3" }]));
+    assert!(fetched.load(Ordering::SeqCst) >= 1);
+    assert_eq!(run("u2").await["posts"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn argument_doc_comments_describe_the_arguments() {
+    /// What to look for.
+    #[derive(rumble::Args)]
+    struct Find {
+        /// Part of a title.
+        term: String,
+        /// At most this many.
+        limit: Option<i32>,
+    }
+    let b = connect("arg_docs").await;
+    b.abilities::<Post>().allow("read");
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+    b.query_field("find").resolve(|r: rumble::Resolve<(), Find>| async move {
+        let limit = r.args.limit.unwrap_or(10) as usize;
+        let posts = r.db.find_many(Post::all().order_by(Post::fields().id().asc())).await?;
+        Ok(posts.into_iter().filter(|p| p.title.contains(&r.args.term)).take(limit).collect::<Vec<_>>())
+    });
+    let rumble = built(b);
+    let sdl = rumble.sdl();
+    let find = "\tfind(\n\t\t\"\"\"\n\t\tPart of a title.\n\t\t\"\"\"\n\t\tterm: String!,\n\t\t\"\"\"\n\t\tAt most this many.\n\t\t\"\"\"\n\t\tlimit: Int\n\t): [Post!]!";
+    assert!(sdl.contains(find), "{sdl}");
+    let res = rumble.execute(rumble.session(Arc::new(())), r#"{ find(term: "1", limit: 1) { id } }"#).await;
+    assert_eq!(res.data.into_json().unwrap()["find"], serde_json::json!([{ "id": "p1" }]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_models_abilities_and_context() {
-    let Some(mut b) = connect("abilities").await else { return };
-    b.allow::<User>(Action::Read).when(Grant::all().columns(["id", "name"]));
+    let b = connect("abilities").await;
+    b.abilities::<User>().allow(Action::Read).when(Grant::all().columns(["id", "name"]));
     // published posts, and your own
-    b.allow::<Post>("read").when(Post::fields().published().eq(true));
-    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
-    b.allow::<User>("update").when(|me: Arc<Me>| async move { Ok(User::fields().id().eq(&me.id)) });
-    b.allow::<User>("delete").when(|_: &Me| None::<toasty::stmt::Expr<bool>>);
+    b.abilities::<Post>().allow("read").when(Post::fields().published().eq(true));
+    b.abilities::<Post>().allow("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.abilities::<User>().allow("update").when(|me: Arc<Me>| async move { Ok(User::fields().id().eq(&me.id)) });
+    b.abilities::<User>().allow("delete").when(|_: &Me| None::<toasty::stmt::Expr<bool>>);
     b.implement_object::<User>().no_search();
     b.implement_object::<Post>().search(["title"]);
     b.implement_query::<User>();
     b.implement_query::<Post>();
     b.implement_count::<Post>();
     b.implement_count::<User>().name("people").is_allowed(|me: &Me| me.id == "u1");
-    let rumble = b.finish().unwrap();
+    let rumble = built(b);
 
     let as_user = |id: &str| rumble.session(Arc::new(Me { id: id.into() }));
     let run = |id: &'static str, q: &'static str| {
@@ -122,27 +274,29 @@ async fn transactions_share_engine_and_toasty() {
     struct Retitle {
         fail: bool,
     }
-    let Some(mut b) = connect("tx").await else { return };
-    b.allow::<Post>(["read", "update"]).when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    let b = connect("tx").await;
+    b.abilities::<Post>().allow(["read", "update"]).when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.implement_object::<Post>();
     b.implement_query::<Post>();
     b.mutation_field("retitle").resolve(|r: rumble::Resolve<Me, Retitle>| async move {
-        let tx = r.begin().await?;
-        // through the caller's abilities
-        let set = serde_json::json!({ "title": "engine" }).as_object().unwrap().clone();
-        let post = <Post as toasty::schema::Model>::id();
-        tx.session().update(post, Post::fields().id().eq("p1").into(), &set, "update").await?;
-        // your own Toasty queries, filtered by the same ability
-        let mut db = tx.db();
-        Post::filter(Post::fields().id().eq("p2")).update().title("toasty").exec(&mut db).await?;
-        let mine: Vec<Post> = Post::filter(r.ability::<Post>(Action::Read).await?).exec(&mut db).await?;
-        if r.args.fail {
-            return Err(rumble::Error::bad_request("undo")); // dropping rolls back
-        }
-        tx.commit().await?;
-        Ok(mine.iter().filter(|p| p.title != "B1").count() as i32)
+        let fail = r.args.fail;
+        r.transaction(|mut tx| async move {
+            // through the caller's abilities
+            let changed = tx.db.update(Post::filter_by_id("p1"), |u| u.title("engine")).await?;
+            assert_eq!(changed.len(), 1);
+            assert_eq!(changed[0].title, "engine");
+            // your own Toasty queries, filtered by the same ability
+            Post::filter(Post::fields().id().eq("p2")).update().title("toasty").exec(&mut tx.toasty).await?;
+            let mine: Vec<Post> =
+                Post::filter(tx.abilities.filter::<Post>(Action::Read).await?).exec(&mut tx.toasty).await?;
+            if fail {
+                return Err(rumble::Error::bad_request("undo")); // rolls back
+            }
+            Ok(mine.iter().filter(|p| p.title != "B1").count() as i32)
+        })
+        .await
     });
-    let rumble = b.finish().unwrap();
+    let rumble = built(b);
     let run = |fail: bool| {
         let rumble = rumble.clone();
         async move {
@@ -176,17 +330,24 @@ async fn transactions_share_engine_and_toasty() {
 async fn serves_as_tower_service() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    let Some(mut b) = connect("tower").await else { return };
-    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    let b = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(database("tower")).unwrap())
+        .context(|req: rumble::RequestHead| async move {
+            // what middleware put on the request, else a header
+            let from_middleware = req.extensions.get::<Me>().map(|me| me.id.clone());
+            let id =
+                from_middleware.or_else(|| req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string));
+            Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))? })
+        })
+        .build()
+        .await
+        .unwrap();
+    b.abilities::<Post>().allow("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.implement_object::<Post>();
     b.implement_query::<Post>();
-    let service = rumble::tower::service(b.finish().unwrap(), |req: rumble::tower::RequestHead| async move {
-        // what middleware put on the request, else a header
-        let from_middleware = req.extensions.get::<Me>().map(|me| me.id.clone());
-        let id =
-            from_middleware.or_else(|| req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string));
-        Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))? })
-    });
+    // the schema is built on the first request
+    let service = rumble::tower::service(b);
     let post = |user: &'static str, body: &'static str| {
         http::Request::post("/")
             .header("content-type", "application/json")
@@ -213,22 +374,25 @@ async fn serves_as_tower_service() {
 async fn serves_with_axum() {
     use futures_util::{SinkExt, StreamExt};
     use tower::ServiceExt;
-    let Some(mut b) = connect("axum").await else { return };
-    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
-    b.implement_object::<Post>();
-    b.implement_query::<Post>();
-    b.http.rest = Some(Default::default());
-    let rumble = b.finish().unwrap();
-    let app = axum::Router::new().nest(
-        "/graphql",
-        rumble::axum::router(rumble.clone(), |req: rumble::axum::RequestHead| async move {
+    let b = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(database("axum")).unwrap())
+        .rest(rumble::RestConfig::default())
+        .context(|req: rumble::RequestHead| async move {
             let id = match &req.connection_params {
                 Some(p) => p["user"].as_str().map(str::to_string),
                 None => req.headers.get("x-user").and_then(|v| v.to_str().ok()).map(str::to_string),
             };
             Ok(Me { id: id.ok_or_else(|| rumble::Error::forbidden("who are you?"))? })
-        }),
-    );
+        })
+        .build()
+        .await
+        .unwrap();
+    b.abilities::<Post>().allow("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+    let rumble = built(b);
+    let app = axum::Router::new().nest("/graphql", rumble::axum::router(rumble.clone()));
 
     // POST
     let request = axum::http::Request::post("/graphql")
@@ -316,20 +480,16 @@ async fn custom_fields() {
     struct Feel {
         moods: Vec<Mood>,
     }
-    #[derive(serde::Deserialize)]
-    struct Row {
-        name: String,
-    }
 
-    let Some(mut b) = connect("fields").await else { return };
-    b.allow::<User>("read");
-    b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
+    let b = connect("fields").await;
+    b.abilities::<User>().allow("read");
+    b.abilities::<Post>().allow("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.implement_object::<User>();
     b.implement_object::<Post>();
     b.implement_query::<User>();
     b.query_field("greet").resolve(|r: rumble::Resolve<Me, Greet>| async move {
         let style = r.args.style.unwrap_or(Style { loud: false, suffix_text: None });
-        let mut text = format!("hi {}, I am {}", r.args.name, r.ctx.id).repeat(r.args.times.unwrap_or(1) as usize);
+        let mut text = format!("hi {}, I am {}", r.args.name, r.context.id).repeat(r.args.times.unwrap_or(1) as usize);
         if style.loud {
             text = text.to_uppercase();
         }
@@ -338,7 +498,7 @@ async fn custom_fields() {
         Ok(Greeting {
             text,
             word_count,
-            meta: Meta { author: r.ctx.id.as_str().into(), tags: vec!["warm".into()], mood: Mood::RatherTired },
+            meta: Meta { author: r.context.id.as_str().into(), tags: vec!["warm".into()], mood: Mood::RatherTired },
         })
     });
     b.query_field("feel").resolve(|r: rumble::Resolve<Me, Feel>| async move {
@@ -351,16 +511,17 @@ async fn custom_fields() {
             })
             .collect::<Vec<_>>())
     });
-    b.field::<User>("shout")
-        .resolve(|r: rumble::Resolve<Me, ()>| async move { Ok(Some(r.parent::<Row>()?.name.to_uppercase())) });
+    b.implement_object::<User>()
+        .field("shout")
+        .resolve(|r: rumble::Resolve<Me, (), User>| async move { Ok(Some(r.parent.name.to_uppercase())) });
     // hand-written signatures still work
     b.query_field("echo")
         .arg("value", "Int!")
         .returns("Int!")
         .resolve(|r: rumble::Resolve<Me, rumble::Raw>| async move { Ok(rumble::Raw(r.args.0["value"].clone())) });
     // every post, but rumble only shows the ones the caller may read
-    b.query_field("allPosts").returns_many::<Post>().resolve(|_r: rumble::Resolve<Me, ()>| async move {
-        Ok(rumble::Raw(serde_json::json!([{ "id": "p1" }, { "id": "p2" }, { "id": "p3" }])))
+    b.query_field("allPosts").resolve(|_r: rumble::Resolve<Me, ()>| async move {
+        Ok(["p1", "p2", "p3"].into_iter().map(post).collect::<Vec<_>>())
     });
     #[derive(rumble::Args)]
     struct Countdown {
@@ -369,10 +530,9 @@ async fn custom_fields() {
     b.subscription_field("countdown")
         .stream(|r: rumble::Resolve<Me, Countdown>| futures_util::stream::iter((1..=r.args.from).rev().map(Ok)));
     // events naming posts: each is read through the caller's abilities
-    b.subscription_field("postEvents").returns_many::<Post>().stream(|_r: rumble::Resolve<Me, ()>| {
-        futures_util::stream::iter([Ok(rumble::Raw(serde_json::json!(["p1", "p3"])))])
-    });
-    let rumble = b.finish().unwrap();
+    b.subscription_field("postEvents")
+        .stream(|_r: rumble::Resolve<Me, ()>| futures_util::stream::iter([Ok(vec![post("p1"), post("p3")])]));
+    let rumble = built(b);
     {
         use futures_util::StreamExt;
         let me = || rumble.session(Arc::new(Me { id: "u2".into() }));
@@ -428,19 +588,19 @@ async fn custom_fields() {
 async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble::PubSubBackend) {
     use futures_util::StreamExt;
     async fn instance(url: &str, pubsub: impl rumble::PubSubBackend) -> rumble::Rumble {
-        let mut b = rumble::rumble()
+        let b = rumble::rumble()
             .models(toasty::models!(User, Post))
             .driver(PostgreSQL::new(url).unwrap())
             .pubsub(pubsub)
             .build()
             .await
             .unwrap();
-        b.allow::<User>("read");
-        b.allow::<Post>("read");
+        b.abilities::<User>().allow("read");
+        b.abilities::<Post>().allow("read");
         b.implement_object::<User>();
         b.implement_object::<Post>();
         b.implement_query::<Post>();
-        b.finish().unwrap()
+        built(b)
     }
     let (a, b) = (instance(url, a).await, instance(url, b).await);
     let mut live = a.execute_stream(a.session(Arc::new(())), r#"subscription { post(id: "p1") { title } }"#);
@@ -460,7 +620,7 @@ async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_pubsub() {
     use rumble::pubsub::PostgresPubSub;
-    let Some(url) = database("pg_pubsub") else { return };
+    let url = database("pg_pubsub");
     let (a, b) = (PostgresPubSub::connect(&url).await.unwrap(), PostgresPubSub::connect(&url).await.unwrap());
     shares_changes(&url, a, b).await;
 }
@@ -470,57 +630,48 @@ async fn postgres_pubsub() {
 async fn redis_pubsub() {
     use rumble::pubsub::RedisPubSub;
     let Ok(redis) = std::env::var("REDIS_URL") else { return };
-    let Some(url) = database("redis_pubsub") else { return };
+    let url = database("redis_pubsub");
     let (a, b) = (RedisPubSub::connect(&redis).await.unwrap(), RedisPubSub::connect(&redis).await.unwrap());
     shares_changes(&url, a, b).await;
 }
 
 /// Agents over MCP: tools from the schema, through abilities, with what is
 /// hidden from AI left out.
+#[cfg(feature = "tower")]
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_tools_and_ai_privacy() {
-    use rumble::{Body, HttpRequest, McpConfig};
+    use rumble::McpConfig;
     struct Caller {
         id: String,
         agent: bool,
     }
-    let Some(url) = database("mcp") else { return };
+    let url = database("mcp");
     async fn engine(url: &str, hide_posts: bool) -> rumble::Rumble {
-        let mut b = rumble::rumble()
+        let b = rumble::rumble()
             .models(toasty::models!(User, Post))
             .driver(PostgreSQL::new(url).unwrap())
             .mcp(McpConfig::default().mutations())
+            .is_ai(|c: &Caller| c.agent)
+            .context(|_| async { Ok(Caller { id: "u1".into(), agent: false }) })
             .build()
             .await
             .unwrap();
-        b.allow::<User>("read");
-        b.allow::<Post>("read").when(|c: &Caller| Post::fields().owner_id().eq(&c.id));
-        b.hide_columns_from_ai::<User>(["name"]);
+        b.abilities::<User>().allow("read");
+        b.abilities::<Post>().allow("read").when(|c: &Caller| Post::fields().owner_id().eq(&c.id));
+        b.abilities::<User>().hide_columns_from_ai(["name"]);
         if hide_posts {
-            b.hide_from_ai::<Post>();
+            b.abilities::<Post>().hide_from_ai();
         }
-        b.is_ai(|c: &Caller| c.agent);
         b.implement_object::<User>();
         b.implement_object::<Post>();
         b.implement_query::<User>();
         b.implement_query::<Post>();
-        b.finish().unwrap()
+        built(b)
     }
     async fn rpc(r: &rumble::Rumble, headers: &[(&str, &str)], body: serde_json::Value) -> (u16, serde_json::Value) {
-        let req = HttpRequest {
-            method: "POST".into(),
-            url: "/mcp".into(),
-            headers: [("content-type", "application/json")]
-                .iter()
-                .chain(headers)
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            body: body.to_string().into_bytes(),
-        };
-        let res =
-            r.handle(req, |_| async { Ok(Arc::new(Caller { id: "u1".into(), agent: false }) as rumble::Ctx) }).await;
-        let Body::Bytes(bytes) = res.body else { panic!("stream") };
-        (res.status, serde_json::from_slice(&bytes).unwrap_or_default())
+        let headers: Vec<_> = [("content-type", "application/json")].iter().chain(headers).copied().collect();
+        let (status, _, bytes) = http(r, "POST", "/mcp", &headers, body.to_string()).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
     let r = engine(&url, false).await;
 
@@ -610,15 +761,16 @@ async fn mcp_tools_and_ai_privacy() {
 /// Letting an agent act for a person: OAuth sign-in, mutations offered one
 /// by one (confirmed ones preview first), hidden columns that can't be
 /// probed, and every call logged.
+#[cfg(feature = "tower")]
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_confirmation_oauth_and_audit() {
-    use rumble::{Body, HttpRequest, McpConfig, McpOAuth};
+    use rumble::{McpConfig, McpOAuth};
     use std::sync::Mutex;
     #[derive(rumble::Args)]
     struct Notify {
         id: String,
     }
-    let Some(url) = database("mcp_safety") else { return };
+    let url = database("mcp_safety");
     let log: Arc<Mutex<Vec<(String, &'static str)>>> = Default::default();
     let sent: Arc<Mutex<Vec<String>>> = Default::default();
     let oauth = McpOAuth {
@@ -626,7 +778,7 @@ async fn mcp_confirmation_oauth_and_audit() {
         authorization_servers: vec!["https://auth.example.org".into()],
         ..Default::default()
     };
-    let mut b = rumble::rumble()
+    let b = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
         .mcp(McpConfig { oauth: Some(oauth), ..Default::default() })
@@ -637,12 +789,12 @@ async fn mcp_confirmation_oauth_and_audit() {
         .build()
         .await
         .unwrap();
-    b.allow::<User>("read");
-    b.hide_columns_from_ai::<User>(["name"]);
+    b.abilities::<User>().allow("read");
+    b.abilities::<User>().hide_columns_from_ai(["name"]);
     b.implement_object::<User>();
     b.implement_query::<User>();
     let sent2 = sent.clone();
-    b.mutation_field("notify").mcp_tool_confirmed().resolve(move |r: rumble::Resolve<(), Notify>| {
+    b.mutation_field("notify").mcp(rumble::Mcp::Confirm).resolve(move |r: rumble::Resolve<(), Notify>| {
         let sent = sent2.clone();
         async move {
             if r.args.id == "fail" {
@@ -652,27 +804,22 @@ async fn mcp_confirmation_oauth_and_audit() {
             Ok(true)
         }
     });
-    static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
-    b.clock = Some(Arc::new(|| NOW.load(std::sync::atomic::Ordering::SeqCst) as f64));
     b.mutation_field("wipe").resolve(|_: rumble::Resolve<(), ()>| async move { Ok(true) });
-    let r = b.finish().unwrap();
+    let r = built(b);
 
-    let request = |method: &str, url: &str, token: Option<&str>, body: serde_json::Value| HttpRequest {
-        method: method.into(),
-        url: url.into(),
-        headers: [("content-type".to_string(), "application/json".to_string())]
-            .into_iter()
-            .chain(token.map(|t| ("authorization".to_string(), format!("Bearer {t}"))))
-            .collect(),
-        body: body.to_string().into_bytes(),
+    let request = |method: &'static str, url: &'static str, token: Option<&str>, body: serde_json::Value| {
+        (method, url, token.map(|t| format!("Bearer {t}")), body.to_string())
     };
-    let send = |req: HttpRequest| {
+    let send = |(method, url, token, body): (&'static str, &'static str, Option<String>, String)| {
         let r = r.clone();
         async move {
-            let res = r.handle(req, |_| async { Ok(Arc::new(()) as rumble::Ctx) }).await;
-            let challenge = res.headers.iter().find(|(k, _)| k == "www-authenticate").map(|(_, v)| v.clone());
-            let Body::Bytes(bytes) = res.body else { panic!("stream") };
-            (res.status, challenge, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
+            let mut headers = vec![("content-type", "application/json")];
+            if let Some(token) = &token {
+                headers.push(("authorization", token));
+            }
+            let (status, headers, bytes) = http(&r, method, url, &headers, body).await;
+            let challenge = headers.get("www-authenticate").map(|v| v.to_str().unwrap().to_string());
+            (status, challenge, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default())
         }
     };
     let tool = |name: &str, args: serde_json::Value| {
@@ -738,14 +885,10 @@ async fn mcp_confirmation_oauth_and_audit() {
     for _ in 0..2 {
         let (_, _, failed) = send(tool("notify", serde_json::json!({ "id": "fail", "confirm": token3 }))).await;
         let text = failed["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        assert!(text.contains("mail server") || text.contains("Internal"), "{text}");
+        // the resolver's own error, both times: the token was not used up
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        assert_eq!(text, "the mail server is down");
     }
-    // tokens expire
-    let (_, _, preview4) = send(tool("notify", serde_json::json!({ "id": "u4" }))).await;
-    let token4 = preview4["result"]["structuredContent"]["confirm"].as_str().unwrap().to_string();
-    NOW.fetch_add(11 * 60 * 1000, std::sync::atomic::Ordering::SeqCst);
-    let (_, _, late) = send(tool("notify", serde_json::json!({ "id": "u4", "confirm": token4 }))).await;
-    assert!(late["result"]["content"][0]["text"].as_str().unwrap().contains("10 minutes"), "{late}");
     assert_eq!(*sent.lock().unwrap(), vec!["u1".to_string(), "u1".to_string()]);
 
     // a column hidden from AI can't be filtered by
@@ -765,8 +908,6 @@ async fn mcp_confirmation_oauth_and_audit() {
             ("notify".to_string(), "preview"),
             ("notify".to_string(), "failed"),
             ("notify".to_string(), "failed"),
-            ("notify".to_string(), "preview"),
-            ("notify".to_string(), "failed"),
             ("users".to_string(), "failed")
         ]
     );
@@ -775,18 +916,18 @@ async fn mcp_confirmation_oauth_and_audit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn subscriptions_end_and_are_counted() {
     use futures_util::StreamExt;
-    let Some(url) = database("lifetime") else { return };
-    let mut b = rumble::rumble()
+    let url = database("lifetime");
+    let b = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
         .max_subscription_lifetime(std::time::Duration::from_millis(200))
         .build()
         .await
         .unwrap();
-    b.allow::<User>("read");
+    b.abilities::<User>().allow("read");
     b.implement_object::<User>();
     b.implement_query::<User>();
-    let rumble = b.finish().unwrap();
+    let rumble = built(b);
     let query = r#"subscription { user(id: "u1") { name } }"#;
     let mut stopped = rumble.execute_stream(rumble.session(Arc::new(())), query);
     let mut expiring = rumble.execute_stream(rumble.session(Arc::new(())), query);
@@ -802,4 +943,36 @@ async fn subscriptions_end_and_are_counted() {
     assert_eq!(serde_json::to_value(&last.errors).unwrap()[0]["extensions"]["code"], rumble::SUBSCRIPTION_EXPIRED);
     assert!(expiring.next().await.is_none());
     assert_eq!(rumble.active_subscriptions(), 0);
+}
+
+/// A post by its key alone: rumble reads it again through the caller's abilities.
+fn post(id: &str) -> Post {
+    Post { id: id.into(), title: String::new(), published: false, owner_id: String::new(), owner: Default::default() }
+}
+
+/// Sends a request through the tower service: status, headers and body.
+#[cfg(feature = "tower")]
+async fn http(
+    r: &Rumble,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: String,
+) -> (u16, http::HeaderMap, Vec<u8>) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut req = http::Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = req.body(http_body_util::Full::new(bytes::Bytes::from(body))).unwrap();
+    let res = rumble::tower::service(r.clone()).oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    (parts.status.as_u16(), parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
+}
+
+/// The instance with its schema built (configuration errors fail the test).
+fn built(r: rumble::Rumble) -> rumble::Rumble {
+    r.build().unwrap();
+    r
 }

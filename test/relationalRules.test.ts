@@ -124,9 +124,9 @@ describe("relational rules", async () => {
     const UserRef = { table: "users", name: "User" } as const;
     const newOwner = data.users[5]!;
     rumble.mutationField("markPost", {
-      type: "Boolean!",
+      type: "Boolean",
       // reads the user rules (nobody matches yet), then marks a post
-      resolve: async (_root, _args, _ctx, { db: rdb }) => {
+      resolve: async ({ db: rdb }) => {
         expect(await rdb.users.findMany({})).toEqual([]);
         await db
           .update(schema.posts)
@@ -141,7 +141,7 @@ describe("relational rules", async () => {
     });
     rumble.mutationField("readableUsers", {
       type: [UserRef as any],
-      resolve: (_root, _args, _ctx, { db: rdb }) => rdb.users.findMany({}),
+      resolve: ({ db: rdb }) => rdb.users.findMany({}),
     });
     const r: any = await build().executor({
       document: parse("mutation { markPost readableUsers { id } }"),

@@ -1,6 +1,6 @@
 /**
- * What went wrong, for clients: GraphQL puts it in `extensions.code`, and
- * REST and MCP answer with its HTTP status.
+ * Tells clients what kind of error a `RumbleError` is. GraphQL sends it as
+ * `extensions.code`; REST and MCP answer with the matching HTTP status.
  */
 export type RumbleErrorCode =
   | "BAD_REQUEST" // 400
@@ -9,9 +9,13 @@ export type RumbleErrorCode =
   | "NOT_FOUND"; // 404
 
 /**
- * An error meant for the client: its message is shown even in production,
- * where other errors read "Unexpected error.". Thrown from `context`, it
- * answers 401 unless it has another code.
+ * Throw it to send its message to the client. Other errors reach clients
+ * only as "Unexpected error.".
+ *
+ * @example
+ * ```ts
+ * throw new RumbleError("Admins only.", { code: "FORBIDDEN" });
+ * ```
  */
 export class RumbleError extends Error {
   readonly code?: RumbleErrorCode;

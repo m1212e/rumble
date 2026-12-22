@@ -4,9 +4,11 @@
 import { packChanges } from "#wasm";
 
 /**
- * Carries change announcements between instances. `publish`
- * sends one, `subscribe` delivers the ones of every instance, its own
- * included (rumble skips those) and returns a function that stops it.
+ * Shares changes between server instances, so subscriptions see writes made
+ * on any instance. Use `postgresPubSub` or `redisPubSub`, or implement it
+ * for another broker.
+ *
+ * `subscribe` returns a function that stops listening.
  */
 export type PubSub = {
   publish(message: string): void | Promise<void>;
@@ -32,12 +34,24 @@ type PgPool = {
 };
 
 /**
- * Postgres `LISTEN`/`NOTIFY`. Takes a `pg` pool; one of its connections
- * stays reserved for listening.
+ * Shares changes between instances over Postgres `LISTEN`/`NOTIFY`. Keeps
+ * one connection of the pool for listening.
+ *
+ * @example
+ * ```ts
+ * const r = await rumble({ db, pubsub: postgresPubSub(pool) });
+ * ```
  */
 export function postgresPubSub(
   pool: PgPool,
-  options: { channel?: string } = {},
+  options: {
+    /**
+     * The channel to share changes on. Use the same one on every instance.
+     *
+     * @default "rumble_changes"
+     */
+    channel?: string;
+  } = {},
 ): PubSub {
   const channel = options.channel ?? DEFAULT_CHANNEL;
   const ident = `"${channel.replaceAll('"', '""')}"`;
@@ -73,12 +87,22 @@ type RedisClient = {
 };
 
 /**
- * Redis pub/sub (node-redis or ioredis). Pass two connections, since a
- * subscribing connection cannot publish, e.g. `subscriber: publisher.duplicate()`.
+ * Shares changes between instances over Redis pub/sub. Needs two
+ * connections, since a subscribed connection cannot publish.
+ *
+ * @example
+ * ```ts
+ * const pubsub = redisPubSub({ publisher, subscriber: publisher.duplicate() });
+ * ```
  */
 export function redisPubSub(options: {
   publisher: RedisClient;
   subscriber: RedisClient;
+  /**
+   * The channel to share changes on. Use the same one on every instance.
+   *
+   * @default "rumble_changes"
+   */
   channel?: string;
 }): PubSub {
   const channel = options.channel ?? DEFAULT_CHANNEL;
@@ -103,9 +127,9 @@ export function redisPubSub(options: {
 }
 
 /**
- * Sends this instance's change announcements to `pubsub`. Changes made
- * while a publish is under way go out together next, merged per model and
- * packed into as few messages as fit (Postgres NOTIFY carries 8000 bytes).
+ * Publishes this instance's changes. Changes made while a publish is under
+ * way go out together next, packed into as few messages as fit (Postgres
+ * NOTIFY carries 8000 bytes).
  */
 export function batchedPublish(
   pubsub: PubSub,

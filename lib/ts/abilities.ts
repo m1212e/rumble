@@ -1,5 +1,6 @@
 // abilityBuilder: the rules of who may do what, handed to the engine.
 
+import { EmptyFilter } from "drizzle-orm";
 import { type EngineBuilder, GrantAnswer } from "#wasm";
 import type { ColumnInfo } from "./catalog";
 import { RumbleError } from "./error";
@@ -9,6 +10,7 @@ import type {
   AbilityCondition,
   AppFilterBuilder,
   Columns,
+  DrizzleWhere,
   FieldsOf,
   RowOf,
   TableKeys,
@@ -16,25 +18,74 @@ import type {
 
 type Fields = ReturnType<typeof createFields>;
 
-/** The per-table ability builders, `abilityBuilder.<table>`. */
+/**
+ * Defines who may do what, per table. Nothing is allowed until you allow it.
+ *
+ * @example
+ * ```ts
+ * r.abilityBuilder.users.allow("read");
+ * ```
+ */
 export type AbilityBuilder<DB, Ctx, Action extends string> = {
   [T in TableKeys<DB>]: {
+    /**
+     * Allows actions on this table, on every row unless you add `.when()`.
+     *
+     * @example
+     * ```ts
+     * r.abilityBuilder.posts.allow(["read", "update"]);
+     * ```
+     */
     allow(action: Action | readonly Action[]): {
+      /**
+       * Limits the rule, usually to the rows the request context may see.
+       * Return a `where` filter, and optionally `columns` or a `limit`.
+       *
+       * @example
+       * ```ts
+       * r.abilityBuilder.posts
+       *   .allow("read")
+       *   .when(({ userId }) => ({ where: { authorId: userId } }));
+       * ```
+       */
       when(
-        condition: AbilityCondition<FieldsOf<DB, T>, Ctx, RowOf<DB, T>>,
+        condition: AbilityCondition<
+          FieldsOf<DB, T>,
+          Ctx,
+          RowOf<DB, T>,
+          DrizzleWhere<DB, T>
+        >,
       ): void;
     };
+    /**
+     * Filters rows in your own code after they are read, for checks the
+     * database can't do.
+     *
+     * @example
+     * ```ts
+     * r.abilityBuilder.posts
+     *   .filter("read")
+     *   .by(({ entities }) => entities.filter((p) => p.published));
+     * ```
+     */
     filter(
       action: Action | readonly Action[],
     ): AppFilterBuilder<Ctx, RowOf<DB, T>>;
-    /** Hides these columns (or, without any, the whole table) from AI callers. */
+    /**
+     * Hides columns, or the whole table without arguments, from AI callers.
+     *
+     * @example
+     * ```ts
+     * r.abilityBuilder.users.hideFromAI(["email"]);
+     * ```
+     */
     hideFromAI(columns?: readonly (keyof RowOf<DB, T> & string)[]): void;
   };
 };
 
 /**
- * A filter from what users pass as `where`: a filter, or a function of
- * the table's fields returning one. `undefined` for none.
+ * Turns a user's `where` (a filter, a Drizzle filter object, or a function
+ * returning either) into a filter; `undefined` for none.
  */
 export function toFilter(
   fields: Fields,
@@ -45,6 +96,9 @@ export function toFilter(
   if (where instanceof Filter) return where;
   if (typeof where === "function")
     return toFilter(fields, table, where(fields.of(table)));
+  // Drizzle's relational query filter object
+  if (typeof where === "object" || where === EmptyFilter)
+    return fields.fromObject(table, where);
   throw new RumbleError(
     `rumble: expected a filter for "${table}", got ${JSON.stringify(where)}`,
   );
@@ -69,7 +123,10 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
   fields: Fields,
   ensureNotBuilt: (what: string) => void,
 ): AbilityBuilder<DB, Ctx, Action> {
-  const grant = (table: string, result: AbilityAnswer<any>): GrantAnswer => {
+  const grant = (
+    table: string,
+    result: AbilityAnswer<any, any, unknown>,
+  ): GrantAnswer => {
     if (result === "allow") return GrantAnswer.allow();
     if (result === undefined || result === null) return GrantAnswer.deny();
     if (result instanceof Filter)
@@ -83,11 +140,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
   };
 
   const tableBuilder = (table: string) => ({
-    /**
-     * Registers an application level filter: after a read, `by` gets the
-     * returned rows and answers with the ones to keep. `prefetch` runs first
-     * with the context only, e.g. to load permissions from another service.
-     */
+    /** Registers an application filter (documented on `AbilityBuilder`). */
     filter(action: Action | readonly Action[]) {
       ensureNotBuilt("filter()");
       const actions = (Array.isArray(action) ? action : [action]) as string[];
@@ -108,11 +161,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
         ...register(),
       };
     },
-    /**
-     * Hides columns from AI callers on every row, whatever their rules
-     * grant; without columns the whole table. MCP offers no tools or fields
-     * for what is hidden.
-     */
+    /** Hides columns or the table from AI callers (see `AbilityBuilder`). */
     hideFromAI(hidden?: readonly string[]) {
       ensureNotBuilt("hideFromAI()");
       builder.hideFromAI(table, hidden ? [...hidden] : undefined);
@@ -122,12 +171,8 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
       const actions = (Array.isArray(action) ? action : [action]) as string[];
       const rule = builder.allow(table, actions);
       return {
-        /**
-         * Restricts the rule. Pass the condition (`{ where, columns, limit }`)
-         * or a function of the request context and the table's fields that
-         * returns one, a filter, `"allow"` or nothing (grants nothing).
-         */
-        when(condition: AbilityCondition<any, Ctx>) {
+        /** Restricts the rule (documented on `AbilityBuilder`). */
+        when(condition: AbilityCondition<any, Ctx, any, unknown>) {
           if (typeof condition === "function") {
             builder.ruleDynamic(rule, async (ctx: Ctx) =>
               grant(table, await (condition as any)(ctx, fields.of(table))),

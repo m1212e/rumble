@@ -21,7 +21,7 @@ use futures_util::stream::{self, BoxStream};
 use tokio::sync::watch;
 
 use crate::session::Session;
-use crate::{Rumble, clone_response};
+use crate::{Engine, clone_response};
 
 type Response = async_graphql::Response;
 
@@ -106,7 +106,7 @@ enum State {
     Done,
 }
 
-impl Rumble {
+impl Engine {
     /// A subscription that shares its runs with equal ones where it can.
     pub(crate) fn shared(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
         let this = self.clone();

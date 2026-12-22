@@ -22,7 +22,7 @@ use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse, query_params};
-use crate::{Error, Rumble};
+use crate::{Engine, Error};
 
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -292,7 +292,7 @@ pub(crate) fn json_response(status: u16, body: &Json) -> HttpResponse {
     HttpResponse::new(status, "application/json; charset=utf-8", body.to_string())
 }
 
-impl Rumble {
+impl Engine {
     /// Answers a request for a path under `config.base_path`.
     pub(crate) async fn rest(
         &self,
@@ -687,7 +687,7 @@ pub(crate) fn output_schema(
     json!({ "type": "object", "properties": props, "description": description })
 }
 
-impl Rumble {
+impl Engine {
     /// The status and message answering a request whose context failed;
     /// internal errors are reported and masked like any other.
     pub(crate) fn context_failure(&self, e: &Error) -> (u16, String) {
@@ -713,7 +713,7 @@ impl Rumble {
 const WEBHOOKS: &str = "Webhooks";
 const OTHER: &str = "Other";
 
-impl Rumble {
+impl Engine {
     fn has_subscriptions(&self) -> bool {
         self.routes.iter().any(|r| r.kind == Kind::Subscription)
     }

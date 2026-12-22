@@ -47,6 +47,14 @@ async function take<T>(it: AsyncIterator<T>, n: number, ms = 5000) {
   return out;
 }
 
+/** Whether the iterator yields within `ms`. */
+async function yields<T>(it: AsyncIterator<T>, ms = 300) {
+  return Promise.race([
+    it.next().then(() => true),
+    new Promise<boolean>((r) => setTimeout(() => r(false), ms)),
+  ]);
+}
+
 describe("deep per-row rules", async () => {
   const a = await app();
   const me = "user-0-10"; // a delegate of conference 0
@@ -159,6 +167,10 @@ describe("a conference following one query subscription", async () => {
     console.log(
       `fan-out: ${delegates} delegates updated in ${ms.toFixed(0)} ms, ${reads.length} reads, ${a.r.sharedSubscriptionGroups()} groups`,
     );
+    // every delegate is a group of its own (own context), but their runs are
+    // batched: without batching this is one read per delegate
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.length).toBeLessThan(delegates / 4);
     for (const s of subs) await s.return!();
   }, 30_000);
 });
@@ -188,6 +200,8 @@ describe("query subscriptions of several conferences at once", async () => {
       await Promise.all(subs.slice(0, 3).map((s) => take(s, 1)))
     ).map(([r]) => (r as any).data.speakers.map((x: any) => x.committeeId));
     expect(seen).toEqual([["com-0-0"], ["com-0-0"], ["com-1-0"]]);
+    // conference 2 got no speaker: its delegate hears nothing
+    expect(await yields(subs[3]!)).toBe(false);
     expect(
       a.statements.slice(before).some((s) => s.includes("rumble_batch")),
     ).toBe(true);

@@ -1,7 +1,7 @@
 //! GraphQL over WebSocket with the `graphql-transport-ws` protocol (the one
 //! of the `graphql-ws` client), independent of any server framework and
 //! runtime: hosts feed the text messages they receive into
-//! [`Rumble::websocket`] and send out what it yields.
+//! [`Engine::websocket`] and send out what it yields.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -12,7 +12,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream::{self, AbortHandle, Abortable, BoxStream, SelectAll};
 use serde_json::{Value as Json, json};
 
-use crate::{Ctx, Error, Rumble};
+use crate::{Ctx, Engine, Error};
 
 /// The `Sec-WebSocket-Protocol` this module speaks.
 pub const PROTOCOL: &str = "graphql-transport-ws";
@@ -31,7 +31,7 @@ pub fn accepts(header: Option<&str>) -> bool {
     header.is_some_and(|h| h.split(',').any(|p| p.trim() == PROTOCOL))
 }
 
-impl Rumble {
+impl Engine {
     /// Whether a browser at `origin` may open a WebSocket here: cookies go
     /// along with WebSocket requests from any site, so only this server's
     /// own origin (by the `host` header) and the CORS origins may.
@@ -52,7 +52,7 @@ enum Event {
 }
 
 struct State<I, F> {
-    rumble: Rumble,
+    rumble: Engine,
     incoming: I,
     context: Arc<F>,
     /// The `connection_init` payload, once the client sent it.
@@ -70,7 +70,7 @@ fn text(message: Json) -> WsOutput {
     WsOutput::Text(message.to_string())
 }
 
-impl Rumble {
+impl Engine {
     /// Serves one WebSocket connection. `incoming` yields the client's text
     /// messages; `context` builds the request context from the payload of
     /// the client's `connection_init` (e.g. a token) and may refuse it.

@@ -114,7 +114,7 @@ pub fn type_ref(ty: &str) -> TypeRef {
     TypeRef::Named(ty.to_string().into())
 }
 
-/// Marks internal errors so [`crate::Rumble::execute`] can mask them.
+/// Marks internal errors so [`crate::Engine::execute`] can mask them.
 pub(crate) const INTERNAL: &str = "rumbleInternal";
 
 fn gql_err(e: Error) -> async_graphql::Error {
@@ -309,9 +309,18 @@ async fn custom_output(
     }
 }
 
-fn with_args<F: FieldLike>(mut field: F, args: &[(String, String)], description: &Option<String>) -> F {
+fn with_args<F: FieldLike>(
+    mut field: F,
+    args: &[(String, String)],
+    arg_descriptions: &[(String, String)],
+    description: &Option<String>,
+) -> F {
     for (name, ty) in args {
-        field = field.arg(InputValue::new(name.clone(), type_ref(ty)));
+        let mut input = InputValue::new(name.clone(), type_ref(ty));
+        if let Some((_, text)) = arg_descriptions.iter().find(|(n, _)| n == name) {
+            input = input.description(text.clone());
+        }
+        field = field.arg(input);
     }
     match description {
         Some(d) => field.describe(d.clone()),
@@ -354,14 +363,16 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
         let (resolve, output, types, arg_types) = (resolve.clone(), output.clone(), types.clone(), arg_types.clone());
         FieldFuture::new(async move {
             let session = session(&ctx)?.clone();
-            let parent = if on_object { Some(row(&ctx)?.0.to_json(session.meta())) } else { None };
+            let row = if on_object { Some(row(&ctx)?.0.clone()) } else { None };
+            let parent = row.as_ref().map(|r| r.to_json(session.meta()));
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
-            let result = resolve(ResolveParams { session: session.clone(), parent, args }).await.map_err(gql_err)?;
+            let result =
+                resolve(ResolveParams { session: session.clone(), parent, row, args }).await.map_err(gql_err)?;
             custom_output(&session, &output, &types, result, ctx.field()).await
         })
     });
-    Ok(with_args(field, &def.args, &def.description))
+    Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
 }
 
 /// Builds a subscription field streaming a host's events.
@@ -380,7 +391,7 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
             let field = ctx.ctx.field();
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
-            let events = subscribe(ResolveParams { session: session.clone(), parent: None, args });
+            let events = subscribe(ResolveParams { session: session.clone(), parent: None, row: None, args });
             Ok(events
                 .enumerate()
                 .then(move |(index, event)| {
@@ -403,7 +414,7 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
                 }))
         })
     });
-    Ok(with_args(field, &def.args, &def.description))
+    Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
 }
 
 fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &Names) -> Result<Object, Error> {

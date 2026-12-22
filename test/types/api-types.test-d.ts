@@ -1,0 +1,566 @@
+/**
+ * Type tests of the server API, checked by `tsc --noEmit` (`bun run
+ * typecheck`); nothing here runs. Ported from main's
+ * test/src/types/api-types.test-d.ts onto the current API: Pothos, drizzle
+ * `pubsub`, `query` handlers and `$inferContext` are gone; resolvers take one
+ * named parameter (`({ parent, args, context, db })`); field types are
+ * built-in scalar names, type refs or object refs, required unless
+ * `nullable: true`; a `where` is Drizzle's filter object (see
+ * drizzle-compat.test-d.ts), a Filter, or a function of the typed fields
+ * (`(c) => c.email.eq("a")`).
+ *
+ * Every `@ts-expect-error` must be needed: a wrong usage that compiles
+ * fails the typecheck.
+ */
+
+import { expectTypeOf } from "bun:test";
+import type { SQL } from "drizzle-orm";
+import {
+  type Filter,
+  type GraphQLResponse,
+  type IncludeVariables,
+  type ObjectRef,
+  type RumbleOptions,
+  rumble,
+  type ValueOfDef,
+} from "../../lib/ts";
+import type { DB } from "../db/db";
+
+declare const db: DB;
+
+type UserRow = {
+  id: string;
+  firstName: string | null;
+  lastName: string | null;
+  email: string;
+};
+
+// a function nobody calls: rumble() is async
+export async function apiTypes() {
+  const r = await rumble({
+    db,
+    context: (_request, { mcp }) => {
+      expectTypeOf(mcp).toEqualTypeOf<boolean | undefined>();
+      return { userId: "u1" };
+    },
+  });
+
+  // ─── rumble() ─────────────────────────────────────────────────────────────
+
+  expectTypeOf<keyof typeof r>().toEqualTypeOf<
+    | "abilityBuilder"
+    | "fields"
+    | "implementObject"
+    | "implementQuery"
+    | "implementCount"
+    | "queryField"
+    | "mutationField"
+    | "subscriptionField"
+    | "scalar"
+    | "enumType"
+    | "inputType"
+    | "objectType"
+    | "build"
+    | "execute"
+    | "handle"
+    | "clientCreator"
+    | "subscribe"
+    | "websocket"
+    | "handleWebSocket"
+    | "changed"
+    | "updated"
+    | "activeSubscriptions"
+    | "sharedSubscriptionGroups"
+    | "inserted"
+    | "deleted"
+    | "sdl"
+    | "openapi"
+    | "close"
+  >();
+
+  // @ts-expect-error a drizzle instance without relations
+  await rumble({ db: {} });
+
+  // ─── abilityBuilder: one entry per table ──────────────────────────────────
+
+  expectTypeOf<keyof typeof r.abilityBuilder>().toEqualTypeOf<
+    "users" | "posts" | "comments"
+  >();
+  // @ts-expect-error tables that don't exist
+  r.abilityBuilder.notATable;
+
+  // the default actions
+  r.abilityBuilder.users.allow("read");
+  r.abilityBuilder.users.allow("create");
+  r.abilityBuilder.users.allow("update");
+  r.abilityBuilder.users.allow("delete");
+  r.abilityBuilder.users.allow(["read", "update"]);
+  // @ts-expect-error an action that doesn't exist
+  r.abilityBuilder.users.allow("definitelyNotAnAction");
+  // @ts-expect-error an action that doesn't exist, in a list
+  r.abilityBuilder.users.allow(["read", "publish"]);
+  // @ts-expect-error an action that doesn't exist, on filter()
+  r.abilityBuilder.users.filter("definitelyNotAnAction");
+
+  // static conditions: filters of the table's fields, its columns, a limit
+  r.abilityBuilder.users.allow("read").when({
+    where: (u) => u.email.eq("a"),
+    columns: ["id", "email"],
+    limit: 3,
+  });
+  r.abilityBuilder.users.allow("read").when({ columns: { email: false } });
+  r.abilityBuilder.users
+    .allow("read")
+    .when({ where: (u) => u.posts.some((p) => p.title.eq("t")) });
+  r.abilityBuilder.comments
+    .allow("read")
+    .when({ where: (c) => c.post.author.email.ilike("%@x") });
+  // @ts-expect-error unknown column in where
+  r.abilityBuilder.users.allow("read").when({ where: (u) => u.notAColumn });
+  // @ts-expect-error wrong value type in where
+  r.abilityBuilder.users.allow("read").when({ where: (u) => u.email.eq(1) });
+  // @ts-expect-error unknown column in columns
+  r.abilityBuilder.users.allow("read").when({ columns: ["notAColumn"] });
+  // @ts-expect-error unknown column in a columns map
+  r.abilityBuilder.users.allow("read").when({ columns: { notAColumn: true } });
+  // @ts-expect-error a limit is a number
+  r.abilityBuilder.users.allow("read").when({ limit: "3" });
+
+  // dynamic conditions see the context and the table's fields
+  r.abilityBuilder.users.allow("read").when((ctx, u) => {
+    expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
+    expectTypeOf(u.id.eq).parameter(0).toEqualTypeOf<string>();
+    return u.id.eq(ctx.userId);
+  });
+  r.abilityBuilder.users.allow("read").when(() => "allow");
+  r.abilityBuilder.users.allow("read").when(() => undefined);
+  r.abilityBuilder.users.allow("read").when(() => null);
+  r.abilityBuilder.users
+    .allow("read")
+    .when(async (ctx) => ({ where: (u) => u.id.eq(ctx.userId), limit: 1 }));
+  // @ts-expect-error only "allow" is a valid string answer
+  r.abilityBuilder.users.allow("read").when(() => "deny");
+  // @ts-expect-error the context has no such field
+  r.abilityBuilder.users.allow("read").when((ctx) => ctx.orgId);
+
+  // application filters: prefetch() is an optional step before by()
+  r.abilityBuilder.users
+    .filter("read")
+    .by(({ context, entities, prefetched }) => {
+      expectTypeOf(context).toEqualTypeOf<{ userId: string }>();
+      expectTypeOf(entities).toEqualTypeOf<UserRow[]>();
+      expectTypeOf(prefetched).toBeUndefined();
+      return entities;
+    });
+  r.abilityBuilder.users
+    .filter(["read", "update"])
+    .prefetch(async ({ context }) => new Set([context.userId]))
+    .by(({ entities, prefetched }) => {
+      expectTypeOf(prefetched).toEqualTypeOf<Set<string>>();
+      return entities.filter((e) => prefetched.has(e.id));
+    });
+  r.abilityBuilder.users
+    .filter("read")
+    // @ts-expect-error filters return rows of the table
+    .by(() => [{ notAUser: true }]);
+
+  r.abilityBuilder.users.hideFromAI(["email"]);
+  r.abilityBuilder.users.hideFromAI();
+  // @ts-expect-error unknown column
+  r.abilityBuilder.users.hideFromAI(["notAColumn"]);
+
+  // ─── fields: typed filter builders ────────────────────────────────────────
+
+  expectTypeOf(r.fields.users.email.eq("a")).toEqualTypeOf<Filter>();
+  expectTypeOf(r.fields.comments.someNumber.gt)
+    .parameter(0)
+    .toEqualTypeOf<number>();
+  expectTypeOf(r.fields.comments.published.eq)
+    .parameter(0)
+    .toEqualTypeOf<boolean>();
+  r.fields.users.posts.none((p) => p.title.isNull());
+  r.fields.posts.author.email.in(["a", "b"]);
+  // @ts-expect-error wrong value type
+  r.fields.users.email.eq(1);
+  // @ts-expect-error a list relation is filtered with some/none/every
+  r.fields.users.posts.title;
+  // @ts-expect-error unknown table
+  r.fields.notATable;
+
+  // ─── objects and queries ──────────────────────────────────────────────────
+
+  const User = r.implementObject({ table: "users", refName: "User" });
+  expectTypeOf(User).toEqualTypeOf<ObjectRef<"users">>();
+  r.implementObject({
+    table: "users",
+    search: { columns: ["email", "firstName"] },
+    fields: (t) => ({
+      fullName: t.field({
+        type: "String",
+        nullable: true,
+        resolve: ({ parent, context: ctx }) => {
+          expectTypeOf(parent).toEqualTypeOf<UserRow>();
+          expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
+          return `${parent.firstName} ${parent.lastName}`;
+        },
+      }),
+    }),
+  });
+  r.implementQuery({ table: "posts", listAction: "read" });
+  r.implementCount({ table: "posts", isAllowed: (ctx) => !!ctx.userId });
+  // @ts-expect-error nonexistent table
+  r.implementObject({ table: "notATable" });
+  // @ts-expect-error nonexistent table
+  r.implementQuery({ table: "notATable" });
+  // @ts-expect-error an action that doesn't exist
+  r.implementQuery({ table: "posts", readAction: "publish" });
+  // @ts-expect-error search only over the table's columns
+  r.implementObject({ table: "users", search: { columns: ["title"] } });
+
+  // ─── fields with arguments: types from the GraphQL type strings ──────────
+
+  r.queryField("search", {
+    type: [User],
+    args: {
+      q: "String",
+      limit: { type: "Int", nullable: true },
+      ids: { type: ["ID"], nullable: true },
+      at: { type: "DateTime", nullable: true },
+    },
+    resolve: async ({ args, context: ctx, db, abilities }) => {
+      expectTypeOf(args).toEqualTypeOf<
+        Readonly<{
+          q: string;
+          limit?: number | null | undefined;
+          ids?: string[] | null | undefined;
+          at?: string | null | undefined;
+        }>
+      >();
+      expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
+      expectTypeOf(
+        db.users.findMany({ where: (u) => u.email.ilike(args.q) }),
+      ).toEqualTypeOf<Promise<UserRow[]>>();
+      expectTypeOf(db.users.findFirst()).toEqualTypeOf<
+        Promise<UserRow | undefined>
+      >();
+      expectTypeOf(db.users.count()).toEqualTypeOf<Promise<number>>();
+      // one row in, one row out; a list in, a list out
+      expectTypeOf(db.users.insert({ id: "u", email: "e" })).toEqualTypeOf<
+        Promise<UserRow | undefined>
+      >();
+      expectTypeOf(db.users.insert([{ id: "u", email: "e" }])).toEqualTypeOf<
+        Promise<UserRow[]>
+      >();
+      // @ts-expect-error email is required
+      db.users.insert({ id: "u" });
+      // @ts-expect-error update sets columns of the table
+      db.users.update({ where: (u) => u.id.eq("u"), set: { title: "x" } });
+      // @ts-expect-error an action that doesn't exist
+      db.users.findMany({ action: "publish" });
+      expectTypeOf(abilities.users.filter("read")).toEqualTypeOf<
+        Promise<Filter>
+      >();
+      const canRead = await abilities.users.sql("read");
+      expectTypeOf(canRead()).toEqualTypeOf<SQL>();
+      return db.users.findMany();
+    },
+  });
+  r.mutationField("rename", {
+    type: "Int",
+    args: { id: "ID", name: "String" },
+    mcp: "confirm",
+    resolve: ({ args }) => {
+      expectTypeOf(args).toEqualTypeOf<
+        Readonly<{ id: string; name: string }>
+      >();
+      return 1;
+    },
+  });
+  r.subscriptionField("ticks", {
+    type: "Int",
+    args: { every: "Int" },
+    subscribe: async function* ({ args, signal }) {
+      expectTypeOf(args.every).toEqualTypeOf<number>();
+      expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
+      yield 1;
+    },
+  });
+  // the events are typed from type and nullable, like a resolver's result
+  r.subscriptionField("textTicks", {
+    type: "Int",
+    // @ts-expect-error a String event for an Int field
+    subscribe: async function* () {
+      yield "1";
+    },
+  });
+  // resolvers take one named parameter, the positional (parent, args) is gone
+  r.queryField("positional", {
+    type: "Int",
+    // @ts-expect-error two parameters where one is passed
+    resolve: (_parent: null, _args: Record<string, never>) => 1,
+  });
+  r.queryField("bad", {
+    type: "Int",
+    nullable: true,
+    args: { n: "Int" },
+    resolve: ({ args }) => {
+      // @ts-expect-error a required Int is a number
+      args.n satisfies string;
+      return args.n;
+    },
+  });
+
+  // ─── custom types know their values ───────────────────────────────────────
+
+  const Mood = r.enumType("Mood", { values: ["sad", "ok", "happy"] });
+  const Point = r.inputType("Point", { fields: { x: "Int", y: "Int" } });
+  const Checked = r.inputType("Checked", {
+    fields: { n: "Int" },
+    validate: (value) => {
+      // a required Int field is there and a number: no `?? 0` needed
+      expectTypeOf(value).toEqualTypeOf<{ readonly n: number }>();
+      return { doubled: value.n * 2 };
+    },
+  });
+  const Money = r.scalar("Money", {
+    parse: (v) => BigInt(v as string),
+    serialize: (v) => v.toString(),
+  });
+  // @ts-expect-error a bigint is no JSON value: serialize is required
+  r.scalar("BadMoney", { parse: (v) => BigInt(v as string) });
+  // @ts-expect-error nor is a Date
+  r.scalar("When", { parse: (v) => new Date(v as string) });
+  // JSON values need no serialize
+  r.scalar("Count", { parse: (v) => Number(v) });
+  r.scalar("Pair", { parse: (v) => v as { a: string; b: number[] } });
+  // @ts-expect-error a scalar without parse has no type
+  r.scalar("Untyped", {});
+  // @ts-expect-error nor without a config
+  r.scalar("Untyped");
+  r.queryField("custom", {
+    type: "String",
+    nullable: true,
+    args: {
+      mood: Mood,
+      moods: { type: [Mood], nullable: true },
+      at: { type: Point, nullable: true },
+      checked: Checked,
+      price: { type: Money, nullable: true },
+    },
+    resolve: ({ args }) => {
+      expectTypeOf(args.mood).toEqualTypeOf<"sad" | "ok" | "happy">();
+      expectTypeOf(args.moods).toEqualTypeOf<
+        ("sad" | "ok" | "happy")[] | null | undefined
+      >();
+      expectTypeOf(args.at).toEqualTypeOf<
+        Readonly<{ x: number; y: number }> | null | undefined
+      >();
+      expectTypeOf(args.checked).toEqualTypeOf<{ doubled: number }>();
+      expectTypeOf(args.price).toEqualTypeOf<bigint | null | undefined>();
+      // @ts-expect-error not a value of the enum
+      args.mood === "angry";
+      return null;
+    },
+  });
+  // a typo in an option is an error, not an extra key
+  r.queryField("typo", {
+    type: "Int",
+    // @ts-expect-error nullabe is no option
+    args: { n: { type: "Int", nullabe: true } },
+    resolve: () => 1,
+  });
+  r.queryField("typoInList", {
+    type: "Int",
+    // @ts-expect-error nor in a list item
+    args: { n: [{ type: "Int", nulable: true }] },
+    resolve: () => 1,
+  });
+  // @ts-expect-error nor in an input type's fields
+  r.inputType("Typo", { fields: { a: { type: "Int", nullabe: true } } });
+  // results are typed from type and nullable
+  r.queryField("count", {
+    type: "Int",
+    // @ts-expect-error a required Int can't be null
+    resolve: () => null,
+  });
+  r.queryField("maybeCount", {
+    type: "Int",
+    nullable: true,
+    resolve: () => null,
+  });
+  r.queryField("asText", {
+    type: "Int",
+    // @ts-expect-error not an Int
+    resolve: () => "1",
+  });
+  r.queryField("me", {
+    type: User,
+    // rows or their keys
+    resolve: ({ context }) => context.userId,
+  });
+  r.queryField("notMe", {
+    type: User,
+    // @ts-expect-error neither a row nor a key
+    resolve: () => ({ notAUser: true }),
+  });
+  r.queryField("users", {
+    type: [User],
+    // @ts-expect-error a list field answers a list
+    resolve: ({ db }) => db.users.findFirst(),
+  });
+  // enum results take the enum's values
+  r.queryField("mood", { type: Mood, resolve: () => "ok" });
+  r.queryField("badMood", {
+    type: Mood,
+    // @ts-expect-error not a value of the enum
+    resolve: () => "angry",
+  });
+  // enum values stay literal in lists and async resolvers
+  r.queryField("moods", { type: [Mood], resolve: () => ["ok", "sad"] });
+  r.queryField("asyncMood", { type: Mood, resolve: async () => "ok" });
+  r.queryField("badMoods", {
+    type: [Mood],
+    // @ts-expect-error not a value of the enum, in a list
+    resolve: () => ["ok", "angry"],
+  });
+  // known limit: a subscription's yields widen to string (TypeScript does
+  // not keep literals in generator yields), so enum events need `as const`
+  r.subscriptionField("moodTicks", {
+    type: Mood,
+    subscribe: async function* () {
+      yield "ok" as const;
+    },
+  });
+  // object types: results are typed from their fields
+  const Summary = r.objectType("Summary", {
+    fields: { total: "Int", label: { type: "String", nullable: true } },
+  });
+  r.queryField("summary", { type: Summary, resolve: () => ({ total: 1 }) });
+  r.queryField("badSummary", {
+    type: Summary,
+    // @ts-expect-error total is an Int
+    resolve: () => ({ total: "1" }),
+  });
+  // an object type is an output type: GraphQL refuses it as an argument
+  r.queryField("byObject", {
+    type: "Int",
+    // @ts-expect-error an object type is no input type
+    args: { s: Summary },
+    resolve: () => 1,
+  });
+  r.implementObject({
+    table: "posts",
+    fields: (t) => ({
+      blurb: t.field({
+        type: "String",
+        args: { max: "Int", suffix: { type: "String", nullable: true } },
+        resolve: ({ parent, args }) => {
+          expectTypeOf(args).toEqualTypeOf<
+            Readonly<{ max: number; suffix?: string | null | undefined }>
+          >();
+          return (parent.title ?? "").slice(0, args.max) + (args.suffix ?? "");
+        },
+      }),
+      broken: t.field({
+        type: "String",
+        // @ts-expect-error a body without return gives undefined, not a String
+        resolve: ({ parent }) => {
+          `${parent.title}`;
+        },
+      }),
+    }),
+  });
+  expectTypeOf<ValueOfDef<["Int"]>>().toEqualTypeOf<number[]>();
+  expectTypeOf<ValueOfDef<{ type: "Boolean"; nullable: true }>>().toEqualTypeOf<
+    boolean | null | undefined
+  >();
+  expectTypeOf<ValueOfDef<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
+    (number | null | undefined)[]
+  >();
+  r.queryField("typed", {
+    // @ts-expect-error a type rumble does not know is refused
+    type: "Strin",
+    resolve: () => null,
+  });
+  r.queryField("typedArg", {
+    type: "Int",
+    // @ts-expect-error GraphQL's `!` is gone: required is the default
+    args: { n: "Int!" },
+    resolve: () => 1,
+  });
+
+  // ─── transports ───────────────────────────────────────────────────────────
+
+  expectTypeOf(r.execute).parameter(1).toEqualTypeOf<{ userId: string }>();
+  expectTypeOf(r.execute({ query: "{ a }" }, { userId: "u" })).toEqualTypeOf<
+    Promise<GraphQLResponse>
+  >();
+  // @ts-expect-error the context of the request is the app's context
+  r.execute({ query: "{ a }" }, { orgId: "o" });
+  expectTypeOf(
+    r.subscribe({ query: "subscription { a }" }, { userId: "u" }),
+  ).toEqualTypeOf<AsyncIterableIterator<GraphQLResponse>>();
+  expectTypeOf(r.handle(new Request("http://x"))).toEqualTypeOf<
+    Promise<Response>
+  >();
+  r.changed("users");
+  r.updated("users", ["u1"]);
+  // @ts-expect-error unknown table
+  r.changed("notATable");
+  // @ts-expect-error unknown table
+  r.deleted("notATable", ["x"]);
+}
+
+// ─── custom actions ─────────────────────────────────────────────────────────
+
+export async function customActions() {
+  const r = await rumble({ db, actions: ["read", "publish"] as const });
+  r.abilityBuilder.posts.allow("publish");
+  r.abilityBuilder.posts.allow(["read", "publish"]);
+  r.implementQuery({ table: "posts", listAction: "publish" });
+  // @ts-expect-error "delete" is not one of the actions
+  r.abilityBuilder.posts.allow("delete");
+  // without context the context is empty
+  r.abilityBuilder.posts.allow("read").when((ctx) => {
+    expectTypeOf(ctx).toEqualTypeOf<Record<string, never>>();
+    return "allow";
+  });
+}
+
+// ─── options ────────────────────────────────────────────────────────────────
+
+type Options = RumbleOptions<DB, { userId: string }, "read">;
+
+expectTypeOf<IncludeVariables>().toEqualTypeOf<
+  | boolean
+  | ((
+      variables: Record<string, unknown>,
+    ) => Record<string, unknown> | undefined)
+>();
+const logger = { info: () => {}, error: () => {} };
+({
+  db,
+  otel: {
+    includeDocument: false,
+    includeVariables: ({ password: _, ...rest }) => rest,
+  },
+  logger: { logger, injectTraceId: false, includeVariables: false },
+  onError: (message, info) => {
+    expectTypeOf(message).toEqualTypeOf<string>();
+    expectTypeOf(info.traceId).toEqualTypeOf<string | undefined>();
+  },
+  onMcpCall: (call, ctx) => {
+    expectTypeOf(call.outcome).toEqualTypeOf<"done" | "preview" | "failed">();
+    expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
+  },
+  isAI: (ctx) => ctx.userId === "agent",
+  rest: { webhooks: { maxSubscriptionWebhookLifetimeSeconds: 60 } },
+}) satisfies Options;
+// @ts-expect-error a logger needs info and error
+({ db, logger: { logger: { info: () => {} } } }) satisfies Options;
+// @ts-expect-error a redactor answers variables
+({ db, otel: { includeVariables: () => "redacted" } }) satisfies Options;
+// @ts-expect-error actions the instance doesn't know
+({ db, actions: ["read", "write"] }) satisfies Options;
+// @ts-expect-error the context answers the app's context
+({ db, context: () => ({ orgId: 1 }) }) satisfies Options;

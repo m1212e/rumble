@@ -27,7 +27,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse};
 use crate::rest::{Kind, Route, named, named_schema, type_schema};
-use crate::{Ctx, Error, Rumble};
+use crate::{Ctx, Engine, Error};
 
 /// Protocol versions without the `initialize` handshake.
 const MODERN: &[&str] = &["2026-07-28"];
@@ -248,7 +248,7 @@ struct Call<'a> {
     modern: bool,
 }
 
-impl Rumble {
+impl Engine {
     /// Answers a request to the MCP endpoint.
     pub(crate) async fn mcp(
         &self,
@@ -717,7 +717,7 @@ fn confirm_token(secret: &str, tool: &str, args: &Map<String, Json>, expires: f6
 
 fn sign(secret: &str, tool: &str, args: &Map<String, Json>, expires: &str, nonce: &str) -> String {
     use hmac::{Hmac, Mac};
-    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(secret.as_bytes()).expect("any key length");
+    let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("any key length");
     for part in [tool, &canonical(&Json::Object(args.clone())), expires, nonce] {
         mac.update(part.as_bytes());
         mac.update(&[0]);
@@ -763,7 +763,7 @@ const MAX_LISTENED: usize = 100;
 /// The scheme of resource URIs.
 const SCHEME: &str = "rumble://";
 
-impl Rumble {
+impl Engine {
     /// Single-row queries (with keys in their path), offered as resources.
     fn resource_routes(&self) -> impl Iterator<Item = &Route> {
         self.routes

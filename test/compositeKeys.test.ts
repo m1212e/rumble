@@ -51,9 +51,9 @@ describe("composite primary keys", async () => {
   r.implementQuery({ table: "project" });
   r.implementQuery({ table: "member" });
   r.mutationField("promote", {
-    type: "Int!",
-    args: { projectId: "String!", userName: "String!" },
-    resolve: async (_root, args, _ctx, { db: tools }) =>
+    type: "Int",
+    args: { projectId: "String", userName: "String" },
+    resolve: async ({ args, db: tools }) =>
       (
         await tools.member.update({
           where: (m) =>

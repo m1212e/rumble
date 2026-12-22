@@ -17,6 +17,8 @@ struct Field {
     ident: syn::Ident,
     ty: syn::Type,
     name: String,
+    /// The doc comment, if any.
+    doc: Option<String>,
 }
 
 fn camel(name: &str) -> String {
@@ -51,7 +53,7 @@ fn rename(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     Ok(name)
 }
 
-fn doc(attrs: &[Attribute]) -> Tokens {
+fn doc_text(attrs: &[Attribute]) -> Option<String> {
     let lines: Vec<String> = attrs
         .iter()
         .filter(|a| a.path().is_ident("doc"))
@@ -63,11 +65,13 @@ fn doc(attrs: &[Attribute]) -> Tokens {
             _ => None,
         })
         .collect();
-    if lines.is_empty() {
-        quote!(::core::option::Option::None)
-    } else {
-        let text = lines.join("\n");
-        quote!(::core::option::Option::Some(#text.to_string()))
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn doc(attrs: &[Attribute]) -> Tokens {
+    match doc_text(attrs) {
+        Some(text) => quote!(::core::option::Option::Some(#text.to_string())),
+        None => quote!(::core::option::Option::None),
     }
 }
 
@@ -82,7 +86,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
             .map(|f| {
                 let ident = f.ident.clone().expect("named field");
                 let name = rename(&f.attrs)?.unwrap_or_else(|| camel(&ident.to_string()));
-                Ok(Field { ident, ty: f.ty.clone(), name })
+                Ok(Field { ident, ty: f.ty.clone(), name, doc: doc_text(&f.attrs) })
             })
             .collect(),
         Fields::Unit => Ok(vec![]),
@@ -186,7 +190,8 @@ pub fn derive_input(input: TokenStream) -> TokenStream {
     })
 }
 
-/// The arguments of a custom field, one per struct field.
+/// The arguments of a custom field, one per struct field. Field doc
+/// comments become the arguments' descriptions.
 #[proc_macro_derive(Args, attributes(rumble))]
 pub fn derive_args(input: TokenStream) -> TokenStream {
     expand(input, |input, fields| {
@@ -195,10 +200,15 @@ pub fn derive_args(input: TokenStream) -> TokenStream {
         let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
         let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
         let read = read_fields(&fields, quote!(::rumble::InputType));
+        let (doc_names, docs): (Vec<&String>, Vec<&String>) =
+            fields.iter().filter_map(|f| Some((&f.name, f.doc.as_ref()?))).unzip();
         Ok(quote! {
             impl #impl_g ::rumble::Args for #ident #ty_g #where_g {
                 fn args() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
                     ::std::vec![#((#names.to_string(), <#types as ::rumble::InputType>::type_ref())),*]
+                }
+                fn arg_descriptions() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
+                    ::std::vec![#((#doc_names.to_string(), #docs.to_string())),*]
                 }
                 fn register(types: &mut ::rumble::types::Types) {
                     #(<#types as ::rumble::InputType>::register(types);)*

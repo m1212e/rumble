@@ -21,17 +21,22 @@ describe("built-in scalars in GraphQL", async () => {
   const { db } = await makeSeededDBInstanceForTest();
   const r = await rumble({ db });
   r.queryField("echo", {
-    type: "String!",
-    args: { email: "EmailAddress", phone: "PhoneNumber", name: "PersonName" },
-    resolve: (_root, args) => JSON.stringify(args),
+    type: "String",
+    args: {
+      email: { type: "EmailAddress", nullable: true },
+      phone: { type: "PhoneNumber", nullable: true },
+      name: { type: "PersonName", nullable: true },
+    },
+    resolve: ({ args }) => JSON.stringify(args),
   });
   r.queryField("contact", {
     type: "EmailAddress",
-    args: { raw: "String!" },
-    resolve: (_root, args) => args.raw,
+    nullable: true,
+    args: { raw: "String" },
+    resolve: ({ args }) => args.raw,
   });
   r.queryField("phones", {
-    type: "[PhoneNumber!]!",
+    type: ["PhoneNumber"],
     resolve: () => ["+49 (151) 234-56789", "+4915123456789"],
   });
   const run = (query: string, variables?: Record<string, unknown>) =>

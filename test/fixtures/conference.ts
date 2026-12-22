@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 import { rumble } from "../../lib/ts";
+import { recordStatements } from "../db/statements";
 
 const url =
   process.env.DATABASE_URL ??
@@ -180,25 +181,6 @@ async function seed(
     analyze;`);
 }
 
-/** Every statement the engine and drizzle send, for counting and EXPLAIN. */
-function recordStatements(pool: Pool) {
-  const statements: string[] = [];
-  const values: unknown[][] = [];
-  pool.on("connect", (client) => {
-    const query = client.query.bind(client) as (...a: unknown[]) => unknown;
-    (client as any).query = (...a: unknown[]) => {
-      const q = a[0] as string | { text?: string; values?: unknown[] };
-      const text = typeof q === "string" ? q : q?.text;
-      if (text) {
-        statements.push(text);
-        values.push((Array.isArray(a[1]) ? a[1] : (q as any)?.values) ?? []);
-      }
-      return query(...a);
-    };
-  });
-  return { statements, values };
-}
-
 export async function conferenceApp(
   options: { conferences?: number; perConference?: number; max?: number } = {},
 ) {
@@ -326,9 +308,9 @@ export async function conferenceApp(
     r.implementQuery({ table: t });
   }
   r.mutationField("addSpeaker", {
-    type: "String!",
-    args: { committeeId: "String!", userId: "String!" },
-    resolve: async (_root, args, _ctx, { db: tools }) => {
+    type: "String",
+    args: { committeeId: "String", userId: "String" },
+    resolve: async ({ args, db: tools }) => {
       const id = crypto.randomUUID();
       await tools.speakers.insert({
         id,

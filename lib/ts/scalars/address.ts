@@ -1,10 +1,9 @@
 /**
- * The shape of a postal address, modeled after the OIDC `address` claim
- * (https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim) and schema.org's
- * `PostalAddress`.
+ * A postal address, shaped like the OIDC `address` claim, so you can pass
+ * that claim to `parseAddressInput` as is.
  */
 export type AddressShape = {
-  /** The street address, which may be multiple lines separated by newlines. */
+  /** The street address. Separate lines with `\n`. */
   streetAddress?: string | null;
   /** City or town. */
   locality?: string | null;
@@ -12,6 +11,6 @@ export type AddressShape = {
   region?: string | null;
   /** Postal or zip code. */
   postalCode?: string | null;
-  /** ISO 3166-1 alpha-2 country code. */
+  /** The two-letter country code, like `"DE"`. */
   countryCode?: string | null;
 };

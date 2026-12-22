@@ -2,6 +2,8 @@ services:
   postgres:
     image: postgres:17
     container_name: postgres-dev
+    # the change feed reads Postgres logical decoding
+    command: ["postgres", "-c", "wal_level=logical"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres

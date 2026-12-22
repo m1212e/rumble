@@ -49,6 +49,10 @@ pub trait InputType: Sized {
 pub trait Args: Sized {
     /// Name and GraphQL type of each argument.
     fn args() -> Vec<(String, String)>;
+    /// Name and description of the arguments that have one.
+    fn arg_descriptions() -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn register(_types: &mut Types) {}
     fn from_args(value: Json) -> Result<Self, Error>;
 }

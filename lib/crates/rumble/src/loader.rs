@@ -456,9 +456,9 @@ impl Session {
             rumble.filters.total = rows.len(),
             rumble.filters.allowed = tracing::field::Empty,
         );
-        let entities: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json(self.meta())).collect();
+        let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.inner.meta.clone() };
         let answers = tracing::Instrument::instrument(
-            futures_util::future::join_all(filters.iter().map(|f| f(self.ctx(), entities.clone()))),
+            futures_util::future::join_all(filters.iter().map(|f| f(self.ctx(), input.clone()))),
             span.clone(),
         )
         .await;
@@ -649,6 +649,28 @@ impl Session {
         rows: &[serde_json::Map<String, serde_json::Value>],
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
+        let m = self.meta().model(model).clone();
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut fields = Vec::with_capacity(row.len());
+            for (name, value) in row {
+                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+                fields.push((c.index, Expr::Value(c.from_json(value)?)));
+            }
+            records.push(fields);
+        }
+        let rows = self.insert_rows(model, records, action).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// [`insert`](Self::insert) of rows given as the fields they set (by
+    /// field index), returning the rows as the caller may read them.
+    pub async fn insert_rows(
+        &self,
+        model: ModelId,
+        rows: Vec<Vec<(usize, Expr)>>,
+        action: &str,
+    ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         if ability.blocked {
             return Err(Error::forbidden(format!("Not allowed to {action} `{}`", self.meta().model(model).name)));
@@ -657,12 +679,14 @@ impl Session {
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let mut fields = vec![Expr::Default; m.field_count];
-            for (name, value) in row {
-                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+            for (index, value) in row {
+                let c = m
+                    .column_by_index(index)
+                    .ok_or_else(|| Error::new(format!("field {index} of `{}` is not a column", m.name)))?;
                 if !matches!(where_input::visible(&ability, c.index), Expr::Value(Value::Bool(true))) {
-                    return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
+                    return Err(Error::forbidden(format!("Not allowed to set `{}` of `{}`", c.name, m.name)));
                 }
-                fields[c.index] = Expr::Value(c.from_json(value)?);
+                fields[c.index] = value;
             }
             records.push(Expr::record_from_vec(fields));
         }
@@ -699,7 +723,7 @@ impl Session {
                 }
                 s.changed(model, crate::pubsub::ChangeKind::Insert, &keys);
                 let keys = matching.iter().map(|r| r.key(&m.primary_key)).collect();
-                s.find_by_keys_json(model, keys).await
+                s.read_by_keys(model, keys, None).await
             })
         })
         .await
@@ -708,6 +732,13 @@ impl Session {
     /// Deletes the rows matching `filter` the caller may `action` (usually
     /// `delete`), returning them as they were.
     pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = self.delete_rows(model, filter, action).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// [`delete`](Self::delete), returning the rows as the caller could
+    /// read them before.
+    pub async fn delete_rows(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![filter, ability.filter.clone()]);
         let pk = self.meta().model(model).primary_key.clone();
@@ -718,7 +749,7 @@ impl Session {
                     return Ok(vec![]);
                 }
                 let keys: Vec<Vec<Value>> = targets.iter().map(|r| r.key(&pk)).collect();
-                let before = s.find_by_keys_json(model, keys.clone()).await?;
+                let before = s.read_by_keys(model, keys.clone(), None).await?;
                 // the ability once more: the rows may have changed since
                 let write = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
                 let delete = Query::new_select(model, write).delete();
@@ -728,12 +759,6 @@ impl Session {
             })
         })
         .await
-    }
-
-    /// Rows by primary key as the caller may read them, as JSON.
-    async fn find_by_keys_json(&self, model: ModelId, keys: Vec<Vec<Value>>) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.read_by_keys(model, keys, None).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
     /// Updates the rows matching `filter` the caller may `action`, returning
@@ -748,12 +773,34 @@ impl Session {
         set: &serde_json::Map<String, serde_json::Value>,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
+        let m = self.meta().model(model).clone();
+        let mut assignments = Vec::with_capacity(set.len());
+        for (name, value) in set {
+            let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+            assignments.push((c.index, Expr::Value(c.from_json(value)?)));
+        }
+        let rows = self.update_rows(model, filter, assignments, action).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// [`update`](Self::update) with the new values by field index,
+    /// returning the rows as the caller may read them.
+    pub async fn update_rows(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        set: Vec<(usize, Expr)>,
+        action: &str,
+    ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         let m = self.meta().model(model).clone();
         let mut assignments = Vec::with_capacity(set.len());
         let mut settable = Vec::with_capacity(set.len());
-        for (name, value) in set {
-            let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+        for (index, value) in set {
+            let c = m
+                .column_by_index(index)
+                .ok_or_else(|| Error::new(format!("field {index} of `{}` is not a column", m.name)))?;
+            let name = c.name.clone();
             if m.primary_key.contains(&c.index) {
                 // the rows are found again by their keys afterwards
                 return Err(Error::bad_request(format!(
@@ -767,9 +814,9 @@ impl Session {
                     return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
                 }
                 // granted on some rows: every changed row must be one of them
-                v => settable.push((name.clone(), v)),
+                v => settable.push((name, v)),
             }
-            assignments.push((c.index, Expr::Value(c.from_json(value)?)));
+            assignments.push((c.index, value));
         }
         let filter = filter::and(vec![filter, ability.filter.clone()]);
         let action = action.to_string();
@@ -812,7 +859,7 @@ impl Session {
                     return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
                 }
                 s.changed(model, crate::pubsub::ChangeKind::Update, &keys);
-                s.find_by_keys_json(model, keys).await
+                s.read_by_keys(model, keys, None).await
             })
         })
         .await
@@ -820,12 +867,18 @@ impl Session {
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
     pub async fn find(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = self.find_rows(model, args, action).await?;
+        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// [`find`](Self::find), returning the rows with their column masks.
+    pub async fn find_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
         let filter = filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone()]);
         let limit = resolve_limit(ability.limit, args.limit, None);
         let mut rows = self.select(model, filter, &args.order, limit, args.offset).await?;
         self.mask(model, &ability, &mut rows).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        Ok(rows)
     }
 }
 

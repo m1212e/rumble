@@ -23,8 +23,8 @@ export function createRequestTools<DB, Action extends string>(
     toFilter(fields, table, where)?.clone();
 
   /**
-   * The rows a write changes. `where` is required: without one, a write
-   * would change every row the caller may change (`Filter.always()` says so).
+   * The filter of a write. `where` is required so a forgotten one can't
+   * change every row; `Filter.always()` opts into that explicitly.
    */
   const whereOf = (table: string, write: string, opts: any) => {
     // null, or a function answering nothing, counts as missing too

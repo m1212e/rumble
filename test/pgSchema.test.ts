@@ -50,8 +50,8 @@ describe("pgSchema tables", async () => {
   r.implementQuery({ table: "authors" });
   r.implementQuery({ table: "books" });
   r.mutationField("retitle", {
-    type: "Int!",
-    resolve: async (_root, _args, _ctx, { db: tools, abilities }) => {
+    type: "Int",
+    resolve: async ({ db: tools, abilities }) => {
       const mine = await db
         .select()
         .from(books)

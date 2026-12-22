@@ -38,9 +38,9 @@ async function setup(
   r.implementQuery({ table: "posts" });
   r.implementQuery({ table: "users" });
   r.mutationField("setCommentText", {
-    type: "Int!",
-    args: { id: "String!", text: "String!" },
-    resolve: async (_root, args, _ctx, { db: tools }) =>
+    type: "Int",
+    args: { id: "String", text: "String" },
+    resolve: async ({ args, db: tools }) =>
       (
         await tools.comments.update({
           where: (c) => c.id.eq(args.id),
@@ -48,7 +48,7 @@ async function setup(
         })
       ).length,
   });
-  return { r, db, data, me, seeded };
+  return { r, db, data, me, seeded, statements: seeded.statements };
 }
 
 /** Collects the next `n` results of a subscription, failing after `ms`. */
@@ -75,6 +75,16 @@ async function yields(it: AsyncIterator<unknown>, ms = 300) {
     it.next().then(() => true),
     new Promise<boolean>((r) => setTimeout(() => r(false), ms)),
   ]);
+}
+
+/** Waits until no statement was sent for `quietMs` (at most `maxMs`). */
+async function settled(statements: string[], quietMs = 150, maxMs = 5000) {
+  const until = Date.now() + maxMs;
+  let seen = -1;
+  while (seen !== statements.length && Date.now() < until) {
+    seen = statements.length;
+    await new Promise((done) => setTimeout(done, quietMs));
+  }
 }
 
 describe("query subscriptions", async () => {
@@ -187,7 +197,7 @@ describe("query subscriptions", async () => {
   });
 
   test("equal query subscriptions share one run per change", async () => {
-    const { r, db, data, me } = await setup();
+    const { r, db, data, me, statements } = await setup();
     const other = data.users.find(
       (u) => u.id !== me.id && data.posts.some((p) => p.ownerId === u.id),
     )!;
@@ -203,9 +213,10 @@ describe("query subscriptions", async () => {
     expect(r.sharedSubscriptionGroups()).toBe(2);
     // the groups make their own first run after the members joined; let
     // them finish, or a change below lands before it and that run is new
-    await new Promise((done) => setTimeout(done, 300));
+    await settled(statements);
 
     // two changes within the debounce window: one run, one result each
+    const before = statements.length;
     for (const title of ["first", "second"]) {
       await db
         .update(schema.posts)
@@ -221,17 +232,22 @@ describe("query subscriptions", async () => {
       expect(await yields(s)).toBe(false);
     }
     expect(await yields(subs[2]!)).toBe(false);
+    // dedupe would hide a second run with the same rows: count the runs.
+    // One data read for both changes; the other group only checks (COUNT)
+    // whether the row is in its scope, and it isn't
+    const runs = statements
+      .slice(before)
+      .filter((s) => s.includes("json_agg") && s.includes('"posts_table"'));
+    expect(runs.length).toBe(1);
     for (const s of subs) await s.return!();
     expect(r.sharedSubscriptionGroups()).toBe(0);
   });
 
   test("the change feed follows writes made outside rumble", async () => {
     const pool = new Pool({ connectionString: url, max: 1 });
+    // needs wal_level = logical (dev.docker-compose.yml and CI set it)
     const wal = await pool.query("show wal_level");
-    if (wal.rows[0].wal_level !== "logical") {
-      await pool.end();
-      return; // needs wal_level = logical
-    }
+    expect(wal.rows[0].wal_level).toBe("logical");
     const slot = `rumble_ts_feed_${process.pid}`;
     const { r, db, data, me } = await setup({
       changeFeed: { slot, intervalMs: 50 },
@@ -274,9 +290,9 @@ describe("query subscriptions", async () => {
   test("subscription fields stream their own events", async () => {
     const { r, data, me } = await setup();
     r.subscriptionField("countdown", {
-      type: "Int!",
-      args: { from: "Int!" },
-      subscribe: async function* ({ from }) {
+      type: "Int",
+      args: { from: "Int" },
+      subscribe: async function* ({ args: { from } }) {
         for (let i = from; i > 0; i--) yield i;
       },
     });

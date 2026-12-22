@@ -327,9 +327,9 @@ describe("per row column abilities", async () => {
     registerSelfAndOthers();
     rumble.queryField("usersByIds", {
       type: [{ table: "users", name: "User" }],
-      args: { ids: "[String!]!" },
+      args: { ids: ["String"] },
       // rows (or their ids) come back through the caller's read abilities
-      resolve: (_root, args) => args.ids,
+      resolve: ({ args }) => args.ids,
     });
     const { executor } = build();
     const [self, other] = data.users;
@@ -387,9 +387,9 @@ describe("per row column abilities", async () => {
       rumble.abilityBuilder.users.allow("update");
       rumble.mutationField("renameDirect", {
         type: { table: "users", name: "User" },
-        args: { id: "String!", firstName: "String!" },
+        args: { id: "String", firstName: "String" },
         // writes with drizzle directly; rumble reloads the row it returns
-        resolve: async (_root, args) => {
+        resolve: async ({ args }) => {
           const [row] = await db
             .update(schema.users)
             .set({ firstName: args.firstName })

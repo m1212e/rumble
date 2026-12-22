@@ -25,8 +25,8 @@ describe("generated client", async () => {
   r.implementQuery({ table: "users" });
   r.mutationField("retitle", {
     type: Post,
-    args: { id: "ID!", title: "String!" },
-    resolve: async (_root, args, _ctx, { db: tools }) =>
+    args: { id: "ID", title: "String" },
+    resolve: async ({ args, db: tools }) =>
       (
         await tools.posts.update({
           where: (p) => p.id.eq(args.id),
@@ -73,17 +73,34 @@ describe("generated client", async () => {
       id: true,
       title: true,
     });
+    expect(live.id).toBe(mine[0]);
     const seen: string[] = [];
-    const stop = live.subscribe((p: any) => p?.title && seen.push(p.title));
-    await new Promise((done) => setTimeout(done, 200));
+    let wake = () => {};
+    const stop = live.subscribe((p: any) => {
+      if (p?.title) seen.push(p.title);
+      wake();
+    });
+    // subscribed right after the await: the promise's subscription is joined, not a second one
+    expect(r.activeSubscriptions()).toBe(1);
+
     await client.mutate.retitle({
       __args: { id: mine[0], title: "live!" },
       id: true,
       title: true,
     });
-    for (let i = 0; i < 50 && !seen.includes("live!"); i++)
-      await new Promise((done) => setTimeout(done, 50));
-    stop();
+    const deadline = Date.now() + 5000;
+    while (!seen.includes("live!") && Date.now() < deadline)
+      await new Promise<void>((done) => {
+        wake = done;
+        setTimeout(done, 100);
+      });
     expect(seen).toContain("live!");
+    expect(live.title).toBe("live!");
+    expect(r.activeSubscriptions()).toBe(1);
+    stop();
+    const ended = Date.now() + 3000;
+    while (r.activeSubscriptions() > 0 && Date.now() < ended)
+      await new Promise((done) => setTimeout(done, 10));
+    expect(r.activeSubscriptions()).toBe(0);
   });
 });

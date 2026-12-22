@@ -1,38 +1,43 @@
-//! Setting up an engine: `rumble::rumble()`, the Rust twin of TS'
+//! Setting up an instance: `rumble::rumble()`, the Rust twin of TS'
 //! `await rumble({...})`, with the same option names.
 //!
 //! ```ignore
-//! let mut r = rumble::rumble()
+//! let r = rumble::rumble()
 //!     .models(toasty::models!(User, Post))
 //!     .driver(PostgreSQL::new(url)?)
-//!     .default_limit(100)
-//!     .search(Search::threshold(0.3))
-//!     .api_docs(cfg!(debug_assertions))
-//!     .cors(Cors::origins(["https://app.example.com"]).credentials())
-//!     .rest(RestConfig::default().relation_depth(1))
-//!     .pubsub(PostgresPubSub::connect(&url).await?)
+//!     .context(|req: RequestHead| async move { Ok(Me { id: user_from(&req.headers)? }) })
 //!     .build()
 //!     .await?;
-//! r.allow::<Post>("read");
-//! r.implement_query::<Post>();
-//! let rumble = r.finish()?;
 //! ```
 
+use std::future::Future;
 use std::sync::Arc;
 
 use toasty_core::driver::Driver;
 
+use crate::instance::ContextFn;
 use crate::pubsub::PubSubBackend;
 use crate::telemetry::TelemetryConfig;
-use crate::{Builder, Cors, Error, Limits, Options, RestConfig, Search, Toggle};
+use crate::{Builder, Cors, Ctx, Error, Limits, Options, RequestHead, RestConfig, Rumble, Search, Toggle};
 
 /// Sees internal errors (see [`Setup::on_error`]).
 pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
 
-/// Connects to your models and configures the engine. Register abilities and
-/// objects on the returned [`Builder`], then call [`Builder::finish`].
-#[bon::builder(builder_type = Setup, finish_fn = build)]
+/// Creates a rumble instance: connects to your models and sets the
+/// engine-wide options. Configure abilities, objects and fields on the
+/// returned [`Rumble`].
+///
+/// ```ignore
+/// let r = rumble::rumble().models(toasty::models!(Post)).driver(driver).build().await?;
+/// ```
+#[bon::builder(builder_type = Setup, finish_fn = build, state_mod = setup_state)]
 pub async fn rumble<D: Driver>(
+    /// Set with [`Setup::context`].
+    #[builder(field)]
+    context: Option<ContextFn>,
+    /// Set with [`Setup::is_ai`].
+    #[builder(field)]
+    is_ai: Option<crate::AiDetect>,
     /// The models to serve: `toasty::models!(User, Post)`.
     models: toasty::ModelSet,
     /// How to reach the database, e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`.
@@ -61,7 +66,7 @@ pub async fn rumble<D: Driver>(
     /// REST routes next to GraphQL, one per root field.
     rest: Option<RestConfig>,
     /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
-    /// are AI callers (see [`Builder::hide_from_ai`]).
+    /// are AI callers (see [`crate::ModelAbilities::hide_from_ai`]).
     mcp: Option<crate::McpConfig>,
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
@@ -73,6 +78,10 @@ pub async fn rumble<D: Driver>(
     pubsub: Option<Arc<dyn PubSubBackend>>,
     /// What operation spans carry (see [`crate::telemetry`]).
     telemetry: Option<TelemetryConfig>,
+    /// Names this instance in traces (`rumble.instance`) and pubsub
+    /// messages, e.g. the pod name. Random by default.
+    #[builder(into)]
+    instance: Option<String>,
     /// Ends every subscription after this long with the error code
     /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
     max_subscription_lifetime: Option<std::time::Duration>,
@@ -84,7 +93,7 @@ pub async fn rumble<D: Driver>(
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`).
     change_feed: Option<crate::change_feed::ChangeFeed>,
-) -> Result<Builder, Error> {
+) -> Result<Rumble, Error> {
     let mut db = toasty::Db::builder();
     db.models(models);
     let db = db.build(crate::sql_bridge::Bridge(driver)).await?;
@@ -107,7 +116,40 @@ pub async fn rumble<D: Driver>(
     b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
     b.telemetry = telemetry.unwrap_or_default();
-    Ok(b)
+    if let Some(instance) = instance {
+        b.instance = instance;
+    }
+    b.ai_detect = is_ai;
+    Ok(Rumble::new(b, context))
+}
+
+impl<D: Driver, S: setup_state::State> Setup<D, S> {
+    /// Builds what your abilities and resolvers know about the caller from
+    /// the request. Without it the context is `()`.
+    ///
+    /// ```ignore
+    /// .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req.headers)? }) })
+    /// ```
+    pub fn context<C, F, Fut>(mut self, context: F) -> Self
+    where
+        C: Send + Sync + 'static,
+        F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<C, Error>> + Send + 'static,
+    {
+        self.context = Some(crate::instance::context_fn(context));
+        self
+    }
+
+    /// Tells AI callers apart by their context, e.g. an agent's token on
+    /// the GraphQL endpoint. Requests over MCP always are AI callers.
+    ///
+    /// ```ignore
+    /// .is_ai(|me: &Me| me.is_agent)
+    /// ```
+    pub fn is_ai<C: Send + Sync + 'static>(mut self, is_ai: impl Fn(&C) -> bool + Send + Sync + 'static) -> Self {
+        self.is_ai = Some(Arc::new(move |ctx: &Ctx| ctx.downcast_ref::<C>().is_some_and(&is_ai)));
+        self
+    }
 }
 
 impl Search {

@@ -3,6 +3,7 @@ import type { IntrospectionQuery } from "graphql";
 import { makeGraphQLMutationRequest } from "./request";
 import type { QueryableObjectFromGeneratedTypes } from "./types";
 
+/** Builds `client.mutate`. The generated client calls it for you. */
 export function makeMutation<
   Mutation extends Record<string, any>,
   IdField extends string = never,

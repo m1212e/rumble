@@ -6,10 +6,10 @@
 //! a row it does not hold, re-runs it only if the row can enter it (see
 //! `graphql::subscription`). A change without keys re-runs every query subscription that
 //! reads the model. Writes made outside the engine are announced with
-//! [`crate::Rumble::changed`] and [`crate::Rumble::changed_rows`]. To share
+//! [`crate::Engine::changed`] and [`crate::Engine::changed_rows`]. To share
 //! changes between several server instances, a host forwards announcements
 //! (see [`crate::Builder::on_change`]) to a broker such as Redis or Postgres
-//! `NOTIFY`, and passes the ones it receives to [`crate::Rumble::notify`].
+//! `NOTIFY`, and passes the ones it receives to [`crate::Engine::notify`].
 
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ pub struct Change {
 /// Packs announcements into as few messages as fit the limit, for a
 /// broker: `<instance>:<change>\n<change>…`. Changes of the same model and
 /// kind merge their keys; a change without keys takes in every other change
-/// of its model. [`crate::Rumble::notify`] takes a message's part after the
+/// of its model. [`crate::Engine::notify`] takes a message's part after the
 /// instance.
 pub fn pack(instance: &str, changes: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut merged: Vec<Change> = Vec::new();

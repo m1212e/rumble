@@ -3,20 +3,31 @@
 
 import pgTypes from "pg-types";
 
+/**
+ * Sends rumble's SQL to the database. rumble builds one from your Drizzle
+ * instance's client; implement it only to wrap or replace that.
+ */
 export type Driver = {
-  /** Runs `sql`; resolves to the rows as arrays, or the affected row count. */
+  /**
+   * Runs one statement. Resolve to the rows as arrays when `returning` is
+   * set, else to the number of affected rows.
+   */
   query(
     sql: string,
     params: unknown[],
     returning: boolean,
   ): Promise<unknown[][] | number>;
   /**
-   * A driver over one connection for a transaction, handed back with
-   * `release` (`failed`: the connection is broken). Needed when `query`
-   * may run on any connection of a pool.
+   * Checks out one connection for a transaction. Implement it when `query`
+   * runs on a pool. rumble calls `release` when done, with `failed` set if
+   * the connection broke.
    */
   begin?(): Promise<Driver & { release(failed: boolean): void }>;
-  /** How many statements may run at once (default 10). */
+  /**
+   * How many statements may run at once.
+   *
+   * @default 10
+   */
   maxConnections?: number;
 };
 
@@ -78,7 +89,10 @@ type PgLike = {
 
 const logSql = typeof process !== "undefined" && !!process.env?.RUMBLE_LOG_SQL;
 
-/** A driver for node-postgres (`pg`) pools and clients. */
+/**
+ * Makes a driver of a node-postgres pool or client. rumble does this for
+ * you with the client of your Drizzle instance.
+ */
 export function pgDriver(client: PgLike): Driver {
   // a pool spreads queries over its connections: a transaction takes one
   const pool = typeof client.totalCount === "number" && client.connect;

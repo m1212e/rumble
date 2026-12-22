@@ -4,73 +4,54 @@
 //! server's upgrade mechanism, so they live in the axum router.
 //!
 //! ```ignore
-//! let service = rumble::tower::service(rumble, |req: rumble::tower::RequestHead| async move {
-//!     Ok(Me { id: user_from(&req.headers)? })
-//! });
+//! let service = rumble::tower::service(r);
 //! // e.g. hyper: hyper_util::service::TowerToHyperService::new(service)
 //! ```
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body as HttpBody, Frame};
 use http_body_util::{BodyExt, Full, Limited, StreamBody};
 
-use crate::{Ctx, Error, HttpRequest, Rumble};
+use crate::{Engine, Error, HttpRequest, Rumble};
+
+pub use crate::RequestHead;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// The response body: whole, or a stream of server-sent events.
 pub type ResponseBody = http_body_util::combinators::UnsyncBoxBody<Bytes, Infallible>;
 
-/// What the context function sees of a request. For a WebSocket it is the
-/// upgrade request, with what the client sent on connecting.
-#[derive(Debug, Clone)]
-pub struct RequestHead {
-    pub method: Method,
-    pub uri: Uri,
-    pub headers: HeaderMap,
-    /// What middleware put on the request (e.g. the signed-in user).
-    pub extensions: http::Extensions,
-    /// The payload of the WebSocket `connection_init` message.
-    pub connection_params: Option<serde_json::Value>,
-    /// The request came over MCP: an AI agent calls. Put it into your
-    /// context if your rules should treat agents differently.
-    pub mcp: bool,
-}
-
-pub(crate) type ContextFn = Arc<dyn Fn(RequestHead) -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
-
-/// Serves rumble. `context` builds your request context type `C`.
+/// Serves a rumble instance.
 #[derive(Clone)]
 pub struct Service {
     pub(crate) rumble: Rumble,
-    pub(crate) context: ContextFn,
 }
 
-/// A service answering every path; nest it where the API should live.
-pub fn service<C, F, Fut>(rumble: Rumble, context: F) -> Service
-where
-    C: Send + Sync + 'static,
-    F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<C, Error>> + Send + 'static,
-{
-    let context: ContextFn = Arc::new(move |head| {
-        let fut = context(head);
-        Box::pin(async move { fut.await.map(|c| Arc::new(c) as Ctx) })
-    });
-    Service { rumble, context }
+/// A service answering every path; nest it where the API should live. The
+/// request context comes from the instance's `context` option.
+///
+/// ```ignore
+/// let service = rumble::tower::service(r);
+/// ```
+pub fn service(rumble: Rumble) -> Service {
+    Service { rumble }
 }
 
 impl Service {
-    pub(crate) fn head(&self, parts: &http::request::Parts) -> RequestHead {
-        let mcp = self.rumble.http_config().mcp.as_ref();
+    /// The engine, built on the first request.
+    pub(crate) fn engine(&self) -> Result<Engine, Error> {
+        self.rumble.try_engine()
+    }
+
+    pub(crate) fn head(&self, engine: &Engine, parts: &http::request::Parts) -> RequestHead {
+        let mcp = engine.http_config().mcp.as_ref();
         RequestHead {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
@@ -87,9 +68,16 @@ impl Service {
         B: HttpBody,
         B::Error: Into<BoxError>,
     {
+        let engine = match self.engine() {
+            Ok(engine) => engine,
+            Err(e) => {
+                tracing::error!(error = %e, "building the schema failed");
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "the API is misconfigured");
+            }
+        };
         let (parts, body) = request.into_parts();
-        let head = self.head(&parts);
-        let limit = self.rumble.limits().max_body_bytes.unwrap_or(usize::MAX);
+        let head = self.head(&engine, &parts);
+        let limit = engine.limits().max_body_bytes.unwrap_or(usize::MAX);
         let body = match Limited::new(body, limit).collect().await {
             Ok(b) => b.to_bytes(),
             Err(_) => return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
@@ -104,8 +92,8 @@ impl Service {
                 .collect(),
             body: body.to_vec(),
         };
-        let context = self.context.clone();
-        let response = self.rumble.handle(request, move |_| context(head.clone())).await;
+        let context = self.rumble.context_fn();
+        let response = engine.handle(request, move |_| context(head.clone())).await;
         into_http(response)
     }
 }

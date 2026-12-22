@@ -11,8 +11,10 @@ import type {
 //TODO: Find out how to sanely refactor these types
 
 /**
- * `IdField` is the field the client adds to every selection of a type that has it
- * (`autoIncludeIdField`), so the result types carry it without it being selected.
+ * The fields of `client.query`, `client.subscribe` and `client.mutate`. Call
+ * one with the fields to select.
+ *
+ * `IdField` is the field `autoIncludeIdField` adds to every result.
  */
 export type QueryableObjectFromGeneratedTypes<
   Q,
@@ -57,7 +59,16 @@ export type QueryableObjectFromGeneratedTypes<
 };
 
 /**
- * The input to select fields for an object
+ * Picks the fields to fetch: `true` for a value, an object for a relation.
+ * Pass arguments under `__args`.
+ *
+ * @example
+ * ```ts
+ * const user = await client.query.user({
+ *   __args: { id },
+ *   posts: { title: true },
+ * });
+ * ```
  */
 export type ObjectFieldSelection<O> = RequireAtLeastOneFieldSet<{
   [Key in keyof O]: NonNullable<UnArray<O[Key]>> extends (p: infer P) => infer A
@@ -79,10 +90,7 @@ export type ObjectFieldSelection<O> = RequireAtLeastOneFieldSet<{
       boolean;
 }>;
 
-/**
- * Apply a selection to an object type, with `IdField` added wherever the type has it, as the
- * client adds it at runtime
- */
+/** The result type of a selection, plus `IdField` where the type has it. */
 export type ApplySelection<
   Object,
   Selection,
@@ -106,17 +114,23 @@ export type ApplySelection<
 };
 
 /**
- * What `subscribe` answers: the function that ends the subscription, which also carries it as
- * `unsubscribe`, so it serves Svelte's store contract and the observable one alike.
+ * Stops a subscription. Call it, or its `unsubscribe`, so it works as a
+ * Svelte store and as an observable.
  */
 export type Unsubscriber = (() => void) & { unsubscribe: () => void };
 
+/** A value to subscribe to for updates. Works as a Svelte store. */
 export type Subscribeable<Data> = {
   subscribe: (subscription: (value: Data) => void) => Unsubscriber;
 };
 
 /**
- * What a query or mutation field answers: a promise of the data that also streams updates.
+ * A client result. Await it for the data, or subscribe to it for updates.
+ *
+ * @example
+ * ```ts
+ * const stop = client.query.users({ id: true }).subscribe(console.log);
+ * ```
  */
 export type QueryResult<
   Data,

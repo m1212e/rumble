@@ -51,31 +51,33 @@ const r = await rumble({
 
 r.abilityBuilder.users.allow("read");
 r.abilityBuilder.posts.allow("read").when(({ userId }) => ({
-  where: (p) => p.published.eq(true).or(p.ownerId.eq(userId)),
+  where: { OR: [{ published: true }, { ownerId: userId }] }, // drizzle's filter object
   columns: ["id", "title", "ownerId"],
 }));
 r.abilityBuilder.posts.filter("read").by(({ entities }) => entities); // app level checks
 
 const User = r.implementObject({
   table: "users",
-  fields: {
-    fullName: {
+  // own fields: args and result typed from `type`, `nullable` and `args`
+  fields: (t) => ({
+    fullName: t.field({
       type: "String",
-      resolve: (u) => `${u.firstName} ${u.lastName}`,
-    },
-  },
+      resolve: ({ parent: u }) => `${u.firstName} ${u.lastName}`,
+    }),
+  }),
 });
 r.implementObject({ table: "posts" });
 r.implementQuery({ table: "users" }); // users, user(id), and their twins: subscription { users }
 r.implementCount({ table: "posts" });
 r.mutationField("rename", {
   type: User,
-  args: { id: "String!", name: "String!" },
-  // reads and writes through the caller's abilities
-  resolve: async (_root, args, _ctx, { db }) =>
+  args: { id: "String", name: "String" },
+  // one named parameter: parent, args, context and the request tools;
+  // db reads and writes through the caller's abilities
+  resolve: async ({ args, db }) =>
     (
       await db.users.update({
-        where: (u) => u.id.eq(args.id),
+        where: { id: args.id }, // drizzle's filter object
         set: { firstName: args.name },
       })
     )[0],
@@ -95,11 +97,11 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   ```ts
   r.mutationField("publish", {
     type: Post,
-    args: { id: "ID!" },
-    resolve: (_, { id }, ctx, { transaction }) =>
+    args: { id: "ID" },
+    resolve: ({ args: { id }, context, transaction }) =>
       transaction(async ({ db, drizzle }) => {
-        const [post] = await db.posts.update({ where: (p) => p.id.eq(id), set: { published: true } });
-        await drizzle.insert(auditLog).values({ postId: id, by: ctx.userId });
+        const [post] = await db.posts.update({ where: { id }, set: { published: true } });
+        await drizzle.insert(auditLog).values({ postId: id, by: context.userId });
         return post;
       }),
   });
@@ -119,7 +121,7 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
   don't know the rows. Each instance decides for its own subscriptions, so
   with several instances pass `pubsub: postgresPubSub(pool)` or
   `redisPubSub({ publisher, subscriber })`.
-- **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* (args, ctx, tools) {...} })`
+- **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* ({ args, context, db, signal }) {...} })`
   streams your own events; object types are read through the caller's
   abilities at every event.
 - **Nothing outlives its client:** stopped subscriptions free everything
@@ -180,8 +182,8 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool; mutations one by
-  one with `mcp: true` on the field (`mcp: { confirm: true }`: the first call
-  answers with a preview, the agent calls again with `confirm: true`), or all
+  one with `mcp: "allow"` on the mutation field (`mcp: "confirm"`: the first call
+  answers with a preview, the agent calls again with its token), or all
   with `mutations: true`. Calls run through the caller's abilities, with the
   context built as for any request (`extra.mcp` is `true`). Single-row
   queries are resources (`rumble://post/{id}`, `resources/read`), and
@@ -204,8 +206,15 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 - **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
   `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
   and `r.objectType("Point", { fields })` return their name as a typed
-  string: use it (or `r.nonNull(Mood)`, `r.list(...)`) in `args` and `type`,
-  and the resolver's arguments are typed from it.
+  string: use it in `args` and `type` (`[Mood]` for a list), and the
+  resolver's arguments are typed from it.
+- **Types are typed and required.** `type` and `args` take the built-in
+  scalars (`"String"`, `"Int"`, `"ID"`, `"DateTime"`, …), the types above
+  and object refs, nothing else. Everything is required (`String!`) unless
+  marked `nullable`: `{ type: "String", nullable: true, resolve }` for a
+  field, `args: { limit: { type: "Int", nullable: true } }` for an
+  optional argument. `["Int"]` is `[Int!]!`; `[{ type: "Int", nullable: true }]`
+  allows null items.
 - **Built-in scalars:** `EmailAddress`, `PhoneNumber` (E.164, real
   per-country rules), `PersonName`, `Address` and the validated
   `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
@@ -257,23 +266,23 @@ Bun.serve({ fetch: r.handle }); // GraphQL (GET/POST), SSE subscriptions, Graphi
 
 ### Coming from rumble 0.x (Pothos and Yoga)
 
-| Before (Pothos and Yoga)                         | Now                                                                |
-| ------------------------------------------------ | ------------------------------------------------------------------ |
-| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                    |
-| `where` objects in abilities                     | filter builders: `(p) => p.ownerId.eq(id)`                         |
-| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve })`                        |
-| `createYoga()`                                   | `handle(request)`, a fetch handler                                 |
-| `createSofa()`                                   | `rest: true`                                                       |
-| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL             |
-| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`                |
-| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction     |
-| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth              |
-| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                          |
-| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                             |
-| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                |
-| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name   |
-| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client` |
-| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin           |
+| Before (Pothos and Yoga)                         | Now                                                                                 |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                     |
+| `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)     |
+| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, db }) => ... })` |
+| `createYoga()`                                   | `handle(request)`, a fetch handler                                                  |
+| `createSofa()`                                   | `rest: true`                                                                        |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                              |
+| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await abilities.posts.sql("read") }`                                 |
+| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ db, drizzle }) => ...)`, one transaction                      |
+| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                               |
+| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                           |
+| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                              |
+| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                 |
+| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                    |
+| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                  |
+| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                            |
 
 ### Using the generated client
 
@@ -314,90 +323,61 @@ This might become handy in separate code bases for api and client.
 
 ## Rust
 
+The `rumble-rs` crate serves the same API from Rust, with Toasty models in
+place of a Drizzle schema. A full example is in
+[`lib/crates/rumble/examples/main.rs`](lib/crates/rumble/examples/main.rs).
+
 ```rust
-#[derive(toasty::Model)]
-struct Post {
-    #[key]
-    id: String,
-    title: String,
-    published: bool,
-    #[index]
-    owner_id: String,
-    #[belongs_to(key = owner_id, references = id)]
-    owner: toasty::Deferred<User>,
-}
-
-struct Me { id: String }
-
-// the same options as TS' `await rumble({...})`, checked at compile time
-let mut b = rumble::rumble()
+let r = rumble::rumble()
     .models(toasty::models!(User, Post))
     .driver(PostgreSQL::new(url)?)
-    .default_limit(100)
-    .search(Search::threshold(0.3))
-    .api_docs(cfg!(debug_assertions)) // introspection, GraphiQL, unmasked errors, no limits
-    .cors(Cors::origins(["https://app.example.com"]).credentials())
-    .rest(RestConfig::default().relation_depth(1))
-    .pubsub(PostgresPubSub::connect(url).await?) // feature "postgres"; RedisPubSub with "redis"
+    .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req.headers)? }) })
     .build()
     .await?;
-b.allow::<User>("read");
-b.allow::<Post>("read").when(Post::fields().published().eq(true));
-b.allow::<Post>("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
-b.implement_object::<User>();
-b.implement_object::<Post>();
-b.implement_query::<Post>();
-// the GraphQL signature comes from the Rust types:
-// hello(name: String!, loud: Boolean): Greeting!
-#[derive(rumble::Args)]
-struct Hello { name: String, loud: Option<bool> }
 
-/// A greeting.
-#[derive(rumble::Output)]
-struct Greeting { text: String, word_count: i32 }
+r.abilities::<Post>().allow("read");
+r.abilities::<Post>().allow(["update", "delete"]).when(|me: &Me| Post::fields().author_id().eq(me.user_id));
 
-b.query_field("hello").resolve(|r: rumble::Resolve<Me, Hello>| async move {
-    let text = format!("hello {}", r.args.name);
-    Ok(Greeting { word_count: 2, text: if r.args.loud == Some(true) { text.to_uppercase() } else { text } })
+r.implement_object::<Post>();
+r.implement_query::<Post>();
+
+r.query_field("myPosts").resolve(|r: Resolve<Me>| async move {
+    r.db.find_many(Post::filter_by_author_id(r.context.user_id)).await
 });
-let rumble = b.finish()?;
 
-// feature "axum": GraphQL, SSE, WebSockets, GraphiQL and REST in one router
-let app = axum::Router::new().nest(
-    "/graphql",
-    rumble::axum::router(rumble, |req: RequestHead| async move {
-        Ok(Me { id: user_from(&req.headers)? })
-    }),
-);
+let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
+```
 
-// feature "tower": the same without WebSockets, as a tower::Service over
-// plain http types, for hyper or any tower stack
-let service = rumble::tower::service(rumble, |req: RequestHead| async move {
-    Ok(Me { id: user_from(&req.headers)? })
+Configure everything before the first request: the schema is built then, and
+later configuration panics. Call `r.build()?` to fail early instead.
+
+Field signatures come from the Rust types. Derive `rumble::Args` for
+arguments (doc comments become their descriptions), `rumble::Output`,
+`rumble::Input` and `rumble::Enum` for your own types. Return a model
+(`Post`, `Option<Post>`, `Vec<Post>`) and rumble reads it again through the
+caller's abilities.
+
+```rust
+#[derive(rumble::Args)]
+struct GreetingArgs {
+    /// How often to greet.
+    times: Option<i32>,
+}
+
+r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingArgs, User>| async move {
+    Ok(format!("Hello {}", r.parent.name).repeat(r.args.times.unwrap_or(1) as usize))
 });
 ```
 
-In a resolver, `r.ability::<Post>("read").await?` is the caller's ability
-for your own Toasty queries (`Post::filter(...)`), and `r.begin().await?`
-opens a transaction: `tx.db()` for Toasty, `tx.session()` for the engine,
-`tx.commit().await?` (dropping it rolls back).
+`r.db` reads and writes through the caller's abilities, and
+`r.transaction(|tx| ...)` shares one transaction between `tx.db` and your own
+Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
+column grant read as `None` when they are an `Option`; otherwise reading the
+row fails. Offer a mutation to AI agents with `.mcp(rumble::Mcp::Confirm)`.
 
-Custom fields are typed like Juniper's: `#[derive(rumble::Args)]` for
-arguments, `#[derive(rumble::Output)]` and `#[derive(rumble::Input)]` for
-object and input types, `#[derive(rumble::Enum)]` for enums (values in
-SCREAMING_SNAKE_CASE, `#[rumble(name = "...")]` renames); `String`, `bool`, `i32`, `i64` (`BigInt`), `f64`,
-`rumble::Id`, `Option<T>` and `Vec<T>` are built in. `b.subscription_field("ticks").stream(|r: Resolve<Me, Args>| stream)`
-adds a subscription field, and `rumble.updated("posts", ["p1"])` (also
-`inserted`, `deleted`, `changed`) announces raw writes, and field names become
-camelCase. `rumble::Raw` with `.arg(...)`/`.returns(...)` writes a
-signature by hand. The built-in scalars are in `rumble::scalars`
-(`normalize_email_address`, `parse_address_input`, ...). Actions can be strings or your own enum
-(`impl rumble::Action`). `.telemetry(TelemetryConfig::default().redact(..))`
-sets what operation spans carry (document, variables). Setup option `.mcp(McpConfig::default())` serves MCP; `b.hide_columns_from_ai::<User>(["email"])`,
-`b.hide_from_ai::<Payment>()` and `b.is_ai(|me: &Me| me.agent)` keep data from
-AI callers. Features `postgres` and `redis` add
-`pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share the TS
-package's channel and message format, so Rust and TS servers can mix.
+The features `axum` and `tower` serve rumble over HTTP, and `postgres` and
+`redis` add `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share
+the TS package's message format, so Rust and TS servers can mix.
 
 ## Developing
 
@@ -405,7 +385,7 @@ package's channel and message format, so Rust and TS servers can mix.
 bun install
 bun run build:wasm                     # the engine as wasm into lib/wasm, with wasm-pack (needs rustup)
 bun test                               # needs Postgres (DATABASE_URL or localhost, `bun run dev:docker`)
-bun run test:rust                      # cargo test -p rumble-rs --all-features, needs DATABASE_URL
+bun run test:rust                      # cargo test -p rumble-rs --all-features, needs Postgres (DATABASE_URL or localhost)
 bun run typecheck && bun run test:workerd
 bun run test:pack                      # packed tarball in plain Node
 bun run bench                          # request benchmarks against Postgres

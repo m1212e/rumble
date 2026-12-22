@@ -65,9 +65,9 @@ async function makeInstance(
   r.implementQuery({ table: "book" });
   r.implementCount({ table: "book" });
   r.mutationField("renameBook", {
-    type: "Int!",
-    args: { id: "String!", title: "String!" },
-    resolve: async (_root, args, _ctx, { db: tools }) =>
+    type: "Int",
+    args: { id: "String", title: "String" },
+    resolve: async ({ args, db: tools }) =>
       (
         await tools.book.update({
           where: (b) => b.id.eq(args.id),
@@ -76,9 +76,9 @@ async function makeInstance(
       ).length,
   });
   r.mutationField("deleteBook", {
-    type: "Int!",
-    args: { id: "ID!" },
-    resolve: async (_root, args, _ctx, { db: tools }) =>
+    type: "Int",
+    args: { id: "ID" },
+    resolve: async ({ args, db: tools }) =>
       (
         await tools.book.update({
           where: (b) => b.id.eq(args.id),
@@ -88,12 +88,14 @@ async function makeInstance(
   });
   r.queryField("fail", {
     type: "String",
+    nullable: true,
     resolve: () => {
       throw new RumbleError("Nope.");
     },
   });
   r.queryField("vault", {
     type: "String",
+    nullable: true,
     resolve: () => {
       throw new RumbleError("Admins only.", { code: "FORBIDDEN" });
     },

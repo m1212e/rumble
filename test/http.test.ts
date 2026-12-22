@@ -123,7 +123,7 @@ describe("graphql over http", () => {
 
   test("GET runs queries but no mutations", async () => {
     const { r } = await instance();
-    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    r.mutationField("touch", { type: "Boolean", resolve: () => true });
     const q = encodeURIComponent("{ users(limit: 2) { id } }");
     const ok = await r.handle(new Request(`http://api/graphql?query=${q}`));
     expect((await ok.json()).data.users).toHaveLength(2);
@@ -195,12 +195,14 @@ describe("error masking", () => {
     const { r } = await instance({ apiDocs, onError: (m) => seen.push(m) });
     r.queryField("boom", {
       type: "String",
+      nullable: true,
       resolve: () => {
         throw new Error("db password is hunter2");
       },
     });
     r.queryField("denied", {
       type: "String",
+      nullable: true,
       resolve: () => {
         throw new RumbleError("You may not");
       },
@@ -274,7 +276,7 @@ describe("secure defaults", () => {
 
   test("POSTs must be JSON, so forms from other sites can't run mutations", async () => {
     const { r } = await instance();
-    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    r.mutationField("touch", { type: "Boolean", resolve: () => true });
     const form = await r.handle(
       new Request("http://api/graphql", {
         method: "POST",
@@ -287,7 +289,7 @@ describe("secure defaults", () => {
 
   test("QUERY runs queries with a JSON body, but no mutations", async () => {
     const { r } = await instance();
-    r.mutationField("touch", { type: "Boolean!", resolve: () => true });
+    r.mutationField("touch", { type: "Boolean", resolve: () => true });
     const query = (q: string) =>
       r.handle(
         new Request("http://api/graphql", {
@@ -304,8 +306,9 @@ describe("secure defaults", () => {
   test("slow queries end with TIMEOUT", async () => {
     const { r } = await instance({ limits: { queryTimeoutMs: 50 } });
     r.queryField("slow", {
-      type: "Boolean!",
-      resolve: () => new Promise((ok) => setTimeout(() => ok(true), 500)),
+      type: "Boolean",
+      resolve: () =>
+        new Promise<boolean>((ok) => setTimeout(() => ok(true), 500)),
     });
     const result = await r.execute({ query: "{ slow }" }, {});
     expect(result.errors?.[0]?.extensions?.code).toBe("TIMEOUT");

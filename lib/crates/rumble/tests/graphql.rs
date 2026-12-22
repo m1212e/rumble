@@ -1,4 +1,5 @@
-//! Runs GraphQL against Postgres. Needs DATABASE_URL; skipped without it.
+//! Runs GraphQL against Postgres: DATABASE_URL or the local dev database.
+//! The change feed test needs `wal_level = logical` (dev.docker-compose.yml, CI).
 
 use std::sync::Arc;
 
@@ -19,8 +20,14 @@ const CATALOG: &str = r#"{"models":[
    {"name":"author","belongsTo":{"target":"users","key":"ownerId","references":"id"}}]}
 ]}"#;
 
-async fn setup(name: &str) -> Option<rumble::Builder> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+/// The test database: DATABASE_URL, or the local one from dev.docker-compose.yml
+/// (as the TS tests use). Without a database the tests fail instead of passing empty.
+fn database_url() -> String {
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgresql://postgres:postgres@localhost:5432/postgres".into())
+}
+
+async fn setup(name: &str) -> rumble::Builder {
+    let url = database_url();
     let admin = tokio_postgres_url(&url);
     let db = format!("rumble_rs_test_{name}");
     let _ =
@@ -35,7 +42,7 @@ async fn setup(name: &str) -> Option<rumble::Builder> {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let driver = PostgreSQL::new(&url).unwrap();
     let catalog = Catalog::from_json(CATALOG).unwrap();
-    Some(Builder::from_catalog(&catalog, driver).await.unwrap())
+    Builder::from_catalog(&catalog, driver).await.unwrap()
 }
 
 fn tokio_postgres_url(url: &str) -> String {
@@ -59,7 +66,7 @@ fn expose(b: &mut Builder) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_with_abilities() {
-    let Some(mut b) = setup("reads").await else { return };
+    let mut b = setup("reads").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -98,7 +105,7 @@ async fn reads_with_abilities() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn masks_columns_per_row() {
-    let Some(mut b) = setup("masks").await else { return };
+    let mut b = setup("masks").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     // every user shows id and firstName; only u1 shows its email
@@ -128,7 +135,7 @@ async fn masks_columns_per_row() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn searches_with_trigrams() {
-    let Some(mut b) = setup("search").await else { return };
+    let mut b = setup("search").await;
     expose(&mut b);
     b.schema.search = Some(rumble::Search::default());
     let users = b.model("users").unwrap();
@@ -152,7 +159,7 @@ async fn searches_with_trigrams() {
 async fn query_subscriptions_follow_changes() {
     use futures_util::StreamExt;
     use std::time::Duration;
-    let Some(mut b) = setup("live").await else { return };
+    let mut b = setup("live").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -235,7 +242,7 @@ async fn subscriptions_over_sse_and_websocket() {
     use futures_util::StreamExt;
     use rumble::{Body, HttpRequest, WsOutput};
     use std::time::Duration;
-    let Some(mut b) = setup("transports").await else { return };
+    let mut b = setup("transports").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -407,7 +414,7 @@ mod recorder {
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_spans() {
     let recorder = recorder::global();
-    let Some(mut b) = setup("telemetry").await else { return };
+    let mut b = setup("telemetry").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -416,8 +423,8 @@ async fn reports_spans() {
     b.abilities.app_filter(
         posts,
         vec!["read".into()],
-        Arc::new(|_ctx, rows: Vec<serde_json::Value>| {
-            Box::pin(async move { Ok((0..rows.len()).filter(|i| i % 2 == 0).collect()) })
+        Arc::new(|_ctx, rows: rumble::FilterRows| {
+            Box::pin(async move { Ok((0..rows.rows.len()).filter(|i| i % 2 == 0).collect()) })
         }),
     );
     b.telemetry = rumble::TelemetryConfig::default().redact(|mut v| {
@@ -432,8 +439,14 @@ async fn reports_spans() {
         seen.lock().unwrap().push((e.message().to_owned(), span.metadata().map(|m| m.name())));
     }));
     b.schema.errors.mask = true;
-    b.query_field("boom").returns("String").resolve(|_r: rumble::Resolve<(), rumble::Raw>| async move {
-        Err::<serde_json::Value, _>(rumble::Error::internal("disk on fire"))
+    b.schema.query_fields.push(rumble::CustomField {
+        name: "boom".into(),
+        output: rumble::Output::Type("String".into()),
+        args: vec![],
+        arg_descriptions: vec![],
+        description: None,
+        resolve: Arc::new(|_| Box::pin(async { Err(rumble::Error::internal("disk on fire")) })),
+        mcp: None,
     });
     let rumble = b.finish().unwrap();
     let request = async_graphql::Request::new(
@@ -484,7 +497,7 @@ async fn rest_relations_and_webhooks() {
     use rumble::webhook::{Termination, WebhookConfig};
     use rumble::{Body, HttpRequest, RestConfig};
     use std::time::Duration;
-    let Some(mut b) = setup("webhooks").await else { return };
+    let mut b = setup("webhooks").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -590,19 +603,19 @@ async fn rest_relations_and_webhooks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rest_methods_and_relation_depth() {
     use rumble::{Body, HttpRequest, RestConfig};
-    async fn engine(name: &str, rest: RestConfig) -> Option<rumble::Rumble> {
-        let mut b = setup(name).await?;
+    async fn engine(name: &str, rest: RestConfig) -> rumble::Engine {
+        let mut b = setup(name).await;
         expose(&mut b);
         let users = b.model("users").unwrap();
         let posts = b.model("posts").unwrap();
         b.abilities.allow(users, vec!["read".into()]);
         b.abilities.allow(posts, vec!["read".into()]);
         b.http.rest = Some(rest);
-        Some(b.finish().unwrap())
+        b.finish().unwrap()
     }
-    let Some(flat) = engine("rest_flat", RestConfig::default()).await else { return };
-    let Some(deep) = engine("rest_deep", RestConfig::default().relation_depth(1)).await else { return };
-    let call = |rumble: &rumble::Rumble, method: &str, url: &str, body: &str| {
+    let flat = engine("rest_flat", RestConfig::default()).await;
+    let deep = engine("rest_deep", RestConfig::default().relation_depth(1)).await;
+    let call = |rumble: &rumble::Engine, method: &str, url: &str, body: &str| {
         let rumble = rumble.clone();
         let req = HttpRequest {
             method: method.into(),
@@ -642,7 +655,7 @@ async fn rest_methods_and_relation_depth() {
 async fn equal_query_subscriptions_share_runs() {
     use futures_util::StreamExt;
     use std::time::Duration;
-    let Some(mut b) = setup("multiplex").await else { return };
+    let mut b = setup("multiplex").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     // each caller sees its own user: the context decides the filter
@@ -697,20 +710,17 @@ async fn equal_query_subscriptions_share_runs() {
 async fn change_feed_follows_writes_from_elsewhere() {
     use futures_util::StreamExt;
     use std::time::Duration;
-    let Ok(url) = std::env::var("DATABASE_URL") else { return };
+    let url = database_url();
     let psql =
         |url: &str, sql: &str| std::process::Command::new("psql").arg(url).arg("-tAc").arg(sql).output().unwrap();
     let wal = String::from_utf8(psql(&url, "show wal_level").stdout).unwrap();
-    if wal.trim() != "logical" {
-        eprintln!("skipped: wal_level is not logical");
-        return;
-    }
+    assert_eq!(wal.trim(), "logical", "the change feed needs wal_level = logical");
     let slot = "rumble_rs_test_feed";
     psql(
         &url,
         &format!("select pg_drop_replication_slot('{slot}') from pg_replication_slots where slot_name = '{slot}'"),
     );
-    let Some(mut b) = setup("feed").await else { return };
+    let mut b = setup("feed").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
@@ -721,17 +731,21 @@ async fn change_feed_follows_writes_from_elsewhere() {
         rumble.execute_stream(rumble.session(Arc::new(())), r#"subscription { user(id: "u2") { firstName } }"#);
     let first = tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap().unwrap();
     assert_eq!(serde_json::to_value(&first.data).unwrap()["user"]["firstName"], "Bob");
-    // wait for the slot, then write from another connection, unannounced
-    for _ in 0..50 {
-        let n = String::from_utf8(
-            psql(&url, &format!("select count(*) from pg_replication_slots where slot_name = '{slot}'")).stdout,
-        )
-        .unwrap();
-        if n.trim() == "1" {
+    // wait until the slot is ready, then write from another connection, unannounced.
+    // The slot is listed while Postgres still waits for open transactions (of the
+    // tests running alongside); a write in that window is never decoded.
+    let ready = format!(
+        "select count(*) from pg_replication_slots where slot_name = '{slot}' and confirmed_flush_lsn is not null"
+    );
+    let mut is_ready = false;
+    for _ in 0..200 {
+        if String::from_utf8(psql(&url, &ready).stdout).unwrap().trim() == "1" {
+            is_ready = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(is_ready, "the feed created its slot");
     psql(&replace_db(&url, "rumble_rs_test_feed"), "update users set first_name = 'Robert' where id = 'u2'");
     let next =
         tokio::time::timeout(Duration::from_secs(3), stream.next()).await.expect("the feed announced it").unwrap();
@@ -744,7 +758,7 @@ async fn change_feed_follows_writes_from_elsewhere() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn updates_set_only_granted_columns_and_stay_in_scope() {
-    let Some(mut b) = setup("update_checks").await else { return };
+    let mut b = setup("update_checks").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -826,7 +840,7 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
 async fn a_cancelled_read_does_not_hold_up_equal_reads() {
     use std::future::Future;
     use std::task::{Context, Poll};
-    let Some(mut b) = setup("batch_cancel").await else { return };
+    let mut b = setup("batch_cancel").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -856,7 +870,7 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
     use futures_util::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
-    let Some(mut b) = setup("multiplex_rights").await else { return };
+    let mut b = setup("multiplex_rights").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -914,7 +928,7 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
 
 #[tokio::test]
 async fn cors_any_origin_stays_without_credentials() {
-    let Some(mut b) = setup("cors_any").await else { return };
+    let mut b = setup("cors_any").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
@@ -922,7 +936,7 @@ async fn cors_any_origin_stays_without_credentials() {
     let err = b.finish().err().expect("`*` with credentials is refused");
     assert!(err.message().contains("credentials"), "{}", err.message());
 
-    let Some(mut b) = setup("cors_any2").await else { return };
+    let mut b = setup("cors_any2").await;
     expose(&mut b);
     b.abilities.allow(users, vec!["read".into()]);
     b.http.cors = Some(rumble::Cors::any());
@@ -933,8 +947,8 @@ async fn cors_any_origin_stays_without_credentials() {
 }
 
 /// u1 may create and change its own posts' titles; the rows must stay u1's.
-async fn own_posts(name: &str, atomic: bool) -> Option<(rumble::Rumble, toasty_core::schema::app::ModelId)> {
-    let mut b = setup(name).await?;
+async fn own_posts(name: &str, atomic: bool) -> (rumble::Engine, toasty_core::schema::app::ModelId) {
+    let mut b = setup(name).await;
     expose(&mut b);
     b.atomic_writes = atomic;
     let users = b.model("users").unwrap();
@@ -945,14 +959,14 @@ async fn own_posts(name: &str, atomic: bool) -> Option<(rumble::Rumble, toasty_c
     let own = filter::compare(owner, filter::Op::Eq, rumble::Value::String("u1".into()));
     let r = b.abilities.allow(posts, vec!["create".into(), "update".into()]);
     b.abilities.set(r, Rule::Static(Grant { filter: Some(own), ..Default::default() }));
-    Some((b.finish().unwrap(), posts))
+    (b.finish().unwrap(), posts)
 }
 
 fn row(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
 }
 
-async fn post_owner(rumble: &rumble::Rumble, id: &str) -> serde_json::Value {
+async fn post_owner(rumble: &rumble::Engine, id: &str) -> serde_json::Value {
     let res = rumble
         .execute(
             rumble.session(Arc::new(())),
@@ -964,7 +978,7 @@ async fn post_owner(rumble: &rumble::Rumble, id: &str) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_writes_in_one_transaction_are_undone_alone() {
-    let Some((rumble, posts)) = own_posts("tx_concurrent", true).await else { return };
+    let (rumble, posts) = own_posts("tx_concurrent", true).await;
     let s = rumble.session(Arc::new(()));
     let tx = s.begin().await.unwrap();
     let ok =
@@ -984,7 +998,7 @@ async fn concurrent_writes_in_one_transaction_are_undone_alone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_writes_are_undone_without_transactions() {
-    let Some((rumble, posts)) = own_posts("no_tx_writes", false).await else { return };
+    let (rumble, posts) = own_posts("no_tx_writes", false).await;
     let s = rumble.session(Arc::new(()));
     let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
     let refused = row(&[("id", "n2".into()), ("published", true.into()), ("ownerId", "u2".into())]);
@@ -1007,7 +1021,7 @@ async fn refused_writes_are_undone_without_transactions() {
 async fn ai_callers_share_query_subscription_runs() {
     use futures_util::StreamExt;
     use std::time::Duration;
-    let Some(mut b) = setup("multiplex_ai").await else { return };
+    let mut b = setup("multiplex_ai").await;
     expose(&mut b);
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();

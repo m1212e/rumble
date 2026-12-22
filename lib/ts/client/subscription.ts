@@ -4,8 +4,8 @@ import { makeGraphQLQueryRequest } from "./request";
 import type { QueryableObjectFromGeneratedTypes } from "./types";
 
 /**
- * Subscriptions, typed like queries: awaiting one gives its first result, subscribing to it every
- * later one. A query's subscription twin sends the current result first and again after each change.
+ * Builds `client.subscribe`. The generated client calls it for you; call it
+ * yourself to pass options like `onError`.
  */
 export function makeSubscription<
   Subscription extends Record<string, any>,
@@ -23,7 +23,7 @@ export function makeSubscription<
   forceReactivity?: ForceReactivity;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;
-  /** Hears every error result a subscription skips, keeping its last data. */
+  /** Receives the errors of updates. A failed update keeps the last data. */
   onError?: (error: CombinedError) => void;
 }) {
   return new Proxy(

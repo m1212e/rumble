@@ -39,7 +39,7 @@ pub(crate) struct Inner {
 }
 
 /// Builds the caller's context again, for query subscriptions that outlast the
-/// request (see [`crate::Rumble::session_refreshing`]).
+/// request (see [`crate::Engine::session_refreshing`]).
 pub type Refresh = Arc<dyn Fn() -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
 
 /// One request against the engine. Host resolvers receive it to read and

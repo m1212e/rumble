@@ -88,9 +88,23 @@ impl RuleId {
     }
 }
 
-/// An application level filter: gets the rows a read returned (as JSON) and
-/// answers with the indices of the rows to keep.
-pub type AppFilter = Arc<dyn Fn(Ctx, Vec<serde_json::Value>) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
+/// An application level filter: gets the rows a read returned and answers
+/// with the indices of the rows to keep.
+pub type AppFilter = Arc<dyn Fn(Ctx, FilterRows) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
+
+/// The rows an application level filter judges, before column masks.
+#[derive(Clone)]
+pub struct FilterRows {
+    pub rows: Arc<[crate::loader::Row]>,
+    pub meta: Arc<Meta>,
+}
+
+impl FilterRows {
+    /// The rows as JSON objects.
+    pub fn json(&self) -> Vec<serde_json::Value> {
+        self.rows.iter().map(|r| r.to_json(&self.meta)).collect()
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Registry {

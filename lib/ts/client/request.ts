@@ -215,10 +215,8 @@ function makeOperation({
 }
 
 /**
- * A query or subscription result as the client hands it out: a promise of the first result that is
- * also an observable of every later one (and a Svelte store), whose data stays reactive in Svelte.
- * A subscription to a query's twin sends the current result first and again after each change, so
- * it is the live version of the query.
+ * Runs a query or subscription field. Returns a promise of the first result
+ * that is also an observable (and Svelte store) of every later one.
  */
 export function makeGraphQLQueryRequest({
   queryName,
@@ -238,8 +236,8 @@ export function makeGraphQLQueryRequest({
   forceReactivity?: boolean;
   autoIncludeIdField?: string;
   /**
-   * Hears every error result the result skips (it keeps its last data). The first result's error
-   * also rejects the promise.
+   * Receives the errors of results, which keep the last data. The first
+   * result's error also rejects the promise.
    */
   onError?: (error: CombinedError) => void;
 }) {

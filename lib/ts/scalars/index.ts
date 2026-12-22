@@ -8,7 +8,7 @@ import type { AddressShape } from "./address";
 
 export type { AddressShape } from "./address";
 
-/** An address after `parseAddressInput`: trimmed, upper-cased codes, region as its code. */
+/** An address as `parseAddressInput` returns it. */
 export type NormalizedAddress = {
   streetAddress: string | null;
   locality: string | null;
@@ -26,29 +26,38 @@ function check<T>(run: () => T): T {
 }
 
 /**
- * Validates an email address and lowercases it, exactly as the `EmailAddress`
- * scalar does.
+ * Normalizes an email address the way the `EmailAddress` scalar does. Use it
+ * for values that don't come in through the API, like OIDC claims. Throws a
+ * `RumbleError` when the address is invalid.
+ *
+ * @example
+ * ```ts
+ * const email = normalizeEmailAddress(claims.email);
+ * ```
  */
 export function normalizeEmailAddress(value: unknown): string {
   return check(() => wasm.scalarEmailAddress(value));
 }
 
 /**
- * Validates a phone number with real per-country rules and returns its E.164
- * form, as the `PhoneNumber` scalar does.
+ * Normalizes a phone number the way the `PhoneNumber` scalar does. Throws a
+ * `RumbleError` when the number is invalid.
  */
 export function normalizePhoneNumber(value: unknown): string {
   return check(() => wasm.scalarPhoneNumber(value));
 }
 
-/** Normalizes and validates a person's name, exactly as the `PersonName` scalar does. */
+/**
+ * Normalizes a person's name the way the `PersonName` scalar does. Throws a
+ * `RumbleError` when the name is invalid.
+ */
 export function normalizePersonName(value: unknown): string {
   return check(() => wasm.scalarPersonName(value));
 }
 
 /**
- * Normalizes and validates an address with Google's libaddressinput metadata,
- * as `AddressInput` does. Throws one message listing every issue per field.
+ * Normalizes a postal address the way the `AddressInput` type does. Throws a
+ * `RumbleError` naming every invalid field.
  */
 export function parseAddressInput(
   value: AddressShape | unknown,

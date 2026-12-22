@@ -78,23 +78,40 @@ const urqlClient = new Client(defaultOptions);
   code += `
 export const client = {
   /**
-   * A mutation that can be used to e.g. create, update or delete data.
+   * Runs a mutation. Pass its arguments under \`__args\` and pick the fields
+   * to return.
+   *
+   * @example
+   * \`\`\`ts
+   * await client.mutate.updateUser({ __args: { id, name }, id: true });
+   * \`\`\`
    */
   mutate: makeMutation<Mutation${idTypeString}>({
 	  urqlClient,
 		schema,${idInclude}
   }),
   /**
-   * Subscriptions. Every query has a subscription twin of the same name: it sends the current
-   * result first and again whenever it changes. Await it for the first result, subscribe to it
-   * (or read it in a Svelte effect) for the updates.
+   * Subscribes to updates. Each query has a twin here that sends its result
+   * again whenever it changes. Await it for the first result, subscribe to it
+   * for the rest.
+   *
+   * @example
+   * \`\`\`ts
+   * const users = await client.subscribe.users({ id: true, name: true });
+   * users.subscribe((u) => console.log(u));
+   * \`\`\`
    */
   subscribe: makeSubscription<Subscription${queryTypeArgs}>({
 	  urqlClient,
 		schema,${forceReactivityFieldString}${idInclude}
   }),
   /**
-   * A one-time fetch of data.
+   * Fetches data. Pick the fields you need.
+   *
+   * @example
+   * \`\`\`ts
+   * const users = await client.query.users({ id: true, name: true });
+   * \`\`\`
    */
   query: makeQuery<Query${queryTypeArgs}>({
 	  urqlClient,

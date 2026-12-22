@@ -12,7 +12,7 @@ use async_graphql::parser::types::OperationType;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 
-use crate::{Ctx, Error, Rumble};
+use crate::{Ctx, Engine, Error};
 
 /// Which other origins may call the API.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -121,7 +121,7 @@ impl HttpResponse {
     }
 }
 
-impl Rumble {
+impl Engine {
     /// Answers a GraphQL over HTTP request. `context` builds the request
     /// context; it only runs for requests that execute an operation.
     pub async fn handle<F, Fut>(&self, request: HttpRequest, context: F) -> HttpResponse

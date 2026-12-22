@@ -5,6 +5,7 @@ import { seed } from "drizzle-seed";
 import { Pool } from "pg";
 import { relations } from "./relations";
 import * as schema from "./schema";
+import { recordStatements } from "./statements";
 
 const url =
   process.env.DATABASE_URL ??
@@ -48,6 +49,7 @@ export async function makeSeededDBInstanceForTest() {
     options: `-c search_path=${name},public`,
   });
   pools.push(pool);
+  const { statements } = recordStatements(pool);
   await pool.query(schema.ddl);
   const db = drizzle({ client: pool, relations });
 
@@ -89,7 +91,7 @@ export async function makeSeededDBInstanceForTest() {
   }));
   const comments = await db.query.comments.findMany();
 
-  return { db, data: { users, posts, comments }, schema };
+  return { db, data: { users, posts, comments }, schema, statements };
 }
 
 export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];

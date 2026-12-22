@@ -22,7 +22,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse};
 use crate::rest::{Kind, json_response};
-use crate::{Ctx, Error, Rumble};
+use crate::{Ctx, Engine, Error};
 
 pub type Send = Arc<dyn Fn(String, Json) -> BoxFuture<'static, Result<(), Error>> + std::marker::Send + Sync>;
 pub type Spawn = Arc<dyn Fn(BoxFuture<'static, ()>) + std::marker::Send + Sync>;
@@ -139,7 +139,7 @@ const COMPLETED: &str = "Subscription completed gracefully";
 const DELIVERY: &str = "Subscription stopped due to delivery error";
 const LIFETIME: &str = "Max subscription lifetime reached";
 
-impl Rumble {
+impl Engine {
     pub(crate) async fn webhook(
         &self,
         rest: &crate::RestConfig,

@@ -6,7 +6,8 @@
     "bench/run.ts",
     "test/workerd/worker.ts",
     "test/pack/app.*",
-    "scripts/*.ts"
+    "scripts/*.ts",
+    "test/**/*.test-d.ts"
   ],
   "ignoreDependencies": [
     "@urql/exchange-graphcache",

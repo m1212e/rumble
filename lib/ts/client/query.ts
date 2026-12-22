@@ -3,6 +3,10 @@ import type { IntrospectionQuery } from "graphql";
 import { makeGraphQLQueryRequest } from "./request";
 import type { QueryableObjectFromGeneratedTypes } from "./types";
 
+/**
+ * Builds `client.query`. The generated client calls it for you; call it
+ * yourself to pass options like `onError`.
+ */
 export function makeQuery<
   Query extends Record<string, any>,
   ForceReactivity extends boolean = false,
@@ -19,7 +23,7 @@ export function makeQuery<
   schema: IntrospectionQuery;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;
-  /** Hears every error result a query skips on refresh, keeping its last data. */
+  /** Receives the errors of refreshes. A failed refresh keeps the last data. */
   onError?: (error: CombinedError) => void;
 }) {
   return new Proxy(

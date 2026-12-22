@@ -53,22 +53,23 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
         name,
         output,
         args,
+        arg_descriptions: vec![],
         description: get("description")?.as_string(),
         resolve: resolver,
         mcp: mcp_tool(get("mcp")?)?,
     })
 }
 
-/// `mcp: true` or `mcp: { confirm }` of a field.
+/// `mcp: "allow"` or `mcp: "confirm"` of a mutation field.
 fn mcp_tool(value: JsValue) -> Result<Option<rumble::McpTool>, JsValue> {
-    if value.is_undefined() || value.is_null() || value == JsValue::FALSE {
+    if value.is_undefined() || value.is_null() {
         return Ok(None);
     }
-    if value == JsValue::TRUE {
-        return Ok(Some(rumble::McpTool::default()));
+    match value.as_string().as_deref() {
+        Some("allow") => Ok(Some(rumble::McpTool { confirm: false })),
+        Some("confirm") => Ok(Some(rumble::McpTool { confirm: true })),
+        _ => Err(JsValue::from_str("rumble: `mcp` of a field is \"allow\" or \"confirm\"")),
     }
-    let confirm = Reflect::get(&value, &JsValue::from_str("confirm"))?.as_bool().unwrap_or(false);
-    Ok(Some(rumble::McpTool { confirm }))
 }
 
 /// A JS async iterator as a stream. Dropping the stream aborts the
@@ -169,6 +170,7 @@ fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::Subscripti
         name: field.name,
         output: field.output,
         args: field.args,
+        arg_descriptions: field.arg_descriptions,
         description: field.description,
         subscribe: subscriber,
     })
@@ -281,10 +283,10 @@ impl EngineBuilder {
             b.abilities.app_filter(
                 id,
                 actions,
-                Arc::new(move |ctx: rumble::Ctx, entities: Vec<serde_json::Value>| {
+                Arc::new(move |ctx: rumble::Ctx, rows: rumble::FilterRows| {
                     let f = f.clone();
                     boxed(async move {
-                        let entities = json_to_js(&serde_json::Value::Array(entities)).map_err(js_error)?;
+                        let entities = json_to_js(&serde_json::Value::Array(rows.json())).map_err(js_error)?;
                         let keep = call_js(&f, &Array::of2(&ctx_js(&ctx), &entities)).await.map_err(js_error)?;
                         let keep: Vec<usize> =
                             Array::from(&keep).iter().filter_map(|v| v.as_f64().map(|n| n as usize)).collect();
