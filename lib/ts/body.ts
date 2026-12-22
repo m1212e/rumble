@@ -25,13 +25,7 @@ export async function readBody(
     }
     chunks.push(chunk);
   }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  return new TextDecoder().decode(all);
+  return new Blob(chunks as BlobPart[]).text();
 }
 
 export function tooLarge(max: number): Response {

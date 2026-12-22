@@ -1,6 +1,7 @@
 // rumble on the shared Rust engine. This file maps the TypeScript API onto
 // the engine; queries, abilities and the GraphQL schema all live in Rust.
 
+import { upperFirst } from "es-toolkit";
 import { type Engine, EngineBuilder, type Session } from "#wasm";
 import { createAbilityBuilder } from "./abilities";
 import { catalogFromDrizzle } from "./catalog";
@@ -581,7 +582,7 @@ function defaultTypeName(table: string) {
     : table.endsWith("s")
       ? table.slice(0, -1)
       : table;
-  return singular.charAt(0).toUpperCase() + singular.slice(1);
+  return upperFirst(singular);
 }
 
 export type Rumble = Awaited<ReturnType<typeof rumble>>;

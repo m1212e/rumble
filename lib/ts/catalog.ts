@@ -10,6 +10,7 @@ import {
   View,
 } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
+import { groupBy, uniq, upperFirst } from "es-toolkit";
 import { RumbleError } from "./error";
 
 type CatalogField = {
@@ -43,8 +44,7 @@ export type ColumnInfo = Record<
 const pascal = (s: string) =>
   s
     .split(/[^a-zA-Z0-9]+/)
-    .filter(Boolean)
-    .map((p) => p[0]!.toUpperCase() + p.slice(1))
+    .map(upperFirst)
     .join("");
 
 const SQL_TYPES: Record<string, string> = {
@@ -94,8 +94,6 @@ function columnType(column: any): {
     .toLowerCase();
   return { type: (SQL_TYPES[sql] ?? sql) + array };
 }
-
-const columnOf = (c: any) => c?._?.column ?? c;
 
 type Tables = [string, any][];
 
@@ -162,10 +160,10 @@ function edges(
   // ts key of a column object, per table
   const columnKey = (tableKey: string, column: any) => {
     const cols = getColumns(relations[tableKey]!.table) as Record<string, any>;
-    const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
+    const found = Object.entries(cols).find(([, c]) => c === column._.column);
     if (!found) {
       throw new RumbleError(
-        `column ${columnOf(column).name} not found on ${tableKey}`,
+        `column ${column._.column.name} not found on ${tableKey}`,
       );
     }
     return found[0];
@@ -232,12 +230,10 @@ function nameEnums(models: CatalogModel[]) {
     .flatMap((f) =>
       f.enum ? [{ type: f.type!.replace("[]", ""), enum: f.enum }] : [],
     );
-  const clashing = () => {
-    const types = Map.groupBy(enums, (e) => e.enum.name);
-    return [...types.values()].filter(
-      (same) => new Set(same.map((e) => e.type)).size > 1,
+  const clashing = () =>
+    Object.values(groupBy(enums, (e) => e.enum.name)).filter(
+      (same) => uniq(same.map((e) => e.type)).length > 1,
     );
-  };
   for (const e of clashing().flat()) {
     const schema = e.type.includes(".") ? e.type.split(".")[0]! : "";
     e.enum.name = pascal(schema) + e.enum.name;
@@ -245,7 +241,7 @@ function nameEnums(models: CatalogModel[]) {
   const left = clashing()[0];
   if (left) {
     throw new RumbleError(
-      `the enums ${[...new Set(left.map((e) => `"${e.type}"`))].join(" and ")} would share the GraphQL name ${left[0]!.enum.name}`,
+      `the enums ${uniq(left.map((e) => `"${e.type}"`)).join(" and ")} would share the GraphQL name ${left[0]!.enum.name}`,
     );
   }
 }

@@ -129,15 +129,17 @@ function typeToString(type: any): string {
   return type.name;
 }
 
+/** The named type inside any NON_NULL and LIST wrappers. */
+function namedType(type: any): any {
+  return type?.ofType ? namedType(type.ofType) : type;
+}
+
 function unwrapNamedType(
   typeRef: any,
   types: readonly IntrospectionType[],
 ): IntrospectionType | undefined {
-  let t = typeRef;
-  while (t && (t.kind === "NON_NULL" || t.kind === "LIST")) {
-    t = t.ofType;
-  }
-  return types.find((x) => x.name === t?.name);
+  const name = namedType(typeRef)?.name;
+  return types.find((t) => t.name === name);
 }
 
 function isCompositeKind(kind: string | undefined) {
@@ -578,19 +580,9 @@ function serializeArguments({
   return "";
 }
 
-/** Strips a NON_NULL / LIST / NON_NULL wrapper chain down to the named type. */
-function unwrapInputType(type: IntrospectionInputValue["type"]) {
-  for (const wrapper of ["NON_NULL", "LIST", "NON_NULL"]) {
-    if (type.kind === wrapper) {
-      type = (type as any).ofType;
-    }
-  }
-  return type;
-}
-
 function serializeDate(arg: Date, gqlArg: IntrospectionInputValue) {
   // list arguments serialize their items with the list's type
-  const name = (unwrapInputType(gqlArg.type) as any).name;
+  const name = namedType(gqlArg.type).name;
   switch (name) {
     case "Date":
       return DateResolver.serialize(arg);
@@ -612,8 +604,7 @@ function serializeInputObject({
   gqlArg: IntrospectionInputValue;
   types: readonly IntrospectionType[];
 }) {
-  const typeName = (unwrapInputType(gqlArg.type) as any).name;
-  const referenceInputObject = types.find((t) => t.name === typeName);
+  const referenceInputObject = unwrapNamedType(gqlArg.type, types);
 
   if (referenceInputObject?.kind !== "INPUT_OBJECT") {
     return arg;

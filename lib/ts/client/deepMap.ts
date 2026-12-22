@@ -1,3 +1,5 @@
+import { isPlainObject } from "es-toolkit";
+
 /**
  * Applies `fn` to every leaf of nested arrays and plain objects. Arrays are
  * copied, plain objects changed in place; other objects (like `Date`) are
@@ -6,18 +8,12 @@
 export function mapValuesDeep(input: any, fn: (value: any) => any) {
   const seen = new WeakSet();
 
-  // fallow-ignore-next-line complexity
   const recurse = (value: any): any => {
     if (Array.isArray(value)) {
       return value.map(recurse);
     }
 
-    if (
-      value !== null &&
-      value !== undefined &&
-      typeof value === "object" &&
-      value.constructor === Object
-    ) {
+    if (isPlainObject(value)) {
       if (seen.has(value)) {
         return value;
       }

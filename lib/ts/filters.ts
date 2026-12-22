@@ -3,6 +3,7 @@
 // `posts.author.email.ilike("%@x")`, `users.posts.some((p) => p.published.eq(true))`.
 
 import { EmptyFilter } from "drizzle-orm";
+import { compact } from "es-toolkit";
 import { type FieldPath, Filter } from "#wasm";
 import type { Catalog } from "./catalog";
 import { RumbleError } from "./error";
@@ -58,9 +59,7 @@ export type ManyFilter<F> = {
  * ```
  */
 export function and(...filters: (Filter | undefined)[]): Filter {
-  return Filter.andAll(
-    filters.filter((f): f is Filter => !!f).map((f) => f.clone()),
-  );
+  return Filter.andAll(compact(filters).map((f) => f.clone()));
 }
 
 /**
@@ -72,9 +71,7 @@ export function and(...filters: (Filter | undefined)[]): Filter {
  * ```
  */
 export function or(...filters: (Filter | undefined)[]): Filter {
-  return Filter.orAll(
-    filters.filter((f): f is Filter => !!f).map((f) => f.clone()),
-  );
+  return Filter.orAll(compact(filters).map((f) => f.clone()));
 }
 
 /**
@@ -319,14 +316,10 @@ function combine(
   how: "AND" | "OR",
   parts: (Filter | undefined)[],
 ): Filter | undefined {
-  const present = parts.filter((f): f is Filter => f !== undefined);
-  if (present.length === 0) {
+  if (compact(parts).length === 0) {
     return undefined;
   }
-  if (present.length === 1) {
-    return present[0];
-  }
-  return how === "AND" ? and(...present) : or(...present);
+  return how === "AND" ? and(...parts) : or(...parts);
 }
 
 /** `OR`, `AND` or `NOT` of filter objects; `undefined` for other keys. */

@@ -1,5 +1,6 @@
 // The options of rumble() and how they configure the engine.
 
+import { omit } from "es-toolkit";
 import {
   type EngineBuilder,
   type Options,
@@ -166,22 +167,13 @@ async function postJson(url: string, body: unknown) {
   }
 }
 
-/** Resolves after `ms` without keeping the process alive (any length). */
-function sleep(ms: number): Promise<void> {
-  const max = 2 ** 31 - 1; // setTimeout's limit
+/** Like es-toolkit's `delay`, without keeping the process alive. */
+function sleep(ms: number) {
   return new Promise<void>((resolve) => {
-    const timer: any = setTimeout(resolve, Math.min(ms, max));
+    // longer than setTimeout's limit would fire at once
+    const timer: any = setTimeout(resolve, Math.min(ms, 2 ** 31 - 1));
     timer?.unref?.();
-  }).then(() => (ms > max ? sleep(ms - max) : undefined));
-}
-
-/** The engine's part of the `rest` option, and the webhooks TS delivers. */
-function splitRest(option: AnyOptions["rest"]) {
-  if (typeof option !== "object") {
-    return [option, undefined] as const;
-  }
-  const { webhooks, ...rest } = option;
-  return [rest, webhooks] as const;
+  });
 }
 
 /** MCP confirmation tokens are signed with a random secret by default. */
@@ -200,7 +192,7 @@ function withConfirmSecret(mcp: AnyOptions["mcp"]): AnyOptions["mcp"] {
 export async function configure(builder: EngineBuilder, options: AnyOptions) {
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
-  const [rest, webhooks] = splitRest(options.rest);
+  const { rest } = options;
   builder.configure({
     defaultLimit: options.defaultLimit,
     search: options.search,
@@ -208,7 +200,8 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
     limits: options.limits,
     cors: options.cors,
     compression: options.compression,
-    rest,
+    // the webhooks hold functions, which the engine gets below
+    rest: typeof rest === "object" ? omit(rest, ["webhooks"]) : rest,
     mcp: withConfirmSecret(options.mcp),
     maxSubscriptionLifetimeSeconds: options.maxSubscriptionLifetimeSeconds,
     subscriptionDebounceMs: options.subscriptionDebounceMs,
@@ -219,8 +212,8 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
   if (apiDocs && readUiAsset) {
     builder.uiAssets(readUiAsset);
   }
-  if (webhooks) {
-    configureWebhooks(builder, webhooks);
+  if (typeof rest === "object" && rest.webhooks) {
+    configureWebhooks(builder, rest.webhooks);
   }
   const report = options.onError ?? logError;
   builder.onError(report);

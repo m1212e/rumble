@@ -8,6 +8,8 @@ import {
   GraphQLObjectType,
   type GraphQLOutputType,
   GraphQLScalarType,
+  getNamedType,
+  getNullableType,
 } from "graphql";
 
 type GraphQLType =
@@ -156,42 +158,11 @@ function makeTSInputObjectTypeField(returnType: GraphQLInputType) {
   return returnTypeString;
 }
 
-// fallow-ignore-next-line complexity
-function stringifyTSObjectArg(arg: any) {
-  let isNullable = true;
-  let isList = false;
-
-  for (let index = 0; index < 4; index++) {
-    if (arg instanceof GraphQLNonNull) {
-      if (!isList) {
-        isNullable = false;
-      }
-      arg = arg.ofType;
-    } else if (arg instanceof GraphQLList) {
-      isList = true;
-      arg = arg.ofType;
-    }
-  }
-
-  let ret = "unknown";
-
-  if (
-    arg instanceof GraphQLInputObjectType ||
-    arg instanceof GraphQLScalarType ||
-    arg instanceof GraphQLEnumType
-  ) {
-    ret = arg.name;
-  }
-
-  if (isList) {
-    ret += "[]";
-  }
-
-  if (isNullable) {
-    ret += " | null | undefined"; // we also want undefined in args
-  }
-
-  return ret;
+function stringifyTSObjectArg(type: GraphQLInputType) {
+  const list = getNullableType(type) instanceof GraphQLList ? "[]" : "";
+  // we also want undefined in args
+  const nullable = type instanceof GraphQLNonNull ? "" : " | null | undefined";
+  return getNamedType(type).name + list + nullable;
 }
 
 const SCALAR_TS_TYPES: Record<string, string> = {
