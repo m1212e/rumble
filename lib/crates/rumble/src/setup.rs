@@ -96,6 +96,7 @@ pub async fn rumble<D: Driver>(
 ) -> Result<Rumble, Error> {
     let mut db = toasty::Db::builder();
     db.models(models);
+
     let db = db.build(crate::sql_bridge::Bridge(driver)).await?;
     let mut b = Builder::new(db, &Default::default())?;
     b.configure(Options {
@@ -112,13 +113,16 @@ pub async fn rumble<D: Driver>(
         multiplex_subscriptions,
         change_feed: change_feed.map(Toggle::With),
     });
+
     b.schema.errors.report = on_error;
     b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
     b.telemetry = telemetry.unwrap_or_default();
+
     if let Some(instance) = instance {
         b.instance = instance;
     }
+
     b.ai_detect = is_ai;
     Ok(Rumble::new(b, context))
 }

@@ -11,6 +11,7 @@ export const queries = {
       posts { id title comments { id text } }
     }
   }`,
+
   /** each comment resolves its author and post, the many to one direction */
   nestedBackwards: /* GraphQL */ `{
     comments(limit: 100) { id author { id firstName } post { id title } }

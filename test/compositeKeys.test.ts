@@ -10,6 +10,7 @@ const project = pg.pgTable("project", {
   id: pg.text().primaryKey(),
   name: pg.text().notNull(),
 });
+
 const member = pg.pgTable(
   "member",
   {
@@ -19,6 +20,7 @@ const member = pg.pgTable(
   },
   (t) => [pg.primaryKey({ columns: [t.projectId, t.userName] })],
 );
+
 const relations = defineRelations({ project, member }, (r) => ({
   project: {
     members: r.many.member({ from: r.project.id, to: r.member.projectId }),
@@ -43,13 +45,16 @@ describe("composite primary keys", async () => {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, rest: true });
   r.abilityBuilder.project.allow("read");
+
   r.abilityBuilder.member
     .allow(["read", "update"])
     .when((_ctx, m) => m.role.ne("owner"));
+
   r.implementObject({ table: "project" });
   r.implementObject({ table: "member" });
   r.implementQuery({ table: "project" });
   r.implementQuery({ table: "member" });
+
   r.mutationField("promote", {
     type: "Int",
     args: { projectId: "String", userName: "String" },
@@ -62,15 +67,18 @@ describe("composite primary keys", async () => {
         })
       ).length,
   });
+
   const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
 
   test("the single query takes every key column", async () => {
     const res = await run(
       `{ member(projectId: "p1", userName: "bob") { role project { name } } }`,
     );
+
     expect(res).toEqual({
       data: { member: { role: "dev", project: { name: "Apollo" } } },
     });
+
     expect(
       (await run(`{ member(projectId: "p1", userName: "ada") { role } }`))
         .errors[0].message,
@@ -81,14 +89,17 @@ describe("composite primary keys", async () => {
     const res = await run(
       `{ projects(orderBy: { id: asc }) { id members(orderBy: { userName: asc }) { userName } } }`,
     );
+
     expect(res.data.projects).toEqual([
       { id: "p1", members: [{ userName: "bob" }] },
       { id: "p2", members: [{ userName: "ada" }] },
     ]);
+
     expect(
       (await run(`mutation { promote(projectId: "p2", userName: "ada") }`)).data
         .promote,
     ).toBe(1);
+
     expect(
       (await run(`{ member(projectId: "p2", userName: "ada") { role } }`)).data
         .member.role,
@@ -99,6 +110,7 @@ describe("composite primary keys", async () => {
     const res = await r.handle(
       new Request("http://localhost/api/member/p1/bob"),
     );
+
     expect(await res.json()).toEqual({
       projectId: "p1",
       userName: "bob",

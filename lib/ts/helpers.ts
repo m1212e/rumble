@@ -27,7 +27,9 @@ export async function postJson(url: string, body: unknown) {
     body: JSON.stringify(body),
     headers: { "content-type": "application/json" },
   });
+
   await res.body?.cancel();
+
   if (!res.ok) {
     throw new Error(
       `Failed to send data to ${url}: ${res.status} ${res.statusText}`,

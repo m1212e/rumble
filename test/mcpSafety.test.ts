@@ -13,6 +13,7 @@ const person = pg.pgTable("person", {
   name: pg.text().notNull(),
   iban: pg.text(),
 });
+
 const relations = defineRelations({ person }, () => ({}));
 const DDL = `
   create table person ("id" text primary key, "name" text not null, "iban" text);
@@ -39,14 +40,17 @@ async function makeInstance(oauth = false) {
       if (auth === "Bearer expired") {
         throw new RumbleError("token expired", { code: "UNAUTHENTICATED" });
       }
+
       return { user: auth?.slice(7) ?? "anonymous" };
     },
     onMcpCall: (call, ctx) => calls.push([call, ctx]),
   });
+
   r.abilityBuilder.person.allow("read");
   r.abilityBuilder.person.hideFromAI(["iban"]);
   r.implementObject({ table: "person" });
   r.implementQuery({ table: "person" });
+
   const renamed: string[] = [];
   r.mutationField("rename", {
     type: "Boolean",
@@ -57,6 +61,7 @@ async function makeInstance(oauth = false) {
       return true;
     },
   });
+
   r.mutationField("sendLetter", {
     type: "Boolean",
     args: { id: "ID" },
@@ -66,6 +71,7 @@ async function makeInstance(oauth = false) {
       return true;
     },
   });
+
   r.mutationField("wipe", { type: "Boolean", resolve: () => true });
   return { r, calls, renamed };
 }
@@ -83,8 +89,10 @@ const call = async (
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }),
   );
+
   return { res, body: (await res.json()) as any };
 };
+
 const tool = (r: any, name: string, args: unknown, headers = {}) =>
   call(r, "tools/call", { name, arguments: args }, headers).then(
     ({ body }) => body.result,
@@ -96,15 +104,19 @@ describe("mcp safety", () => {
     const filtered = await tool(r, "people", {
       where: { iban: { eq: "DE01" } },
     });
+
     expect(filtered.isError).toBe(true);
     expect(filtered.content[0].text).toContain("hidden from AI");
+
     const sorted = await tool(r, "people", { orderBy: { iban: "asc" } });
     expect(sorted.isError).toBe(true);
+
     // the GraphQL endpoint, for people, still filters by it
     const res: any = await r.execute(
       { query: '{ people(where: { iban: { eq: "DE01" } }) { id } }' },
       { user: "x" },
     );
+
     expect(res.data.people).toEqual([{ id: "p1" }]);
   });
 
@@ -114,12 +126,14 @@ describe("mcp safety", () => {
     const names = body.result.tools.map((t: any) => t.name);
     expect(names).toEqual(expect.arrayContaining(["rename", "sendLetter"]));
     expect(names).not.toContain("wipe");
+
     const letter = body.result.tools.find((t: any) => t.name === "sendLetter");
     expect(letter.annotations.destructiveHint).toBe(true);
 
     expect(
       (await tool(r, "rename", { id: "p1", name: "Ada L." })).isError,
     ).toBe(false);
+
     const sent = await tool(r, "sendLetter", { id: "p1" });
     expect(sent.structuredContent.result).toBe(true);
     expect(renamed).toEqual(["Ada L.", "letter to p1"]);
@@ -130,6 +144,7 @@ describe("mcp safety", () => {
       ["rename", "done"],
       ["sendLetter", "done"],
     ]);
+
     expect(calls[0]![1]).toEqual({ user: "anonymous" });
   });
 
@@ -138,6 +153,7 @@ describe("mcp safety", () => {
       db: await makeDBForTest(DDL, relations),
       mcp: true,
     });
+
     expect(() =>
       r.mutationField("old", {
         type: "Boolean",
@@ -159,7 +175,9 @@ describe("mcp safety", () => {
     const meta = await r.handle(
       new Request("http://localhost/.well-known/oauth-protected-resource/mcp"),
     );
+
     expect(meta.status).toBe(200);
+
     expect(await meta.json()).toEqual({
       resource: "https://app.example.org/mcp",
       authorization_servers: ["https://auth.example.org"],
@@ -167,6 +185,7 @@ describe("mcp safety", () => {
       scopes_supported: ["openid"],
       resource_name: "Example",
     });
+
     const challenge =
       'Bearer resource_metadata="https://app.example.org/.well-known/oauth-protected-resource/mcp"';
 
@@ -180,6 +199,7 @@ describe("mcp safety", () => {
       { name: "people", arguments: {} },
       { authorization: "Bearer expired" },
     );
+
     expect(expired.res.status).toBe(401);
     expect(expired.res.headers.get("www-authenticate")).toBe(challenge);
 
@@ -189,6 +209,7 @@ describe("mcp safety", () => {
       { name: "people", arguments: {} },
       { authorization: "Bearer ada" },
     );
+
     expect(signedIn.res.status).toBe(200);
     expect(signedIn.body.result.structuredContent.result.length).toBe(2);
   });

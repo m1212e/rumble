@@ -12,12 +12,14 @@ const author = pg.pgTable("author", {
   name: pg.text().notNull(),
   secret: pg.text(),
 });
+
 const book = pg.pgTable("book", {
   id: pg.text().primaryKey(),
   title: pg.text().notNull(),
   pages: pg.integer(),
   authorId: pg.text().notNull(),
 });
+
 const relations = defineRelations({ author, book }, (r) => ({
   book: {
     author: r.one.author({
@@ -53,19 +55,24 @@ async function makeInstance(
       if (req.headers.get("x-token") === "bad") {
         throw new RumbleError("Unknown token.");
       }
+
       return { admin: req.headers.get("x-admin") === "1" };
     },
   });
+
   r.abilityBuilder.author.allow("read").when({ columns: ["id", "name"] });
   r.abilityBuilder.book.allow("read");
+
   r.abilityBuilder.book
     .allow("update")
     .when((ctx) => (ctx.admin ? "allow" : undefined));
+
   r.implementObject({ table: "author" });
   r.implementObject({ table: "book" });
   r.implementQuery({ table: "author" });
   r.implementQuery({ table: "book" });
   r.implementCount({ table: "book" });
+
   r.mutationField("renameBook", {
     type: "Int",
     args: { id: "String", title: "String" },
@@ -77,6 +84,7 @@ async function makeInstance(
         })
       ).length,
   });
+
   r.mutationField("deleteBook", {
     type: "Int",
     args: { id: "ID" },
@@ -88,6 +96,7 @@ async function makeInstance(
         })
       ).length,
   });
+
   r.queryField("fail", {
     type: "String",
     nullable: true,
@@ -95,6 +104,7 @@ async function makeInstance(
       throw new RumbleError("Nope.");
     },
   });
+
   r.queryField("vault", {
     type: "String",
     nullable: true,
@@ -102,6 +112,7 @@ async function makeInstance(
       throw new RumbleError("Admins only.", { code: "FORBIDDEN" });
     },
   });
+
   return r;
 }
 
@@ -117,12 +128,15 @@ describe("REST", () => {
     const where = encodeURIComponent(
       JSON.stringify({ authorId: { eq: "a1" } }),
     );
+
     const orderBy = encodeURIComponent(JSON.stringify({ pages: "asc" }));
     const res = await get(
       r,
       `/api/books?where=${where}&orderBy=${orderBy}&limit=1`,
     );
+
     expect(res.status).toBe(200);
+
     expect(await res.json()).toEqual([
       {
         id: "b2",
@@ -139,6 +153,7 @@ describe("REST", () => {
     const search = JSON.stringify({ term: "Small Gods", fields: ["title"] });
     const res = await get(r, `/api/books?search=${encodeURIComponent(search)}`);
     expect(res.status).toBe(200);
+
     expect(((await res.json()) as { id: string }[]).map((b) => b.id)).toEqual([
       "b3",
     ]);
@@ -154,6 +169,7 @@ describe("REST", () => {
       authorId: "a2",
       author: { id: "a2" },
     });
+
     expect((await get(r, "/api/book/nope")).status).toBe(404);
   });
 
@@ -189,16 +205,20 @@ describe("REST", () => {
         limit: 1,
       }),
     });
+
     expect(res.status).toBe(200);
     expect(((await res.json()) as any[]).map((b) => b.id)).toEqual(["b2"]);
+
     expect((await get(r, "/api/book/b3", { method: "QUERY" })).status).toBe(
       200,
     );
+
     const wrong = await get(r, "/api/books", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{}",
     });
+
     expect(wrong.status).toBe(405);
     expect(wrong.headers.get("allow")).toBe("QUERY, GET");
   });
@@ -210,6 +230,7 @@ describe("REST", () => {
         method: "DELETE",
         headers: admin ? { "x-admin": "1" } : {},
       });
+
     expect(
       (
         await get(r, "/api/deleteBook/b2", {
@@ -218,6 +239,7 @@ describe("REST", () => {
         })
       ).status,
     ).toBe(405);
+
     // a form posted from another site never reaches a route
     expect(
       (
@@ -227,6 +249,7 @@ describe("REST", () => {
         })
       ).status,
     ).toBe(415);
+
     expect(await (await del(false)).json()).toBe(0);
     expect(await (await del(true)).json()).toBe(1);
   });
@@ -247,9 +270,11 @@ describe("REST", () => {
         },
         body: JSON.stringify({ id: "b1", title: "Renamed" }),
       });
+
     expect((await get(r, "/api/renameBook")).status).toBe(405);
     expect(await (await post(false)).json()).toBe(0);
     expect(await (await post(true)).json()).toBe(1);
+
     expect(((await (await get(r, "/api/book/b1")).json()) as any).title).toBe(
       "Renamed",
     );
@@ -265,15 +290,20 @@ describe("REST", () => {
     expect((await get(r, "/api/nothing")).status).toBe(404);
     // codes pick the status: from abilities, resolvers and the context
     expect((await get(r, "/api/book/nope")).status).toBe(404);
+
     const vault = await get(r, "/api/vault");
     expect(vault.status).toBe(403);
+
     expect(((await vault.json()) as any).errors[0].extensions.code).toBe(
       "FORBIDDEN",
     );
+
     const refused = await get(r, "/api/books", {
       headers: { "x-token": "bad" },
     });
+
     expect(refused.status).toBe(401);
+
     expect(((await refused.json()) as any).errors[0]).toEqual({
       message: "Unknown token.",
       extensions: { code: "UNAUTHENTICATED" },
@@ -284,11 +314,13 @@ describe("REST", () => {
     const r = await makeInstance({ basePath: "/rest/v1" });
     expect((await get(r, "/rest/v1/book/b1")).status).toBe(200);
     expect((await get(r, "/api/book/b1")).status).not.toBe(200);
+
     const res = await get(r, "/graphql", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ query: "{ booksCount }" }),
     });
+
     expect(await res.json()).toEqual({ data: { booksCount: 3 } });
   });
 
@@ -296,6 +328,7 @@ describe("REST", () => {
     const r = await makeInstance();
     const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
     expect(doc.openapi).toBe("3.2.0");
+
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining([
         "/api/books",
@@ -305,32 +338,40 @@ describe("REST", () => {
         "/api/fail",
       ]),
     );
+
     expect(
       doc.paths["/api/books"].query.requestBody.content["application/json"]
         .schema.properties.limit,
     ).toEqual({
       type: "integer",
     });
+
     expect(doc.paths["/api/deleteBook/{id}"].delete.operationId).toBe(
       "deleteBook",
     );
+
     expect(doc.paths["/api/book/{id}"].get.parameters[0]).toMatchObject({
       name: "id",
       in: "path",
       required: true,
     });
+
     expect(
       doc.paths["/api/renameBook"].post.requestBody.content["application/json"]
         .schema.required,
     ).toEqual(["id", "title"]);
+
     const item =
       doc.paths["/api/books"].get.responses["200"].content["application/json"]
         .schema.items;
+
     expect(item.properties.pages).toEqual({ type: "integer" });
+
     expect(item.properties.author).toEqual({
       type: "object",
       properties: { id: { type: "string" } },
     });
+
     expect(doc.components.schemas.BookWhereInputArgument.type).toBe("object");
     expect(r.openapi()).toEqual(doc);
   });
@@ -343,6 +384,7 @@ describe("REST", () => {
       "Book",
       "Other",
     ]);
+
     expect(doc.paths["/api/books"].get.tags).toEqual(["Book"]);
     expect(doc.paths["/api/book/{id}"].query.tags).toEqual(["Book"]);
     // scalar results go with the query their name starts with
@@ -355,14 +397,17 @@ describe("REST", () => {
     const dev = await makeInstance(true, true);
     const page = await get(dev, "/api", html);
     expect(page.status).toBe(200);
+
     const text = await page.text();
     expect(text).toContain("/api/_assets/scalar.js");
     expect(text).toContain('"/api/openapi.json"');
     expect(text).not.toMatch(/https?:\/\//);
+
     const script = await get(dev, "/api/_assets/scalar.js");
     expect(script.status).toBe(200);
     expect(script.headers.get("content-type")).toContain("javascript");
     expect((await get(dev, "/api/docs", html)).status).toBe(200);
+
     const prod = await makeInstance(true, false);
     expect((await get(prod, "/api", html)).status).toBe(404);
   });
@@ -375,6 +420,7 @@ describe("REST", () => {
 
 describe("webhooks", () => {
   type Hit = { path: string; body: any };
+
   async function receiver() {
     const hits: Hit[] = [];
     let wake = () => {};
@@ -384,19 +430,23 @@ describe("webhooks", () => {
       wake();
       return new Response(null, { status: failing ? 500 : 200 });
     });
+
     const next = async (): Promise<Hit> => {
       const deadline = Date.now() + 3000;
       while (hits.length === 0) {
         if (Date.now() > deadline) {
           throw new Error("no webhook call");
         }
+
         await new Promise<void>((r) => {
           wake = r;
           setTimeout(r, 50);
         });
       }
+
       return hits.shift()!;
     };
+
     return {
       url: (path: string) => `${server.url}${path}`,
       next,
@@ -407,6 +457,7 @@ describe("webhooks", () => {
       stop: () => server.stop(),
     };
   }
+
   const json = (
     r: Awaited<ReturnType<typeof makeInstance>>,
     method: string,
@@ -427,10 +478,13 @@ describe("webhooks", () => {
       variables: { id: "b1" },
       url: hook.url("/a"),
     });
+
     expect(start.status).toBe(200);
+
     const { id } = (await start.json()) as { id: string };
     const first = await hook.next();
     expect(first.path).toBe("/a");
+
     expect(first.body.data.book).toMatchObject({
       id: "b1",
       title: "The Dispossessed",
@@ -442,20 +496,24 @@ describe("webhooks", () => {
       headers: { "content-type": "application/json", "x-admin": "1" },
       body: JSON.stringify({ id: "b1", title: "Changed" }),
     });
+
     expect((await hook.next()).body.data.book.title).toBe("Changed");
 
     const update = await json(r, "POST", `/api/webhook/${id}`, {
       variables: { id: "b3" },
     });
+
     expect(await update.json()).toEqual({ id });
     expect((await hook.next()).body.data.book.id).toBe("b3");
 
     expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(200);
+
     expect((await hook.next()).body).toEqual({
       extensions: {
         webhook: { termination: { reason: "Subscription terminated" } },
       },
     });
+
     // stopping again is fine
     expect((await json(r, "DELETE", `/api/webhook/${id}`)).status).toBe(200);
     hook.stop();
@@ -470,25 +528,32 @@ describe("webhooks", () => {
         maxSubscriptionWebhookLifetimeSeconds: 0.3,
       },
     });
+
     await json(r, "POST", "/api/webhook", {
       subscription: "books",
       variables: { limit: 1 },
       url: hook.url("/life"),
     });
+
     expect((await hook.next()).body.data.books).toHaveLength(1);
+
     expect((await hook.next()).body.extensions.webhook.termination).toEqual({
       why: "Max subscription lifetime reached",
     });
 
     hook.fail();
+
     await json(r, "POST", "/api/webhook", {
       subscription: "books",
       url: hook.url("/fail"),
     });
+
     expect((await hook.next()).body.data.books).toHaveLength(3);
+
     expect((await hook.next()).body.extensions.webhook.termination).toEqual({
       why: "Subscription stopped due to delivery error",
     });
+
     hook.stop();
     r.close();
   });
@@ -497,9 +562,11 @@ describe("webhooks", () => {
     const r = await makeInstance({ webhooks: true });
     const doc = r.openapi() as any;
     expect(doc.paths["/api/webhook"].post.operationId).toBe("webhook_create");
+
     expect(
       doc.components.schemas.WebhookCreateBody.properties.subscription.enum,
     ).toContain("books");
+
     expect(
       (
         await json(r, "POST", "/api/webhook", {

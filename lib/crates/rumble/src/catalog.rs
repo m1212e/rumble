@@ -27,11 +27,14 @@ pub struct Catalog {
 pub struct CatalogModel {
     /// Name used to address the model from the host, e.g. `post`.
     pub name: String,
+
     /// Database table, e.g. `posts`.
     pub table: String,
+
     /// Postgres schema of the table; the connection's `search_path` without.
     #[serde(default)]
     pub schema: Option<String>,
+
     pub fields: Vec<CatalogField>,
 }
 
@@ -39,18 +42,22 @@ pub struct CatalogModel {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogField {
     pub name: String,
+
     /// Column name, when it differs from `name`.
     #[serde(default)]
     pub column: Option<String>,
+
     /// Column type: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `string`,
     /// `uuid`, `json`, `jsonb`, `timestamp`, `timestamptz`, `date`,
     /// `numeric`, or any other Postgres type name (read and written as
     /// text). A `[]` suffix makes it an array.
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
+
     /// A database enum; `type` names the enum type in the database.
     #[serde(default, rename = "enum")]
     pub enum_: Option<CatalogEnum>,
+
     #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
@@ -69,14 +76,17 @@ pub struct CatalogField {
 pub struct CatalogEnum {
     /// The GraphQL type name.
     pub name: String,
+
     pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CatalogBelongsTo {
     pub target: String,
+
     /// Field on this model holding the foreign key.
     pub key: String,
+
     /// Field on the target model the key references.
     pub references: String,
 }
@@ -84,6 +94,7 @@ pub struct CatalogBelongsTo {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CatalogHasMany {
     pub target: String,
+
     /// The `belongsTo` field on the target model that points back here.
     pub pair: String,
 }
@@ -101,10 +112,12 @@ impl Names {
         for (i, model) in catalog.models.iter().enumerate() {
             let id = ModelId(i);
             names.models.insert(model.name.clone(), id);
+
             for (j, field) in model.fields.iter().enumerate() {
                 names.fields.insert((id, field.name.clone()), j);
             }
         }
+
         names
     }
 
@@ -127,12 +140,14 @@ fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, O
         let storage = storage.unwrap_or_else(|| default_storage(&t));
         return Ok((stmt::Type::List(Box::new(t)), Some(db::Type::List(Box::new(storage))), kind));
     }
+
     let custom = |kind| (stmt::Type::String, Some(db::Type::Custom(ty.to_string())), kind);
     if let Some(kind) = enum_kind {
         // `schema.name`, each part quoted
         let quoted = ty.split('.').map(|p| format!("\"{}\"", p.replace('"', "\"\""))).collect::<Vec<_>>().join(".");
         return Ok((stmt::Type::String, Some(db::Type::Custom(quoted)), kind));
     }
+
     Ok(match ty {
         "bool" => (stmt::Type::Bool, None, ScalarKind::Boolean),
         "i16" => (stmt::Type::I16, None, ScalarKind::Int),
@@ -179,11 +194,14 @@ impl Catalog {
             .enumerate()
             .map(|(i, model)| model.build(ModelId(i), &names, &mut hints))
             .collect::<Result<Vec<_>, _>>()?;
+
         pair_belongs_to(&mut models);
+
         let mut set = ModelSet::new();
         for model in models {
             set.add(model);
         }
+
         let names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
         Ok((set, names, hints))
     }
@@ -201,6 +219,7 @@ impl CatalogModel {
                 if let FieldTy::BelongsTo(b) = &ty {
                     fk_fields.push(b.foreign_key.fields[0].source);
                 }
+
                 (ty, true)
             } else if let Some(has) = f.has_many.as_ref().or(f.has_one.as_ref()) {
                 (has_relation(has, f.has_many.is_some(), names)?, true)
@@ -208,12 +227,15 @@ impl CatalogModel {
                 let ty = f.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
                 let primitive = primitive(ty, f.enum_.as_ref(), hints)
                     .map_err(|e| Error::new(format!("{}.{}: {}", self.name, f.name, e.message())))?;
+
                 hints.kinds.insert((id, j), primitive.1);
                 (FieldTy::Primitive(primitive.0), false)
             };
+
             if f.primary_key {
                 pk.push(field_id);
             }
+
             fields.push(Field {
                 id: field_id,
                 name: FieldName { app: Some(f.name.clone()), storage: f.column.clone() },
@@ -229,9 +251,11 @@ impl CatalogModel {
                 shared: None,
             });
         }
+
         if pk.is_empty() {
             return Err(Error::new(format!("model `{}` has no primary key", self.name)));
         }
+
         Ok(Model::Root(ModelRoot {
             id,
             name: Name::new(&self.name),
@@ -262,6 +286,7 @@ impl ColumnHints {
         if let Some(i) = self.enums.iter().position(|x| x.name == e.name) {
             return i;
         }
+
         self.enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone() });
         self.enums.len() - 1
     }
@@ -271,6 +296,7 @@ fn belongs_to(model: ModelId, bt: &CatalogBelongsTo, names: &Names) -> Result<Fi
     let target = names.model(&bt.target)?;
     let source = FieldId { model, index: names.field(model, &bt.key)? };
     let target_field = FieldId { model: target, index: names.field(target, &bt.references)? };
+
     Ok(FieldTy::BelongsTo(BelongsTo {
         target,
         expr_ty: stmt::Type::Model(target),
@@ -288,6 +314,7 @@ fn has_relation(has: &CatalogHasMany, many: bool, names: &Names) -> Result<Field
     } else {
         (stmt::Type::Model(target), Cardinality::One)
     };
+
     Ok(FieldTy::Has(Has { target, expr_ty, cardinality, pair_id }))
 }
 
@@ -306,6 +333,7 @@ fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<
         unique: primary_key,
         primary_key,
     };
+
     let mut indexed = vec![pk];
     for field in foreign_keys {
         let fields = vec![field];
@@ -313,6 +341,7 @@ fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<
             indexed.push(fields);
         }
     }
+
     let indices = indexed.into_iter().enumerate().map(|(i, fields)| index(i, fields, i == 0)).collect();
     indices
 }
@@ -327,6 +356,7 @@ fn pair_belongs_to(models: &mut [Model]) {
             _ => None,
         })
         .collect();
+
     for (belongs_to, has) in pairs {
         let model = &mut models[belongs_to.model.0];
         if let FieldTy::BelongsTo(bt) = &mut model.as_root_mut_unwrap().fields[belongs_to.index].ty {

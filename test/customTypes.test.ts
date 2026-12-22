@@ -10,23 +10,28 @@ describe("own types", async () => {
     values: ["HAPPY", "SAD"],
     description: "How someone feels",
   });
+
   const Cents = r.scalar("Cents", {
     parse: (v) => {
       if (typeof v !== "number" || !Number.isInteger(v)) {
         throw new RumbleError(`Cents must be an integer: ${v}`);
       }
+
       return v;
     },
   });
+
   const Point = r.objectType("Point", {
     fields: { x: "Float", y: "Float", mood: Mood },
   });
+
   const PointInput = r.inputType("PointInput", {
     fields: { x: "Float", y: "Float" },
     validate: (p) => {
       if (p.x < 0) {
         throw new RumbleError("x must not be negative");
       }
+
       return { ...p, length: Math.hypot(p.x, p.y) };
     },
   });
@@ -42,6 +47,7 @@ describe("own types", async () => {
       return [mood, price ? "HAPPY" : "SAD"];
     },
   });
+
   r.queryField("point", {
     type: Point,
     args: { at: PointInput },
@@ -51,11 +57,13 @@ describe("own types", async () => {
       mood: "HAPPY",
     }),
   });
+
   r.queryField("badMood", {
     type: Mood,
     // not a value of the enum: rumble refuses it at runtime
     resolve: () => "ANGRY" as any,
   });
+
   const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
 
   test("a scalar needs parse", async () => {
@@ -92,6 +100,7 @@ describe("own types", async () => {
     const res = await run(`{ point(at: { x: 3, y: 4 }) { x y mood } }`);
     expect(res.errors).toBeUndefined();
     expect(res.data.point).toEqual({ x: 3, y: 5, mood: "HAPPY" });
+
     const bad = await run(`{ point(at: { x: -1, y: 0 }) { x } }`);
     expect(bad.errors[0].message).toContain("x must not be negative");
   });

@@ -18,30 +18,37 @@ async fn perf() {
     let db = format!("{}/rumble_rs_perf", &url[..url.rfind('/').unwrap()]);
     let _ =
         std::process::Command::new("psql").arg(&url).arg("-c").arg("drop database if exists rumble_rs_perf").output();
+
     std::process::Command::new("psql").arg(&url).arg("-c").arg("create database rumble_rs_perf").output().unwrap();
     std::process::Command::new("psql").arg(&db).arg("-c").arg("create table users (id text primary key, first_name text, last_name text, email text not null); insert into users select 'user-'||i, 'F'||i, 'L'||i, 'e'||i from generate_series(0,499) i").output().unwrap();
+
     let mut b =
         Builder::from_catalog(&Catalog::from_json(CATALOG).unwrap(), PostgreSQL::new(&db).unwrap()).await.unwrap();
+
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
     b.schema.objects.push(ObjectConfig::new(users, "User"));
     b.schema.queries.push(QueryConfig::new(users));
+
     let r = b.finish().unwrap();
     for n in [10, 100, 500] {
         let q = format!("{{ users(limit: {n}) {{ id firstName lastName email }} }}");
         for _ in 0..20 {
             r.execute(r.session(Arc::new(())), q.as_str()).await;
         }
+
         let t = std::time::Instant::now();
         for _ in 0..100 {
             let res = r.execute(r.session(Arc::new(())), q.as_str()).await;
             assert!(res.errors.is_empty(), "{:?}", res.errors);
         }
+
         let total = t.elapsed() / 100;
         let t = std::time::Instant::now();
         for _ in 0..100 {
             r.raw(&format!("select * from users limit {n}")).await.unwrap();
         }
+
         eprintln!("{n} rows: execute {:?}, a plain statement {:?}", total, t.elapsed() / 100);
     }
 }
@@ -52,12 +59,14 @@ async fn perf() {
 async fn dynamic_floor() {
     use async_graphql::Value;
     use async_graphql::dynamic::*;
+
     let mut user = Object::new("User");
     for f in ["id", "firstName", "lastName", "email"] {
         user = user.field(Field::new(f, TypeRef::named_nn(TypeRef::STRING), move |_| {
             FieldFuture::Value(Some(FieldValue::value(Value::String("abc".into()))))
         }));
     }
+
     let query = Object::new("Query").field(
         Field::new("users", TypeRef::named_nn_list_nn("User"), |ctx| {
             let n: usize = ctx.args.get("limit").unwrap().u64().unwrap() as usize;
@@ -65,16 +74,19 @@ async fn dynamic_floor() {
         })
         .argument(InputValue::new("limit", TypeRef::named_nn(TypeRef::INT))),
     );
+
     let schema = Schema::build("Query", None, None).register(user).register(query).finish().unwrap();
     for n in [10, 100, 500] {
         let q = format!("{{ users(limit: {n}) {{ id firstName lastName email }} }}");
         for _ in 0..20 {
             schema.execute(q.as_str()).await;
         }
+
         let t = std::time::Instant::now();
         for _ in 0..100 {
             schema.execute(q.as_str()).await;
         }
+
         eprintln!("{n} rows: bare async-graphql {:?}", t.elapsed() / 100);
     }
 }

@@ -11,6 +11,7 @@ async function until(check: () => boolean, ms = 3000) {
     if (Date.now() > deadline) {
       throw new Error("condition not met in time");
     }
+
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -26,9 +27,11 @@ async function setup() {
       event,
     }),
   });
+
   r.abilityBuilder.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
+
   r.subscriptionField("countdown", {
     type: "Int",
     args: { from: "Int" },
@@ -38,11 +41,13 @@ async function setup() {
       }
     },
   });
+
   r.queryField("whoami", {
     type: "String",
     nullable: true,
     resolve: ({ context: ctx }) => ctx.token ?? null,
   });
+
   return { r, data, me };
 }
 
@@ -63,13 +68,16 @@ describe("server-sent events", () => {
     const res = await r.handle(
       sseRequest("subscription { countdown(from: 2) }"),
     );
+
     expect(res.status).toBe(200);
+
     // reads to the end: a stream left open would hang here
     const text = await res.text();
     const events = text
       .split("\n\n")
       .filter(Boolean)
       .map((e) => e.split("\n")[0]);
+
     expect(events).toEqual(["event: next", "event: next", "event: complete"]);
     expect(text).toContain(`data: {"data":{"countdown":2}}`);
     expect(text).toContain(`data: {"data":{"countdown":1}}`);
@@ -85,6 +93,7 @@ describe("server-sent events", () => {
         { signal: abort.signal },
       ),
     );
+
     const reader = res.body!.getReader();
     const first = new TextDecoder().decode((await reader.read()).value);
     expect(first).toStartWith("event: next\n");
@@ -103,12 +112,15 @@ describe("subscribe, in process", () => {
       { query: `subscription { comment(id: "${comment.id}") { text } }` },
       { userId: me.id } as any,
     );
+
     expect(sub[Symbol.asyncIterator]()).toBe(sub);
+
     const seen: unknown[] = [];
     for await (const result of sub) {
       seen.push(result);
       break;
     }
+
     expect(seen).toEqual([{ data: { comment: { text: comment.text } } }]);
     expect(r.activeSubscriptions()).toBe(0);
     expect(await sub.next()).toEqual({ value: undefined, done: true });
@@ -124,10 +136,12 @@ describe("subscribe, in process", () => {
       },
       { userId: me.id } as any,
     );
+
     const values: number[] = [];
     for await (const result of sub) {
       values.push((result.data as any).countdown);
     }
+
     expect(values).toEqual([2, 1]);
     expect(await sub.return!()).toEqual({ value: undefined, done: true });
     expect(r.activeSubscriptions()).toBe(0);
@@ -142,6 +156,7 @@ describe("subscribe, in process", () => {
     } as any)) {
       results.push(result);
     }
+
     expect(results).toEqual([{ data: { whoami: "t" } }]);
   });
 });

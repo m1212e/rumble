@@ -11,6 +11,7 @@ async function until(check: () => boolean, ms = 3000) {
     if (Date.now() > deadline) {
       throw new Error("condition not met in time");
     }
+
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -25,13 +26,16 @@ describe("websocketHooks", async () => {
       token: String(connectionParams?.token),
     }),
   });
+
   r.abilityBuilder.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
+
   r.queryField("caller", {
     type: "String",
     resolve: ({ context: { path, token } }) => `${path} ${token}`,
   });
+
   const server = serve({
     port: 0,
     hostname: "localhost",
@@ -39,6 +43,7 @@ describe("websocketHooks", async () => {
     fetch: r.handle,
     websocket: r.websocketHooks,
   });
+
   await server.ready();
   afterAll(() => server.close(true));
 
@@ -49,10 +54,12 @@ describe("websocketHooks", async () => {
       protocols: [WEBSOCKET_PROTOCOL],
       ...options,
     } as any);
+
     const messages: any[] = [];
     const closed: number[] = [];
     socket.onmessage = (e) => messages.push(JSON.parse(String(e.data)));
     socket.onclose = (e) => closed.push(e.code);
+
     const send = (message: unknown) => socket.send(JSON.stringify(message));
     return { socket, messages, closed, send };
   }
@@ -71,11 +78,14 @@ describe("websocketHooks", async () => {
       expect(c.socket.protocol).toBe(WEBSOCKET_PROTOCOL);
       c.send({ type: "subscribe", id: "1", payload: { query: "{ caller }" } });
     }
+
     await until(() => both.every((c) => c.messages.length === 3));
+
     expect(both.map((c) => c.messages[1].payload.data.caller)).toEqual([
       "/graphql a",
       "/graphql b",
     ]);
+
     for (const c of both) {
       c.socket.close();
     }
@@ -88,6 +98,7 @@ describe("websocketHooks", async () => {
       id: "1",
       payload: { query: "{ caller }" },
     };
+
     c.socket.send(new TextEncoder().encode(JSON.stringify(message)));
     await until(() => c.messages.length === 3);
     expect(c.messages[1].payload.data.caller).toBe("/graphql a");
@@ -118,6 +129,7 @@ describe("websocketHooks", async () => {
       headers: { "content-type": "application/json" },
       body: '{"query":"{ __typename }"}',
     });
+
     expect(await res.json()).toEqual({ data: { __typename: "Query" } });
   });
 });

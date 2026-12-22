@@ -20,41 +20,56 @@ pub struct Builder {
     pub schema: SchemaConfig,
     pub default_limit: Option<i64>,
     pub read_action: String,
+
     /// Sees every change this instance makes, to share it with other
     /// instances (see [`pubsub`]).
     pub on_change: Option<pubsub::Forward>,
+
     /// What operation spans carry (see [`telemetry`]).
     pub telemetry: TelemetryConfig,
+
     /// The id other instances know this one by, in pubsub messages and as
     /// `rumble.instance` on spans (default: random).
     pub instance: String,
+
     /// CORS, GraphiQL and REST for the HTTP handlers.
     pub http: HttpConfig,
+
     /// Shares changes with other instances.
     pub pubsub: Option<Arc<dyn PubSubBackend>>,
+
     /// Tells AI callers apart (requests over MCP always are).
     pub ai_detect: Option<AiDetect>,
+
     /// Ends subscriptions after this long (see [`Options`]).
     pub max_subscription_lifetime: Option<std::time::Duration>,
+
     /// Waits, for subscription lifetimes and query subscription windows (default:
     /// tokio's timer; hosts without one, like wasm, pass theirs).
     pub sleep: Option<webhook::Sleep>,
+
     /// Runs shared query subscriptions in the background (default: `tokio::spawn`).
     pub spawn: Option<webhook::Spawn>,
+
     /// Lets equal query subscriptions share their runs (default on).
     pub multiplex_subscriptions: bool,
+
     /// The files of GraphiQL and the API reference (compiled in with the
     /// feature `ui`; `None` serves neither page).
     pub ui_assets: Option<ui::Assets>,
+
     /// Follows writes made outside rumble through Postgres logical decoding
     /// (see [`change_feed`]).
     pub change_feed: Option<change_feed::ChangeFeed>,
+
     /// Collects the changes that arrive within this window into one run of
     /// a query subscription (default 100 ms).
     pub subscription_debounce: Option<std::time::Duration>,
+
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
     pub on_mcp_call: Option<mcp::McpCallHook>,
+
     /// Whether the driver can run a transaction on a connection of its own
     /// (default true). Writes then happen entirely or not at all; without,
     /// a refused write is undone by a compensating statement.
@@ -77,6 +92,7 @@ impl Builder {
         hints: &meta::ColumnHints,
     ) -> Result<Self, Error> {
         let meta = Meta::from_schema(&db.schema().app, names, hints)?;
+
         Ok(Self {
             db,
             meta: Arc::new(meta),
@@ -117,6 +133,7 @@ impl Builder {
             .pool_create_timeout(None)
             // the driver caps it (`Driver::max_connections`)
             .max_pool_size(64);
+
         let db = builder.build(sql_bridge::Bridge(driver)).await?;
         Self::with_hints(db, &names, &hints)
     }
@@ -150,6 +167,7 @@ impl Builder {
         {
             return Err(Error::new("the search threshold must be between 0 and 1"));
         }
+
         if let Some(cors) = &self.http.cors
             && cors.credentials
             && cors.origins.iter().any(|o| o == "*")
@@ -158,6 +176,7 @@ impl Builder {
                 "cors: `*` can't be combined with credentials (any site could act as the signed-in user); list the origins instead",
             ));
         }
+
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
         let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
@@ -189,16 +208,20 @@ impl Builder {
             atomic_writes: self.atomic_writes,
             batcher: Default::default(),
         });
+
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));
         if let Some(backend) = self.pubsub {
             listen(backend, Arc::downgrade(&inner), instance, errors.clone())?;
         }
+
         if let (Some(feed), Some(spawn), Some(sleep)) = (self.change_feed, &self.spawn, &self.sleep) {
             change_feed::start(&inner, feed, spawn, sleep.clone(), errors.report.clone());
         }
+
         let mcp_tools =
             Arc::new(self.schema.mutation_fields.iter().filter(|f| f.mcp).map(|f| f.name.clone()).collect());
+
         let subscriptions = Arc::new(Subscriptions {
             max_lifetime: self.max_subscription_lifetime,
             sleep: self.sleep,
@@ -207,6 +230,7 @@ impl Builder {
             multiplex: self.multiplex_subscriptions,
             groups: Default::default(),
         });
+
         Ok(Engine {
             inner,
             schema,
@@ -241,6 +265,7 @@ fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, Option<
             None => {}
         }
     }
+
     hide
 }
 
@@ -262,6 +287,7 @@ fn forward(
             while let Ok(more) = rx.try_recv() {
                 batch.push(more);
             }
+
             for message in pubsub::pack(&instance, batch) {
                 let span = telemetry::span!(
                     parent: None,
@@ -270,10 +296,12 @@ fn forward(
                     messaging.operation.type = "send",
                     rumble.pubsub.changes = message.lines().count(),
                 );
+
                 let sent = tracing::Instrument::instrument(backend.publish(message), span.clone()).await;
                 if let Err(e) = sent {
                     telemetry::fail(&span, e.message());
                     tracing::error!(parent: &span, error = %e, "pubsub publish failed");
+
                     if let Some(report) = &report {
                         report(&e);
                     }
@@ -281,10 +309,12 @@ fn forward(
             }
         }
     });
+
     Some(Arc::new(move |change: &str| {
         if let Some(f) = &on_change {
             f(change);
         }
+
         let _ = tx.send(change.to_owned());
     }))
 }
@@ -298,6 +328,7 @@ fn listen(
 ) -> Result<(), Error> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| Error::new("pubsub needs a tokio runtime: build the schema inside one"))?;
+
     let own = format!("{instance}:");
     let deliver = Arc::new(move |message: &str| {
         let Some(inner) = inner.upgrade() else { return };
@@ -306,14 +337,17 @@ fn listen(
             _ => {}
         }
     });
+
     handle.spawn(async move {
         if let Err(e) = backend.subscribe(deliver).await {
             tracing::error!(error = %e, "pubsub subscription failed");
+
             if let Some(report) = errors.report {
                 report(&e);
             }
         }
     });
+
     Ok(())
 }
 
@@ -328,12 +362,16 @@ pub struct Engine {
     pub(crate) keys: Arc<rest::Keys>,
     pub(crate) webhooks: webhook::Hooks,
     pub(crate) http: Arc<HttpConfig>,
+
     /// What generated selections leave out for AI callers.
     pub(crate) ai_hide: Arc<rest::Hide>,
+
     /// Sees every MCP tool call.
     pub(crate) mcp_call_hook: Option<mcp::McpCallHook>,
+
     /// Mutation fields offered as MCP tools one by one.
     pub(crate) mcp_tools: Arc<std::collections::HashSet<String>>,
+
     pub(crate) subscriptions: Arc<Subscriptions>,
     pub(crate) ui: Option<ui::Assets>,
 }
@@ -458,6 +496,7 @@ impl Engine {
         request: impl Into<async_graphql::Request>,
     ) -> async_graphql::Response {
         use tracing::Instrument;
+
         let trace = session.errors.clone();
         let request = request.into();
         let span = self.operation_span(&session, &request, false, false);
@@ -469,6 +508,7 @@ impl Engine {
             }
             _ => None,
         };
+
         let run = self.schema.execute(request.data(session)).instrument(span.clone());
         let mut response = match timeout {
             Some(timeout) => match futures_util::future::select(Box::pin(run), timeout).await {
@@ -477,6 +517,7 @@ impl Engine {
             },
             None => run.await,
         };
+
         span.in_scope(|| self.finish(&trace, &span, &mut response));
         response
     }
@@ -490,6 +531,7 @@ impl Engine {
         request: impl Into<async_graphql::Request>,
     ) -> futures_util::stream::BoxStream<'static, async_graphql::Response> {
         use futures_util::StreamExt;
+
         let this = self.clone();
         let trace = session.errors.clone();
         let request = request.into();
@@ -500,11 +542,14 @@ impl Engine {
         } else {
             self.schema.execute_stream(request.data(session)).boxed()
         };
+
         let mut last: Option<async_graphql::Response> = None;
+
         telemetry::in_span(span.clone(), stream)
             .filter_map(move |mut response| {
                 span.in_scope(|| this.finish(&trace, &span, &mut response));
                 *trace.lock().unwrap() = Default::default();
+
                 let same = last.as_ref().is_some_and(|l| l.data == response.data && l.errors == response.errors);
                 let out = if same {
                     None
@@ -512,6 +557,7 @@ impl Engine {
                     last = Some(clone_response(&response));
                     Some(response)
                 };
+
                 async move { out }
             })
             .boxed()
@@ -523,6 +569,7 @@ impl Engine {
         stream: impl futures_util::Stream<Item = async_graphql::Response> + Send + 'static,
     ) -> futures_util::stream::BoxStream<'static, async_graphql::Response> {
         use futures_util::StreamExt;
+
         let active = Active::new(&self.subscriptions);
         let s = &self.subscriptions;
         let stream = match (s.max_lifetime, &s.sleep) {
@@ -533,6 +580,7 @@ impl Engine {
             }
             _ => stream.boxed(),
         };
+
         // counted until the stream ends or is dropped
         futures_util::stream::unfold((stream, Some(active)), |(mut stream, mut active)| async move {
             match stream.next().await {
@@ -580,6 +628,7 @@ impl Engine {
         let Some(first) = response.errors.first() else { return };
         telemetry::fail(span, &first.message);
         errors_ext::propagate(trace, &mut response.data, &mut response.errors);
+
         for e in &mut response.errors {
             let internal = match e.extensions.as_mut() {
                 Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
@@ -588,11 +637,14 @@ impl Engine {
                 }
                 _ => false,
             };
+
             if internal {
                 tracing::error!(error = %e.message, "internal error");
+
                 if let Some(report) = &self.errors.report {
                     report(&Error::internal(e.message.clone()));
                 }
+
                 if self.errors.mask {
                     e.message = "Unexpected error.".into();
                 }
@@ -640,6 +692,7 @@ impl Engine {
                 single => pubsub::key_text(&[single]),
             })
             .collect();
+
         self.inner.pubsub.publish(pubsub::Change { model: self.model_name(table), rows: Some((kind, keys)) });
     }
 
@@ -649,7 +702,9 @@ impl Engine {
         if self.inner.meta.by_name(table).is_ok() {
             return table.to_owned();
         }
+
         let schema = self.inner.db.schema();
+
         self.inner
             .meta
             .models()

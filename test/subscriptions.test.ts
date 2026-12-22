@@ -26,18 +26,22 @@ async function setup(
     pubsub: options.pubsub,
     changeFeed: options.changeFeed,
   });
+
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.comments.allow(["read", "update", "create", "delete"]);
+
   // posts of your own only
   r.abilityBuilder.posts
     .allow("read")
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementObject({ table: "posts", refName: "Post" });
   r.implementObject({ table: "users", refName: "User" });
   r.implementQuery({ table: "comments" });
   r.implementQuery({ table: "posts" });
   r.implementQuery({ table: "users" });
+
   r.mutationField("setCommentText", {
     type: "Int",
     args: { id: "String", text: "String" },
@@ -49,6 +53,7 @@ async function setup(
         })
       ).length,
   });
+
   return { r, db, data, me, seeded, statements: seeded.statements };
 }
 
@@ -62,13 +67,16 @@ async function take<T>(
   const timeout = new Promise<never>((_, reject) =>
     setTimeout(() => reject(new Error(`got ${out.length} of ${n}`)), ms),
   );
+
   while (out.length < n) {
     const next = await Promise.race([it.next(), timeout]);
     if (next.done) {
       break;
     }
+
     out.push(next.value);
   }
+
   return out;
 }
 
@@ -98,6 +106,7 @@ describe("query subscriptions", async () => {
       { query: `subscription { comment(id: "${comment.id}") { id text } }` },
       { userId: me.id },
     );
+
     const [first] = await take(sub, 1);
     expect(first).toEqual({
       data: { comment: { id: comment.id, text: comment.text } },
@@ -110,10 +119,13 @@ describe("query subscriptions", async () => {
         },
         { userId: me.id },
       );
+
       expect(res.errors).toBeUndefined();
+
       const [next] = await take(sub, 1);
       expect(next).toEqual({ data: { comment: { id: comment.id, text } } });
     }
+
     await sub.return!();
   });
 
@@ -124,6 +136,7 @@ describe("query subscriptions", async () => {
     const sub = r.subscribe({ query }, { userId: me.id });
     const [first] = (await take(sub, 1)) as any[];
     expect(first.errors).toBeUndefined();
+
     const before = first.data.comments.length;
 
     // a change elsewhere in the table that leaves the result alone
@@ -136,6 +149,7 @@ describe("query subscriptions", async () => {
       },
       { userId: me.id },
     );
+
     expect(r2.errors).toBeUndefined();
     expect(await yields(sub)).toBe(false);
     await sub.return!();
@@ -143,14 +157,18 @@ describe("query subscriptions", async () => {
     // writes outside rumble are announced with changed()
     const sub2 = r.subscribe({ query }, { userId: me.id });
     await take(sub2, 1);
+
     await db
       .insert(schema.comments)
       .values({ id: "zzz", text: "raw", postId: post.id, ownerId: me.id });
+
     r.changed("comments");
+
     const [after] = (await take(sub2, 1)) as any[];
     expect(after.data.comments.length).toBe(before + 1);
     await db.delete(schema.comments).where(eq(schema.comments.id, "zzz"));
     r.changed("comments");
+
     const [removed] = (await take(sub2, 1)) as any[];
     expect(removed.data.comments.length).toBe(before);
     await sub2.return!();
@@ -163,13 +181,16 @@ describe("query subscriptions", async () => {
       { query: `subscription { comment(id: "${mine!.id}") { text } }` },
       { userId: me.id },
     );
+
     await take(single, 1);
+
     const list = r.subscribe(
       {
         query: `subscription { comments(where: { text: { eq: "picked" } }) { id } }`,
       },
       { userId: me.id },
     );
+
     const [empty] = (await take(list, 1)) as any[];
     expect(empty.data.comments).toEqual([]);
 
@@ -178,8 +199,10 @@ describe("query subscriptions", async () => {
       .update(schema.comments)
       .set({ text: "picked" })
       .where(eq(schema.comments.id, other!.id));
+
     r.updated("comments", [other!.id]);
     expect(await yields(single)).toBe(false);
+
     // but the row now passes the list's filter, so it enters
     const [entered] = (await take(list, 1)) as any[];
     expect(entered.data.comments).toEqual([{ id: other!.id }]);
@@ -192,7 +215,9 @@ describe("query subscriptions", async () => {
       .update(schema.comments)
       .set({ text: "mine" })
       .where(eq(schema.comments.id, mine!.id));
+
     r.updated("comments", [mine!.id]);
+
     const [next] = (await take(single, 1)) as any[];
     expect(next.data.comment.text).toBe("mine");
     await single.return!();
@@ -204,6 +229,7 @@ describe("query subscriptions", async () => {
     const other = data.users.find(
       (u) => u.id !== me.id && data.posts.some((p) => p.ownerId === u.id),
     )!;
+
     const mine = data.posts.find((p) => p.ownerId === me.id)!;
     const query = { query: "subscription { posts { id title } }" };
     // the same caller twice, and someone whose abilities resolve differently
@@ -212,9 +238,11 @@ describe("query subscriptions", async () => {
       r.subscribe(query, { userId: me.id }),
       r.subscribe(query, { userId: other.id }),
     ];
+
     for (const s of subs) {
       await take(s, 1);
     }
+
     expect(r.sharedSubscriptionGroups()).toBe(2);
     // the groups make their own first run after the members joined; let
     // them finish, or a change below lands before it and that run is new
@@ -227,26 +255,34 @@ describe("query subscriptions", async () => {
         .update(schema.posts)
         .set({ title })
         .where(eq(schema.posts.id, mine.id));
+
       r.updated("posts", [mine.id]);
     }
+
     for (const s of subs.slice(0, 2)) {
       const [next] = (await take(s, 1)) as any[];
       expect(next.data.posts.find((p: any) => p.id === mine.id).title).toBe(
         "second",
       );
+
       expect(await yields(s)).toBe(false);
     }
+
     expect(await yields(subs[2]!)).toBe(false);
+
     // dedupe would hide a second run with the same rows: count the runs.
     // One data read for both changes; the other group only checks (COUNT)
     // whether the row is in its scope, and it isn't
     const runs = statements
       .slice(before)
       .filter((s) => s.includes("json_agg") && s.includes('"posts_table"'));
+
     expect(runs.length).toBe(1);
+
     for (const s of subs) {
       await s.return!();
     }
+
     expect(r.sharedSubscriptionGroups()).toBe(0);
   });
 
@@ -255,46 +291,58 @@ describe("query subscriptions", async () => {
     // needs wal_level = logical (dev.docker-compose.yml and CI set it)
     const wal = await pool.query("show wal_level");
     expect(wal.rows[0].wal_level).toBe("logical");
+
     const slot = `rumble_ts_feed_${process.pid}`;
     const { r, db, data, me } = await setup({
       changeFeed: { slot, intervalMs: 50 },
     });
+
     const comment = data.comments[0]!;
     const sub = r.subscribe(
       { query: `subscription { comment(id: "${comment.id}") { text } }` },
       { userId: me.id },
     );
+
     await take(sub, 1);
+
     // the feed set up its slot (creating one waits for open transactions)
     for (let i = 0; i < 200; i++) {
       const found = await pool.query(
         "select 1 from pg_replication_slots where slot_name = $1 and confirmed_flush_lsn is not null",
         [slot],
       );
+
       if (found.rowCount) {
         break;
       }
+
       await new Promise((r) => setTimeout(r, 50));
     }
+
     // written past rumble and not announced
     await db
       .update(schema.comments)
       .set({ text: "from elsewhere" })
       .where(eq(schema.comments.id, comment.id));
+
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("from elsewhere");
     await sub.return!();
+
     // the feed may be reading it right now
     for (let i = 0; i < 20; i++) {
       const dropped = await pool
         .query("select pg_drop_replication_slot($1)", [slot])
         .then(() => true)
         .catch(() => false);
+
       if (dropped) {
         break;
       }
+
       await new Promise((r) => setTimeout(r, 25));
     }
+
     await pool.end();
   }, 20_000);
 
@@ -309,6 +357,7 @@ describe("query subscriptions", async () => {
         }
       },
     });
+
     const Comment = { table: "comments" as const, name: "Comment" };
     let stopped = false;
     r.subscriptionField("commentEvents", {
@@ -325,10 +374,12 @@ describe("query subscriptions", async () => {
         }
       },
     });
+
     const counts = r.subscribe(
       { query: "subscription { countdown(from: 3) }" },
       { userId: me.id },
     );
+
     const got = (await take(counts, 4).catch(() => [])) as any[];
     expect(got.map((g) => g.data.countdown)).toEqual([3, 2, 1]);
 
@@ -336,6 +387,7 @@ describe("query subscriptions", async () => {
       { query: "subscription { commentEvents { id text } }" },
       { userId: me.id },
     );
+
     const [first] = (await take(events, 1)) as any[];
     expect(first.data.commentEvents.id).toBe(data.comments[0]!.id);
     await events.return!();
@@ -349,6 +401,7 @@ describe("query subscriptions", async () => {
       { query: `subscription { user(id: "${me.id}") { posts { id title } } }` },
       { userId: me.id },
     );
+
     const [first] = (await take(sub, 1)) as any[];
     const own = data.posts.filter((p) => p.ownerId === me.id);
     expect(first.data.user.posts.length).toBe(own.length);
@@ -359,7 +412,9 @@ describe("query subscriptions", async () => {
       .update(schema.posts)
       .set({ ownerId: me.id })
       .where(eq(schema.posts.id, other.id));
+
     r.changed("posts");
+
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.user.posts.length).toBe(own.length + 1);
     await sub.return!();
@@ -371,29 +426,34 @@ describe("query subscriptions", async () => {
     const body = JSON.stringify({
       query: `subscription { comment(id: "${comment.id}") { text } }`,
     });
+
     const request = (accept: string) =>
       new Request("http://localhost/graphql", {
         method: "POST",
         headers: { "content-type": "application/json", accept },
         body,
       });
+
     expect((await r.handle(request("application/json"))).status).toBe(406);
 
     const res = await r.handle(request("text/event-stream"));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
+
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     const read = async () => decoder.decode((await reader.read()).value);
     expect(await read()).toBe(
       `event: next\ndata: ${JSON.stringify({ data: { comment: { text: comment.text } } })}\n\n`,
     );
+
     await r.execute(
       {
         query: `mutation { setCommentText(id: "${comment.id}", text: "sse") }`,
       },
       {} as any,
     );
+
     expect(await read()).toContain(`"text":"sse"`);
     await reader.cancel();
   });
@@ -410,9 +470,11 @@ describe("query subscriptions", async () => {
         if (connectionParams?.token !== "secret" || revoked) {
           throw new Error("who are you?");
         }
+
         return { userId: me.id };
       },
     });
+
     r.abilityBuilder.comments.allow(["read", "update"]);
     r.implementObject({ table: "comments", refName: "Comment" });
     r.implementQuery({ table: "comments" });
@@ -430,6 +492,7 @@ describe("query subscriptions", async () => {
         wake();
       },
     };
+
     const until = async (n: number) => {
       const deadline = Date.now() + 3000;
       while (sent.length < n && !closed && Date.now() < deadline) {
@@ -439,10 +502,12 @@ describe("query subscriptions", async () => {
         });
       }
     };
+
     const conn = openSocket(r, socket);
     conn.message(
       JSON.stringify({ type: "connection_init", payload: { token: "secret" } }),
     );
+
     await until(1);
     expect(sent[0]).toEqual({ type: "connection_ack" });
 
@@ -456,7 +521,9 @@ describe("query subscriptions", async () => {
         },
       }),
     );
+
     await until(2);
+
     expect(sent[1]).toEqual({
       type: "next",
       id: "a",
@@ -467,8 +534,10 @@ describe("query subscriptions", async () => {
       .update(schema.comments)
       .set({ text: "ws" })
       .where(eq(schema.comments.id, comment.id));
+
     r.changed("comments");
     await until(3);
+
     expect(sent[2]).toEqual({
       type: "next",
       id: "a",
@@ -491,6 +560,7 @@ describe("query subscriptions", async () => {
     refused.message(
       JSON.stringify({ type: "connection_init", payload: { token: "nope" } }),
     );
+
     await until(99);
     expect(closed).toEqual([4403, "Forbidden"]);
   });
@@ -509,6 +579,7 @@ describe("query subscriptions", async () => {
         return () => listeners.delete(l);
       },
     };
+
     const a = await setup({ pubsub: memory });
     const b = await setup({ pubsub: memory, db: a.seeded });
     const comment = a.data.comments[0]!;
@@ -516,13 +587,16 @@ describe("query subscriptions", async () => {
       { query: `subscription { comment(id: "${comment.id}") { text } }` },
       { userId: a.me.id },
     );
+
     await take(sub, 1);
+
     await a.r.execute(
       {
         query: `mutation { setCommentText(id: "${comment.id}", text: "from a") }`,
       },
       {} as any,
     );
+
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("from a");
     await sub.return!();
@@ -536,20 +610,25 @@ describe("query subscriptions", async () => {
       pubsub: postgresPubSub(pool, { channel }),
       db: a.seeded,
     });
+
     b.r.build();
     await new Promise((r) => setTimeout(r, 100)); // LISTEN is set up
+
     const comment = a.data.comments[0]!;
     const sub = b.r.subscribe(
       { query: `subscription { comment(id: "${comment.id}") { text } }` },
       { userId: a.me.id },
     );
+
     await take(sub, 1);
+
     await a.r.execute(
       {
         query: `mutation { setCommentText(id: "${comment.id}", text: "via pg") }`,
       },
       {} as any,
     );
+
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("via pg");
     await sub.return!();

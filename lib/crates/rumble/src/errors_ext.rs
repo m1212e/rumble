@@ -15,6 +15,7 @@ use crate::session::Session;
 pub(crate) struct ErrorTrace {
     /// Return types of failed fields and of their ancestors.
     types: HashMap<String, String>,
+
     failed: Vec<Vec<PathSegment>>,
 }
 
@@ -44,8 +45,10 @@ fn path_of(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
             QueryPathSegment::Name(name) => PathSegment::Field(name.to_string()),
             QueryPathSegment::Index(i) => PathSegment::Index(i),
         });
+
         current = n.parent;
     }
+
     path.reverse();
     path
 }
@@ -65,6 +68,7 @@ impl Extension for ErrorPathExtension {
         if result.is_ok() && !self.failed.load(Ordering::Relaxed) {
             return result;
         }
+
         let Some(trace) = ctx.data_opt::<Arc<Session>>().map(|s| s.errors.clone()) else { return result };
         match result {
             Err(mut e) => {
@@ -72,6 +76,7 @@ impl Extension for ErrorPathExtension {
                 if e.path.is_empty() {
                     e.path = path.clone();
                 }
+
                 let mut t = trace.lock().unwrap();
                 t.types.insert(key(&path), return_type.to_string());
                 t.failed.push(path);
@@ -86,6 +91,7 @@ impl Extension for ErrorPathExtension {
                         t.types.insert(key(&path), return_type.to_string());
                     }
                 }
+
                 Ok(v)
             }
         }
@@ -115,8 +121,10 @@ fn set_null(data: &mut Value, path: &[PathSegment]) {
                 }
                 _ => {}
             }
+
             return;
         }
+
         match get_mut(current, segment) {
             Some(next) if !matches!(next, Value::Null) => current = next,
             _ => return,
@@ -132,10 +140,12 @@ fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
             (PathSegment::Index(_), PathSegment::Field(_)) => std::cmp::Ordering::Less,
             (PathSegment::Field(_), PathSegment::Index(_)) => std::cmp::Ordering::Greater,
         };
+
         if o != std::cmp::Ordering::Equal {
             return o;
         }
     }
+
     a.len().cmp(&b.len())
 }
 
@@ -145,31 +155,38 @@ fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
 pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<async_graphql::ServerError>) {
     let t = trace.lock().unwrap();
     errors.sort_by(|a, b| cmp_path(&a.path, &b.path));
+
     let mut nulled: Vec<Vec<PathSegment>> = Vec::new();
     errors.retain(|e| {
         if e.path.is_empty() {
             return true;
         }
+
         if nulled.iter().any(|n| e.path.starts_with(n)) {
             return false;
         }
+
         let failed = &e.path;
         let mut len = failed.len();
         loop {
             let path = &failed[..len];
             let non_null = t.types.get(&key(path)).is_some_and(|ty| ty.ends_with('!'));
             set_null(data, path);
+
             if !non_null {
                 nulled.push(path.to_vec());
                 break;
             }
+
             len -= 1;
+
             if len == 0 {
                 *data = Value::Null;
                 nulled.push(vec![]);
                 break;
             }
         }
+
         true
     });
 }

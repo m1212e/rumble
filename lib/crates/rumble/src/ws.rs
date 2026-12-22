@@ -21,6 +21,7 @@ pub const PROTOCOL: &str = "graphql-transport-ws";
 #[derive(Debug, Clone, PartialEq)]
 pub enum WsOutput {
     Text(String),
+
     /// Close the socket with this code and reason.
     Close(u16, String),
 }
@@ -55,14 +56,18 @@ struct State<I, F> {
     rumble: Engine,
     incoming: I,
     context: Arc<F>,
+
     /// The `connection_init` payload, once the client sent it.
     params: Option<Json>,
+
     ctx: Option<Ctx>,
     ops: SelectAll<BoxStream<'static, Event>>,
     running: HashMap<String, AbortHandle>,
     closed: bool,
+
     /// Ends the wait for `connection_init`.
     init_timeout: Option<futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>>,
+
     max_message: Option<usize>,
 }
 
@@ -101,10 +106,12 @@ impl Engine {
             },
             max_message: self.inner.limits.max_body_bytes,
         };
+
         stream::unfold(state, |mut s| async move {
             if s.closed {
                 return None;
             }
+
             loop {
                 let event = if let (None, Some(timeout)) = (&s.ctx, s.init_timeout.clone()) {
                     match select(s.incoming.next(), timeout).await {
@@ -122,11 +129,13 @@ impl Engine {
                         Either::Right((e, _)) => Either::Right(e),
                     }
                 };
+
                 let out = match event {
                     Either::Left(None) => {
                         for (_, h) in s.running.drain() {
                             h.abort();
                         }
+
                         return None;
                     }
                     Either::Left(Some(message)) => s.receive(&message).await,
@@ -136,6 +145,7 @@ impl Engine {
                             if let Some(h) = s.running.remove(&id) {
                                 h.abort()
                             }
+
                             Some(text(json!({ "type": "error", "id": id, "payload": response.errors })))
                         } else {
                             Some(text(json!({ "type": "next", "id": id, "payload": response })))
@@ -146,13 +156,16 @@ impl Engine {
                     }
                     Either::Right(None) => None,
                 };
+
                 if let Some(out) = out {
                     if matches!(out, WsOutput::Close(..)) {
                         s.closed = true;
+
                         for (_, h) in s.running.drain() {
                             h.abort();
                         }
                     }
+
                     return Some((out, s));
                 }
             }
@@ -170,17 +183,21 @@ where
         if self.max_message.is_some_and(|max| message.len() > max) {
             return Some(WsOutput::Close(1009, "Message too big".into()));
         }
+
         let Ok(message) = serde_json::from_str::<Json>(message) else {
             return Some(WsOutput::Close(4400, "Invalid message received".into()));
         };
+
         let kind = message.get("type").and_then(Json::as_str).unwrap_or("");
         match kind {
             "connection_init" => {
                 if self.params.is_some() {
                     return Some(WsOutput::Close(4429, "Too many initialisation requests".into()));
                 }
+
                 let payload = message.get("payload").cloned().unwrap_or(Json::Null);
                 self.params = Some(payload.clone());
+
                 match (self.context)(payload).await {
                     Ok(ctx) => {
                         self.ctx = Some(ctx);
@@ -195,17 +212,21 @@ where
                 let Some(ctx) = self.ctx.clone() else {
                     return Some(WsOutput::Close(4401, "Unauthorized".into()));
                 };
+
                 let id = message.get("id").and_then(Json::as_str).map(str::to_owned);
                 let request = message
                     .get("payload")
                     .cloned()
                     .and_then(|p| serde_json::from_value::<async_graphql::Request>(p).ok());
+
                 let (Some(id), Some(request)) = (id, request) else {
                     return Some(WsOutput::Close(4400, "Invalid message received".into()));
                 };
+
                 if self.running.contains_key(&id) {
                     return Some(WsOutput::Close(4409, format!("Subscriber for {id} already exists")));
                 }
+
                 let (handle, registration) = AbortHandle::new_pair();
                 let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
                 let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(params.clone())));
@@ -218,6 +239,7 @@ where
                         async move { Event::Done(id) }
                     }),
                 );
+
                 self.running.insert(id, handle);
                 self.ops.push(op.boxed());
                 None
@@ -228,6 +250,7 @@ where
                 {
                     h.abort();
                 }
+
                 None
             }
             _ => Some(WsOutput::Close(4400, "Invalid message received".into())),

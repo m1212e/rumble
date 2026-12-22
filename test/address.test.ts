@@ -12,17 +12,20 @@ async function makeAddressTestInstance(db: any, userId: string) {
     db,
     context: () => ({ userId }),
   });
+
   r.queryField("ping", {
     type: "String",
     nullable: true,
     resolve: () => "pong",
   });
+
   r.mutationField("submitAddress", {
     type: "Address",
     nullable: true,
     args: { address: "AddressInput" },
     resolve: ({ args }) => args.address,
   });
+
   return {
     executor: ({
       document,
@@ -64,6 +67,7 @@ describe("Address / AddressInput", () => {
     });
 
     expect(res.errors).toBeUndefined();
+
     expect(res.data.submitAddress).toEqual({
       streetAddress: "Invalidenstraße 116",
       locality: "Berlin",
@@ -91,6 +95,7 @@ describe("Address / AddressInput", () => {
     });
 
     expect(res.errors).toBeUndefined();
+
     expect(res.data.submitAddress).toEqual({
       streetAddress: "1 Infinite Loop",
       locality: "Cupertino",
@@ -214,6 +219,7 @@ describe("Address / AddressInput", () => {
     });
 
     expect(res.data?.submitAddress).toBeFalsy();
+
     expect(res.errors?.[0]?.message).toMatch(
       /Invalid postal code for country DE\. Example: \d{5}/,
     );
@@ -237,6 +243,7 @@ describe("Address / AddressInput", () => {
     });
 
     expect(res.data?.submitAddress).toBeFalsy();
+
     expect(res.errors?.[0]?.message).toMatch(
       /Invalid postal code for region CA in country US\. Example: \d{5}/,
     );

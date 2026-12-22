@@ -37,6 +37,7 @@ const things = pg.pgTable("things", {
   mood: mood(),
   moods: mood().array().notNull().default([]),
 });
+
 const relations = defineRelations({ things, mood }, () => ({ things: {} }));
 
 const DDL = `
@@ -109,6 +110,7 @@ describe("column types", () => {
     })) {
       expect(type).toContain(`${field}: ${gql}\n`);
     }
+
     expect(sdl).toContain("enum MoodArrayNativeEnum");
   });
 
@@ -118,15 +120,19 @@ describe("column types", () => {
     expect(sdl).toMatch(/at: DateTimeWhereInputArgument/);
     expect(sdl).toMatch(/tags: StringArrayWhereInputArgument/);
     expect(sdl).toMatch(/nums: IntArrayWhereInputArgument/);
+
     const strings = sdl.match(
       /input StringArrayWhereInputArgument \{[^}]*\}/,
     )![0];
+
     expect(strings).toMatch(/eq: \[String!\]/);
     expect(strings).toMatch(/in: \[\[String!\]!\]/);
     expect(strings).toMatch(/arrayContains: \[String!\]/);
+
     const moods = sdl.match(
       /input MoodArrayNativeEnumArrayWhereInputArgument \{[^}]*\}/,
     )![0];
+
     expect(moods).toMatch(/eq: \[MoodArrayNativeEnum!\]\n/);
     expect(moods).toMatch(/notIn: \[\[MoodArrayNativeEnum!\]!\]/);
     expect(moods).toMatch(/arrayOverlaps: \[MoodArrayNativeEnum!\]/);
@@ -145,6 +151,7 @@ describe("column types", () => {
       await instance(),
       `{ things(where: { id: { eq: 1 } }) { small big real double price flag name code uid doc docb at atz day clock span ip net mac spot tags nums ids stamps mood moods } }`,
     );
+
     expect(data.things[0]).toEqual({
       small: 1,
       big: 9007199254740991,
@@ -189,9 +196,11 @@ describe("column types", () => {
     expect(await ids(`{ price: { lt: 1 } }`)).toEqual([2]);
     expect(await ids(`{ at: { gte: "2024-01-01T00:00:00Z" } }`)).toEqual([1]);
     expect(await ids(`{ day: { eq: "2023-12-31" } }`)).toEqual([2]);
+
     expect(
       await ids(`{ uid: { eq: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" } }`),
     ).toEqual([1]);
+
     expect(await ids(`{ mood: { in: [sad] } }`)).toEqual([2]);
     expect(await ids(`{ docb: { eq: { b: [] } } }`)).toEqual([2]);
     expect(await ids(`{ ip: { eq: "10.0.0.1" } }`)).toEqual([1]);
@@ -199,12 +208,15 @@ describe("column types", () => {
 
   test("array filters", async () => {
     expect(await ids(`{ tags: { arrayContains: ["a"] } }`)).toEqual([1]);
+
     expect(await ids(`{ tags: { arrayOverlaps: ["b", "c"] } }`)).toEqual([
       1, 2,
     ]);
+
     expect(await ids(`{ tags: { arrayContained: ["a", "b", "z"] } }`)).toEqual([
       1,
     ]);
+
     expect(await ids(`{ tags: { eq: ["c"] } }`)).toEqual([2]);
     expect(await ids(`{ moods: { arrayContains: [ok] } }`)).toEqual([1]);
     expect(await ids(`{ moods: { in: [[sad], [ok]] } }`)).toEqual([2]);

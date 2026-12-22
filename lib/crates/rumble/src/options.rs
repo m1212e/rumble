@@ -36,26 +36,32 @@ pub struct Options {
     /// Caps list reads that ask for no limit.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub default_limit: Option<i64>,
+
     /// Fuzzy search (Postgres pg_trgm): list queries and relations get a
     /// `search: { term, fields }` argument, results come closest first.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub search: Option<Toggle<Search>>,
+
     /// Discloses the API's structure: answers introspection, serves
     /// GraphiQL to browsers, shows internal error messages and lifts the
     /// document limits (depth, complexity, ...). The TS package defaults it to `NODE_ENV === "development"`.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub api_docs: Option<bool>,
+
     /// Request and document limits (see `apiDocs`).
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub limits: Option<Limits>,
+
     /// Which other origins may call the API. Without it no CORS headers are
     /// sent, so a cookie session is never usable cross-site.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub cors: Option<Cors>,
+
     /// Compresses responses over 1 KiB with gzip for clients that accept
     /// it. Turn it off when a proxy in front compresses already. Default on.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub compression: Option<bool>,
+
     /// Serves REST routes next to GraphQL, one per root field, described at
     /// `{basePath}/openapi.json`. `true` uses `/api`.
     ///
@@ -68,28 +74,33 @@ pub struct Options {
     ///   as in SOFA, after `relationDepth` levels returned in full.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub rest: Option<Toggle<RestConfig>>,
+
     /// Serves the API as MCP tools for AI agents (Streamable HTTP), at
     /// `/mcp` with `true`. Every query is a tool, mutations with
     /// `mutations: true`. Calls run through the caller's abilities, and
     /// callers over MCP are AI callers.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub mcp: Option<Toggle<McpConfig>>,
+
     /// Ends every subscription (query subscriptions and subscription fields) after
     /// this many seconds with the error code `SUBSCRIPTION_EXPIRED`, so a
     /// client resubscribes and nothing outlives a forgotten or broken
     /// client. Off by default.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub max_subscription_lifetime_seconds: Option<f64>,
+
     /// How long a query subscription waits after a change before it runs again,
     /// collecting the changes that arrive meanwhile into one run (default
     /// 100). 0 runs at once.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub subscription_debounce_ms: Option<f64>,
+
     /// Lets query subscriptions that can't differ (same query, variables and
     /// resolved abilities, no host code reading the context) share one
     /// run per change (default true).
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub multiplex_subscriptions: Option<bool>,
+
     /// Follows writes made outside rumble (other services, migrations,
     /// psql) through Postgres logical decoding, so query subscriptions see them
     /// without announcing them by hand. Needs `wal_level = logical`. Off by
@@ -104,18 +115,23 @@ impl Builder {
         let api_docs = options.api_docs.unwrap_or(false);
         self.default_limit = options.default_limit;
         self.schema.search = options.search.and_then(Toggle::options);
+
         let limits = options.limits.unwrap_or_default();
         self.schema.limits = if api_docs { limits.lift_document_limits() } else { limits };
         self.schema.errors.mask = !api_docs;
+
         self.max_subscription_lifetime =
             options.max_subscription_lifetime_seconds.filter(|s| *s > 0.0).map(std::time::Duration::from_secs_f64);
+
         self.subscription_debounce = match options.subscription_debounce_ms {
             Some(ms) if ms <= 0.0 => None,
             Some(ms) => Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
             None => Some(std::time::Duration::from_millis(100)),
         };
+
         self.multiplex_subscriptions = options.multiplex_subscriptions.unwrap_or(true);
         self.change_feed = options.change_feed.and_then(Toggle::options);
+
         let webhooks = self.http.rest.as_mut().and_then(|r| r.webhooks.take());
         self.http = HttpConfig {
             cors: options.cors,

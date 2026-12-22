@@ -26,6 +26,7 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
     expect(r.data.users.length).toBeGreaterThan(0);
     expect(r.data.users.every(() => true)).toBe(true);
@@ -42,7 +43,9 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
+
     expect(r.data.users.length).toEqual(
       data.users.filter((u: any) => u.firstName !== target.firstName).length,
     );
@@ -60,10 +63,13 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
+
     const expected = data.users.filter(
       (u: any) => u.firstName === a.firstName || u.lastName === b.lastName,
     ).length;
+
     expect(r.data.users.length).toEqual(expected);
   });
 
@@ -78,11 +84,14 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
+
     const expected = data.users.filter(
       (u: any) =>
         u.firstName === target.firstName && u.lastName === target.lastName,
     ).length;
+
     expect(r.data.users.length).toEqual(expected);
   });
 
@@ -97,10 +106,13 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
+
     const expected = data.users.filter(
       (u: any) => u.firstName !== target.firstName,
     ).length;
+
     expect(r.data.users.length).toEqual(expected);
   });
 
@@ -115,6 +127,7 @@ describe("verify where filter alignment fixes", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
     expect(r.data.users.length).toEqual(2);
   });

@@ -31,6 +31,7 @@ describe("address validation exports", () => {
         postalCode: "10001",
       }).region,
     ).toBe("NY");
+
     expect(() =>
       parseAddressInput({ ...californiaAddress, region: "Atlantis" }),
     ).toThrow(/^region: /);
@@ -40,6 +41,7 @@ describe("address validation exports", () => {
     expect(() =>
       parseAddressInput({ ...californiaAddress, postalCode: "X" }),
     ).toThrow(/^postalCode: /);
+
     expect(() =>
       parseAddressInput({ ...californiaAddress, postalCode: "X" }),
     ).toThrow(RumbleError);

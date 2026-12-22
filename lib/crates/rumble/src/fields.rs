@@ -32,16 +32,20 @@ use crate::types::Types;
 pub trait OutputType {
     /// The GraphQL type, e.g. `String!`.
     fn type_ref() -> String;
+
     /// Adds the object types it needs.
     fn register(_types: &mut Types) {}
+
     fn into_json(self) -> Result<Json, Error>;
 }
 
 /// A type arguments can have.
 pub trait InputType: Sized {
     fn type_ref() -> String;
+
     /// Adds the input types it needs.
     fn register(_types: &mut Types) {}
+
     fn from_json(value: Json) -> Result<Self, Error>;
 }
 
@@ -49,10 +53,12 @@ pub trait InputType: Sized {
 pub trait Args: Sized {
     /// Name and GraphQL type of each argument.
     fn args() -> Vec<(String, String)>;
+
     /// Name and description of the arguments that have one.
     fn arg_descriptions() -> Vec<(String, String)> {
         Vec::new()
     }
+
     fn register(_types: &mut Types) {}
     fn from_args(value: Json) -> Result<Self, Error>;
 }
@@ -96,6 +102,7 @@ impl Args for Raw {
     fn args() -> Vec<(String, String)> {
         vec![]
     }
+
     fn from_args(value: Json) -> Result<Self, Error> {
         Ok(Raw(value))
     }
@@ -105,6 +112,7 @@ impl OutputType for Raw {
     fn type_ref() -> String {
         "JSON!".into()
     }
+
     fn into_json(self) -> Result<Json, Error> {
         Ok(self.0)
     }
@@ -114,6 +122,7 @@ impl Args for () {
     fn args() -> Vec<(String, String)> {
         vec![]
     }
+
     fn from_args(_: Json) -> Result<Self, Error> {
         Ok(())
     }
@@ -154,9 +163,11 @@ impl<T: OutputType> OutputType for Option<T> {
     fn type_ref() -> String {
         T::type_ref().trim_end_matches('!').to_string()
     }
+
     fn register(types: &mut Types) {
         T::register(types)
     }
+
     fn into_json(self) -> Result<Json, Error> {
         self.map_or(Ok(Json::Null), T::into_json)
     }
@@ -166,9 +177,11 @@ impl<T: InputType> InputType for Option<T> {
     fn type_ref() -> String {
         T::type_ref().trim_end_matches('!').to_string()
     }
+
     fn register(types: &mut Types) {
         T::register(types)
     }
+
     fn from_json(value: Json) -> Result<Self, Error> {
         if value.is_null() { Ok(None) } else { T::from_json(value).map(Some) }
     }
@@ -178,9 +191,11 @@ impl<T: OutputType> OutputType for Vec<T> {
     fn type_ref() -> String {
         format!("[{}]!", T::type_ref())
     }
+
     fn register(types: &mut Types) {
         T::register(types)
     }
+
     fn into_json(self) -> Result<Json, Error> {
         self.into_iter().map(T::into_json).collect::<Result<_, _>>().map(Json::Array)
     }
@@ -190,9 +205,11 @@ impl<T: InputType> InputType for Vec<T> {
     fn type_ref() -> String {
         format!("[{}]!", T::type_ref())
     }
+
     fn register(types: &mut Types) {
         T::register(types)
     }
+
     fn from_json(value: Json) -> Result<Self, Error> {
         match value {
             Json::Array(items) => items.into_iter().map(T::from_json).collect(),

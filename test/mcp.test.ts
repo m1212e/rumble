@@ -11,11 +11,13 @@ const person = pg.pgTable("person", {
   name: pg.text().notNull(),
   iban: pg.text(),
 });
+
 const note = pg.pgTable("note", {
   id: pg.text().primaryKey(),
   text: pg.text().notNull(),
   personId: pg.text().notNull(),
 });
+
 const relations = defineRelations({ person, note }, (r) => ({
   note: {
     person: r.one.person({
@@ -46,20 +48,25 @@ async function makeInstance(hideNotes = false) {
     // after `context`, so TypeScript knows the context type here
     isAI: (ctx) => ctx.agent,
   });
+
   r.abilityBuilder.person.allow("read");
   r.abilityBuilder.note.allow("read");
   r.abilityBuilder.person.hideFromAI(["iban"]);
+
   if (hideNotes) {
     r.abilityBuilder.note.hideFromAI();
   }
+
   r.implementObject({ table: "person" });
   r.implementObject({ table: "note" });
   r.implementQuery({ table: "person" });
   r.implementQuery({ table: "note" });
+
   r.queryField("viaMcp", {
     type: "Boolean",
     resolve: ({ context: ctx }) => ctx.viaMcp,
   });
+
   return Object.assign(r, { sqlDb: db });
 }
 
@@ -105,6 +112,7 @@ const rpc = async (
       body: JSON.stringify(body),
     }),
   );
+
   return {
     status: res.status,
     body: res.status === 202 ? null : await res.json(),
@@ -130,8 +138,10 @@ describe("mcp", () => {
         clientInfo: { name: "t", version: "1" },
       },
     });
+
     expect(init.body.result.protocolVersion).toBe("2025-11-25");
     expect(init.body.result.instructions).toBe("People and their notes.");
+
     const list = await rpc(r, { jsonrpc: "2.0", id: 2, method: "tools/list" });
     const names = list.body.result.tools.map((t: any) => t.name);
     expect(names).toEqual(
@@ -147,18 +157,22 @@ describe("mcp", () => {
       method: "tools/call",
       params: { name: "person", arguments: { id: "p1" } },
     });
+
     const person = call.body.result.structuredContent.result;
     expect(person.name).toBe("Ada");
     expect(person.iban).toBeUndefined();
+
     expect(person.notes).toEqual([
       { id: "n1", text: "private", personId: "p1", person: { id: "p1" } },
     ]);
+
     const via = await rpc(r, {
       jsonrpc: "2.0",
       id: 4,
       method: "tools/call",
       params: { name: "viaMcp", arguments: {} },
     });
+
     expect(via.body.result.structuredContent.result).toBe(true);
   });
 
@@ -177,6 +191,7 @@ describe("mcp", () => {
           }),
         )
       ).json();
+
     expect((await query(false)).data.person.iban).toBe("DE01");
     expect((await query(true)).data.person.iban).toBeNull();
   });
@@ -186,12 +201,14 @@ describe("mcp", () => {
     const list = await rpc(r, { jsonrpc: "2.0", id: 5, method: "tools/list" });
     const names: string[] = list.body.result.tools.map((t: any) => t.name);
     expect(names.some((n) => n.startsWith("note"))).toBe(false);
+
     const call = await rpc(r, {
       jsonrpc: "2.0",
       id: 6,
       method: "tools/call",
       params: { name: "person", arguments: { id: "p1" } },
     });
+
     expect(call.body.result.structuredContent.result.notes).toBeUndefined();
   });
 
@@ -200,9 +217,11 @@ describe("mcp", () => {
     const templates = await (
       await modern(r, 1, "resources/templates/list")
     ).json();
+
     expect(
       templates.result.resourceTemplates.map((t: any) => t.uriTemplate),
     ).toEqual(["rumble://person/{id}"]); // notes are hidden from AI
+
     const read = await (
       await modern(
         r,
@@ -212,9 +231,11 @@ describe("mcp", () => {
         "rumble://person/p1",
       )
     ).json();
+
     const row = JSON.parse(read.result.contents[0].text);
     expect(row.name).toBe("Ada");
     expect(row.iban).toBeUndefined(); // hidden from AI
+
     const missing = await (
       await modern(
         r,
@@ -224,6 +245,7 @@ describe("mcp", () => {
         "rumble://person/nope",
       )
     ).json();
+
     expect(missing.error.code).toBe(-32602);
   });
 
@@ -234,7 +256,9 @@ describe("mcp", () => {
         resourceSubscriptions: ["rumble://person/p1", "rumble://nope/x"],
       },
     });
+
     expect(res.headers.get("content-type")).toContain("text/event-stream");
+
     const reader = res.body!.getReader();
     let buffer = "";
     const next = async () => {
@@ -243,29 +267,39 @@ describe("mcp", () => {
         if (done) {
           throw new Error("stream ended");
         }
+
         buffer += new TextDecoder().decode(value);
       }
+
       const [event, ...rest] = buffer.split("\n\n");
       buffer = rest.join("\n\n");
       return JSON.parse(event!.replace(/^data: /, ""));
     };
+
     const ack = await next();
     expect(ack.method).toBe("notifications/subscriptions/acknowledged");
+
     expect(ack.params.notifications).toEqual({
       resourceSubscriptions: ["rumble://person/p1"],
     });
+
     expect(ack.params._meta["io.modelcontextprotocol/subscriptionId"]).toBe(9);
+
     // a change of another row is no update; one of this row is
     await r.sqlDb
       .update(person)
       .set({ name: "Bobby" })
       .where(eq(person.id, "p2"));
+
     r.updated("person", ["p2"]);
+
     await r.sqlDb
       .update(person)
       .set({ name: "Ada L" })
       .where(eq(person.id, "p1"));
+
     r.updated("person", ["p1"]);
+
     const update = await next();
     expect(update).toEqual({
       jsonrpc: "2.0",
@@ -275,10 +309,13 @@ describe("mcp", () => {
         _meta: { "io.modelcontextprotocol/subscriptionId": 9 },
       },
     });
+
     await reader.cancel();
+
     for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++) {
       await new Promise((ok) => setTimeout(ok, 10));
     }
+
     expect(r.activeSubscriptions()).toBe(0);
   });
 
@@ -292,16 +329,20 @@ describe("mcp", () => {
         _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
       },
     };
+
     const ok = await rpc(r, body, {
       "mcp-protocol-version": "2026-07-28",
       "mcp-method": "server/discover",
     });
+
     expect(ok.status).toBe(200);
     expect(ok.body.result.supportedVersions).toContain("2026-07-28");
+
     const bad = await rpc(r, body, {
       "mcp-protocol-version": "2025-11-25",
       "mcp-method": "server/discover",
     });
+
     expect(bad.status).toBe(400);
     expect(bad.body.error.code).toBe(-32020);
   });
@@ -322,6 +363,7 @@ describe("mcp safety at the door", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
       }),
     );
+
   const instance = async (options: {
     allowedOrigins?: string[];
     cors?: string[];
@@ -334,6 +376,7 @@ describe("mcp safety at the door", () => {
         : true,
       cors: options.cors ? { origins: options.cors } : undefined,
     });
+
     r.abilityBuilder.person.allow("read");
     r.implementObject({ table: "person" });
     r.implementQuery({ table: "person" });
@@ -345,11 +388,13 @@ describe("mcp safety at the door", () => {
       allowedOrigins: ["https://app.example"],
       cors: ["https://cors.example"],
     });
+
     // programs send no origin
     expect((await tools(r)).status).toBe(200);
     expect((await tools(r, "https://app.example")).status).toBe(200);
     // the CORS origins count too
     expect((await tools(r, "https://cors.example")).status).toBe(200);
+
     // DNS rebinding: the page's origin is the host it calls
     const rebound = await tools(r, "http://localhost");
     expect(rebound.status).toBe(403);
@@ -374,20 +419,25 @@ describe("mcp safety at the door", () => {
           ),
         },
       });
+
     const tooMany = await listen(101);
     expect(tooMany.status).toBe(400);
+
     const body = await tooMany.json();
     expect(body.error.code).toBe(-32602);
     expect(body.error.message).toContain("at most 100");
     expect(r.activeSubscriptions()).toBe(0);
+
     // 100 are fine: acknowledged as a stream
     const ok = await listen(100);
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-type")).toContain("text/event-stream");
     await ok.body!.cancel();
+
     for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++) {
       await new Promise((done) => setTimeout(done, 20));
     }
+
     expect(r.activeSubscriptions()).toBe(0);
   });
 });

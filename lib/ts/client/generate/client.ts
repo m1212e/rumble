@@ -47,12 +47,14 @@ export function generateClient({
     typeof forceReactivity === "boolean" && forceReactivity
       ? `\n    forceReactivity: true`
       : "";
+
   const idField =
     typeof autoIncludeId === "string"
       ? autoIncludeId
       : autoIncludeId === true
         ? "id"
         : undefined;
+
   // the field the client adds to every selection, so the result types carry it too
   const idTypeString = idField ? `, '${idField}'` : "";
   const queryTypeArgs = `, ${typeof forceReactivity === "boolean" && forceReactivity}${idTypeString}`;

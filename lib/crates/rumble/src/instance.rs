@@ -14,10 +14,13 @@ pub struct RequestHead {
     pub method: Method,
     pub uri: Uri,
     pub headers: HeaderMap,
+
     /// What middleware put on the request (e.g. the signed-in user).
     pub extensions: Extensions,
+
     /// The payload of the WebSocket `connection_init` message.
     pub connection_params: Option<Json>,
+
     /// The request came over MCP: an AI agent calls. Put it into your
     /// context if your rules should treat agents differently.
     pub mcp: bool,
@@ -43,6 +46,7 @@ pub struct Rumble(Arc<Shared>);
 struct Shared {
     /// The configuration until the schema is built.
     builder: Mutex<Option<Builder>>,
+
     engine: OnceLock<Result<Engine, Error>>,
     #[cfg_attr(not(feature = "tower"), allow(dead_code))]
     context: ContextFn,

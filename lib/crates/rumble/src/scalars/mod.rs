@@ -32,9 +32,11 @@ pub fn normalize_email_address(value: &Json) -> Result<String, Error> {
     let Json::String(s) = value else {
         return Err(Error::new(format!("Email address is not a string: {}", shown(value))));
     };
+
     if !valid_email(s) {
         return Err(Error::new(format!("Invalid email address: {s}")));
     }
+
     Ok(s.to_lowercase())
 }
 
@@ -43,14 +45,17 @@ fn valid_email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else { return false };
     let local_ok =
         !local.is_empty() && local.chars().all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
+
     let label_ok = |l: &str| {
         let b = l.as_bytes();
+
         !b.is_empty()
             && b.len() <= 63
             && b[0].is_ascii_alphanumeric()
             && b[b.len() - 1].is_ascii_alphanumeric()
             && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
     };
+
     local_ok && domain.split('.').all(label_ok)
 }
 
@@ -61,15 +66,18 @@ pub fn normalize_phone_number(value: &Json) -> Result<String, Error> {
     let Json::String(s) = value else {
         return Err(Error::new(format!("Phone number value is not a string: {}", shown(value))));
     };
+
     let invalid = || {
         Error::new(format!(
             "Invalid phone number: {s}. Please provide a valid phone number including its country calling code, e.g. +4915123456789."
         ))
     };
+
     let number = phonenumber::parse(None, s).map_err(|_| invalid())?;
     if !phonenumber::is_valid(&number) {
         return Err(invalid());
     }
+
     Ok(number.format().mode(phonenumber::Mode::E164).to_string())
 }
 
@@ -98,6 +106,7 @@ pub(crate) fn register(types: &mut Types) {
             normalize_person_name,
         ),
     ];
+
     for (name, description, f) in scalars {
         types.scalars.insert(
             name.into(),
@@ -109,6 +118,7 @@ pub(crate) fn register(types: &mut Types) {
             },
         );
     }
+
     types.objects.insert(
         "Address".into(),
         ObjectType {
@@ -119,6 +129,7 @@ pub(crate) fn register(types: &mut Types) {
             fields: ADDRESS_FIELDS.iter().map(|f| (f.to_string(), "String".to_string())).collect(),
         },
     );
+
     types.inputs.insert(
         "AddressInput".into(),
         InputType {
@@ -148,6 +159,7 @@ mod tests {
     #[test]
     fn emails() {
         assert_eq!(normalize_email_address(&json!("Ada@Example.ORG")).unwrap(), "ada@example.org");
+
         for bad in ["a@", "@b.c", "a b@c.d", "a@-b.c", "a@b..c"] {
             assert!(normalize_email_address(&json!(bad)).is_err(), "{bad}");
         }
@@ -156,6 +168,7 @@ mod tests {
     #[test]
     fn phones() {
         assert_eq!(normalize_phone_number(&json!("+49 (151) 234-56789")).unwrap(), "+4915123456789");
+
         for bad in [json!(12345), json!("015123456789"), json!("+491"), json!("not a phone")] {
             assert!(normalize_phone_number(&bad).is_err(), "{bad}");
         }

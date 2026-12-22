@@ -34,8 +34,10 @@ pub type NewId = Arc<dyn Fn() -> String + std::marker::Send + Sync>;
 pub enum Termination {
     /// `{ reason }` with the reason it stopped.
     Reason,
+
     /// `{ reason }` with this text.
     Text(String),
+
     /// Built from the reason.
     Custom(Arc<dyn Fn(&str) -> Json + std::marker::Send + Sync>),
 }
@@ -56,14 +58,19 @@ const ID_ALPHABET: [char; 34] = [
 pub struct WebhookConfig {
     /// POSTs a JSON body to a URL. Fails on a non-2xx answer.
     pub send: Send,
+
     /// Runs a delivery task in the background (default: `tokio::spawn`).
     pub spawn: Spawn,
+
     /// Waits (default: `tokio::time::sleep`). Used for `max_lifetime`.
     pub sleep: Sleep,
+
     /// New subscription ids (default: random nanoids).
     pub new_id: NewId,
+
     /// Stops a subscription after this long.
     pub max_lifetime: Option<Duration>,
+
     pub termination: Option<Termination>,
 }
 
@@ -92,6 +99,7 @@ impl WebhookConfig {
         Fut: std::future::Future<Output = Result<(), Error>> + std::marker::Send + 'static,
     {
         use futures_util::FutureExt;
+
         Self {
             send: Arc::new(move |url, body| send(url, body).boxed()),
             spawn: Arc::new(|f| {
@@ -120,6 +128,7 @@ impl WebhookConfig {
             Termination::Text(t) => json!({ "reason": t }),
             Termination::Custom(f) => f(reason),
         };
+
         Some(json!({ "extensions": { "webhook": { "termination": termination } } }))
     }
 }
@@ -127,8 +136,10 @@ impl WebhookConfig {
 struct Hook {
     url: String,
     field: String,
+
     /// Bumped on every restart, so a finished old task leaves the new one be.
     generation: u64,
+
     abort: AbortHandle,
 }
 
@@ -166,30 +177,36 @@ impl Engine {
                 _ => Err(HttpResponse::error(400, "send a JSON object")),
             }
         };
+
         let variables = |body: &mut Map<String, Json>| match body.remove("variables") {
             Some(Json::Object(v)) => Ok(v),
             None | Some(Json::Null) => Ok(Map::new()),
             Some(_) => Err(HttpResponse::error(400, "`variables` must be an object")),
         };
+
         match (method, segments) {
             ("POST", []) => {
                 let mut body = match body() {
                     Ok(b) => b,
                     Err(e) => return e,
                 };
+
                 let (Some(Json::String(field)), Some(Json::String(url))) =
                     (body.remove("subscription"), body.remove("url"))
                 else {
                     return HttpResponse::error(400, "send `subscription` and `url`");
                 };
+
                 let variables = match variables(&mut body) {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+
                 let ctx = match ctx.await {
                     Ok(c) => c,
                     Err(e) => return self.context_failed(&e),
                 };
+
                 let id = (config.new_id)();
                 match self.start_hook(rest, config, id.clone(), url, field, variables, ctx, 0) {
                     Ok(()) => json_response(200, &json!({ "id": id })),
@@ -201,18 +218,23 @@ impl Engine {
                     Ok(b) => b,
                     Err(e) => return e,
                 };
+
                 let variables = match variables(&mut body) {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+
                 let ctx = match ctx.await {
                     Ok(c) => c,
                     Err(e) => return self.context_failed(&e),
                 };
+
                 let Some(old) = self.webhooks.take(id, None) else {
                     return HttpResponse::error(404, format!("no subscription `{id}`"));
                 };
+
                 old.abort.abort();
+
                 match self.start_hook(rest, config, id.clone(), old.url, old.field, variables, ctx, old.generation + 1)
                 {
                     Ok(()) => json_response(200, &json!({ "id": id })),
@@ -224,11 +246,14 @@ impl Engine {
                 let Some(hook) = self.webhooks.take(id, None) else {
                     return json_response(200, &json!({ "id": id }));
                 };
+
                 hook.abort.abort();
+
                 if let Some(message) = config.termination_message(TERMINATED) {
                     // best effort: the subscription is gone either way
                     let _ = (config.send)(hook.url, message).await;
                 }
+
                 json_response(200, &json!({ "id": id }))
             }
             ("POST", _) | ("DELETE", _) => HttpResponse::error(404, "no such route"),
@@ -251,12 +276,15 @@ impl Engine {
         let Some(route) = self.routes.iter().find(|r| r.kind == Kind::Subscription && r.field == field) else {
             return Err(HttpResponse::error(404, format!("no subscription `{field}`")));
         };
+
         let query = route.operation(self.schema.registry(), &self.keys, rest, &variables);
         let request =
             async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
+
         let mut stream = self.execute_stream(self.session_via(ctx, "webhook"), request);
         let (abort, registration) = AbortHandle::new_pair();
         self.webhooks.0.lock().unwrap().insert(id.clone(), Hook { url: url.clone(), field, generation, abort });
+
         let send = config.send.clone();
         let (instance, hook_id) = (self.inner.instance.clone(), id.clone());
         let deliver = async move {
@@ -269,17 +297,21 @@ impl Engine {
                     rumble.webhook.id = hook_id.as_str(),
                     server.address = host(&url),
                 );
+
                 if let Err(e) = tracing::Instrument::instrument(send(url.clone(), body), span.clone()).await {
                     crate::telemetry::fail(&span, e.message());
                     return DELIVERY;
                 }
             }
+
             COMPLETED
         };
+
         let lifetime = match config.max_lifetime {
             Some(d) => Either::Left((config.sleep)(d)),
             None => Either::Right(futures_util::future::pending()),
         };
+
         let hooks = self.webhooks.clone();
         let spawn = config.spawn.clone();
         let config = config.clone();
@@ -288,15 +320,18 @@ impl Engine {
                 Either::Left((reason, _)) => reason,
                 Either::Right(_) => LIFETIME,
             };
+
             if let Some(hook) = hooks.take(&id, Some(generation))
                 && let Some(message) = config.termination_message(reason)
             {
                 let _ = (config.send)(hook.url, message).await;
             }
         };
+
         spawn(Box::pin(async move {
             let _ = Abortable::new(task, registration).await;
         }));
+
         Ok(())
     }
 }

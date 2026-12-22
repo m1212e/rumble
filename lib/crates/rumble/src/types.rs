@@ -19,8 +19,10 @@ pub type Codec = Arc<dyn Fn(Json) -> Result<Json, Error> + Send + Sync>;
 pub struct ScalarType {
     pub name: String,
     pub description: Option<String>,
+
     /// Checks and normalizes input values.
     pub parse: Option<Codec>,
+
     /// Checks and normalizes output values.
     pub serialize: Option<Codec>,
 }
@@ -29,8 +31,10 @@ pub struct ScalarType {
 pub struct InputType {
     pub name: String,
     pub description: Option<String>,
+
     /// Field name and GraphQL type.
     pub fields: Vec<(String, String)>,
+
     /// Runs on the whole value after its fields were parsed.
     pub validate: Option<Codec>,
 }
@@ -40,6 +44,7 @@ pub struct InputType {
 pub struct ObjectType {
     pub name: String,
     pub description: Option<String>,
+
     /// Field name and GraphQL type.
     pub fields: Vec<(String, String)>,
 }
@@ -82,6 +87,7 @@ impl Types {
         if value.is_null() {
             return Ok(value);
         }
+
         match shape(ty) {
             Shape::List(inner) => match value {
                 Json::Array(items) => {
@@ -97,21 +103,26 @@ impl Types {
                         None => Ok(value),
                     };
                 }
+
                 if let Some(input) = self.inputs.get(name) {
                     let Json::Object(mut fields) = value else {
                         return Err(Error::new(format!("expected an object for `{name}`")));
                     };
+
                     for (field, field_ty) in &input.fields {
                         if let Some(v) = fields.remove(field) {
                             fields.insert(field.clone(), self.parse(field_ty, v)?);
                         }
                     }
+
                     let value = Json::Object(fields);
+
                     return match &input.validate {
                         Some(validate) => validate(value),
                         None => Ok(value),
                     };
                 }
+
                 Ok(value)
             }
         }
@@ -122,21 +133,25 @@ impl Types {
         if value.is_null() {
             return Ok(None);
         }
+
         match shape(ty) {
             Shape::List(inner) => {
                 let Json::Array(items) = value else {
                     return Err(Error::new(format!("expected a list for `{ty}`")));
                 };
+
                 let items = items
                     .into_iter()
                     .map(|v| Ok(self.output(inner, v)?.unwrap_or(FieldValue::NULL)))
                     .collect::<Result<Vec<_>, Error>>()?;
+
                 Ok(Some(FieldValue::list(items)))
             }
             Shape::Named(name) => {
                 if self.objects.contains_key(name) {
                     return Ok(Some(FieldValue::owned_any(ObjectValue(value))));
                 }
+
                 if let Some(e) = self.enums.get(name) {
                     return match value {
                         Json::String(v) if e.values.contains(&v) => {
@@ -145,10 +160,12 @@ impl Types {
                         other => Err(Error::new(format!("`{other}` is not a value of `{name}`"))),
                     };
                 }
+
                 let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
                     Some(serialize) => serialize(value)?,
                     None => value,
                 };
+
                 Ok(Some(FieldValue::value(Gql::from_json(value).map_err(|e| Error::new(e.to_string()))?)))
             }
         }
@@ -164,9 +181,11 @@ impl Types {
                 if let Some(d) = &s.description {
                     scalar = scalar.description(d.clone());
                 }
+
                 scalar
             })
             .collect();
+
         let inputs = self
             .inputs
             .values()
@@ -175,12 +194,15 @@ impl Types {
                 for (name, ty) in &i.fields {
                     input = input.field(InputValue::new(name.clone(), crate::graphql::type_ref(ty)));
                 }
+
                 if let Some(d) = &i.description {
                     input = input.description(d.clone());
                 }
+
                 input
             })
             .collect();
+
         let objects = self
             .objects
             .values()
@@ -194,21 +216,26 @@ impl Types {
                         let types = types.clone();
                         let key = key.clone();
                         let field_ty = field_ty.clone();
+
                         FieldFuture::new(async move {
                             let parent = ctx.parent_value.try_downcast_ref::<ObjectValue>()?;
                             let value = parent.0.get(&key).cloned().unwrap_or(Json::Null);
+
                             types
                                 .output(&field_ty, value)
                                 .map_err(|e| async_graphql::Error::new(e.message().to_string()))
                         })
                     }));
                 }
+
                 if let Some(d) = &o.description {
                     object = object.description(d.clone());
                 }
+
                 object
             })
             .collect();
+
         let enums = self
             .enums
             .values()
@@ -217,12 +244,15 @@ impl Types {
                 for v in &e.values {
                     gql = gql.item(v.clone());
                 }
+
                 if let Some(d) = &e.description {
                     gql = gql.description(d.clone());
                 }
+
                 gql
             })
             .collect();
+
         (scalars, inputs, objects, enums)
     }
 }

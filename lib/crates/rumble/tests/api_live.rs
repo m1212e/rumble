@@ -56,6 +56,7 @@ fn database(name: &str) -> String {
     let db = format!("rumble_rs_test_api_{name}");
     psql(&url, &format!("drop database if exists {db} with (force)"));
     psql(&url, &format!("create database {db}"));
+
     let url = format!("{}/{db}", &url[..url.rfind('/').unwrap()]);
     psql(
         &url,
@@ -64,6 +65,7 @@ fn database(name: &str) -> String {
         insert into users values ('u1','Ada'),('u2','Bob');
         insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',false,'u2');",
     );
+
     url
 }
 
@@ -76,6 +78,7 @@ async fn engine(url: &str, multiplex: bool) -> rumble::Rumble {
         .build()
         .await
         .unwrap();
+
     b.abilities::<User>().allow("read");
     b.abilities::<Post>().allow("read");
     b.implement_object::<User>();
@@ -143,10 +146,12 @@ async fn a_subscription_to_a_missing_row_waits_for_it() {
     let first = expect(&mut live, "first").await;
     assert_eq!(first["errors"][0]["message"], "post not found");
     assert_eq!(first["errors"][0]["extensions"]["code"], "NOT_FOUND");
+
     let ended = tokio::time::timeout(Duration::from_millis(400), live.next()).await;
     assert!(ended.is_err(), "the subscription keeps waiting for the row, but it ended");
     psql(&url, "insert into posts values ('n1', 'here now', true, 'u1')");
     rumble.inserted("posts", ["n1"]);
+
     let found = expect(&mut live, "the row was created").await;
     assert_eq!(found, json!({ "data": { "post": { "title": "here now" } } }));
 }
@@ -163,6 +168,7 @@ impl Sse {
     /// The next `next` event within `wait`; `None` once the stream completes.
     async fn next(&mut self, wait: Duration) -> Option<serde_json::Value> {
         use http_body_util::BodyExt;
+
         tokio::time::timeout(wait, async {
             loop {
                 if let Some(end) = self.buffer.find("\n\n") {
@@ -170,11 +176,14 @@ impl Sse {
                     if event.starts_with("event: complete") {
                         return None;
                     }
+
                     if let Some(data) = event.lines().find_map(|l| l.strip_prefix("data: ")) {
                         return Some(serde_json::from_str(data).unwrap());
                     }
+
                     continue;
                 }
+
                 let frame = self.body.frame().await?.ok()?;
                 if let Ok(data) = frame.into_data() {
                     self.buffer.push_str(std::str::from_utf8(&data).unwrap());
@@ -191,6 +200,7 @@ impl Sse {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_context_ends_the_subscription_with_its_reason() {
     use tower::ServiceExt;
+
     let url = database("live_revoked");
     for multiplex in [false, true] {
         // the context runs again for each run of an event stream
@@ -202,6 +212,7 @@ async fn a_revoked_context_ends_the_subscription_with_its_reason() {
             .multiplex_subscriptions(multiplex)
             .context(move |_| {
                 let revoked = flag.load(Ordering::SeqCst);
+
                 async move {
                     if revoked {
                         Err(rumble::Error::unauthenticated("the session expired"))
@@ -213,18 +224,21 @@ async fn a_revoked_context_ends_the_subscription_with_its_reason() {
             .build()
             .await
             .unwrap();
+
         rumble.abilities::<User>().allow("read");
         rumble.abilities::<Post>().allow("read");
         rumble.implement_object::<User>();
         rumble.implement_object::<Post>();
         rumble.implement_query::<User>();
         rumble.implement_query::<Post>();
+
         let query = r#"subscription { post(id: "p2") { title } }"#;
         let request = http::Request::post("/graphql")
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .body(axum::body::Body::from(json!({ "query": query }).to_string()))
             .unwrap();
+
         let response = rumble::tower::service(rumble.clone()).oneshot(request).await.unwrap();
         let mut live = Sse { body: axum::body::Body::new(response.into_body()), buffer: String::new() };
         // a second, equal subscription, never revoked, to share runs with
@@ -234,6 +248,7 @@ async fn a_revoked_context_ends_the_subscription_with_its_reason() {
 
         psql(&url, &format!("update posts set title = 'still yours {multiplex}' where id = 'p2'"));
         rumble.updated("posts", ["p2"]);
+
         let renewed = live.next(Duration::from_secs(3)).await.expect("renewed");
         assert_eq!(renewed["data"]["post"]["title"], format!("still yours {multiplex}"));
         assert_eq!(expect(&mut other, "updated").await["data"]["post"]["title"], format!("still yours {multiplex}"));
@@ -241,6 +256,7 @@ async fn a_revoked_context_ends_the_subscription_with_its_reason() {
         revoked.store(true, Ordering::SeqCst);
         psql(&url, &format!("update posts set title = 'not yours {multiplex}' where id = 'p2'"));
         rumble.updated("posts", ["p2"]);
+
         let last = live.next(Duration::from_secs(3)).await.expect("the end");
         assert_eq!(last["errors"][0]["message"], "the session expired", "multiplex {multiplex}: {last}");
         assert!(last["data"].is_null());
@@ -256,16 +272,20 @@ async fn a_lagging_subscription_runs_again_to_be_safe() {
     let rumble = engine(&url, false).await;
     let mut live = subscribe(&rumble, r#"subscription { post(id: "p1") { title } }"#);
     assert!(expect(&mut live, "first").await["errors"].is_null());
+
     // irrelevant changes alone do nothing
     for i in 0..10 {
         rumble.deleted("posts", [format!("gone{i}")]);
     }
+
     assert!(quiet(&mut live).await);
     // so many that the subscription misses some: it can't tell, it runs
     psql(&url, "update posts set title = 'missed' where id = 'p1'");
+
     for i in 0..3000 {
         rumble.deleted("posts", [format!("gone{i}")]);
     }
+
     assert_eq!(expect(&mut live, "lagged").await["data"]["post"]["title"], "missed");
 }
 
@@ -276,14 +296,17 @@ async fn a_subscription_lagging_within_its_debounce_window_runs_again() {
     let mut live = subscribe(&rumble, r#"subscription { posts(where: {published: {eq: true}}) { id title } }"#);
     assert_eq!(expect(&mut live, "first").await["data"]["posts"], json!([{ "id": "p1", "title": "A1" }]));
     psql(&url, "update posts set title = 'missed' where id = 'p1'");
+
     let waiting = tokio::spawn(async move { (next(&mut live, Duration::from_secs(3)).await, live) });
     tokio::time::sleep(Duration::from_millis(50)).await;
     // a row outside the list: the subscription waits out its window to ask about it
     rumble.updated("posts", ["p2"]);
     tokio::time::sleep(Duration::from_millis(20)).await;
+
     for i in 0..3000 {
         rumble.deleted("posts", [format!("gone{i}")]);
     }
+
     let (result, _live) = waiting.await.unwrap();
     assert_eq!(result.expect("lagged in the window")["data"]["posts"], json!([{ "id": "p1", "title": "missed" }]));
 }
@@ -308,15 +331,18 @@ async fn only_equal_subscriptions_of_equal_callers_share_runs() {
     let mut b = shared.execute_stream(shared.session(Arc::new(())), request());
     let mut c =
         shared.execute_stream(shared.session(Arc::new(())), async_graphql::Request::new(query).operation_name("Other"));
+
     assert_eq!(expect(&mut a, "first").await["data"]["posts"].as_array().unwrap().len(), 3);
     assert_eq!(expect(&mut b, "first").await["data"]["posts"].as_array().unwrap().len(), 3);
     assert_eq!(expect(&mut c, "first").await["data"]["users"].as_array().unwrap().len(), 2);
     assert_eq!(shared.shared_subscription_groups(), 2);
     psql(&url, "update posts set title = 'shared' where id = 'p2'");
     shared.updated("posts", ["p2"]);
+
     for s in [&mut a, &mut b] {
         assert_eq!(expect(s, "the group's run").await["data"]["posts"][1]["title"], "shared");
     }
+
     drop((a, b, c));
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(shared.shared_subscription_groups(), 0, "the last member stops its group");
@@ -331,13 +357,17 @@ async fn app_filters_keep_subscriptions_apart() {
         .build()
         .await
         .unwrap();
+
     b.abilities::<Post>().allow("read");
+
     // a check rumble can't see into: callers with equal abilities may still differ
     b.abilities::<Post>().filter("read").by(|f: rumble::FilterArgs<Me, Post>| async move {
         Ok(f.entities.into_iter().filter(|p| p.owner_id == f.context.id).collect())
     });
+
     b.implement_object::<Post>();
     b.implement_query::<Post>();
+
     let rumble = built(b);
     let query = "subscription { posts(orderBy: {id: asc}) { id } }";
     let mut ada = rumble.execute_stream(rumble.session(Arc::new(Me { id: "u1".into() })), query);

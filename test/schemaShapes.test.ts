@@ -11,6 +11,7 @@ describe("primary keys with a differing database name", () => {
     accountId: text("account_id").primaryKey(),
     name: text(),
   });
+
   const relations = defineRelations({ accounts }, () => ({ accounts: {} }));
 
   test("a table without abilities returns no rows instead of failing", async () => {
@@ -19,13 +20,16 @@ describe("primary keys with a differing database name", () => {
        insert into accounts_pk_name_test (account_id, name) values ('a', 'first');`,
       relations,
     );
+
     const r = await rumble({ db });
     r.implementObject({ table: "accounts" });
     r.implementQuery({ table: "accounts" });
+
     const result: any = await r.execute(
       { query: "{ accounts { accountId } }" },
       {},
     );
+
     expect(result.errors).toBeUndefined();
     expect(result.data.accounts).toEqual([]);
   });
@@ -36,17 +40,21 @@ describe("primary keys with a differing database name", () => {
        insert into accounts_pk_name_test (account_id, name) values ('a', 'first');`,
       relations,
     );
+
     const r = await rumble({ db });
     r.abilityBuilder.accounts.allow("read");
     r.implementObject({ table: "accounts" });
     r.implementQuery({ table: "accounts" });
+
     const result: any = await r.execute(
       {
         query: `{ accounts { accountId name } account(accountId: "a") { name } }`,
       },
       {},
     );
+
     expect(result.errors).toBeUndefined();
+
     expect(result.data).toEqual({
       accounts: [{ accountId: "a", name: "first" }],
       account: { name: "first" },
@@ -59,13 +67,16 @@ describe("schemas containing views without a primary key", () => {
     id: text().primaryKey(),
     quantity: integer().notNull(),
   });
+
   const thingsView = pgView("things_view_for_view_pk_test", {
     id: text(),
     quantity: integer(),
   }).existing();
+
   const relations = defineRelations({ things, thingsView }, () => ({
     things: {},
   }));
+
   const ddl = `create table things_table_for_view_pk_test (id text primary key, quantity integer not null);
     create view things_view_for_view_pk_test as select id, quantity from things_table_for_view_pk_test;
     insert into things_table_for_view_pk_test (id, quantity) values ('a', 3);`;
@@ -76,10 +87,12 @@ describe("schemas containing views without a primary key", () => {
     r.abilityBuilder.things.allow(["read"]);
     r.implementObject({ table: "things" });
     r.implementQuery({ table: "things" });
+
     const result: any = await r.execute(
       { query: "{ things { id quantity } }" },
       {},
     );
+
     expect(result.errors).toBeUndefined();
     expect(result.data.things).toEqual([{ id: "a", quantity: 3 }]);
   });

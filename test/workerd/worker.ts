@@ -18,6 +18,7 @@ export default {
     r.implementObject({ table: "posts", refName: "Post" });
     r.implementQuery({ table: "users" });
     r.implementQuery({ table: "posts" });
+
     try {
       return await r.handle(request);
     } finally {

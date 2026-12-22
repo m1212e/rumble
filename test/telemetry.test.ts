@@ -26,6 +26,7 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
+
   const logger = { info: mock(() => {}), error: mock(() => {}) };
   const { db, data } = await makeSeededDBInstanceForTest();
   const tracer = provider.getTracer("test");
@@ -37,15 +38,19 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
       "otel" in extra ? extra.otel && { tracer, ...extra.otel } : { tracer },
     logger: "logger" in extra ? extra.logger : { logger },
   });
+
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.posts.allow("read").when(() => "allow");
+
   r.abilityBuilder.posts
     .filter("read")
     .by(({ entities }) => entities.slice(0, 1));
+
   r.implementObject({ table: "users", refName: "User" });
   r.implementObject({ table: "posts", refName: "Post" });
   r.implementQuery({ table: "users" });
   r.implementQuery({ table: "posts" });
+
   const spans = () => exporter.getFinishedSpans();
   return { r, data, spans, logger };
 }
@@ -64,6 +69,7 @@ describe("telemetry", () => {
     await r.handle(
       gql("query Me($id: ID!) { user(id: $id) { posts { id } } }", { id }),
     );
+
     const byName = Object.fromEntries(spans().map((s) => [s.name, s]));
     expect(Object.keys(byName).sort()).toEqual([
       "SELECT",
@@ -71,12 +77,15 @@ describe("telemetry", () => {
       "rumble.abilities.prepare",
       "rumble.filters.apply",
     ]);
+
     // one statement for the whole selection, with the database conventions
     expect(byName.SELECT!.attributes).toMatchObject({
       "db.system.name": "postgresql",
       "db.operation.name": "SELECT",
     });
+
     expect(byName.SELECT!.attributes["db.query.text"]).toContain("posts");
+
     const op = byName["graphql.execute"]!;
     expect(op.attributes).toMatchObject({
       "graphql.operation.name": "Me",
@@ -84,17 +93,21 @@ describe("telemetry", () => {
       "rumble.transport": "graphql",
       "graphql.variables.id": id,
     });
+
     expect(op.attributes["graphql.document"]).toContain("query Me");
+
     for (const child of spans().filter((s) => s !== op)) {
       expect(child.parentSpanContext?.spanId).toBe(op.spanContext().spanId);
       expect(child.spanContext().traceId).toBe(op.spanContext().traceId);
     }
+
     expect(
       spans()
         .filter((s) => s.name === "rumble.abilities.prepare")
         .map((s) => s.attributes["rumble.table"])
         .sort(),
     ).toEqual(["posts", "users"]);
+
     expect(
       byName["rumble.filters.apply"]!.attributes["rumble.filters.allowed"],
     ).toBe(1);
@@ -105,6 +118,7 @@ describe("telemetry", () => {
     const id = data.users[0]!.id;
     await r.execute({ query: `{ user(id: "${id}") { id } }` }, {});
     await r.handle(new Request(`http://localhost/api/user/${id}`));
+
     const ops = spans().filter((s) => s.name === "graphql.execute");
     expect(ops.map((s) => s.attributes["rumble.transport"])).toEqual([
       "direct",
@@ -115,15 +129,19 @@ describe("telemetry", () => {
   test("failures set the error status and log", async () => {
     const { r, spans, logger } = await setup();
     await r.execute({ query: `{ user(id: "nope") { id } }` }, {});
+
     const op = spans().find((s) => s.name === "graphql.execute")!;
     expect(op.status.code).toBe(2);
     expect(op.status.message).toBe("user not found");
     expect(logger.error).toHaveBeenCalledTimes(1);
+
     const [fields, message] = logger.error.mock.calls[0] as unknown as [
       Record<string, unknown>,
       string,
     ];
+
     expect(message).toBe("graphql execute failed");
+
     expect(fields).toMatchObject({
       error: "user not found",
       trace_id: op.spanContext().traceId,
@@ -137,6 +155,7 @@ describe("telemetry", () => {
         includeDocument: false,
       },
     });
+
     const id = redacting.data.users[0]!.id;
     await redacting.r.execute(
       {
@@ -146,14 +165,17 @@ describe("telemetry", () => {
       },
       {},
     );
+
     const op = redacting.spans().find((s) => s.name === "graphql.execute")!;
     expect(op.attributes["graphql.variables.id"]).toBeUndefined();
     expect(op.attributes["graphql.variables.n"]).toBe(1);
     expect(op.attributes["graphql.document"]).toBeUndefined();
+
     // the logger keeps its own setting
     const [fields, message] = redacting.logger.info.mock.calls.at(
       -1,
     ) as unknown as [Record<string, any>, string];
+
     expect(message).toBe("graphql execute completed");
     expect(fields["graphql.variables"]).toEqual({ id, n: 1 });
     expect(typeof fields.durationMs).toBe("number");
@@ -167,21 +189,26 @@ describe("telemetry", () => {
       },
       {},
     );
+
     await sub.next();
     await r.execute({ query: "{ users(limit: 1) { id } }" }, {});
     await sub.return!();
+
     // shared runs of equal query subscriptions report under a span of their own
     const op = spans().find(
       (s) =>
         s.name === "graphql.subscribe" &&
         s.attributes["rumble.transport"] !== "shared",
     )!;
+
     expect(op.attributes["graphql.operation.type"]).toBe("subscription");
+
     const events = spans().filter(
       (s) =>
         s.name === "graphql.subscribe.event" &&
         s.parentSpanContext?.spanId === op.spanContext().spanId,
     );
+
     expect(events.length).toBe(1);
     expect(events[0]!.attributes["rumble.subscription.event_index"]).toBe(0);
   });
@@ -191,6 +218,7 @@ describe("telemetry", () => {
     const { r, spans } = await setup({
       onError: (message, info) => seen.push([message, info]),
     });
+
     r.queryField("boom", {
       type: "String",
       nullable: true,
@@ -198,15 +226,18 @@ describe("telemetry", () => {
         throw new Error("disk on fire");
       },
     });
+
     const res = await r.handle(gql("{ boom }"));
     // the client sees the masked message
     expect(((await res.json()) as any).errors[0].message).toBe(
       "Unexpected error.",
     );
+
     const op = spans().find((s) => s.name === "graphql.execute")!;
     expect(seen).toEqual([
       ["disk on fire", { traceId: op.spanContext().traceId }],
     ]);
+
     expect(op.status.message).toBe("disk on fire");
   });
 
@@ -224,13 +255,16 @@ describe("telemetry", () => {
         }),
       }),
     );
+
     expect(res.status).toBe(200);
+
     const call = spans().find((s) => s.name === "tools/call user")!;
     expect(call.attributes).toMatchObject({
       "mcp.method.name": "tools/call",
       "gen_ai.tool.name": "user",
       "jsonrpc.request.id": "7",
     });
+
     const op = spans().find((s) => s.name === "graphql.execute")!;
     expect(op.attributes["rumble.transport"]).toBe("mcp");
     expect(op.parentSpanContext?.spanId).toBe(call.spanContext().spanId);
@@ -253,11 +287,13 @@ function hookSetup() {
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
+
   const tracer = provider.getTracer("test");
   const logger = { info: mock(() => {}), error: mock(() => {}) };
   const spans = () => exporter.getFinishedSpans();
   const logged = (level: "info" | "error" = "info") =>
     logger[level].mock.calls as unknown as [Record<string, any>, string][];
+
   return { tracer, logger, spans, logged };
 }
 
@@ -265,12 +301,14 @@ describe("telemetry hooks", () => {
   test("none without an enabled sink", async () => {
     const { tracer, logger } = hookSetup();
     expect(await telemetryHooks(undefined, undefined)).toBeUndefined();
+
     expect(
       await telemetryHooks(
         { enabled: false, tracer },
         { enabled: false, logger },
       ),
     ).toBeUndefined();
+
     expect(await telemetryHooks({ tracer }, undefined)).toBeDefined();
     expect(await telemetryHooks(undefined, { logger })).toBeDefined();
   });
@@ -281,18 +319,23 @@ describe("telemetry hooks", () => {
       const h = (await telemetryHooks(...args))!;
       return [h.includeDocument, h.includeVariables];
     };
+
     expect(await flags({ tracer }, undefined)).toEqual([true, true]);
+
     expect(
       await flags(
         { tracer, includeDocument: false, includeVariables: false },
         undefined,
       ),
     ).toEqual([false, false]);
+
     // the document only goes to spans, never to logs
     expect(await flags(undefined, { logger })).toEqual([false, true]);
+
     expect(await flags(undefined, { logger, includeVariables: false })).toEqual(
       [false, false],
     );
+
     // one sink wanting the variables is enough
     expect(
       await flags(
@@ -300,6 +343,7 @@ describe("telemetry hooks", () => {
         { logger, includeVariables: () => ({}) },
       ),
     ).toEqual([true, true]);
+
     expect(await flags({ enabled: false, tracer }, { logger })).toEqual([
       false,
       true,
@@ -315,15 +359,19 @@ describe("telemetry hooks", () => {
       "graphql.variables.id": "42",
       "graphql.variables.limit": 10,
     });
+
     h.end(id, null);
+
     expect(spans()[0]!.attributes).toEqual({
       "graphql.operation.name": "Op",
       "graphql.document": "query Op { x }",
       "graphql.variables.id": "42",
       "graphql.variables.limit": 10,
     });
+
     const [fields, message] = logged()[0]!;
     expect(message).toBe("graphql execute completed");
+
     // the document stays out of the log line
     expect(Object.keys(fields).sort()).toEqual([
       "durationMs",
@@ -333,6 +381,7 @@ describe("telemetry hooks", () => {
       "trace_flags",
       "trace_id",
     ]);
+
     expect(fields["graphql.variables"]).toEqual({ id: "42", limit: 10 });
     expect(fields.durationMs).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(fields.durationMs)).toBe(true);
@@ -343,11 +392,13 @@ describe("telemetry hooks", () => {
     const h = (await telemetryHooks(undefined, { logger }))!;
     h.end(h.start(null, "graphql.execute", { "rumble.transport": "x" }), null);
     expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
+
     // and none when a redactor empties them
     const r = (await telemetryHooks(undefined, {
       logger,
       includeVariables: () => ({}),
     }))!;
+
     r.end(r.start(null, "graphql.execute", { "graphql.variables.a": 1 }), null);
     expect(logged()[1]![0]).not.toHaveProperty("graphql.variables");
   });
@@ -358,6 +409,7 @@ describe("telemetry hooks", () => {
       { tracer, includeVariables: () => undefined },
       { logger, includeVariables: ({ password: _, ...rest }) => rest },
     ))!;
+
     h.end(
       h.start(null, "graphql.execute", {
         "graphql.variables.id": "42",
@@ -365,6 +417,7 @@ describe("telemetry hooks", () => {
       }),
       null,
     );
+
     expect(spans()[0]!.attributes).toEqual({});
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: "42" });
   });
@@ -375,10 +428,12 @@ describe("telemetry hooks", () => {
       { tracer, includeVariables: false },
       { logger },
     ))!;
+
     h.end(
       h.start(null, "graphql.execute", { "graphql.variables.id": 1 }),
       null,
     );
+
     expect(spans()[0]!.attributes).toEqual({});
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: 1 });
   });
@@ -404,18 +459,23 @@ describe("telemetry hooks", () => {
         },
       },
     ))!;
+
     const attributes = {
       "graphql.variables.id": 1,
       "graphql.variables.limit": 5,
     };
+
     h.end(h.start(null, "graphql.execute", attributes), null);
     expect(spans()[0]!.attributes).toEqual({ "graphql.variables.id": 999 });
+
     // the logger's redactor and the log line see the original values
     expect(seen).toEqual([
       { id: 1, limit: 5 },
       { id: 1, limit: 5 },
     ]);
+
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: 1, limit: 5 });
+
     expect(attributes).toEqual({
       "graphql.variables.id": 1,
       "graphql.variables.limit": 5,
@@ -435,7 +495,9 @@ describe("telemetry hooks", () => {
       },
       undefined,
     ))!;
+
     h.end(h.start(null, "graphql.execute", { "graphql.variables.x": 1 }), null);
+
     expect(spans()[0]!.attributes).toEqual({
       "graphql.variables.where": '{"id":{"eq":1}}',
       "graphql.variables.tags": '["a","b"]',
@@ -454,7 +516,9 @@ describe("telemetry hooks", () => {
       },
       undefined,
     ))!;
+
     h.end(h.start(null, "graphql.execute", { "graphql.variables.x": 1 }), null);
+
     expect(spans()[0]!.attributes).toEqual({
       "graphql.variables.big": "10",
       "graphql.variables.nested": '{"id":"1"}',
@@ -468,12 +532,15 @@ describe("telemetry hooks", () => {
     const { tracer, spans } = hookSetup();
     const circular: any = { a: 1 };
     circular.self = circular;
+
     const h = (await telemetryHooks(
       { tracer, includeVariables: () => ({ circular }) },
       undefined,
     ))!;
+
     h.end(h.start(null, "graphql.execute", { "graphql.variables.x": 1 }), null);
     expect(spans().length).toBe(1);
+
     expect(typeof spans()[0]!.attributes["graphql.variables.circular"]).toBe(
       "string",
     );
@@ -485,10 +552,12 @@ describe("telemetry hooks", () => {
     const id = h.start(null, "graphql.execute", { "rumble.transport": "rest" });
     h.set(id, { "graphql.operation.type": "query" });
     h.end(id, null);
+
     expect(spans()[0]!.attributes).toEqual({
       "rumble.transport": "rest",
       "graphql.operation.type": "query",
     });
+
     expect(logged()[0]![0]).toMatchObject({
       "rumble.transport": "rest",
       "graphql.operation.type": "query",
@@ -504,6 +573,7 @@ describe("telemetry hooks", () => {
     for (const id of [child, orphan, op]) {
       h.end(id, null);
     }
+
     const [c, o, p] = spans();
     expect(c!.parentSpanContext?.spanId).toBe(p!.spanContext().spanId);
     expect(c!.spanContext().traceId).toBe(p!.spanContext().traceId);
@@ -522,15 +592,18 @@ describe("telemetry hooks", () => {
     h.end(id, "again");
     h.end(999, "unknown");
     h.set(999, { a: 1 });
+
     const span = spans()[0]!;
     expect(spans().length).toBe(1);
     expect(span.status).toEqual({ code: 2, message: "boom" });
+
     expect(span.events.map((e) => [e.name, e.attributes])).toEqual([
       [
         "exception",
         { "exception.type": "GraphQLError", "exception.message": "boom" },
       ],
     ]);
+
     expect(logged("error").length).toBe(1);
     expect(logged("error")[0]![1]).toBe("graphql execute failed");
     expect(logged("error")[0]![0].error).toBe("boom");
@@ -555,6 +628,7 @@ describe("telemetry hooks", () => {
     ]) {
       h.end(h.start(null, name, {}), null);
     }
+
     expect(logged().length).toBe(0);
     h.end(h.start(null, "graphql.subscribe", {}), null);
     h.end(h.start(null, "graphql.subscribe", {}), "gone");
@@ -568,10 +642,12 @@ describe("telemetry hooks", () => {
     const id = h.start(null, "graphql.execute", {});
     const traceId = h.traceId(id);
     h.end(id, null);
+
     const sc = spans()[0]!.spanContext();
     expect(traceId).toBe(sc.traceId);
     expect(traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(traceId).not.toBe("0".repeat(32));
+
     const fields = logged()[0]![0];
     expect(fields.trace_id).toBe(sc.traceId);
     expect(fields.span_id).toBe(sc.spanId);
@@ -587,8 +663,10 @@ describe("telemetry hooks", () => {
     const tracer = new BasicTracerProvider({
       sampler: new AlwaysOffSampler(),
     }).getTracer("test");
+
     const h = (await telemetryHooks({ tracer }, { logger }))!;
     h.end(h.start(null, "graphql.execute", {}), null);
+
     const fields = (logger.info.mock.calls[0] as any)[0];
     expect(fields.trace_flags).toBe(0);
     expect(fields.trace_id).toMatch(/^[0-9a-f]{32}$/);
@@ -600,16 +678,20 @@ describe("telemetry hooks", () => {
       { tracer },
       { logger, injectTraceId: false },
     ))!;
+
     off.end(off.start(null, "graphql.execute", {}), null);
+
     const logOnly = (await telemetryHooks(undefined, { logger }))!;
     const id = logOnly.start(null, "graphql.execute", {});
     expect(logOnly.traceId(id)).toBeUndefined();
     logOnly.end(id, null);
+
     for (const [fields] of logged()) {
       expect(fields).not.toHaveProperty("trace_id");
       expect(fields).not.toHaveProperty("span_id");
       expect(fields).not.toHaveProperty("trace_flags");
     }
+
     expect(logged().length).toBe(2);
   });
 
@@ -619,10 +701,13 @@ describe("telemetry hooks", () => {
     const provider = new BasicTracerProvider({
       spanProcessors: [new SimpleSpanProcessor(exporter)],
     });
+
     trace.setGlobalTracerProvider(provider);
+
     try {
       const h = (await telemetryHooks({}, undefined))!;
       h.end(h.start(null, "graphql.execute", {}), null);
+
       const [span] = exporter.getFinishedSpans();
       expect(span!.name).toBe("graphql.execute");
       expect(span!.instrumentationScope.name).toBe("rumble");
@@ -641,6 +726,7 @@ describe("telemetry hooks", () => {
     // no tracer and no global provider: the API's no-op tracer
     const h = (await telemetryHooks({}, { logger }))!;
     h.end(h.start(null, "graphql.execute", {}), null);
+
     const fields = (logger.info.mock.calls[0] as any)[0];
     expect(fields).not.toHaveProperty("trace_id");
   });
@@ -655,6 +741,7 @@ class AsyncLocalStorageContextManager {
   active(): Context {
     return this.storage.getStore() ?? ROOT_CONTEXT;
   }
+
   with<A extends unknown[], F extends (...args: A) => ReturnType<F>>(
     context: Context,
     fn: F,
@@ -663,12 +750,15 @@ class AsyncLocalStorageContextManager {
   ): ReturnType<F> {
     return this.storage.run(context, () => fn.call(thisArg as any, ...args));
   }
+
   bind<T>(_context: Context, target: T): T {
     return target;
   }
+
   enable() {
     return this;
   }
+
   disable() {
     this.storage.disable();
     return this;
@@ -692,9 +782,11 @@ async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     logger: { logger },
     ...extra,
   });
+
   r.abilityBuilder.users.allow("read");
   r.implementObject({ table: "users", refName: "User" });
   r.implementQuery({ table: "users" });
+
   r.queryField("echo", {
     type: "String",
     nullable: true,
@@ -705,6 +797,7 @@ async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     },
     resolve: () => "ok",
   });
+
   const ops = () => spans().filter((s) => s.name === "graphql.execute");
   return { r, data, spans, ops, logger, logged };
 }
@@ -718,6 +811,7 @@ async function overEveryTransport() {
     await send(s.r);
     return s;
   };
+
   return {
     graphql: await run(async (r) => {
       const res = await r.handle(gql(usersQuery, { limit: 1 }));
@@ -727,6 +821,7 @@ async function overEveryTransport() {
       const res = await r.handle(
         new Request("http://localhost/api/users?limit=1"),
       );
+
       expect(res.status).toBe(200);
     }),
     direct: await run(async (r) => {
@@ -734,6 +829,7 @@ async function overEveryTransport() {
         { query: usersQuery, variables: { limit: 1 } },
         {},
       );
+
       expect(res.errors).toBeUndefined();
     }),
     mcp: await run(async (r) => {
@@ -749,6 +845,7 @@ async function overEveryTransport() {
           }),
         }),
       );
+
       expect(res.status).toBe(200);
     }),
     websocket: await run(async (r) => {
@@ -757,7 +854,9 @@ async function overEveryTransport() {
         send: (d) => sent.push(JSON.parse(d)),
         close: () => {},
       });
+
       conn.message(JSON.stringify({ type: "connection_init" }));
+
       conn.message(
         JSON.stringify({
           type: "subscribe",
@@ -765,6 +864,7 @@ async function overEveryTransport() {
           payload: { query: usersQuery, variables: { limit: 1 } },
         }),
       );
+
       const deadline = Date.now() + 3000;
       while (
         !sent.some((m) => m.type === "complete") &&
@@ -772,11 +872,13 @@ async function overEveryTransport() {
       ) {
         await new Promise((r) => setTimeout(r, 10));
       }
+
       expect(sent.map((m) => m.type)).toEqual([
         "connection_ack",
         "next",
         "complete",
       ]);
+
       conn.close();
     }),
   };
@@ -801,6 +903,7 @@ describe("telemetry is uniform across transports", async () => {
         "graphql.operation.type": "query",
         "graphql.variables.limit": 1,
       });
+
       expect(run.ops()[0]!.attributes["graphql.document"]).toContain(
         "users(limit: $limit)",
       );
@@ -814,6 +917,7 @@ describe("telemetry is uniform across transports", async () => {
         .filter((k) => k !== "graphql.operation.name")
         .sort(),
     );
+
     for (const k of keys) {
       expect(k).toEqual([
         "graphql.document",
@@ -841,6 +945,7 @@ describe("telemetry is uniform across transports", async () => {
       const prepare = run
         .spans()
         .filter((s) => s.name === "rumble.abilities.prepare");
+
       expect(prepare.map((s) => s.attributes)).toEqual([
         {
           "rumble.table": "users",
@@ -851,8 +956,10 @@ describe("telemetry is uniform across transports", async () => {
           "rumble.abilities.status": "granted",
         },
       ]);
+
       const select = run.spans().filter((s) => s.name === "SELECT");
       expect(select.length).toBe(1);
+
       for (const child of [...prepare, ...select]) {
         expect(child.parentSpanContext?.spanId).toBe(op.spanContext().spanId);
         expect(child.spanContext().traceId).toBe(op.spanContext().traceId);
@@ -864,8 +971,10 @@ describe("telemetry is uniform across transports", async () => {
     for (const [transport, run] of runs) {
       const lines = run.logged();
       expect(lines.length).toBe(1);
+
       const [fields, message] = lines[0]!;
       expect(message).toBe("graphql execute completed");
+
       expect(
         Object.keys(fields)
           .filter((k) => k !== "graphql.operation.name")
@@ -879,8 +988,10 @@ describe("telemetry is uniform across transports", async () => {
         "trace_flags",
         "trace_id",
       ]);
+
       expect(fields["rumble.transport"]).toBe(transport);
       expect(fields["graphql.variables"]).toEqual({ limit: 1 });
+
       const sc = run.ops()[0]!.spanContext();
       expect(fields.trace_id).toBe(sc.traceId);
       expect(fields.span_id).toBe(sc.spanId);
@@ -900,8 +1011,10 @@ describe("telemetry through the engine", () => {
       },
       {},
     );
+
     await r.execute({ query: "{ users(limit: 1) { id } }" }, {});
     await r.execute({ query: "mutation M { nope }" }, {});
+
     const [picked, anonymous, mutation] = ops();
     expect(picked!.attributes["graphql.operation.name"]).toBe("B");
     // no "anonymous" placeholder any more: the attribute is left out
@@ -921,12 +1034,14 @@ describe("telemetry through the engine", () => {
       },
       {},
     );
+
     expect(ops()[0]!.attributes).toMatchObject({
       "graphql.variables.n": 2,
       "graphql.variables.obj": '{"where":{"id":1}}',
       // the old code kept homogeneous arrays as arrays
       "graphql.variables.tags": '["a","b"]',
     });
+
     expect(logged()[0]![0]["graphql.variables"]).toMatchObject({ n: 2 });
   });
 
@@ -947,6 +1062,7 @@ describe("telemetry through the engine", () => {
         },
       },
     });
+
     await r.execute(
       {
         query: "query E($obj: JSON) { echo(obj: $obj) }",
@@ -954,7 +1070,9 @@ describe("telemetry through the engine", () => {
       },
       {},
     );
+
     expect(seen).toEqual([{ obj: { password: "x" } }]);
+
     expect(log.logged()[0]![0]["graphql.variables"]).toEqual({
       obj: { password: "x" },
     });
@@ -965,13 +1083,16 @@ describe("telemetry through the engine", () => {
     const { r, logged } = await engineSetup({
       otel: { tracer, includeDocument: false, includeVariables: false },
     });
+
     await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
+
     const op = spans().find((s) => s.name === "graphql.execute")!;
     expect(op.attributes).toEqual({
       "graphql.operation.name": "U",
       "graphql.operation.type": "query",
       "rumble.transport": "direct",
     });
+
     // the logger keeps its own setting
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ limit: 1 });
   });
@@ -979,8 +1100,10 @@ describe("telemetry through the engine", () => {
   test("with the logger alone: no trace ids, no document, variables kept", async () => {
     const { r, logged } = await engineSetup({ otel: undefined });
     await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
+
     const [fields, message] = logged()[0]!;
     expect(message).toBe("graphql execute completed");
+
     expect(Object.keys(fields).sort()).toEqual([
       "durationMs",
       "graphql.operation.name",
@@ -996,11 +1119,14 @@ describe("telemetry through the engine", () => {
       otel: { tracer, includeVariables: false },
       logger: { logger, includeVariables: false },
     });
+
     await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
+
     const op = spans().find((s) => s.name === "graphql.execute")!;
     expect(
       Object.keys(op.attributes).filter((k) => k.startsWith("graphql.var")),
     ).toEqual([]);
+
     expect(logged().length).toBe(1);
     expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
   });
@@ -1011,19 +1137,24 @@ describe("telemetry through the engine", () => {
     const res = await r.handle(
       new Request(`http://localhost/api/user/${missing}`),
     );
+
     expect(res.status).toBe(404);
     expect(res.headers.get("content-type")).toContain("application/json");
+
     expect(((await res.json()) as any).errors[0].message).toBe(
       "user not found",
     );
+
     expect(ops().length).toBe(1);
     expect(ops()[0]!.status).toEqual({ code: 2, message: "user not found" });
     expect(logger.error).toHaveBeenCalledTimes(1);
+
     expect(logged("error")[0]![0]).toMatchObject({
       "rumble.transport": "rest",
       "graphql.variables": { id: missing },
       error: "user not found",
     });
+
     expect(logged()).toEqual([]);
   });
 
@@ -1032,10 +1163,13 @@ describe("telemetry through the engine", () => {
     const res = await r.handle(
       new Request("http://localhost/api/users?limit=many"),
     );
+
     expect(res.status).toBe(400);
+
     expect(await res.json()).toEqual({
       errors: [{ message: "argument `limit`: not an integer" }],
     });
+
     expect(spans()).toEqual([]);
     expect(logger.error).not.toHaveBeenCalled();
     expect(logger.info).not.toHaveBeenCalled();
@@ -1044,10 +1178,12 @@ describe("telemetry through the engine", () => {
   test("invalid documents fail the operation span with the validation message", async () => {
     const { r, ops, logged } = await engineSetup();
     await r.execute({ query: "{ nope }" }, {});
+
     expect(ops()[0]!.status).toEqual({
       code: 2,
       message: 'Unknown field "nope" on type "Query".',
     });
+
     expect(logged("error")[0]![1]).toBe("graphql execute failed");
   });
 
@@ -1055,6 +1191,7 @@ describe("telemetry through the engine", () => {
     const { r, spans, ops } = await engineSetup();
     const outer = new BasicTracerProvider().getTracer("app");
     otelContext.setGlobalContextManager(new AsyncLocalStorageContextManager());
+
     try {
       for (const send of [
         () => r.execute({ query: "{ users(limit: 1) { id } }" }, {}),
@@ -1065,10 +1202,12 @@ describe("telemetry through the engine", () => {
           span.end();
           return span.spanContext();
         });
+
         const op = ops().at(-1)!;
         expect(op.parentSpanContext?.spanId).toBe(parent.spanId);
         expect(op.spanContext().traceId).toBe(parent.traceId);
       }
+
       // and without an active span they start a trace of their own
       await r.execute({ query: "{ users(limit: 1) { id } }" }, {});
       expect(ops().at(-1)!.parentSpanContext).toBeUndefined();
@@ -1085,16 +1224,20 @@ describe("telemetry through the engine", () => {
         r.execute({ query: `query Q${n} { users(limit: 1) { id } }` }, {}),
       ),
     );
+
     expect(ops().length).toBe(5);
     expect(new Set(ops().map((s) => s.spanContext().traceId)).size).toBe(5);
+
     for (const op of ops()) {
       const children = spans().filter(
         (s) => s.parentSpanContext?.spanId === op.spanContext().spanId,
       );
+
       expect(children.map((s) => s.name).sort()).toEqual([
         "SELECT",
         "rumble.abilities.prepare",
       ]);
+
       for (const c of children) {
         expect(c.spanContext().traceId).toBe(op.spanContext().traceId);
       }
@@ -1117,6 +1260,7 @@ describe("telemetry through the engine", () => {
     const { r, spans, logged } = await engineSetup({
       onError: () => {},
     });
+
     r.subscriptionField("ticks", {
       type: "Int",
       nullable: true,
@@ -1125,6 +1269,7 @@ describe("telemetry through the engine", () => {
         throw new Error("tick broke");
       },
     });
+
     const events: unknown[] = [];
     for await (const ev of r.subscribe(
       { query: "subscription T { ticks }" },
@@ -1132,18 +1277,23 @@ describe("telemetry through the engine", () => {
     )) {
       events.push(ev);
     }
+
     expect(events[0]).toEqual({ data: { ticks: 1 } });
     expect((events[1] as any).errors[0].message).toBe("Unexpected error.");
+
     const sub = spans().find((s) => s.name === "graphql.subscribe")!;
     expect(sub.attributes).toMatchObject({
       "graphql.operation.name": "T",
       "graphql.operation.type": "subscription",
       "rumble.transport": "direct",
     });
+
     expect(sub.status).toEqual({ code: 2, message: "tick broke" });
+
     expect(logged("error").map(([f, m]) => [m, f.error])).toEqual([
       ["graphql subscription failed", "tick broke"],
     ]);
+
     expect(logged()).toEqual([]);
   });
 
@@ -1156,38 +1306,49 @@ describe("telemetry through the engine", () => {
       if (!allowed) {
         throw new RumbleError("rules changed");
       }
+
       return "allow";
     });
+
     r.implementObject({ table: "users", refName: "User" });
     r.implementQuery({ table: "users" });
+
     const id = data.users[0]!.id;
     const sub = r.subscribe(
       { query: `subscription S { user(id: "${id}") { id } }` },
       {},
     );
+
     expect((await sub.next()).value).toEqual({ data: { user: { id } } });
     allowed = false;
     r.changed("users");
+
     expect(((await sub.next()).value as any).errors[0].message).toBe(
       "rules changed",
     );
+
     await sub.return!();
+
     const op = spans().find(
       (x) =>
         x.name === "graphql.subscribe" &&
         x.attributes["rumble.transport"] === "direct",
     )!;
+
     const own = spans().filter(
       (x) =>
         x.name === "graphql.subscribe.event" &&
         x.parentSpanContext?.spanId === op.spanContext().spanId,
     );
+
     expect(own.map((e) => e.status)).toEqual([
       { code: 0 },
       { code: 2, message: "rules changed" },
     ]);
+
     // the subscription as a whole ends with that failure, logged once
     expect(op.status).toEqual({ code: 2, message: "rules changed" });
+
     expect(logged("error").map(([f, m]) => [m, f.error])).toEqual([
       ["graphql subscription failed", "rules changed"],
     ]);
@@ -1206,24 +1367,30 @@ describe("telemetry through the engine", () => {
       if (!allowed) {
         throw new RumbleError("rules changed");
       }
+
       return "allow";
     });
+
     r.implementObject({ table: "users", refName: "User" });
     r.implementQuery({ table: "users" });
+
     const sub = r.subscribe(
       { query: `subscription { user(id: "${data.users[0]!.id}") { id } }` },
       {},
     );
+
     await sub.next();
     allowed = false;
     r.changed("users");
     await sub.next();
     await sub.return!();
+
     const op = spans().find(
       (x) =>
         x.name === "graphql.subscribe" &&
         x.attributes["rumble.transport"] === "direct",
     )!;
+
     expect(
       spans()
         .filter(

@@ -10,11 +10,13 @@ const users = pg.pgTable("users", {
   id: pg.text().primaryKey(),
   active: pg.boolean().notNull(),
 });
+
 const posts = pg.pgTable("posts", {
   id: pg.text().primaryKey(),
   authorId: pg.text("author_id").notNull(),
   published: pg.boolean().notNull(),
 });
+
 const relations = defineRelations({ users, posts }, (r) => ({
   users: {
     posts: r.many.posts({ from: r.users.id, to: r.posts.authorId }),
@@ -47,26 +49,32 @@ async function setup() {
      insert into posts values ('a1', 'ada', true), ('a2', 'ada', false), ('b1', 'bob', true), ('c1', 'cleo', false);`,
     relations,
   );
+
   const r = await rumble({ db });
   r.abilityBuilder.users.allow("read");
   r.abilityBuilder.posts.allow(["read", "update"]);
+
   const User = r.implementObject({ table: "users" });
   const Post = r.implementObject({ table: "posts" });
   r.implementQuery({ table: "users" });
   r.implementQuery({ table: "posts" });
+
   r.queryField("resolvedUsers", {
     type: [User],
     resolve: ({ guarded }) => guarded.users.findMany(),
   });
+
   r.queryField("resolvedPosts", {
     type: [Post],
     resolve: ({ guarded }) => guarded.posts.findMany(),
   });
+
   const run = async (query: string) => {
     const { data, errors } = await r.execute({ query }, {});
     expect(errors).toBeUndefined();
     return data;
   };
+
   return { db, r, run };
 }
 
@@ -74,6 +82,7 @@ const byId = (rows: any[]) =>
   Object.fromEntries(
     rows.map(({ id, ...rest }) => {
       const [value] = Object.values<any>(rest);
+
       return [
         id,
         Array.isArray(value)
@@ -93,16 +102,19 @@ describe("relations with a `where`", async () => {
       const data = await run(
         `{ all: ${root} { id posts { id } } published: ${root} { id published { id } } drafts: ${root} { id drafts { id } } }`,
       );
+
       expect(byId(data.all)).toEqual({
         ada: ["a1", "a2"],
         bob: ["b1"],
         cleo: ["c1"],
       });
+
       expect(byId(data.published)).toEqual({
         ada: ["a1"],
         bob: ["b1"],
         cleo: [],
       });
+
       expect(byId(data.drafts)).toEqual({ ada: ["a2"], bob: [], cleo: ["c1"] });
     },
   );
@@ -111,6 +123,7 @@ describe("relations with a `where`", async () => {
     const data = await run(
       "{ users(orderBy: { id: asc }) { id published(orderBy: { id: asc }) { id } drafts(orderBy: { id: asc }) { id } } }",
     );
+
     const columns = { id: true } as const;
     const list = { columns, orderBy: { id: "asc" } } as const;
     expect(data.users).toEqual(
@@ -131,6 +144,7 @@ describe("relations with a `where`", async () => {
         b1: null,
         c1: "cleo",
       });
+
       expect(r.sdl()).toMatch(/\tactiveAuthor\(.*\): User\n/);
       expect(r.sdl()).toMatch(/\tauthor\(.*\): User!\n/);
     },
@@ -141,6 +155,7 @@ describe("relations with a `where`", async () => {
       `{ some: users(where: { published: {} }) { id }
          author: posts(where: { activeAuthor: { id: { eq: "bob" } } }) { id } }`,
     );
+
     expect(data.some.map((u: any) => u.id).sort()).toEqual(["ada", "bob"]);
     expect(data.author).toEqual([]);
   });
@@ -150,6 +165,7 @@ describe("relations with a `where`", async () => {
     const own = await rumble({ db });
     own.abilityBuilder.users.allow("read");
     own.abilityBuilder.posts.allow("read");
+
     own.queryField("probe", {
       type: ["String"],
       resolve: async ({ guarded }) => {
@@ -158,56 +174,72 @@ describe("relations with a `where`", async () => {
         return rows.map((row) => row.id).sort();
       },
     });
+
     const found = async (...next: typeof probe) => {
       probe = next;
+
       const { data, errors } = await own.execute({ query: "{ probe }" }, {});
       expect(errors).toBeUndefined();
       return data.probe;
     };
+
     expect(await found("users", { published: true })).toEqual(["ada", "bob"]);
+
     expect(await found("users", (u: any) => u.published.some())).toEqual([
       "ada",
       "bob",
     ]);
+
     // a2 is no published post, so it can't break `every` or count for `none`
     const isA2 = (p: any) => p.id.eq("a2");
     expect(await found("users", (u: any) => u.published.some(isA2))).toEqual(
       [],
     );
+
     expect(await found("users", (u: any) => u.published.none(isA2))).toEqual([
       "ada",
       "bob",
       "cleo",
     ]);
+
     const published = (p: any) => p.published.eq(true);
     expect(
       await found("users", (u: any) => u.published.every(published)),
     ).toEqual(["ada", "bob", "cleo"]);
+
     expect(await found("users", (u: any) => u.posts.every(published))).toEqual([
       "bob",
     ]);
+
     // through a `one`, bob is not there
     expect(
       await found("posts", (p: any) => p.activeAuthor.id.eq("bob")),
     ).toEqual([]);
+
     expect(await found("posts", (p: any) => p.author.id.eq("bob"))).toEqual([
       "b1",
     ]);
+
     expect(
       await found("posts", (p: any) => p.activeAuthor.active.isNull()),
     ).toEqual(["b1"]);
+
     expect(
       await found("posts", (p: any) => p.activeAuthor.active.isNotNull()),
     ).toEqual(["a1", "a2", "c1"]);
+
     expect(await found("posts", (p: any) => p.author.active.isNull())).toEqual(
       [],
     );
+
     expect(
       await found("posts", (p: any) => p.author.active.isNotNull()),
     ).toEqual(["a1", "a2", "b1", "c1"]);
+
     expect(
       await found("posts", (p: any) => p.activeAuthor.active.eq(true).not()),
     ).toEqual(["b1"]);
+
     expect(
       await found("posts", (p: any) => p.activeAuthor.published.some()),
     ).toEqual(["a1", "a2"]);
@@ -219,16 +251,20 @@ describe("relations with a `where`", async () => {
       const { value } = await sub.next();
       return value.data;
     };
+
     const author = live.r.subscribe(
       { query: 'subscription { post(id: "b1") { activeAuthor { id } } }' },
       {},
     );
+
     expect(await next(author)).toEqual({ post: { activeAuthor: null } });
     await live.db.update(users).set({ active: true });
     live.r.updated("users", ["bob"]);
+
     expect(await next(author)).toEqual({
       post: { activeAuthor: { id: "bob" } },
     });
+
     await author.return!();
   });
 });
@@ -248,12 +284,14 @@ test("a one-to-one over a shared primary key works both ways", async () => {
       },
     })),
   );
+
   const r = await rumble({ db });
   for (const table of ["people", "profiles"] as const) {
     r.abilityBuilder[table].allow("read");
     r.implementObject({ table });
     r.implementQuery({ table });
   }
+
   const { data, errors } = await r.execute(
     {
       query:
@@ -261,7 +299,9 @@ test("a one-to-one over a shared primary key works both ways", async () => {
     },
     {},
   );
+
   expect(errors).toBeUndefined();
+
   expect(data).toEqual({
     people: [
       { id: "ada", profile: { id: "ada" } },

@@ -5,12 +5,16 @@
 export type AddressShape = {
   /** The street address. Separate lines with `\n`. */
   streetAddress?: string | null;
+
   /** City or town. */
   locality?: string | null;
+
   /** State, province, prefecture or region. */
   region?: string | null;
+
   /** Postal or zip code. */
   postalCode?: string | null;
+
   /** The two-letter country code, like `"DE"`. */
   countryCode?: string | null;
 };

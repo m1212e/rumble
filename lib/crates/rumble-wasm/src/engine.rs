@@ -62,6 +62,7 @@ impl Engine {
         context: Function,
     ) -> Promise {
         let engine = self.inner.clone();
+
         runtime::spawn(async move {
             let request = rumble::HttpRequest {
                 method,
@@ -69,27 +70,34 @@ impl Engine {
                 headers: headers.chunks(2).map(|p| (p[0].clone(), p.get(1).cloned().unwrap_or_default())).collect(),
                 body: body.into_bytes(),
             };
+
             let context = Arc::new(SendWrapper::new(context));
             let response = engine
                 .handle(request, move |_| {
                     let context = context.clone();
+
                     SendWrapper::new(async move {
                         let value = context.call0(&JsValue::NULL).map_err(js_error)?;
                         let value = match value.dyn_into::<Promise>() {
                             Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
                             Err(v) => v,
                         };
+
                         Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
                     })
                 })
                 .await;
+
             let out = js_sys::Object::new();
             Reflect::set(&out, &"status".into(), &JsValue::from(response.status))?;
+
             let headers = Array::new();
             for (k, v) in response.headers {
                 headers.push(&Array::of2(&k.into(), &v.into()));
             }
+
             Reflect::set(&out, &"headers".into(), &headers)?;
+
             match response.body {
                 rumble::Body::Bytes(bytes) => {
                     Reflect::set(&out, &"body".into(), &js_sys::Uint8Array::from(&bytes[..]).into())?;
@@ -99,6 +107,7 @@ impl Engine {
                     Reflect::set(&out, &"events".into(), &Listener::new(events).into())?;
                 }
             }
+
             Ok(out.into())
         })
     }
@@ -125,10 +134,12 @@ impl Engine {
             "delete" => rumble::pubsub::ChangeKind::Delete,
             other => return Err(err(format!("unknown change `{other}`"))),
         };
+
         let keys = match js_to_json(&keys)? {
             serde_json::Value::Array(keys) => keys,
             single => vec![single],
         };
+
         self.inner.changed_rows(table, kind, keys);
         runtime::pump();
         Ok(())
@@ -167,6 +178,7 @@ impl Engine {
             .execute_stream(session.inner.clone(), request)
             .map(|r| serde_json::to_string(&r).unwrap_or_default())
             .boxed();
+
         Ok(Listener::new(responses))
     }
 
@@ -179,6 +191,7 @@ impl Engine {
         let context = Arc::new(SendWrapper::new(context));
         let out = self.inner.websocket(rx, move |payload| {
             let context = context.clone();
+
             SendWrapper::new(async move {
                 let payload = js_sys::JSON::parse(&payload.to_string()).unwrap_or(JsValue::NULL);
                 let value = context.call1(&JsValue::NULL, &payload).map_err(js_error)?;
@@ -186,9 +199,11 @@ impl Engine {
                     Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
                     Err(v) => v,
                 };
+
                 Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
             })
         });
+
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let mut out = futures_util::stream::Abortable::new(out, registration);
         runtime::spawn_detached(async move {
@@ -203,6 +218,7 @@ impl Engine {
                 }
             }
         });
+
         WsConnection { tx, abort }
     }
 
@@ -216,6 +232,7 @@ impl Engine {
     ) -> Promise {
         let engine = self.inner.clone();
         let session = session.inner.clone();
+
         runtime::spawn(async move {
             let request = request(query, variables, operation_name)?;
             let response = engine.execute(session, request).await;
@@ -240,6 +257,7 @@ impl Session {
     /// The filter of the caller's ability on `model` for `action`.
     pub fn filter(&self, model: String, action: String) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let ability = s.ability(id, &action).await.map_err(rumble_err)?;
@@ -253,12 +271,14 @@ impl Session {
     #[wasm_bindgen(js_name = abilitySql)]
     pub fn ability_sql(&self, model: String, action: String) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let (sql, params) = s.ability_sql(id, &action, TABLE_MARKER).await.map_err(rumble_err)?;
             let sql = driver::cast_params(&sql, &params);
             let out = js_sys::Object::new();
             Reflect::set(&out, &"sql".into(), &sql.into())?;
+
             let values: Array = params.iter().map(|p| driver::param(&p.value)).collect();
             Reflect::set(&out, &"params".into(), &values)?;
             Ok(out.into())
@@ -269,6 +289,7 @@ impl Session {
     /// connection): the session's statements run there.
     pub fn join(&self, driver: JsValue) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let tx = s.join(driver::JsDriver::new(driver)).await.map_err(rumble_err)?;
             Ok(Transaction { inner: Some(tx) }.into())
@@ -285,6 +306,7 @@ impl Session {
         action: String,
     ) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let rows = s
@@ -300,12 +322,14 @@ impl Session {
                 )
                 .await
                 .map_err(rumble_err)?;
+
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }
 
     pub fn count(&self, model: String, filter: Option<Filter>) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let n = s.count(id, filter.map(|f| f.expr), None).await.map_err(rumble_err)?;
@@ -319,6 +343,7 @@ impl Session {
     pub fn update(&self, model: String, filter: &Filter, set: String, defaults: String, action: String) -> Promise {
         let s = self.inner.clone();
         let filter = filter.expr.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let set: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&set).map_err(err)?;
@@ -332,6 +357,7 @@ impl Session {
     /// `defaults` are values the app fills in per row, which the caller needs no right to set.
     pub fn insert(&self, model: String, rows: String, defaults: String, action: String) -> Promise {
         let s = self.inner.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let rows: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(&rows).map_err(err)?;
@@ -345,6 +371,7 @@ impl Session {
     pub fn delete(&self, model: String, filter: &Filter, action: String) -> Promise {
         let s = self.inner.clone();
         let filter = filter.expr.clone();
+
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let rows = s.delete(id, filter, &action).await.map_err(rumble_err)?;
@@ -373,10 +400,12 @@ impl Transaction {
     /// The host committed: announce the writes to query subscriptions.
     pub fn committed(&mut self) -> Promise {
         let tx = self.inner.take();
+
         runtime::spawn(async move {
             if let Some(tx) = tx {
                 tx.commit().await.map_err(rumble_err)?;
             }
+
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -392,9 +421,11 @@ fn request(
         let v: serde_json::Value = serde_json::from_str(&v).map_err(err)?;
         request = request.variables(async_graphql::Variables::from_json(v));
     }
+
     if let Some(op) = operation_name {
         request = request.operation_name(op);
     }
+
     Ok(request)
 }
 
@@ -420,21 +451,25 @@ impl Listener {
         let stream = self.stream.borrow_mut().take().ok_or_else(|| err("the listener already started"))?;
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         *self.abort.borrow_mut() = Some(abort);
+
         let mut stream = futures_util::stream::Abortable::new(stream, registration);
         runtime::spawn_detached(async move {
             while let Some(item) = stream.next().await {
                 let _ = next.call1(&JsValue::NULL, &JsValue::from_str(&item));
             }
+
             if !stream.is_aborted() {
                 let _ = done.call0(&JsValue::NULL);
             }
         });
+
         Ok(())
     }
 
     /// Stops the stream.
     pub fn close(&self) {
         self.stream.borrow_mut().take();
+
         if let Some(abort) = self.abort.borrow_mut().take() {
             abort.abort();
             runtime::pump();

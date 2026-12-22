@@ -56,6 +56,7 @@ export function graphqlType(def: TypeDef, where: string): string {
     typeof def === "object" && def !== null && !Array.isArray(def)
       ? (def as { type: unknown; nullable?: boolean })
       : { type: def, nullable: false };
+
   let base: string;
   if (Array.isArray(type) && type.length === 1) {
     base = `[${graphqlType(type[0], where)}]`;
@@ -69,6 +70,7 @@ export function graphqlType(def: TypeDef, where: string): string {
       `rumble: ${where} has an invalid type ${JSON.stringify(type)}: use a scalar name like "String", a type rumble returned, or [type] for a list`,
     );
   }
+
   return nullable ? base : `${base}!`;
 }
 
@@ -108,11 +110,13 @@ export function customTypes(
     },
   ) {
     ensureNotBuilt("scalar()");
+
     if (typeof config?.parse !== "function") {
       throw new RumbleError(
         `rumble: scalar "${name}" needs a \`parse\` function: it checks input values and gives the scalar its type`,
       );
     }
+
     builder.scalar(name, config.description, config.parse, config.serialize);
     return ref(name);
   }
@@ -166,12 +170,14 @@ export function customTypes(
       },
     ) {
       ensureNotBuilt("inputType()");
+
       builder.inputType(
         name,
         config.description,
         typePairs(config.fields, `input type "${name}" field`),
         config.validate,
       );
+
       return ref<N, T, "input">(name);
     },
 
@@ -190,11 +196,13 @@ export function customTypes(
       config: { fields: F & ExactDefs<F>; description?: string },
     ) {
       ensureNotBuilt("objectType()");
+
       builder.objectType(
         name,
         config.description,
         typePairs(config.fields, `object type "${name}" field`),
       );
+
       return ref<N, ArgsOf<F>, "output">(name);
     },
   };

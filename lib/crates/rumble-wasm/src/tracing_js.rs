@@ -38,8 +38,10 @@ pub fn register(instance: &str, hooks: Hooks) {
         let layer = JsLayer.with_filter(tracing_subscriber::filter::filter_fn(|m| {
             m.is_span() && m.target().starts_with("rumble") && *m.level() <= tracing::Level::INFO
         }));
+
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer));
     });
+
     engines().lock().unwrap().insert(instance.to_owned(), Arc::new(hooks));
 }
 
@@ -50,6 +52,7 @@ pub fn unregister(instance: &str) {
 /// The trace of the span current now, from the hooks.
 pub fn current_trace_id() -> Option<String> {
     let id = tracing::Span::current().id()?;
+
     tracing::dispatcher::get_default(|d| {
         let registry = d.downcast_ref::<tracing_subscriber::Registry>()?;
         let span = registry.span(&id)?;
@@ -76,18 +79,23 @@ impl Visit for Attrs {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.put(field.name(), Json::from(value));
     }
+
     fn record_i64(&mut self, field: &Field, value: i64) {
         self.put(field.name(), Json::from(value));
     }
+
     fn record_u64(&mut self, field: &Field, value: u64) {
         self.put(field.name(), Json::from(value));
     }
+
     fn record_f64(&mut self, field: &Field, value: f64) {
         self.put(field.name(), Json::from(value));
     }
+
     fn record_bool(&mut self, field: &Field, value: bool) {
         self.put(field.name(), Json::from(value));
     }
+
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         self.put(field.name(), Json::from(format!("{value:?}")));
     }
@@ -110,6 +118,7 @@ impl Attrs {
                             v @ (Json::String(_) | Json::Bool(_) | Json::Number(_)) => v,
                             other => Json::from(other.to_string()),
                         };
+
                         self.attrs.push((format!("graphql.variables.{k}"), v));
                     }
                 }
@@ -127,8 +136,10 @@ impl Attrs {
                 Json::Number(n) => JsValue::from_f64(n.as_f64().unwrap_or_default()),
                 other => JsValue::from_str(&other.to_string()),
             };
+
             let _ = Reflect::set(&out, &JsValue::from_str(&k), &v);
         }
+
         out.into()
     }
 }
@@ -148,8 +159,10 @@ fn started<S: for<'a> LookupSpan<'a>>(span: &SpanRef<'_, S>) -> Option<(Arc<Hook
             .ok()
             .and_then(|id| id.as_f64())
             .unwrap_or_default();
+
         *slot.0 = Route::Started { hooks: hooks.clone(), id, error: attrs.error.take() };
     }
+
     match &*slot.0 {
         Route::Started { hooks, id, .. } => Some((hooks.clone(), *id)),
         Route::Pending { .. } => None,
@@ -163,6 +176,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
         let Some(span) = ctx.span(id) else { return };
         let mut attrs = Attrs::default();
         attributes.record(&mut attrs);
+
         let parent = span.scope().skip(1).find_map(|p| started(&p));
         let (hooks, parent) = match parent {
             Some((hooks, id)) => (hooks, Some(id)),
@@ -172,6 +186,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
                 (hooks, None)
             }
         };
+
         let name = attrs.name.clone().unwrap_or_else(|| span.name().to_owned());
         span.extensions_mut().insert(Slot(SendWrapper::new(Route::Pending { hooks, parent, name, attrs })));
     }
@@ -183,6 +198,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
         match &mut *slot.0 {
             Route::Pending { name, attrs, .. } => {
                 values.record(attrs);
+
                 if let Some(n) = attrs.name.take() {
                     *name = n;
                 }
@@ -190,9 +206,11 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
             Route::Started { hooks, id, error } => {
                 let mut attrs = Attrs::default();
                 values.record(&mut attrs);
+
                 if attrs.error.is_some() {
                     *error = attrs.error.take();
                 }
+
                 if !attrs.attrs.is_empty() {
                     let _ = hooks.set.call2(&JsValue::NULL, &JsValue::from_f64(*id), &attrs.js());
                 }
@@ -209,6 +227,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for JsLayer {
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(&id) else { return };
         started(&span);
+
         let mut ext = span.extensions_mut();
         if let Some(Slot(route)) = ext.remove::<Slot>()
             && let Route::Started { hooks, id, error } = route.take()

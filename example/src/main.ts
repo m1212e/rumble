@@ -65,9 +65,11 @@ r.abilityBuilder.comments.allow("read").when(({ userId }) => {
   if (userId === 1) {
     return "allow"; // everything is allowed
   }
+
   if (userId === 2) {
     return { where: { post: { authorId: userId } } }; // something allowed under a certain condition
   }
+
   return undefined; // nothing is allowed
 });
 
@@ -106,6 +108,7 @@ const User = r.implementObject({
     }),
   }),
 });
+
 const Post = r.implementObject({ table: "posts" });
 r.implementObject({ table: "comments" });
 
@@ -146,6 +149,7 @@ r.mutationField("updateUsername", {
       where: { id: userId },
       set: { name: newName },
     });
+
     return user;
   },
 });
@@ -162,9 +166,11 @@ r.mutationField("deleteOwnPosts", {
         where: { authorId: userId, RAW: canDelete },
         columns: { id: true },
       });
+
       const deleted = await guarded.posts.delete({
         where: { id: { in: own.map((p) => p.id) } },
       });
+
       return deleted.length;
     }),
 });

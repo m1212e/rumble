@@ -39,6 +39,7 @@ export async function results() {
   const items = await withId.items({ name: true, children: { name: true } });
   const id = items[0]!.id;
   expectTypeOf(id).toEqualTypeOf<string>();
+
   const childId = items[0]!.children[0]!.id;
   expectTypeOf(childId).toEqualTypeOf<string>();
 
@@ -51,6 +52,7 @@ export async function results() {
     const valueId = value![0]!.id;
     expectTypeOf(valueId).toEqualTypeOf<string>();
   });
+
   const firstId = (await subscription.items({ name: true }))[0]!.id;
   expectTypeOf(firstId).toEqualTypeOf<string>();
 
@@ -79,6 +81,7 @@ export async function results() {
     ...options,
     autoIncludeIdField: "id",
   });
+
   const namedId = (await named.items({ name: true }))[0]!.id;
   expectTypeOf(namedId).toEqualTypeOf<string>();
 
@@ -91,6 +94,7 @@ export async function results() {
     ...options,
     autoIncludeIdField: "id",
   });
+
   const queryId = (await query.items({ name: true }))[0]!.id;
   expectTypeOf(queryId).toEqualTypeOf<string>();
   // @ts-expect-error the id field is a string

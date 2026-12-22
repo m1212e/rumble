@@ -25,6 +25,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
         },
         None => Output::Type(get("type")?.as_string().ok_or_else(|| err("a field needs a type"))?),
     };
+
     let mut args = Vec::new();
     let js_args = get("args")?;
     if js_args.is_object() {
@@ -33,15 +34,18 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
             args.push((pair.get(0).as_string().unwrap_or_default(), pair.get(1).as_string().unwrap_or_default()));
         }
     }
+
     let resolve: Function = get("resolve")?.dyn_into().unwrap_or_else(|_| Function::new_no_args("return null"));
     let resolve = SendWrapper::new(resolve);
     let resolver: rumble::Resolver = Arc::new(move |params: ResolveParams| {
         let resolve = resolve.clone();
+
         boxed(async move {
             let parent = match &params.parent {
                 Some(p) => json_to_js(p).map_err(js_error)?,
                 None => JsValue::NULL,
             };
+
             let args = json_to_js(&params.args).map_err(js_error)?;
             let session = JsValue::from(Session { inner: params.session.clone() });
             let ctx = ctx_js(&params.session.ctx());
@@ -49,6 +53,7 @@ fn custom_field(b: &mut Builder, def: &JsValue) -> Result<CustomField, JsValue> 
             js_to_json(&result).map_err(js_error)
         })
     });
+
     Ok(CustomField {
         name,
         output,
@@ -65,6 +70,7 @@ fn mcp_tool(value: JsValue) -> Result<bool, JsValue> {
     if value.is_undefined() || value.is_null() {
         return Ok(false);
     }
+
     value.as_bool().ok_or_else(|| JsValue::from_str("rumble: `mcp` of a field is true or false"))
 }
 
@@ -81,6 +87,7 @@ impl Drop for JsIterator {
         {
             let _ = abort.call0(controller);
         }
+
         if let Ok(f) = Reflect::get(&self.0, &JsValue::from_str("return")).and_then(|f| f.dyn_into::<Function>())
             && let Ok(p) = f.call0(&self.0).and_then(|v| v.dyn_into::<Promise>())
         {
@@ -94,6 +101,7 @@ impl Drop for JsIterator {
 fn abort_controller() -> Option<JsValue> {
     let ctor: Function =
         Reflect::get(&js_sys::global(), &JsValue::from_str("AbortController")).ok()?.dyn_into().ok()?;
+
     Reflect::construct(&ctor, &Array::new()).ok()
 }
 
@@ -106,6 +114,7 @@ fn js_stream(
         let method: Function = Reflect::get(&iterable, &symbol)?.dyn_into()?;
         Ok(JsIterator(method.call0(&iterable)?, controller))
     };
+
     let iterator = match start() {
         Ok(it) => it,
         Err(e) => {
@@ -113,6 +122,7 @@ fn js_stream(
             return futures_util::stream::once(async move { Err(e) }).boxed();
         }
     };
+
     let events = futures_util::stream::unfold(Some(iterator), |iterator| async move {
         let iterator = iterator?;
         let next = async {
@@ -122,17 +132,21 @@ fn js_stream(
                 Ok(p) => runtime::await_js_idle(p).await?,
                 Err(v) => v,
             };
+
             if Reflect::get(&result, &JsValue::from_str("done"))?.is_truthy() {
                 return Ok(None);
             }
+
             js_to_json(&Reflect::get(&result, &JsValue::from_str("value"))?).map(Some)
         };
+
         match next.await {
             Ok(Some(value)) => Some((Ok(value), Some(iterator))),
             Ok(None) => None,
             Err(e) => Some((Err(js_error(e)), None)),
         }
     });
+
     SendWrapper::new(events).boxed()
 }
 
@@ -148,12 +162,14 @@ fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::Subscripti
             .as_ref()
             .and_then(|c| Reflect::get(c, &JsValue::from_str("signal")).ok())
             .unwrap_or(JsValue::UNDEFINED);
+
         let started = (|| {
             let args = json_to_js(&params.args)?;
             let session = JsValue::from(Session { inner: params.session.clone() });
             let ctx = ctx_js(&params.session.ctx());
             subscribe.apply(&JsValue::UNDEFINED, &Array::of4(&args, &ctx, &session, &signal))
         })();
+
         match started {
             Ok(iterable) => js_stream(iterable, controller),
             Err(e) => {
@@ -162,6 +178,7 @@ fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::Subscripti
             }
         }
     });
+
     Ok(rumble::SubscriptionDef {
         name: field.name,
         output: field.output,
@@ -176,12 +193,14 @@ fn subscription_def(b: &mut Builder, def: &JsValue) -> Result<rumble::Subscripti
 fn codec(f: JsValue) -> Option<rumble::types::Codec> {
     let f: Function = f.dyn_into().ok()?;
     let f = SendWrapper::new(f);
+
     Some(Arc::new(move |value: serde_json::Value| {
         let arg = json_to_js(&value).map_err(js_error)?;
         let out = f.call1(&JsValue::NULL, &arg).map_err(js_error)?;
         if out.is_undefined() {
             return Ok(serde_json::Value::Null);
         }
+
         js_to_json(&out).map_err(js_error)
     }))
 }
@@ -201,6 +220,7 @@ impl EngineBuilder {
     /// Connects to the models of `catalog` (JSON) through a JS driver.
     pub fn create(catalog: String, driver: JsValue) -> Promise {
         console_error_panic_hook::set_once();
+
         runtime::spawn(async move {
             let catalog = Catalog::from_json(&catalog).map_err(err)?;
             // writes run in transactions when the driver can hold a
@@ -253,6 +273,7 @@ impl EngineBuilder {
                 rumble::RuleId::from_index(rule),
                 Rule::Static(Grant { filter: filter.map(|f| f.expr), columns, limit: limit.map(|l| l as i64) }),
             );
+
             Ok(())
         })
     }
@@ -261,19 +282,23 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = ruleDynamic)]
     pub fn rule_dynamic(&self, rule: usize, f: Function) -> Result<(), JsValue> {
         let f = SendWrapper::new(f);
+
         with(self, |b| {
             b.abilities.set(
                 rumble::RuleId::from_index(rule),
                 Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
                     let f = f.clone();
+
                     boxed(async move {
                         let answer = call_js(&f, &Array::of1(&ctx_js(&ctx))).await.map_err(js_error)?;
                         let answer = GrantAnswer::try_from_js_value(answer)
                             .map_err(|_| rumble::Error::new("an ability rule must answer with a GrantAnswer"))?;
+
                         Ok(answer.outcome)
                     })
                 })),
             );
+
             Ok(())
         })
     }
@@ -282,6 +307,7 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = appFilter)]
     pub fn app_filter(&self, model: &str, actions: Vec<String>, f: Function) -> Result<(), JsValue> {
         let f = SendWrapper::new(f);
+
         with(self, |b| {
             let id = b.model(model)?;
             b.abilities.app_filter(
@@ -289,15 +315,18 @@ impl EngineBuilder {
                 actions,
                 Arc::new(move |ctx: rumble::Ctx, rows: rumble::FilterRows| {
                     let f = f.clone();
+
                     boxed(async move {
                         let entities = json_to_js(&serde_json::Value::Array(rows.json())).map_err(js_error)?;
                         let keep = call_js(&f, &Array::of2(&ctx_js(&ctx), &entities)).await.map_err(js_error)?;
                         let keep: Vec<usize> =
                             Array::from(&keep).iter().filter_map(|v| v.as_f64().map(|n| n as usize)).collect();
+
                         Ok(keep)
                     })
                 }),
             );
+
             Ok(())
         })
     }
@@ -317,6 +346,7 @@ impl EngineBuilder {
                 parse: codec(parse),
                 serialize: codec(serialize),
             };
+
             b.schema.types.scalars.insert(name, scalar);
             Ok(())
         })
@@ -332,6 +362,7 @@ impl EngineBuilder {
         validate: JsValue,
     ) -> Result<(), JsValue> {
         let fields = pairs(fields);
+
         with(self, |b| {
             let input = rumble::types::InputType { name: name.clone(), description, fields, validate: codec(validate) };
             b.schema.types.inputs.insert(name, input);
@@ -343,6 +374,7 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = objectType)]
     pub fn object_type(&self, name: String, description: Option<String>, fields: Array) -> Result<(), JsValue> {
         let fields = pairs(fields);
+
         with(self, |b| {
             let object = rumble::types::ObjectType { name: name.clone(), description, fields };
             b.schema.types.objects.insert(name, object);
@@ -377,6 +409,7 @@ impl EngineBuilder {
             end: SendWrapper::new(end),
             trace_id: trace_id.map(SendWrapper::new),
         };
+
         with(self, |b| {
             tracing_js::register(&b.instance, hooks);
             b.telemetry.include_document = include_document;
@@ -390,10 +423,12 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = onChange)]
     pub fn on_change(&self, f: Function) -> Result<(), JsValue> {
         let f = SendWrapper::new(f);
+
         with(self, |b| {
             b.on_change = Some(Arc::new(move |table: &str| {
                 let _ = f.call1(&JsValue::NULL, &JsValue::from_str(table));
             }));
+
             Ok(())
         })
     }
@@ -401,6 +436,7 @@ impl EngineBuilder {
     /// The engine-wide options that are data (see `rumble::Options`).
     pub fn configure(&self, options: tsify::Ts<rumble::Options>) -> Result<(), JsValue> {
         let options = options.to_rust().map_err(err)?;
+
         with(self, |b| {
             b.configure(options);
             Ok(())
@@ -411,9 +447,11 @@ impl EngineBuilder {
     /// and query subscription windows. Also lets query subscriptions share runs.
     pub fn timers(&self, sleep: Function) -> Result<(), JsValue> {
         let sleep = Arc::new(SendWrapper::new(sleep));
+
         with(self, |b| {
             b.sleep = Some(Arc::new(move |d: std::time::Duration| {
                 let sleep = sleep.clone();
+
                 Box::pin(SendWrapper::new(async move {
                     if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
                         && let Ok(p) = p.dyn_into::<Promise>()
@@ -422,6 +460,7 @@ impl EngineBuilder {
                     }
                 }))
             }));
+
             // shared query subscriptions run as background tasks of the runtime
             b.spawn = Some(Arc::new(runtime::spawn_detached));
             Ok(())
@@ -433,18 +472,22 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = uiAssets)]
     pub fn ui_assets(&self, read: Function) -> Result<(), JsValue> {
         let read = Arc::new(SendWrapper::new(read));
+
         with(self, |b| {
             b.ui_assets = Some(Arc::new(move |name: String| {
                 let read = read.clone();
+
                 Box::pin(SendWrapper::new(async move {
                     let p = read.call1(&JsValue::NULL, &JsValue::from_str(&name)).ok()?;
                     let value = match p.dyn_into::<Promise>() {
                         Ok(p) => runtime::await_js(p).await.ok()?,
                         Err(v) => v,
                     };
+
                     value.dyn_into::<js_sys::Uint8Array>().ok().map(|a| a.to_vec())
                 }))
             }));
+
             Ok(())
         })
     }
@@ -453,6 +496,7 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = onError)]
     pub fn on_error(&self, report: Function) -> Result<(), JsValue> {
         let f = SendWrapper::new(report);
+
         with(self, |b| {
             b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| {
                 let info = js_sys::Object::new();
@@ -460,8 +504,10 @@ impl EngineBuilder {
                 if let Some(id) = tracing_js::current_trace_id() {
                     let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
                 }
+
                 let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
             }));
+
             Ok(())
         })
     }
@@ -470,20 +516,25 @@ impl EngineBuilder {
     #[wasm_bindgen(js_name = onMcpCall)]
     pub fn on_mcp_call(&self, hook: Function) -> Result<(), JsValue> {
         let f = SendWrapper::new(hook);
+
         with(self, |b| {
             b.on_mcp_call = Some(Arc::new(move |call: rumble::McpCall, ctx: &rumble::Ctx| {
                 let info = js_sys::Object::new();
                 let set = |k: &str, v: &JsValue| {
                     let _ = Reflect::set(&info, &JsValue::from_str(k), v);
                 };
+
                 set("tool", &JsValue::from_str(&call.tool));
                 set("arguments", &json_to_js(&call.arguments).unwrap_or(JsValue::NULL));
                 set("outcome", &JsValue::from_str(call.outcome));
+
                 if let Some(e) = &call.error {
                     set("error", &JsValue::from_str(e));
                 }
+
                 let _ = f.call2(&JsValue::NULL, &info, &ctx_js(ctx));
             }));
+
             Ok(())
         })
     }
@@ -505,6 +556,7 @@ impl EngineBuilder {
         let f: rumble::AiDetect = Arc::new(move |ctx: &rumble::Ctx| {
             f.call1(&JsValue::NULL, &ctx_js(ctx)).map(|v| v.is_truthy()).unwrap_or(false)
         });
+
         with(self, |b| {
             b.ai_detect = Some(f);
             Ok(())
@@ -529,6 +581,7 @@ impl EngineBuilder {
         let new_id = SendWrapper::new(new_id);
         let termination = if termination.is_function() {
             let f = SendWrapper::new(termination.unchecked_into::<Function>());
+
             Some(rumble::Termination::Custom(Arc::new(move |reason: &str| {
                 f.call1(&JsValue::NULL, &JsValue::from_str(reason))
                     .ok()
@@ -542,11 +595,14 @@ impl EngineBuilder {
         } else {
             None
         };
+
         let config = rumble::WebhookConfig {
             send: Arc::new(move |url: String, body: serde_json::Value| {
                 let send = send.clone();
+
                 Box::pin(SendWrapper::new(async move {
                     let body = json_to_js(&body).map_err(|e| rumble::Error::new(format!("{e:?}")))?;
+
                     call_js(&send, &Array::of2(&JsValue::from_str(&url), &body))
                         .await
                         .map(|_| ())
@@ -556,6 +612,7 @@ impl EngineBuilder {
             spawn: Arc::new(runtime::spawn_detached),
             sleep: Arc::new(move |d: std::time::Duration| {
                 let sleep = sleep.clone();
+
                 Box::pin(SendWrapper::new(async move {
                     if let Ok(p) = sleep.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
                         && let Ok(p) = p.dyn_into::<Promise>()
@@ -568,6 +625,7 @@ impl EngineBuilder {
             max_lifetime: max_lifetime_ms.map(|ms| std::time::Duration::from_millis(ms as u64)),
             termination,
         };
+
         let mut guard = self.inner.borrow_mut();
         let b = guard.as_mut().ok_or_else(|| err("the engine is already built"))?;
         let rest = b.http.rest.as_mut().ok_or_else(|| err("webhooks need the REST API"))?;
@@ -583,6 +641,7 @@ impl EngineBuilder {
         let id = b.model(model).map_err(err)?;
         let fields = fields.iter().map(|f| custom_field(b, &f)).collect::<Result<Vec<_>, _>>()?;
         b.schema.objects.retain(|o| o.model != id);
+
         let search = if search.is_undefined() {
             rumble::SearchColumns::Text
         } else if search.is_null() {
@@ -591,6 +650,7 @@ impl EngineBuilder {
             let columns: Array = search.dyn_into().map_err(|_| err("search: expected a list of columns"))?;
             rumble::SearchColumns::Only(columns.iter().filter_map(|c| c.as_string()).collect())
         };
+
         b.schema.objects.push(ObjectConfig { search, fields, ..ObjectConfig::new(id, type_name) });
         Ok(())
     }
@@ -622,13 +682,16 @@ impl EngineBuilder {
             let f = SendWrapper::new(f);
             let g: rumble::graphql::Guard = Arc::new(move |ctx: rumble::Ctx| {
                 let f = f.clone();
+
                 boxed(async move {
                     let r = call_js(&f, &Array::of1(&ctx_js(&ctx))).await.map_err(js_error)?;
                     Ok(r.is_truthy())
                 })
             });
+
             g
         });
+
         with(self, |b| {
             let id = b.model(model)?;
             let name = name.clone();

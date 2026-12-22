@@ -15,13 +15,17 @@ describe("drizzle in custom resolvers", async () => {
       pubsub: { publish: (m) => void published.push(m), subscribe: () => {} },
       subscriptionDebounceMs: 0,
     });
+
     r.abilityBuilder.users.allow("read");
+
     r.abilityBuilder.posts
       .allow(["read", "update"])
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+
     r.abilityBuilder.comments
       .allow("read")
       .when(({ userId }) => ({ where: (c) => c.post.ownerId.eq(userId) }));
+
     r.implementObject({ table: "posts" });
     r.implementObject({ table: "users" });
     r.implementObject({ table: "comments" });
@@ -40,21 +44,28 @@ describe("drizzle in custom resolvers", async () => {
           where: { RAW: canRead },
           with: { comments: true },
         });
+
         const comments = await db.query.comments.findMany({
           where: { RAW: await guarded.comments.sql("read") },
         });
+
         return JSON.stringify({ selected, related, comments });
       },
     });
+
     const res: any = await r.execute({ query: "{ check }" }, { userId: me.id });
     expect(res.errors).toBeUndefined();
+
     const { selected, related, comments } = JSON.parse(res.data.check);
     const mine = data.posts.filter((p) => p.ownerId === me.id);
     expect(mine.length).toBeGreaterThan(0);
+
     expect(selected.map((p: any) => p.id).sort()).toEqual(
       mine.map((p) => p.id).sort(),
     );
+
     expect(related.length).toBe(mine.length);
+
     const ids = new Set(mine.map((p) => p.id));
     const expected = data.comments.filter((c) => ids.has(c.postId));
     expect(comments.length).toBe(expected.length);
@@ -73,27 +84,34 @@ describe("drizzle in custom resolvers", async () => {
             where: (p) => p.id.eq(post.id),
             set: { title: "inside" },
           });
+
           await tx
             .update(schema.users)
             .set({ firstName: "Tx" })
             .where(eq(schema.users.id, me.id));
+
           // the engine reads its own uncommitted write
           const [seen] = await tools.posts.findMany({
             where: (p) => p.id.eq(post.id),
           });
+
           expect(seen?.title).toBe("inside");
           expect(published).toEqual([]);
+
           if (args.fail) {
             throw new Error("undo");
           }
+
           return true;
         }),
     });
+
     const run = (fail: boolean) =>
       r.execute(
         { query: `mutation { retitle(fail: ${fail}) }` },
         { userId: me.id },
       ) as Promise<any>;
+
     const state = async () => ({
       title: (await db.query.posts.findFirst({ where: { id: post.id } }))
         ?.title,
@@ -128,10 +146,12 @@ describe("drizzle in custom resolvers", async () => {
             ).length,
         ),
     });
+
     const res: any = await r.execute(
       { query: "mutation { steal }" },
       { userId: me.id },
     );
+
     expect(res.data?.steal ?? 0).toBe(0);
   });
 
@@ -146,29 +166,38 @@ describe("drizzle in custom resolvers", async () => {
     pool.connect = (...args: any[]) => {
       const tag = (client: any) => {
         client.tag ??= ++next;
+
         if (!client.logged) {
           client.logged = true;
+
           const query = client.query.bind(client);
           client.query = (q: any, ...rest: any[]) => {
             const sql = String(q?.text ?? q);
             log.push([client.tag, sql]);
+
             const result = query(q, ...rest);
             // right after BEGIN, other work wants a connection too
             if (sql.startsWith("BEGIN")) {
               result.then(() => busy.push(pool.query("select pg_sleep(0.1)")));
             }
+
             return result;
           };
         }
+
         return client;
       };
+
       const cb = args[0];
       if (typeof cb === "function") {
         return connect((e: any, c: any, done: any) => cb(e, c && tag(c), done));
       }
+
       return connect().then(tag);
     };
+
     r.abilityBuilder.posts.allow("delete");
+
     r.mutationField("clear", {
       type: "Int",
       resolve: async ({ guarded: tools }) =>
@@ -176,18 +205,23 @@ describe("drizzle in custom resolvers", async () => {
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(me.id) }))
           .length,
     });
+
     const res: any = await r.execute(
       { query: "mutation { clear }" },
       { userId: me.id },
     );
+
     await Promise.all(busy);
     expect(res.data.clear).toBeGreaterThan(0);
+
     const begin = log.findIndex(([, sql]) => sql.startsWith("BEGIN"));
     const commit = log.findIndex(([, sql]) => sql.startsWith("COMMIT"));
     expect(begin).toBeGreaterThanOrEqual(0);
+
     const inside = log
       .slice(begin, commit + 1)
       .filter(([, sql]) => !sql.includes("pg_sleep"));
+
     expect(new Set(inside.map(([tag]) => tag)).size).toBe(1);
   });
 
@@ -200,6 +234,7 @@ describe("drizzle in custom resolvers", async () => {
     pool.query = async (...args: any[]) => {
       running++;
       most = Math.max(most, running);
+
       try {
         await new Promise((done) => setTimeout(done, 20));
         return await query(...args);
@@ -207,11 +242,13 @@ describe("drizzle in custom resolvers", async () => {
         running--;
       }
     };
+
     await Promise.all(
       Array.from({ length: 6 }, () =>
         r.execute({ query: "{ posts { id } }" }, { userId: me.id }),
       ),
     );
+
     expect(most).toBeGreaterThan(1);
   });
 });
@@ -233,19 +270,23 @@ describe("the transactions rumble opens for writes", async () => {
               if (args.length) {
                 return target.connect(...args);
               }
+
               const connection = await target.connect();
               held++;
               most = Math.max(most, held);
+
               const release = connection.release.bind(connection);
               connection.release = (failed?: boolean) => {
                 held--;
                 released.push(failed);
                 return release(failed);
               };
+
               return wrap ? wrap(connection) : connection;
             }
           : Reflect.get(target, key),
     });
+
     const r = await rumble({
       db: new Proxy(db, {
         get: (target, key) =>
@@ -253,12 +294,16 @@ describe("the transactions rumble opens for writes", async () => {
       }),
       context: () => ({ userId: me.id }),
     });
+
     r.abilityBuilder.posts.allow("read");
+
     r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
     }));
+
     r.implementObject({ table: "posts" });
     r.implementQuery({ table: "posts" });
+
     r.mutationField("createPost", {
       type: "Boolean",
       args: { id: "String", owner: "String" },
@@ -269,13 +314,16 @@ describe("the transactions rumble opens for writes", async () => {
           text: "x",
           ownerId: args.owner,
         } as any);
+
         return true;
       },
     });
+
     const count = async (ids: string[]) =>
       (await db.query.posts.findMany({ where: { id: { in: ids } } })).map(
         (p) => p.id,
       );
+
     return {
       r,
       me,
@@ -297,6 +345,7 @@ describe("the transactions rumble opens for writes", async () => {
         ),
       ),
     );
+
     expect(results.every((res) => res.errors === undefined)).toBe(true);
     expect((await count(ids)).sort()).toEqual(ids.sort());
     expect(stats().most).toBeGreaterThan(0);
@@ -313,17 +362,21 @@ describe("the transactions rumble opens for writes", async () => {
         if (/^\s*insert/i.test(String(q?.text ?? q))) {
           dead = true;
         }
+
         return dead
           ? Promise.reject(new Error("Connection terminated unexpectedly"))
           : query(q, ...rest);
       };
+
       return connection;
     });
+
     const id = nanoid();
     const res: any = await r.execute(
       { query: `mutation { createPost(id: "${id}", owner: "${me.id}") }` },
       { userId: me.id },
     );
+
     expect(res.errors?.[0]).toBeDefined();
     expect(await count([id])).toEqual([]);
     expect(stats().held).toBe(0);
@@ -339,6 +392,7 @@ describe("the transactions rumble opens for writes", async () => {
       },
       { userId: me.id },
     );
+
     expect(res.errors?.[0]?.message).toMatch(/Not allowed to create/);
     // rolled back, not closed
     expect(stats().released).toEqual([undefined]);
@@ -361,13 +415,16 @@ describe("the transactions rumble opens for writes", async () => {
               tools.posts.insert({ id, title: "t", text: "x", ownerId } as any),
             ),
           );
+
           return results.map((r) => r.status).join(",");
         }),
     });
+
     const res: any = await r.execute(
       { query: "mutation { both }" },
       { userId: me.id },
     );
+
     expect(res.errors).toBeUndefined();
     expect(res.data.both).toBe("fulfilled,rejected");
     expect(await count([ok, refused])).toEqual([ok]);

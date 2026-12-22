@@ -10,6 +10,7 @@ export type RumbleLogger = {
 };
 
 type Variables = Record<string, unknown>;
+
 /**
  * Records operation variables. Pass a function to redact them.
  *
@@ -39,8 +40,10 @@ export type OtelOptions = {
    * @default true
    */
   enabled?: boolean;
+
   /** The tracer to use. Leave it out to use the global tracer provider. */
   tracer?: Tracer;
+
   /**
    * Adds the GraphQL document to each span. Turn it off if documents may
    * hold user data.
@@ -48,6 +51,7 @@ export type OtelOptions = {
    * @default true
    */
   includeDocument?: boolean;
+
   /**
    * Adds the operation variables to each span. Pass a function to redact
    * them.
@@ -72,14 +76,17 @@ export type LoggerOptions = {
    * @default true
    */
   enabled?: boolean;
+
   /** The logger to write to. */
   logger: RumbleLogger;
+
   /**
    * Adds the trace id to each line, so logs and traces link up. Needs `otel`.
    *
    * @default true
    */
   injectTraceId?: boolean;
+
   /**
    * Adds the operation variables to each line. Pass a function to redact
    * them.
@@ -97,6 +104,7 @@ type Hooks = {
   ): number;
   set(id: number, attributes: Record<string, unknown>): void;
   end(id: number, error: string | null): void;
+
   /** The trace of a running span, for error reports. */
   traceId(id: number): string | undefined;
   includeDocument: boolean;
@@ -119,9 +127,11 @@ const filterVariables = (
       rest[k] = v;
     }
   }
+
   if (include === false) {
     return { rest, variables: undefined };
   }
+
   const kept = typeof include === "function" ? include(variables) : variables;
   return { rest, variables: kept };
 };
@@ -146,6 +156,7 @@ function spanAttributes(
     attrs[`${VARIABLE}${k}`] =
       typeof v === "object" && v !== null ? JSON.stringify(v) : v;
   }
+
   return attrs;
 }
 
@@ -154,6 +165,7 @@ function endSpan(api: Api, span: Span, error: string | null) {
     span.recordException({ name: "GraphQLError", message: error });
     span.setStatus({ code: api.SpanStatusCode.ERROR, message: error });
   }
+
   span.end();
 }
 
@@ -167,14 +179,18 @@ function logOperation(
     entry.attributes,
     logger.includeVariables,
   );
+
   const fields: Record<string, unknown> = {
     ...rest,
     durationMs: performance.now() - entry.started,
   };
+
   delete fields["graphql.document"];
+
   if (variables && Object.keys(variables).length > 0) {
     fields["graphql.variables"] = variables;
   }
+
   if (entry.span && (logger.injectTraceId ?? true)) {
     const sc = entry.span.spanContext();
     Object.assign(fields, {
@@ -183,6 +199,7 @@ function logOperation(
       trace_flags: sc.traceFlags,
     });
   }
+
   const what = entry.name === "graphql.subscribe" ? "subscription" : "execute";
   if (error !== null) {
     logger.logger.error({ ...fields, error }, `graphql ${what} failed`);
@@ -201,6 +218,7 @@ export async function telemetryHooks(
   if (!tracing && !logging) {
     return undefined;
   }
+
   const api = tracing ? await import("@opentelemetry/api") : undefined;
   const tracer = tracing
     ? (otel?.tracer ?? api!.trace.getTracer("rumble"))
@@ -216,10 +234,12 @@ export async function telemetryHooks(
     if (!tracer || !api) {
       return undefined;
     }
+
     const parentSpan = parent === null ? undefined : spans.get(parent)?.span;
     const ctx = parentSpan
       ? api.trace.setSpan(api.context.active(), parentSpan)
       : api.context.active();
+
     const attrs = spanAttributes(attributes, otel?.includeVariables);
     return tracer.startSpan(name, { attributes: attrs }, ctx);
   };
@@ -240,6 +260,7 @@ export async function telemetryHooks(
       if (!entry) {
         return;
       }
+
       Object.assign(entry.attributes, attributes);
       entry.span?.setAttributes(attributes as Record<string, any>);
     },
@@ -251,10 +272,13 @@ export async function telemetryHooks(
       if (!entry) {
         return;
       }
+
       spans.delete(id);
+
       if (entry.span && api) {
         endSpan(api, entry.span, error);
       }
+
       if (logging && OPERATION_SPANS.has(entry.name)) {
         logOperation(logger!, entry, error);
       }

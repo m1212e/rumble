@@ -57,6 +57,7 @@ export type AbilityBuilder<DB, Ctx, Action extends string> = {
         >,
       ): void;
     };
+
     /**
      * Filters rows in your own code after they are read, for checks the
      * database can't do.
@@ -71,6 +72,7 @@ export type AbilityBuilder<DB, Ctx, Action extends string> = {
     filter(
       action: Action | readonly Action[],
     ): AppFilterBuilder<Ctx, RowOf<DB, T>>;
+
     /**
      * Hides columns, or the whole table without arguments, from AI callers.
      *
@@ -95,16 +97,20 @@ export function toFilter(
   if (where === undefined || where === null) {
     return undefined;
   }
+
   if (where instanceof Filter) {
     return where;
   }
+
   if (typeof where === "function") {
     return toFilter(fields, table, where(fields.of(table)));
   }
+
   // Drizzle's relational query filter object
   if (typeof where === "object" || where === EmptyFilter) {
     return fields.fromObject(table, where);
   }
+
   throw new RumbleError(
     `rumble: expected a filter for "${table}", got ${JSON.stringify(where)}`,
   );
@@ -118,18 +124,23 @@ function grantedColumns(
   if (!columns) {
     return undefined;
   }
+
   if (Array.isArray(columns)) {
     return columns as string[];
   }
+
   const entries = Object.entries(columns).filter(([, v]) => v !== undefined);
   if (entries.some(([, v]) => v)) {
     return entries.filter(([, v]) => v).map(([k]) => k);
   }
+
   if (entries.length === 0) {
     return [];
   }
+
   return all.filter((c) => (columns as Record<string, boolean>)[c] !== false);
 }
+
 export function createAbilityBuilder<DB, Ctx, Action extends string>(
   builder: EngineBuilder,
   columns: ColumnInfo,
@@ -143,13 +154,17 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
     if (result === "allow") {
       return GrantAnswer.allow();
     }
+
     if (result === undefined || result === null) {
       return GrantAnswer.deny();
     }
+
     if (result instanceof Filter) {
       return GrantAnswer.grant(result.clone(), undefined, undefined);
     }
+
     const r = result as Exclude<typeof result, Filter | "allow">;
+
     return GrantAnswer.grant(
       toFilter(fields, table, r.where)?.clone(),
       grantedColumns(columns[table].columns, r.columns),
@@ -161,6 +176,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
     /** Registers an application filter (documented on `AbilityBuilder`). */
     filter(action: Action | readonly Action[]) {
       ensureNotBuilt("filter()");
+
       const actions = (Array.isArray(action) ? action : [action]) as string[];
       const register = (prefetch?: (p: { context: Ctx }) => unknown) => ({
         by(
@@ -173,12 +189,14 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
           builder.appFilter(table, actions, appFilter(prefetch, by));
         },
       });
+
       return {
         prefetch: (prefetch: (p: { context: Ctx }) => unknown) =>
           register(prefetch),
         ...register(),
       };
     },
+
     /** Hides columns or the table from AI callers (see `AbilityBuilder`). */
     hideFromAI(hidden?: readonly string[]) {
       ensureNotBuilt("hideFromAI()");
@@ -186,8 +204,10 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
     },
     allow(action: Action | readonly Action[]) {
       ensureNotBuilt("allow()");
+
       const actions = (Array.isArray(action) ? action : [action]) as string[];
       const rule = builder.allow(table, actions);
+
       return {
         /** Restricts the rule (documented on `AbilityBuilder`). */
         when(condition: AbilityCondition<any, Ctx, any, unknown>) {
@@ -217,6 +237,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
         if (typeof table !== "string" || table in builders) {
           return builders[table as string];
         }
+
         throw new RumbleError(`rumble: unknown table "${table}"`);
       },
     },
@@ -238,8 +259,10 @@ function appFilter<Ctx>(
       if (prefetch) {
         await Promise.resolve(prefetch({ context })).catch(() => {});
       }
+
       return [];
     }
+
     const prefetched = prefetch ? await prefetch({ context }) : undefined;
     const kept = await by({ context, entities, prefetched });
     const index = new Map(entities.map((e, i) => [e, i]));

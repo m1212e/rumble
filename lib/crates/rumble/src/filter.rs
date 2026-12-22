@@ -38,10 +38,13 @@ impl Op {
 pub struct Target {
     pub model: ModelId,
     pub column: Option<stmt::Type>,
+
     /// The path ends on a has-many relation.
     pub many: bool,
+
     /// The path's last field, seen from the model that has it.
     pub leaf: Path,
+
     /// The relations the path leads through.
     hops: Vec<Hop>,
 }
@@ -87,6 +90,7 @@ pub fn path(meta: &Meta, model: ModelId, segments: &[&str]) -> Result<(Path, Tar
             if i + 1 != segments.len() {
                 return Err(Error::new(format!("`{segment}` on `{}` is a column, it has no fields", m.name)));
             }
+
             target.column = Some(c.ty.clone());
             Path::field(target.model, c.index)
         } else if let Some(r) = m.relation(segment) {
@@ -98,12 +102,15 @@ pub fn path(meta: &Meta, model: ModelId, segments: &[&str]) -> Result<(Path, Tar
         } else {
             return Err(Error::new(format!("unknown field `{segment}` on `{}`", m.name)));
         };
+
         match &mut out {
             None => out = Some(step.clone()),
             Some(p) => p.chain(&step),
         }
+
         target.leaf = step;
     }
+
     let path = out.ok_or_else(|| Error::new("empty path"))?;
     Ok((path, target))
 }
@@ -124,6 +131,7 @@ pub fn in_list(path: Path, values: Vec<Value>) -> Expr {
     if values.is_empty() {
         return Expr::Value(Value::Bool(false));
     }
+
     Expr::in_list(path.into_stmt(), Expr::Value(Value::List(values)))
 }
 
@@ -131,6 +139,7 @@ pub fn not_in_list(path: Path, values: Vec<Value>) -> Expr {
     if values.is_empty() {
         return Expr::Value(Value::Bool(true));
     }
+
     Expr::not(in_list(path, values))
 }
 
@@ -172,6 +181,7 @@ pub fn and(operands: Vec<Expr>) -> Expr {
     if operands.iter().any(|e| matches!(e, Expr::Value(Value::Bool(false)))) {
         return Expr::Value(Value::Bool(false));
     }
+
     match operands.len() {
         0 => Expr::Value(Value::Bool(true)),
         1 => operands.into_iter().next().unwrap(),
@@ -184,6 +194,7 @@ pub fn or(operands: Vec<Expr>) -> Expr {
     if operands.iter().any(|e| matches!(e, Expr::Value(Value::Bool(true)))) {
         return Expr::Value(Value::Bool(true));
     }
+
     match operands.len() {
         0 => Expr::Value(Value::Bool(false)),
         1 => operands.into_iter().next().unwrap(),

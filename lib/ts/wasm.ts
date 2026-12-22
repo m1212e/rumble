@@ -20,6 +20,7 @@ export type {
   Search,
   Toggle,
 } from "../wasm/rumble_wasm.js";
+
 export {
   Engine,
   EngineBuilder,
@@ -44,6 +45,7 @@ export {
  */
 export const readUiAsset = memoize(async (name: string) => {
   const path = (uiAssets as Record<string, string>)[name];
+
   return path
     ? readShipped(name, path).then(
         (b) => new Uint8Array(gzipSync(b)),
@@ -54,6 +56,7 @@ export const readUiAsset = memoize(async (name: string) => {
 
 async function readShipped(name: string, path: string) {
   const { readFile } = await import("node:fs/promises");
+
   return readFile(new URL(`./assets/${name}`, import.meta.url)).catch(() =>
     readFile(new URL(`../../node_modules/${path}`, import.meta.url)),
   );

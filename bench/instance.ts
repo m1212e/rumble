@@ -17,8 +17,10 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
       userId: request.headers.get("x-user-id") ?? "",
     }),
   });
+
   const ab = r.abilityBuilder;
   ab.posts.allow("read");
+
   if (scenario === "relational") {
     // comments of posts the viewer wrote, a rule through a relation
     ab.comments
@@ -27,6 +29,7 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
   } else {
     ab.comments.allow("read");
   }
+
   if (scenario === "dynamic") {
     ab.users
       .allow("read")
@@ -35,10 +38,12 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
     ab.users
       .allow("read")
       .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+
     ab.users.allow("read").when({ columns: ["id", "firstName", "lastName"] });
   } else {
     ab.users.allow("read");
   }
+
   r.implementObject({ table: "users", refName: "User" });
   r.implementObject({ table: "posts", refName: "Post" });
   r.implementObject({ table: "comments", refName: "Comment" });
@@ -47,6 +52,7 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
   r.implementQuery({ table: "comments" });
   r.implementCount({ table: "users" });
   r.implementCount({ table: "comments" });
+
   return async (query: string, variables: unknown, userId: string) => {
     const res = await r.handle(
       new Request("http://bench/graphql", {
@@ -55,6 +61,7 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
         body: JSON.stringify({ query, variables }),
       }),
     );
+
     return (await res.json()) as { data?: any; errors?: any[] };
   };
 }

@@ -41,17 +41,21 @@ export type {
   Search,
   Toggle,
 } from "#wasm";
+
 export type { AbilityBuilder } from "./abilities";
 export { type Driver, pgDriver } from "./driver";
 export { RumbleError, type RumbleErrorCode } from "./error";
 export { and, Filter, not, or } from "./filters";
+
 export type {
   ErrorInfo,
   McpCall,
   RumbleOptions,
   WebhookOptions,
 } from "./options";
+
 export { type PubSub, postgresPubSub, redisPubSub } from "./pubsub";
+
 export {
   type AddressShape,
   type NormalizedAddress,
@@ -60,17 +64,20 @@ export {
   normalizePhoneNumber,
   parseAddressInput,
 } from "./scalars";
+
 export type {
   IncludeVariables,
   LoggerOptions,
   OtelOptions,
   RumbleLogger,
 } from "./telemetry";
+
 export {
   type GraphQLRequest,
   type GraphQLResponse,
   WEBSOCKET_PROTOCOL,
 } from "./transport";
+
 export type * from "./types";
 
 const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
@@ -98,17 +105,20 @@ export async function rumble<
       "rumble: create your drizzle instance with `relations` (drizzle(..., { relations }))",
     );
   }
+
   const { catalog, columns } = catalogFromDrizzle(relations);
   const builder: EngineBuilder = await EngineBuilder.create(
     JSON.stringify(catalog),
     toDriver(options.db),
   );
+
   const { onError, instance } = await configure(builder, options);
   const pubsub = options.pubsub;
 
   let engine: Engine | undefined;
   const pathFn = (model: string, segments: string[]) =>
     engine ? engine.path(model, segments) : builder.path(model, segments);
+
   const fields = createFields(catalog, pathFn);
   applyRelationFilters(builder, relations, fields);
 
@@ -126,6 +136,7 @@ export async function rumble<
     fields,
     ensureNotBuilt,
   );
+
   const requestTools = createRequestTools<DB, Action>(
     options.db,
     relations,
@@ -150,13 +161,16 @@ export async function rumble<
       mcp: (config as { mcp?: unknown }).mcp,
       resolve: resolver(config),
     };
+
     const list = Array.isArray(type) && type.length === 1;
     const item = list ? (type as unknown[])[0] : type;
     const isRef = (t: unknown): t is ObjectRef<any> =>
       !!t && typeof t === "object" && !Array.isArray(t) && "table" in t;
+
     if (isRef(item)) {
       return { ...base, model: item.table, list, nullable: !!config.nullable };
     }
+
     return {
       ...base,
       type: graphqlType(
@@ -170,12 +184,14 @@ export async function rumble<
 
   function implementObject<T extends Tables>(config: {
     table: T;
+
     /**
      * Names the GraphQL type, e.g. `"Author"`.
      *
      * @default the singular table name
      */
     refName?: string;
+
     /**
      * Adds your own fields. `parent` in `resolve` is the row.
      *
@@ -189,6 +205,7 @@ export async function rumble<
     fields?: (
       t: ObjectFieldBuilder<RowOf<DB, T>, Ctx, DB, Action>,
     ) => Record<string, ObjectField<RowOf<DB, T>>>;
+
     /**
      * Picks the columns fuzzy `search` looks at, or turns it off with `false`.
      *
@@ -197,6 +214,7 @@ export async function rumble<
     search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
   }): ObjectRef<T> {
     ensureNotBuilt("object()");
+
     const name = config.refName ?? defaultTypeName(config.table);
     builder.object(
       config.table,
@@ -213,21 +231,26 @@ export async function rumble<
           ? [...config.search.columns]
           : undefined,
     );
+
     return { table: config.table, name };
   }
 
   function implementQuery<T extends Tables>(config: {
     table: T;
+
     /** Renames the list query. */
     listName?: string;
+
     /** Renames the by-id query. */
     singleName?: string;
+
     /**
      * The ability action the list query checks.
      *
      * @default "read"
      */
     listAction?: Action;
+
     /**
      * The ability action the by-id query checks.
      *
@@ -236,6 +259,7 @@ export async function rumble<
     readAction?: Action;
   }) {
     ensureNotBuilt("query()");
+
     builder.query(
       config.table,
       config.listName,
@@ -247,10 +271,13 @@ export async function rumble<
 
   function implementCount<T extends Tables>(config: {
     table: T;
+
     /** Renames the query. */
     name?: string;
+
     /** Decides per request whether the caller may count at all. */
     isAllowed?: (ctx: Ctx) => boolean | Promise<boolean>;
+
     /**
      * The ability action whose rows are counted.
      *
@@ -259,6 +286,7 @@ export async function rumble<
     listAction?: Action;
   }) {
     ensureNotBuilt("countQuery()");
+
     builder.count(
       config.table,
       config.name,
@@ -287,6 +315,7 @@ export async function rumble<
     N extends boolean = false,
   >(name: string, config: SubscriptionFieldConfig<A, S, Ctx, DB, Action, N>) {
     ensureNotBuilt("subscriptionField()");
+
     builder.subscriptionField({
       ...fieldDef(
         name,
@@ -334,8 +363,10 @@ export async function rumble<
     if (engine) {
       return engine;
     }
+
     const e = builder.build();
     engine = e;
+
     if (pubsub) {
       unsubscribe = Promise.resolve(
         pubsub.subscribe((message) => {
@@ -350,6 +381,7 @@ export async function rumble<
         return undefined;
       });
     }
+
     return e;
   };
 
@@ -373,10 +405,12 @@ export async function rumble<
         `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
       );
     }
+
     const [{ buildSchema }, { generateFromSchema }] = await Promise.all([
       import("graphql"),
       import("./client/generate/generate"),
     ]);
+
     await generateFromSchema({
       rumbleImportPath: "@m1212e/rumble/client",
       ...config,
@@ -394,6 +428,7 @@ export async function rumble<
      * ```
      */
     abilityBuilder,
+
     /**
      * Builds filters outside a `where` callback.
      *
@@ -405,6 +440,7 @@ export async function rumble<
     fields: new Proxy({} as any, { get: (_, t: string) => fields.of(t) }) as {
       [T in Tables]: FieldsOf<DB, T>;
     },
+
     /**
      * Exposes a table as a GraphQL object type with its columns and relations.
      * Use the returned ref as a field `type`.
@@ -415,6 +451,7 @@ export async function rumble<
      * ```
      */
     implementObject,
+
     /**
      * Adds a list query and a by-id query for a table, plus matching
      * subscriptions.
@@ -425,6 +462,7 @@ export async function rumble<
      * ```
      */
     implementQuery,
+
     /**
      * Adds a count query for a table, e.g. `postsCount(where)`.
      *
@@ -434,6 +472,7 @@ export async function rumble<
      * ```
      */
     implementCount,
+
     /**
      * Adds a query field with your own resolver.
      *
@@ -443,6 +482,7 @@ export async function rumble<
      * ```
      */
     queryField,
+
     /**
      * Adds a mutation field with your own resolver.
      *
@@ -459,6 +499,7 @@ export async function rumble<
      * ```
      */
     mutationField,
+
     /**
      * Adds a subscription field whose events you produce yourself.
      *
@@ -474,10 +515,12 @@ export async function rumble<
      */
     subscriptionField,
     ...customTypes(builder, ensureNotBuilt),
+
     /** Builds the schema now instead of on the first request, to fail early. */
     build: () => {
       build();
     },
+
     /**
      * Runs a GraphQL operation in process, as the caller `context` describes.
      *
@@ -487,6 +530,7 @@ export async function rumble<
      * ```
      */
     execute,
+
     /**
      * Serves the API over HTTP. Pass it to your server as the fetch handler.
      *
@@ -498,6 +542,7 @@ export async function rumble<
      * ```
      */
     handle,
+
     /**
      * Generates a typed client for this API. Run it in development, e.g. on
      * server start.
@@ -508,6 +553,7 @@ export async function rumble<
      * ```
      */
     clientCreator,
+
     /**
      * Runs a subscription in process, as the caller `context` describes. Stop
      * it with `break`.
@@ -519,6 +565,7 @@ export async function rumble<
      * ```
      */
     subscribe,
+
     /**
      * Serves the API over WebSockets with [crossws](https://crossws.h3.dev),
      * on every runtime it supports.
@@ -531,6 +578,7 @@ export async function rumble<
      * ```
      */
     websocketHooks,
+
     /**
      * Tells subscriptions that a table changed outside rumble, e.g. after raw
      * SQL. Prefer `updated`, `inserted` or `deleted` when you know the rows.
@@ -541,6 +589,7 @@ export async function rumble<
      * ```
      */
     changed: (table: Tables) => build().changed(table),
+
     /**
      * Tells subscriptions that rows were updated outside rumble. Pass their
      * primary keys.
@@ -552,20 +601,27 @@ export async function rumble<
      */
     updated: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "update", ids),
+
     /** Counts the running subscriptions, e.g. for a metrics gauge. */
     activeSubscriptions: () => build().activeSubscriptions(),
+
     /** Counts groups of query subscriptions that share one run per change. */
     sharedSubscriptionGroups: () => build().sharedSubscriptionGroups(),
+
     /** Tells subscriptions that rows were inserted outside rumble. */
     inserted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "insert", ids),
+
     /** Tells subscriptions that rows were deleted outside rumble. */
     deleted: (table: Tables, ids: readonly unknown[]) =>
       build().changedRows(table, "delete", ids),
+
     /** Returns the GraphQL schema as SDL text. */
     sdl: () => build().sdl(),
+
     /** Returns the OpenAPI document of the REST routes (`rest` option). */
     openapi: () => JSON.parse(build().openapi()),
+
     /** Stops listening to `pubsub`. Call it before closing its connections. */
     close: async () => {
       const stop = await unsubscribe;
@@ -582,6 +638,7 @@ function defaultTypeName(table: string) {
     : table.endsWith("s")
       ? table.slice(0, -1)
       : table;
+
   return upperFirst(singular);
 }
 

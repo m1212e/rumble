@@ -17,14 +17,18 @@ describe("generated client", async () => {
     context: () => ({ userId: me.id }),
     subscriptionDebounceMs: 0,
   });
+
   r.abilityBuilder.users.allow("read");
+
   r.abilityBuilder.posts
     .allow(["read", "update"])
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+
   const Post = r.implementObject({ table: "posts" });
   r.implementObject({ table: "users" });
   r.implementQuery({ table: "posts" });
   r.implementQuery({ table: "users" });
+
   r.mutationField("retitle", {
     type: Post,
     args: { id: "ID", title: "String" },
@@ -36,6 +40,7 @@ describe("generated client", async () => {
         })
       )[0],
   });
+
   const server = await serve(r.handle);
   // inside the package, so the generated code finds its dependencies
   const dir = await mkdtemp(join(import.meta.dir, ".generated-"));
@@ -43,11 +48,13 @@ describe("generated client", async () => {
     server.stop();
     await rm(dir, { recursive: true, force: true });
   });
+
   await r.clientCreator({
     outputPath: dir,
     apiUrl: `${server.url}/graphql`,
     rumbleImportPath: join(import.meta.dir, "../../lib/ts/client/index.ts"),
   });
+
   const { client } = await import(join(dir, "client.ts"));
   const mine = data.posts
     .filter((p) => p.ownerId === me.id)
@@ -60,12 +67,15 @@ describe("generated client", async () => {
       id: true,
       title: true,
     });
+
     expect(posts.map((p: any) => p.id)).toEqual(mine);
+
     const one = await client.query.post({
       __args: { id: mine[0] },
       id: true,
       title: true,
     });
+
     expect(one.title).toBeString();
   });
 
@@ -75,15 +85,19 @@ describe("generated client", async () => {
       id: true,
       title: true,
     });
+
     expect(live.id).toBe(mine[0]);
+
     const seen: string[] = [];
     let wake = () => {};
     const stop = live.subscribe((p: any) => {
       if (p?.title) {
         seen.push(p.title);
       }
+
       wake();
     });
+
     // subscribed right after the await: the promise's subscription is joined, not a second one
     expect(r.activeSubscriptions()).toBe(1);
 
@@ -92,6 +106,7 @@ describe("generated client", async () => {
       id: true,
       title: true,
     });
+
     const deadline = Date.now() + 5000;
     while (!seen.includes("live!") && Date.now() < deadline) {
       await new Promise<void>((done) => {
@@ -99,14 +114,17 @@ describe("generated client", async () => {
         setTimeout(done, 100);
       });
     }
+
     expect(seen).toContain("live!");
     expect(live.title).toBe("live!");
     expect(r.activeSubscriptions()).toBe(1);
     stop();
+
     const ended = Date.now() + 3000;
     while (r.activeSubscriptions() > 0 && Date.now() < ended) {
       await new Promise((done) => setTimeout(done, 10));
     }
+
     expect(r.activeSubscriptions()).toBe(0);
   });
 });

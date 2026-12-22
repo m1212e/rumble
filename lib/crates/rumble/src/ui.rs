@@ -29,6 +29,7 @@ pub(crate) fn embedded() -> Option<Assets> {
             _ => return None,
         })
     }
+
     Some(Arc::new(|name: String| {
         let found = bytes(&name).map(<[u8]>::to_vec);
         Box::pin(async move { found })
@@ -45,9 +46,11 @@ pub(crate) async fn serve(assets: &Assets, name: &str) -> HttpResponse {
     if !FILES.contains(&name) {
         return HttpResponse::new(404, "text/plain", "no such file".to_owned());
     }
+
     let Some(bytes) = assets(name.to_owned()).await else {
         return HttpResponse::new(404, "text/plain", "no such file".to_owned());
     };
+
     let ty = if name.ends_with(".css") { "text/css; charset=utf-8" } else { "text/javascript; charset=utf-8" };
     let mut res = HttpResponse::new(200, ty, String::new());
     res.body = crate::http::Body::Bytes(bytes);
@@ -82,6 +85,7 @@ base-uri 'none'; form-action 'self'; object-src 'none'";
 /// GraphiQL for the endpoint at `path`.
 pub(crate) fn graphiql(path: &str) -> String {
     let base = path.trim_end_matches('/');
+
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -112,6 +116,7 @@ pub(crate) fn graphiql(path: &str) -> String {
 pub(crate) fn explorer(base: &str) -> String {
     let base = base.trim_end_matches('/');
     let spec = serde_json::to_string(&format!("{base}/openapi.json")).unwrap_or_default();
+
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -143,6 +148,7 @@ mod tests {
             let res = serve(&assets, name).await;
             assert_eq!(res.status, 200, "{name}");
         }
+
         assert_eq!(serve(&assets, "../Cargo.toml").await.status, 404);
         assert_eq!(asset_name("http://x/api/_assets/scalar.js?v=1"), Some("scalar.js"));
         assert!(!explorer("/api").contains("://") && !graphiql("/graphql").contains("://"));

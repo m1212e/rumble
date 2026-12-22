@@ -36,6 +36,7 @@ async function fetchEntry(key: string): Promise<ServiceEntry> {
   if (!res.ok) {
     throw new Error(`Fetching ${key} failed with ${res.status}`);
   }
+
   return res.json() as Promise<ServiceEntry>;
 }
 
@@ -71,6 +72,7 @@ for (const code of countryCodes) {
     const zips = splitList(entry.sub_zips);
     const zipExamples = splitList(entry.sub_zipexs);
     regions = {};
+
     // findRegionCode resolves codes and names case-insensitively, so each may only point to one region
     const regionCodesByName = new Map<string, string>();
     for (const [i, key] of keys.entries()) {
@@ -80,6 +82,7 @@ for (const code of countryCodes) {
       if (zip) {
         assertValidRegex(zip, `${code}/${key}`);
       }
+
       const aliases = [
         ...new Set(
           [key, names[i], latinNames[i]]
@@ -87,6 +90,7 @@ for (const code of countryCodes) {
             .filter((name) => name.toUpperCase() !== regionCode),
         ),
       ];
+
       for (const name of [regionCode, ...aliases]) {
         const existing = regionCodesByName.get(name.toUpperCase());
         if (existing) {
@@ -94,8 +98,10 @@ for (const code of countryCodes) {
             `${code}: "${name}" of region ${regionCode} is already used by region ${existing}`,
           );
         }
+
         regionCodesByName.set(name.toUpperCase(), regionCode);
       }
+
       regions[regionCode] = {
         zip,
         zipex: firstExample(zipExamples[i]),

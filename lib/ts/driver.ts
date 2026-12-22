@@ -17,12 +17,14 @@ export type Driver = {
     params: unknown[],
     returning: boolean,
   ): Promise<unknown[][] | number>;
+
   /**
    * Checks out one connection for a transaction. Implement it when `query`
    * runs on a pool. rumble calls `release` when done, with `failed` set if
    * the connection broke.
    */
   begin?(): Promise<Driver & { release(failed: boolean): void }>;
+
   /**
    * How many statements may run at once.
    *
@@ -47,12 +49,15 @@ const textParsers: Record<number, (v: string) => unknown> = {
   1114: isoUtc, // timestamp
   1184: isoInstant, // timestamptz
 };
+
 // pg-types 2 exports `arrayParser.create`; its bundled types describe a later version
 const arrayParser = pgTypes.arrayParser as unknown as {
   create(source: string, parse: (v: string) => unknown): { parse(): unknown[] };
 };
+
 const arrayOf = (parse: (v: string) => unknown) => (v: string) =>
   arrayParser.create(v, parse).parse();
+
 const arrayParsers: Record<number, (v: string) => unknown> = {
   199: arrayOf(text), // json[]
   3807: arrayOf(text), // jsonb[]
@@ -62,6 +67,7 @@ const arrayParsers: Record<number, (v: string) => unknown> = {
   1115: arrayOf(isoUtc), // timestamp[]
   1185: arrayOf(isoInstant), // timestamptz[]
 };
+
 const types = {
   getTypeParser(oid: number, format?: "text" | "binary") {
     return (
@@ -96,6 +102,7 @@ const logSql = typeof process !== "undefined" && !!process.env?.RUMBLE_LOG_SQL;
 export function pgDriver(client: PgLike): Driver {
   // a pool spreads queries over its connections: a transaction takes one
   const pool = typeof client.totalCount === "number" && client.connect;
+
   return {
     // a single connection runs one statement at a time
     maxConnections: pool ? (client.options?.max ?? 10) : 1,
@@ -104,6 +111,7 @@ export function pgDriver(client: PgLike): Driver {
           const connection = await (
             client.connect as NonNullable<PgLike["connect"]>
           )();
+
           return {
             ...pgDriver(connection),
             release: (failed) => connection.release(failed || undefined),
@@ -114,12 +122,14 @@ export function pgDriver(client: PgLike): Driver {
       if (logSql) {
         console.error(sql, params);
       }
+
       const result = await client.query({
         text: sql,
         values: params,
         rowMode: "array",
         types,
       });
+
       return returning ? result.rows : (result.rowCount ?? 0);
     },
   };
@@ -130,10 +140,12 @@ export function toDriver(db: any): Driver {
   if (db && typeof db.query === "function" && db.query.length >= 3) {
     return db as Driver;
   }
+
   const client = db?.$client ?? db;
   if (client && typeof client.query === "function") {
     return pgDriver(client);
   }
+
   throw new Error(
     "rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`",
   );

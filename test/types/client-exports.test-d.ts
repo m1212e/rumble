@@ -24,6 +24,7 @@ import type {
 expectTypeOf<keyof typeof client>().toEqualTypeOf<
   "makeMutation" | "makeQuery" | "makeSubscription" | "nativeDateExchange"
 >();
+
 // @ts-expect-error liveQuery is gone, subscriptions do what it did
 type _Gone = typeof client.makeLiveQuery;
 
@@ -54,9 +55,11 @@ item.subscribe(() => {}) satisfies Unsubscriber;
 const live = subscription.item({ __args: { id: "1" }, id: true });
 expectTypeOf(live).not.toBeAny();
 live satisfies QueryResult<{ id: string }, false>;
+
 export async function firstResult() {
   const first = await live;
   expectTypeOf(first.id).toEqualTypeOf<string>();
+
   // the awaited result is itself subscribable for the later ones
   first.subscribe((value) => {
     expectTypeOf(value).toEqualTypeOf<{ id: string }>();
@@ -65,6 +68,7 @@ export async function firstResult() {
 
 // forced reactivity: the awaited value is only a store, never the data
 declare const reactive: ReturnType<typeof makeSubscription<Query, true>>;
+
 export async function forced() {
   const r = await reactive.item({ __args: { id: "1" }, id: true });
   expectTypeOf(r).not.toBeAny();

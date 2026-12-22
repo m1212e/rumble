@@ -20,6 +20,7 @@ use crate::meta::Meta;
 
 /// The request context, as built by the host's context function.
 pub type Ctx = Arc<dyn Any + Send + Sync>;
+
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What a rule grants when it applies.
@@ -27,8 +28,10 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub struct Grant {
     /// The rows the rule applies to; `None` means every row.
     pub filter: Option<Expr>,
+
     /// The columns the rule exposes; `None` means every column.
     pub columns: Option<Vec<String>>,
+
     /// The most rows a single read may return under this rule.
     pub limit: Option<i64>,
 }
@@ -38,8 +41,10 @@ pub struct Grant {
 pub enum Outcome {
     /// Everything, overriding every other rule of the action.
     Allow,
+
     /// Nothing from this rule.
     Deny,
+
     Grant(Grant),
 }
 
@@ -70,6 +75,7 @@ pub type DynamicRule = Arc<dyn Fn(Ctx) -> BoxFuture<Result<Outcome, Error>> + Se
 pub enum Rule {
     /// `allow(action)` without conditions.
     Bare,
+
     Static(Grant),
     Dynamic(DynamicRule),
 }
@@ -147,25 +153,30 @@ impl Registry {
                 out.insert(*model, None);
                 continue;
             };
+
             let mut indices = Vec::new();
             for name in columns {
                 let c = m
                     .column(name)
                     .ok_or_else(|| Error::new(format!("unknown column `{name}` hidden from AI on `{}`", m.name)))?;
+
                 if m.primary_key.contains(&c.index) {
                     return Err(Error::new(format!(
                         "`{name}` is the primary key of `{}`: hide the whole model from AI instead",
                         m.name
                     )));
                 }
+
                 indices.push(c.index);
             }
+
             if let Some(Some(existing)) = out.get_mut(model) {
                 existing.extend(indices);
             } else if !out.contains_key(model) {
                 out.insert(*model, Some(indices));
             }
         }
+
         Ok(out)
     }
 
@@ -176,6 +187,7 @@ impl Registry {
                 out.entry((*model, a.clone())).or_default().push(f.clone());
             }
         }
+
         out
     }
 
@@ -206,6 +218,7 @@ impl Registry {
                 }
             }
         }
+
         out
     }
 }
@@ -227,6 +240,7 @@ pub enum ColumnAccess {
 pub struct Mask {
     /// Indexed by field: visible on every row.
     pub guaranteed: Vec<bool>,
+
     /// Columns visible on the rows matching the filter.
     pub groups: Vec<(Expr, Vec<usize>)>,
 }
@@ -237,6 +251,7 @@ pub struct Resolved {
     pub filter: Expr,
     pub limit: Option<i64>,
     pub columns: ColumnAccess,
+
     /// No rule grants anything.
     pub blocked: bool,
 }
@@ -254,6 +269,7 @@ impl Resolved {
 pub(crate) struct Compiled {
     pub access: HashMap<(ModelId, String), Access>,
     pub app_filters: HashMap<(ModelId, String), Vec<AppFilter>>,
+
     /// Hidden from AI callers: whole models (`None`) or columns.
     pub ai_hidden: HashMap<ModelId, Option<Vec<usize>>>,
 }
@@ -263,6 +279,7 @@ impl Compiled {
         let Some(access) = self.access.get(&(model, action.to_string())) else {
             return Ok(Resolved::blocked());
         };
+
         let rules = match access {
             Access::Unrestricted => return Ok(Resolved::unrestricted()),
             Access::Rules(rules) => rules,
@@ -277,6 +294,7 @@ impl Compiled {
                 Rule::Dynamic(f) => dynamic.push(f(ctx.clone())),
             }
         }
+
         // dynamic rules may be slow (e.g. call another service): run them at once
         let outcomes = futures_util::future::join_all(dynamic).await;
         for outcome in outcomes {
@@ -287,9 +305,11 @@ impl Compiled {
                 Outcome::Grant(g) => grants.push(g),
             }
         }
+
         if grants.is_empty() {
             return Ok(Resolved::blocked());
         }
+
         merge(meta, model, grants)
     }
 }
@@ -303,6 +323,7 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
     } else {
         filter::or(grants.iter().filter_map(|g| g.filter.clone()).collect())
     };
+
     let limit =
         if grants.iter().any(|g| g.limit.is_none()) { None } else { grants.iter().filter_map(|g| g.limit).max() };
 
@@ -320,6 +341,7 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
                 })
                 .collect::<Result<_, _>>()?,
         };
+
         rules.push((g.filter.clone(), cols));
     }
 
@@ -329,6 +351,7 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
             guaranteed.extend(cols.iter().copied());
         }
     }
+
     for c in &all {
         if rules.iter().all(|(_, cols)| cols.contains(c)) {
             guaranteed.insert(*c);
@@ -345,15 +368,18 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
             if extra.is_empty() {
                 continue;
             }
+
             match groups.iter_mut().find(|(_, c)| *c == extra) {
                 Some((filters, _)) => filters.push(f.clone()),
                 None => groups.push((vec![f.clone()], extra)),
             }
         }
+
         let mut g = vec![false; m.field_count];
         for c in &guaranteed {
             g[*c] = true;
         }
+
         ColumnAccess::Masked(Arc::new(Mask {
             guaranteed: g,
             groups: groups.into_iter().map(|(filters, cols)| (filter::or(filters), cols)).collect(),
@@ -367,6 +393,7 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
 pub(crate) struct RequestAbilities {
     compiled: Arc<Compiled>,
     cache: Mutex<HashMap<(ModelId, String), Arc<OnceCell<Arc<Resolved>>>>>,
+
     /// The caller is an AI: what is hidden from AI is taken away.
     ai: bool,
 }
@@ -378,8 +405,10 @@ impl RequestAbilities {
 
     pub async fn get(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Arc<Resolved>, Error> {
         let cell = self.cache.lock().unwrap().entry((model, action.to_string())).or_default().clone();
+
         cell.get_or_try_init(|| async {
             use tracing::field::Empty;
+
             let span = crate::telemetry::span!(
                 "rumble.abilities.prepare",
                 rumble.table = meta.model(model).name.as_str(),
@@ -389,6 +418,7 @@ impl RequestAbilities {
                 rumble.abilities.static = Empty,
                 rumble.abilities.status = Empty,
             );
+
             if !span.is_disabled() {
                 let (total, dynamic) = match self.compiled.access.get(&(model, action.to_string())) {
                     Some(Access::Rules(rules)) => {
@@ -397,23 +427,28 @@ impl RequestAbilities {
                     Some(Access::Unrestricted) => (1, 0),
                     None => (0, 0),
                 };
+
                 span.record("rumble.abilities.total", total);
                 span.record("rumble.abilities.dynamic", dynamic);
                 span.record("rumble.abilities.static", total - dynamic);
             }
+
             let mut resolved =
                 tracing::Instrument::instrument(self.compiled.resolve(meta, model, action, ctx), span.clone()).await;
+
             if self.ai
                 && let (Ok(r), Some(hidden)) = (&resolved, self.compiled.ai_hidden.get(&model))
             {
                 resolved = Ok(hide(meta, model, r.clone(), hidden.as_deref()));
             }
+
             match &resolved {
                 Ok(r) => {
                     span.record("rumble.abilities.status", if r.blocked { "blocked" } else { "granted" });
                 }
                 Err(e) => crate::telemetry::fail(&span, e.message()),
             }
+
             resolved.map(Arc::new)
         })
         .await
@@ -437,6 +472,7 @@ fn hide(meta: &Meta, model: ModelId, resolved: Resolved, columns: Option<&[usize
     if resolved.blocked {
         return resolved;
     }
+
     let m = meta.model(model);
     let mut mask = match &resolved.columns {
         ColumnAccess::All => {
@@ -444,16 +480,20 @@ fn hide(meta: &Meta, model: ModelId, resolved: Resolved, columns: Option<&[usize
             for c in &m.columns {
                 guaranteed[c.index] = true;
             }
+
             Mask { guaranteed, groups: vec![] }
         }
         ColumnAccess::Masked(mask) => (**mask).clone(),
     };
+
     for c in columns {
         mask.guaranteed[*c] = false;
     }
+
     for (_, cols) in &mut mask.groups {
         cols.retain(|c| !columns.contains(c));
     }
+
     mask.groups.retain(|(_, cols)| !cols.is_empty());
     Resolved { columns: ColumnAccess::Masked(Arc::new(mask)), ..resolved }
 }

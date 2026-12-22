@@ -24,11 +24,14 @@ pub struct Cors {
     /// endpoint accept listed origins (and the server's own) only, since
     /// browsers send cookies along with those whatever CORS says.
     pub origins: Vec<String>,
+
     /// Lets the browser send cookies and authorization headers.
     pub credentials: bool,
+
     /// Request headers the browser may send (default: whatever it asks for).
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub allowed_headers: Option<Vec<String>>,
+
     /// Seconds a preflight answer may be cached.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub max_age: Option<u32>,
@@ -38,12 +41,16 @@ pub struct Cors {
 pub struct HttpConfig {
     /// `None` sends no CORS headers at all.
     pub cors: Option<Cors>,
+
     /// Serves GraphiQL to browsers that GET the endpoint without a query.
     pub graphiql: bool,
+
     /// Serves REST routes (see [`crate::rest`]) next to GraphQL.
     pub rest: Option<crate::rest::RestConfig>,
+
     /// Serves the API as MCP tools for AI agents (see [`crate::mcp`]).
     pub mcp: Option<crate::mcp::McpConfig>,
+
     /// Compresses responses over 1 KiB with gzip when the client accepts it.
     pub compression: bool,
 }
@@ -57,8 +64,10 @@ impl Default for HttpConfig {
 #[derive(Clone, Debug, Default)]
 pub struct HttpRequest {
     pub method: String,
+
     /// Path and query string, or a full URL.
     pub url: String,
+
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -134,6 +143,7 @@ impl Engine {
         if let Some(refused) = self.refuse(&request) {
             return secure(refused);
         }
+
         if let Some(mcp) = config.mcp.as_ref()
             && crate::mcp::is_metadata_path(mcp, &request.url)
             && request.method.eq_ignore_ascii_case("GET")
@@ -143,6 +153,7 @@ impl Engine {
             response.headers.push(("access-control-allow-origin".into(), "*".into()));
             return secure(response);
         }
+
         if let Some(mcp) = config.mcp.as_ref().filter(|m| crate::mcp::is_mcp_path(m, &request.url))
             && !request.method.eq_ignore_ascii_case("OPTIONS")
         {
@@ -155,26 +166,33 @@ impl Engine {
                 }
                 _ => self.mcp(mcp, &request, context(&request)).await,
             };
+
             if let (Some(oauth), 401) = (&mcp.oauth, response.status)
                 && !response.headers.iter().any(|(k, _)| k == "www-authenticate")
             {
                 response.headers.push(oauth.challenge());
             }
+
             if let (Some(cors), Some(origin)) = (&config.cors, origin) {
                 cors_headers(cors, &origin, &request, &mut response);
             }
+
             return secure(compress(config, &request, self.keep_alive(response)));
         }
+
         let rest = config.rest.as_ref().filter(|r| {
             !request.method.eq_ignore_ascii_case("OPTIONS") && crate::rest::rest_path(r, &request.url).is_some()
         });
+
         let mut response = match rest {
             Some(rest) => self.rest(rest, &request, context(&request)).await,
             None => self.respond(config, &request, context).await,
         };
+
         if let (Some(cors), Some(origin)) = (&config.cors, origin) {
             cors_headers(cors, &origin, &request, &mut response);
         }
+
         secure(compress(config, &request, self.keep_alive(response)))
     }
 
@@ -189,9 +207,11 @@ impl Engine {
                 return Some(HttpResponse::error(413, format!("the request body is larger than {max} bytes")));
             }
         }
+
         if request.method.eq_ignore_ascii_case("POST") && !is_json(request.header("content-type")) {
             return Some(HttpResponse::error(415, "send the request as application/json"));
         }
+
         None
     }
 
@@ -202,6 +222,7 @@ impl Engine {
         if let Body::Stream(events) = response.body {
             response.body = Body::Stream(pinging(events, sleep, std::time::Duration::from_secs(5)));
         }
+
         response
     }
 
@@ -216,24 +237,29 @@ impl Engine {
             method @ ("POST" | "QUERY") => body_request(request, method),
             _ => Err(HttpResponse::method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
         };
+
         let gql = match gql {
             Ok(gql) => gql,
             Err(response) => return response,
         };
+
         let subscription = operation(&gql) == Some(OperationType::Subscription);
         if subscription && !request.header("accept").unwrap_or("").contains("text/event-stream") {
             return HttpResponse::error(406, "subscriptions need `accept: text/event-stream` or a WebSocket");
         }
+
         let ctx = match context(request).await {
             Ok(c) => c,
             Err(e) => return self.context_failed(&e),
         };
+
         if subscription {
             // query subscriptions build the context again before each run
             let (context, request) = (Arc::new(context), request.clone());
             let refresh: crate::session::Refresh = Arc::new(move || Box::pin(context(&request)));
             return self.sse(self.session_refreshing(ctx, "sse", refresh), gql);
         }
+
         let response = self.execute(self.session_via(ctx, "graphql"), gql).await;
         json_response(request, &response)
     }
@@ -248,6 +274,7 @@ impl Engine {
         if let (true, Some(assets), Some(name)) = (config.graphiql, &self.ui, crate::ui::asset_name(&request.url)) {
             return Err(crate::ui::serve(assets, name).await);
         }
+
         let params = query_params(&request.url);
         let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let Some(query) = get("query") else {
@@ -256,17 +283,22 @@ impl Engine {
                 let path = crate::ui::path_of(&request.url);
                 return Err(HttpResponse::new(200, "text/html; charset=utf-8", crate::ui::graphiql(path)));
             }
+
             return Err(HttpResponse::error(400, "missing `query`"));
         };
+
         let mut req = async_graphql::Request::new(query);
         if let Some(name) = get("operationName") {
             req = req.operation_name(name);
         }
+
         if let Some(vars) = get("variables") {
             let vars =
                 serde_json::from_str(&vars).map_err(|_| HttpResponse::error(400, "`variables` is not valid JSON"))?;
+
             req = req.variables(async_graphql::Variables::from_json(vars));
         }
+
         // a link or an image could otherwise run mutations with the user's cookies
         refuse_mutation(req)
     }
@@ -280,6 +312,7 @@ impl Engine {
                 format!("event: next\ndata: {data}\n\n").into_bytes()
             })
             .chain(futures_util::stream::once(async { b"event: complete\ndata:\n\n".to_vec() }));
+
         HttpResponse {
             status: 200,
             headers: vec![
@@ -297,12 +330,15 @@ fn body_request(request: &HttpRequest, method: &str) -> Result<async_graphql::Re
     if !is_json(request.header("content-type")) {
         return Err(HttpResponse::error(415, "send the request as application/json"));
     }
+
     let req = serde_json::from_slice::<async_graphql::Request>(&request.body)
         .map_err(|e| HttpResponse::error(400, format!("invalid request body: {e}")))?;
+
     // QUERY is safe and cacheable, like GET
     if method == "QUERY" {
         return refuse_mutation(req);
     }
+
     Ok(req)
 }
 
@@ -311,6 +347,7 @@ fn refuse_mutation(req: async_graphql::Request) -> Result<async_graphql::Request
     if operation(&req) == Some(OperationType::Mutation) {
         return Err(HttpResponse::method_not_allowed("mutations need a POST request", "POST"));
     }
+
     Ok(req)
 }
 
@@ -325,6 +362,7 @@ fn json_response(request: &HttpRequest, response: &async_graphql::Response) -> H
     } else {
         "application/json; charset=utf-8"
     };
+
     HttpResponse::new(status, content_type, serde_json::to_vec(response).unwrap_or_default())
 }
 
@@ -340,12 +378,14 @@ pub(crate) fn is_json(content_type: Option<&str>) -> bool {
 /// streams stay as they are: each event must reach the client at once.
 fn compress(config: &HttpConfig, request: &HttpRequest, mut response: HttpResponse) -> HttpResponse {
     use std::io::Write;
+
     const MIN: usize = 1024;
     let Body::Bytes(bytes) = &response.body else { return response };
     let encoded = response.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
     if !config.compression || encoded || bytes.len() < MIN || !accepts_gzip(request.header("accept-encoding")) {
         return response;
     }
+
     let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 4), flate2::Compression::new(4));
     let Ok(gz) = encoder.write_all(bytes).and_then(|_| encoder.finish()) else { return response };
     response.body = Body::Bytes(gz);
@@ -363,6 +403,7 @@ fn accepts_gzip(header: Option<&str>) -> bool {
             let coding = it.next().unwrap_or("").trim().to_ascii_lowercase();
             let q =
                 it.find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.trim().parse::<f32>().ok())).unwrap_or(1.0);
+
             matches!(coding.as_str(), "gzip" | "x-gzip" | "*") && q > 0.0
         })
     })
@@ -373,12 +414,14 @@ fn accepts_gzip(header: Option<&str>) -> bool {
 fn secure(mut response: HttpResponse) -> HttpResponse {
     let h = &mut response.headers;
     h.push(("x-content-type-options".into(), "nosniff".into()));
+
     let html = h.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
     if html {
         h.push(("content-security-policy".into(), crate::ui::CSP.into()));
         h.push(("x-frame-options".into(), "DENY".into()));
         h.push(("referrer-policy".into(), "no-referrer".into()));
     }
+
     response
 }
 
@@ -389,13 +432,16 @@ fn pinging(
     every: std::time::Duration,
 ) -> futures_util::stream::BoxStream<'static, Vec<u8>> {
     use futures_util::future::{Either, select};
+
     futures_util::stream::unfold(events, move |mut events| {
         let tick = sleep(every);
+
         async move {
             let next = match select(events.next(), tick).await {
                 Either::Left((item, _)) => item,
                 Either::Right(_) => Some(b": ping\n\n".to_vec()),
             };
+
             next.map(|chunk| (chunk, events))
         }
     })
@@ -405,6 +451,7 @@ fn pinging(
 /// The type of the operation a request runs, if it names a valid one.
 pub(crate) fn operation(req: &async_graphql::Request) -> Option<OperationType> {
     let doc = async_graphql::parser::parse_query(&req.query).ok()?;
+
     doc.operations
         .iter()
         .find(|(name, _)| match (&req.operation_name, name) {
@@ -420,6 +467,7 @@ fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut
     if !listed && !any {
         return;
     }
+
     let h = &mut response.headers;
     // `*` never goes with credentials (refused at setup, too)
     if any {
@@ -428,18 +476,23 @@ fn cors_headers(cors: &Cors, origin: &str, request: &HttpRequest, response: &mut
         h.push(("access-control-allow-origin".into(), origin.into()));
         h.push(("vary".into(), "Origin".into()));
     }
+
     if listed && cors.credentials {
         h.push(("access-control-allow-credentials".into(), "true".into()));
     }
+
     if request.method.eq_ignore_ascii_case("OPTIONS") {
         h.push(("access-control-allow-methods".into(), "GET, POST, QUERY, PUT, PATCH, DELETE, OPTIONS".into()));
+
         let headers = match &cors.allowed_headers {
             Some(list) => Some(list.join(", ")),
             None => request.header("access-control-request-headers").map(str::to_owned),
         };
+
         if let Some(headers) = headers {
             h.push(("access-control-allow-headers".into(), headers));
         }
+
         if let Some(age) = cors.max_age {
             h.push(("access-control-max-age".into(), age.to_string()));
         }
@@ -450,7 +503,9 @@ pub(crate) fn query_params(url: &str) -> Vec<(String, String)> {
     let Some((_, query)) = url.split_once('?') else {
         return vec![];
     };
+
     let query = query.split('#').next().unwrap_or("");
+
     query
         .split('&')
         .filter(|p| !p.is_empty())
@@ -470,6 +525,7 @@ pub(crate) fn decode(s: &str) -> String {
             .then(|| bytes.get(i + 1..i + 3))
             .flatten()
             .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+
         match (bytes[i], escaped) {
             (_, Some(b)) => {
                 out.push(b);
@@ -479,8 +535,10 @@ pub(crate) fn decode(s: &str) -> String {
             (b'+', _) => out.push(b' '),
             (b, _) => out.push(b),
         }
+
         i += 1;
     }
+
     String::from_utf8_lossy(&out).into_owned()
 }
 

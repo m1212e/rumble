@@ -74,6 +74,7 @@ impl FieldPath {
         } else {
             on(self.path.clone())
         };
+
         Filter { expr }
     }
 
@@ -85,58 +86,73 @@ impl FieldPath {
     pub fn eq(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Eq, value)
     }
+
     pub fn ne(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Ne, value)
     }
+
     pub fn gt(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Gt, value)
     }
+
     pub fn gte(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Ge, value)
     }
+
     pub fn lt(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Lt, value)
     }
+
     pub fn lte(&self, value: JsValue) -> Result<Filter, JsValue> {
         self.cmp(Op::Le, value)
     }
+
     #[wasm_bindgen(js_name = in)]
     pub fn in_list(&self, values: Array) -> Result<Filter, JsValue> {
         let values = self.values(&values)?;
         Ok(self.column(|path| filter::in_list(path, values)))
     }
+
     #[wasm_bindgen(js_name = notIn)]
     pub fn not_in(&self, values: Array) -> Result<Filter, JsValue> {
         let values = self.values(&values)?;
         Ok(self.column(|path| filter::not_in_list(path, values)))
     }
+
     #[wasm_bindgen(js_name = isNull)]
     pub fn is_null(&self) -> Filter {
         // no related row reads as null, as in a left join
         self.is_not_null().not()
     }
+
     #[wasm_bindgen(js_name = isNotNull)]
     pub fn is_not_null(&self) -> Filter {
         Filter { expr: self.target.is_not_null() }
     }
+
     pub fn like(&self, pattern: String) -> Filter {
         self.column(|path| filter::like(path, pattern))
     }
+
     pub fn ilike(&self, pattern: String) -> Filter {
         self.column(|path| filter::ilike(path, pattern))
     }
+
     /// Some related row matches (has-many relations).
     pub fn some(&self, f: &Filter) -> Filter {
         Filter { expr: self.target.reaches(f.expr.clone()) }
     }
+
     /// No related row matches (has-many relations).
     pub fn none(&self, f: &Filter) -> Filter {
         self.some(f).not()
     }
+
     /// Every related row matches (has-many relations).
     pub fn every(&self, f: &Filter) -> Filter {
         self.none(&f.not())
     }
+
     #[wasm_bindgen(getter, js_name = isMany)]
     pub fn is_many(&self) -> bool {
         self.target.many
@@ -154,9 +170,11 @@ impl GrantAnswer {
     pub fn allow() -> GrantAnswer {
         GrantAnswer { outcome: Outcome::Allow }
     }
+
     pub fn deny() -> GrantAnswer {
         GrantAnswer { outcome: Outcome::Deny }
     }
+
     pub fn grant(filter: Option<Filter>, columns: Option<Vec<String>>, limit: Option<f64>) -> GrantAnswer {
         GrantAnswer {
             outcome: Outcome::Grant(Grant { filter: filter.map(|f| f.expr), columns, limit: limit.map(|l| l as i64) }),

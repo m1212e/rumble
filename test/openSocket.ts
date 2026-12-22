@@ -8,6 +8,7 @@ export function openSocket(
   peer: Parameters<Hooks["open"]>[0],
 ) {
   r.websocketHooks.open(peer);
+
   return {
     message: (data: string) =>
       r.websocketHooks.message(peer, { text: () => data }),

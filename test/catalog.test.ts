@@ -9,6 +9,7 @@ import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 
 const model = (catalog: any, name: string) =>
   catalog.models.find((m: any) => m.name === name);
+
 const field = (catalog: any, m: string, f: string) =>
   model(catalog, m).fields.find((x: any) => x.name === f);
 
@@ -37,6 +38,7 @@ describe("columns", () => {
     moods: mood().array(),
     level: level(),
   });
+
   const { catalog, columns } = catalogFromDrizzle(
     defineRelations({ things }, () => ({})),
   );
@@ -45,6 +47,7 @@ describe("columns", () => {
     expect(catalog.models.map((m) => [m.name, m.table, m.schema])).toEqual([
       ["things", "things_table", undefined],
     ]);
+
     expect(columns.things!.primaryKey).toEqual(["id"]);
     expect(columns.things!.columns).toContain("displayName");
   });
@@ -53,6 +56,7 @@ describe("columns", () => {
     const types = Object.fromEntries(
       model(catalog, "things").fields.map((f: any) => [f.name, f.type]),
     );
+
     expect(types).toEqual({
       id: "i32",
       big: "i64",
@@ -81,12 +85,14 @@ describe("columns", () => {
       auto: true,
       column: undefined,
     });
+
     expect(field(catalog, "things", "displayName")).toMatchObject({
       column: "display_name",
       nullable: false,
       primaryKey: false,
       auto: undefined,
     });
+
     expect(field(catalog, "things", "flag").nullable).toBe(true);
   });
 
@@ -95,10 +101,12 @@ describe("columns", () => {
       name: "MoodEnum",
       values: ["sad", "happy"],
     });
+
     expect(field(catalog, "things", "moods").enum).toEqual({
       name: "MoodEnum",
       values: ["sad", "happy"],
     });
+
     expect(field(catalog, "things", "level").enum).toEqual({
       name: "LevelEnum",
       values: ["low", "high"],
@@ -114,12 +122,15 @@ describe("columns", () => {
       list: level().array(),
       mood: mood(),
     });
+
     const { catalog } = catalogFromDrizzle(
       defineRelations({ both }, () => ({})),
     );
+
     const names = ["plain", "scoped", "list", "mood"].map(
       (f) => field(catalog, "both", f).enum.name,
     );
+
     expect(names).toEqual([
       "LevelEnum",
       "AppLevelEnum",
@@ -136,6 +147,7 @@ describe("columns", () => {
       a: one(),
       b: two(),
     });
+
     expect(() =>
       catalogFromDrizzle(defineRelations({ t }, () => ({}))),
     ).toThrow('"same_name" and "sameName" would share the GraphQL name');
@@ -156,6 +168,7 @@ describe("columns", () => {
       { a: pg.text().notNull(), b: pg.text().notNull(), note: pg.text() },
       (t) => [pg.primaryKey({ columns: [t.a, t.b] })],
     );
+
     const out = catalogFromDrizzle(defineRelations({ pairs }, () => ({})));
     expect(out.columns.pairs!.primaryKey).toEqual(["a", "b"]);
     expect(field(out.catalog, "pairs", "note").primaryKey).toBe(false);
@@ -173,6 +186,7 @@ describe("columns", () => {
       id: pg.text().primaryKey(),
       cells: pg.integer().array("[][]"),
     });
+
     expect(() =>
       catalogFromDrizzle(defineRelations({ grid }, () => ({}))),
     ).toThrow("has 2 dimensions; only one is supported");
@@ -182,9 +196,11 @@ describe("columns", () => {
     const view = pg
       .pgView("things_view")
       .as((qb) => qb.select({ id: things.id }).from(things));
+
     const out = catalogFromDrizzle(
       defineRelations({ things, view }, () => ({})),
     );
+
     expect(out.catalog.models.map((m) => m.name)).toEqual(["things"]);
     expect(Object.keys(out.columns)).toEqual(["things"]);
   });
@@ -196,10 +212,12 @@ describe("relations", () => {
     id: pg.text().primaryKey(),
     userId: pg.text("user_id").notNull(),
   });
+
   const posts = pg.pgTable("posts", {
     id: pg.text().primaryKey(),
     authorId: pg.text(),
   });
+
   const notes = pg.pgTable("notes", {
     id: pg.text().primaryKey(),
     userId: pg.text(),
@@ -239,6 +257,7 @@ describe("relations", () => {
       name: "notes",
       hasMany: { target: "notes", pair: "__users_notes" },
     });
+
     expect(field(catalog, "notes", "__users_notes")).toEqual({
       name: "__users_notes",
       belongsTo: { target: "users", key: "userId", references: "id" },
@@ -250,6 +269,7 @@ describe("relations", () => {
       name: "profile",
       hasOne: { target: "profiles", pair: "__users_profile" },
     });
+
     expect(field(catalog, "profiles", "__users_profile")).toEqual({
       name: "__users_profile",
       belongsTo: { target: "users", key: "userId", references: "id" },
@@ -263,12 +283,14 @@ describe("relations", () => {
       slug: pg.text().notNull(),
       bossId: pg.text(),
     });
+
     const docs = pg.pgTable("docs", {
       id: pg.text().primaryKey(),
       authorId: pg.text(),
       editorId: pg.text(),
       ownerRef: pg.text(),
     });
+
     const { catalog } = catalogFromDrizzle(
       defineRelations({ orgs, people, docs }, (r) => ({
         docs: {
@@ -287,6 +309,7 @@ describe("relations", () => {
         },
       })),
     );
+
     const pair = (name: string) => field(catalog, "people", name).hasMany.pair;
     expect(pair("team")).toBe("boss");
     expect(pair("edited")).toBe("editor");
@@ -300,6 +323,7 @@ describe("relations", () => {
         users: { note: r.one.notes({ from: r.users.id, to: r.notes.id }) },
       })),
     );
+
     expect(field(catalog, "users", "note")).toEqual({
       name: "note",
       nullable: true,
@@ -313,6 +337,7 @@ describe("relations", () => {
       { userId: pg.text().notNull(), team: pg.text().notNull() },
       (t) => [pg.primaryKey({ columns: [t.userId, t.team] })],
     );
+
     const { catalog } = catalogFromDrizzle(
       defineRelations({ users, members }, (r) => ({
         users: {
@@ -323,6 +348,7 @@ describe("relations", () => {
         },
       })),
     );
+
     expect(field(catalog, "users", "member").hasOne.pair).toBe("user");
     expect(field(catalog, "members", "user").nullable).toBeUndefined();
   });
@@ -333,6 +359,7 @@ describe("relations", () => {
       userId: pg.text(),
       noteId: pg.text(),
     });
+
     expect(() =>
       catalogFromDrizzle(
         defineRelations({ users, notes, links }, (r) => ({
@@ -370,11 +397,13 @@ describe("relations", () => {
       { a: pg.text().notNull(), b: pg.text().notNull() },
       (t) => [pg.primaryKey({ columns: [t.a, t.b] })],
     );
+
     const children = pg.pgTable("children", {
       id: pg.text().primaryKey(),
       pa: pg.text(),
       pb: pg.text(),
     });
+
     expect(() =>
       catalogFromDrizzle(
         defineRelations({ parents, children }, (r) => ({
@@ -397,6 +426,7 @@ describe("hidden back relations", () => {
       id: pg.text().primaryKey(),
       personId: pg.text("person_id"),
     });
+
     const db = await makeDBForTest(
       `create table people (id text primary key);
        create table notes (id text primary key, person_id text);
@@ -407,22 +437,28 @@ describe("hidden back relations", () => {
         },
       })),
     );
+
     const r = await rumble({ db });
     r.abilityBuilder.people.allow("read");
     r.abilityBuilder.notes.allow("read");
+
     const Person = r.implementObject({ table: "people", refName: "Person" });
     r.implementObject({ table: "notes" });
+
     r.queryField("everyone", {
       type: [Person],
       resolve: async ({ guarded: tools }) => tools.people.findMany(),
     });
+
     const res: any = await r.execute(
       { query: "{ everyone { id notes { id } } }" },
       {},
     );
+
     expect(res).toEqual({
       data: { everyone: [{ id: "ada", notes: [{ id: "n1" }] }] },
     });
+
     expect(r.sdl()).not.toContain("__people_notes");
   });
 });
@@ -449,11 +485,13 @@ describe("rumble() setup checks", () => {
       },
       resolve: () => [1],
     });
+
     r.queryField("maybe", {
       type: "Boolean",
       nullable: true,
       resolve: () => null,
     });
+
     expect(() =>
       r.queryField("bad", {
         type: "Int",
@@ -461,10 +499,12 @@ describe("rumble() setup checks", () => {
         resolve: () => 1,
       }),
     ).toThrow('argument of field "bad": "n" has an invalid type "Int!"');
+
     const sdl = r.sdl();
     expect(sdl).toContain(
       "typed(a: String!, b: String, c: [ID!]!, d: [Int]): [Int!]!",
     );
+
     expect(sdl).toContain("maybe: Boolean\n");
   });
 
@@ -481,6 +521,7 @@ describe("rumble() setup checks", () => {
         'rumble: field "broken" has an invalid type {"nope":true}: use a scalar name like "String", a type rumble returned, or [type] for a list',
       ),
     );
+
     expect(() =>
       r.queryField("brokenList", {
         type: [] as any,
@@ -493,17 +534,20 @@ describe("rumble() setup checks", () => {
     const categories = pg.pgTable("categories", {
       id: pg.text().primaryKey(),
     });
+
     const posts = pg.pgTable("posts", { id: pg.text().primaryKey() });
     const staff = pg.pgTable("staff", { id: pg.text().primaryKey() });
     const db = await makeDBForTest(
       "create table categories (id text primary key); create table posts (id text primary key); create table staff (id text primary key);",
       defineRelations({ categories, posts, staff }, () => ({})),
     );
+
     const r = await rumble({ db });
     r.implementObject({ table: "categories" });
     r.implementObject({ table: "posts" });
     r.implementObject({ table: "staff" });
     r.implementQuery({ table: "categories" });
+
     const types = [...r.sdl().matchAll(/^type (\w+) \{/gm)].map((m) => m[1]);
     expect(types).toEqual(
       expect.arrayContaining(["Category", "Post", "Staff"]),

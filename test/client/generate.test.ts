@@ -26,6 +26,7 @@ const base = {
   schemaPath: "./schema.js",
   useExternalUrqlClient: false as string | boolean,
 };
+
 const squash = (s: string) => s.replace(/\s+/g, " ");
 
 describe("generateClient", () => {
@@ -34,6 +35,7 @@ describe("generateClient", () => {
       ...base,
       apiUrl: "http://api/graphql",
     });
+
     expect(imports).toEqual([
       `import { Client, fetchExchange } from '@urql/core';`,
       `import { cacheExchange } from '@urql/exchange-graphcache';`,
@@ -41,6 +43,7 @@ describe("generateClient", () => {
       `import { schema } from './schema.js';`,
       `import { makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
     ]);
+
     expect(code).toContain(`url: "http://api/graphql"`);
     expect(code).toContain("const urqlClient = new Client(defaultOptions);");
     expect(code).toContain("makeMutation<Mutation>(");
@@ -61,6 +64,7 @@ describe("generateClient", () => {
       ...base,
       useExternalUrqlClient: "./myClient",
     });
+
     expect(imports[0]).toBe(`import { urqlClient } from "./myClient";`);
     expect(code).not.toContain("new Client(defaultOptions)");
 
@@ -74,6 +78,7 @@ describe("generateClient", () => {
     const withId = squash(
       generateClient({ ...base, autoIncludeId: true }).code,
     );
+
     expect(withId).toContain("makeMutation<Mutation, 'id'>(");
     expect(withId).toContain("makeQuery<Query, false, 'id'>(");
     expect(withId.match(/autoIncludeIdField: 'id'/g)).toHaveLength(3);
@@ -81,6 +86,7 @@ describe("generateClient", () => {
     const named = squash(
       generateClient({ ...base, autoIncludeId: "uuid" }).code,
     );
+
     expect(named).toContain("makeSubscription<Subscription, false, 'uuid'>(");
     expect(named.match(/autoIncludeIdField: 'uuid'/g)).toHaveLength(3);
 
@@ -92,6 +98,7 @@ describe("generateClient", () => {
     const code = squash(
       generateClient({ ...base, forceReactivity: true }).code,
     );
+
     expect(code).toContain("makeQuery<Query, true>(");
     expect(code).toContain("makeSubscription<Subscription, true>(");
     expect(code.match(/forceReactivity: true/g)).toHaveLength(2);
@@ -127,6 +134,7 @@ describe("makeTSRepresentation", () => {
     }
     union Thing = Item | Tag
   `);
+
   const rep = (name: string) =>
     squash(makeTSRepresentation(schema.getType(name) as any));
 
@@ -171,6 +179,7 @@ describe("makeTSRepresentation", () => {
         schema.getType("Named") as GraphQLInterfaceType as any,
       ),
     ).toThrow("Unknown model type: Named");
+
     expect(() =>
       makeTSRepresentation(schema.getType("Thing") as GraphQLUnionType as any),
     ).toThrow("Unknown model type: Thing");
@@ -186,6 +195,7 @@ describe("generateFromSchema", () => {
       items: [Item!]!
     }
   `);
+
   const fresh = async () => mkdtemp(join(tmpdir(), "rumble-generate-"));
 
   test("writes client and schema into a directory it creates, and names missing root types", async () => {
@@ -194,6 +204,7 @@ describe("generateFromSchema", () => {
     try {
       await generateFromSchema({ outputPath: out, schema, apiUrl: "http://x" });
       expect((await readdir(out)).sort()).toEqual(["client.ts", "schema.ts"]);
+
       const client = await readFile(join(out, "client.ts"), "utf8");
       expect(client).toStartWith("// This file is auto-generated.");
       expect(client).toContain("export type Item = {");
@@ -202,6 +213,7 @@ describe("generateFromSchema", () => {
       expect(client).not.toContain("export type Query = {};");
       // scalars are aliases of their TypeScript type
       expect(client).toContain("export type ID = string;");
+
       const schemaFile = await readFile(join(out, "schema.ts"), "utf8");
       // readable: indented, one entry per line
       expect(schemaFile.split("\n").length).toBeGreaterThan(20);
@@ -215,10 +227,12 @@ describe("generateFromSchema", () => {
     const out = await fresh();
     try {
       await generateFromSchema({ outputPath: out, schema, minifySchema: true });
+
       const schemaFile = await readFile(join(out, "schema.ts"), "utf8");
       const line = schemaFile
         .split("\n")
         .find((l) => l.startsWith("export const schema"))!;
+
       expect(line).toContain(`"name":"Item"`);
       expect(line).toEndWith("as IntrospectionQuery;");
     } finally {
@@ -230,16 +244,19 @@ describe("generateFromSchema", () => {
     const out = await fresh();
     try {
       await writeFile(join(out, "stale.ts"), "old");
+
       await generateFromSchema({
         outputPath: out,
         schema,
         removeExisting: false,
       });
+
       expect((await readdir(out)).sort()).toEqual([
         "client.ts",
         "schema.ts",
         "stale.ts",
       ]);
+
       await generateFromSchema({ outputPath: out, schema });
       expect((await readdir(out)).sort()).toEqual(["client.ts", "schema.ts"]);
     } finally {
@@ -251,13 +268,16 @@ describe("generateFromSchema", () => {
     const out = await fresh();
     try {
       await generateFromSchema({ outputPath: `${out}/`, schema });
+
       const before = (await stat(join(out, "client.ts"))).mtimeMs;
       await new Promise((r) => setTimeout(r, 20));
+
       await generateFromSchema({
         outputPath: out,
         schema,
         removeExisting: false,
       });
+
       expect((await stat(join(out, "client.ts"))).mtimeMs).toBe(before);
 
       // a changed schema is written
@@ -266,6 +286,7 @@ describe("generateFromSchema", () => {
         schema: buildSchema("type Query { other: Int }"),
         removeExisting: false,
       });
+
       expect(await readFile(join(out, "client.ts"), "utf8")).toContain(
         "other: Int | null",
       );

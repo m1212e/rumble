@@ -37,6 +37,7 @@ use crate::{Error, filter, where_input};
 pub(crate) enum PlanError {
     /// The planner cannot express this read; read it level by level.
     Unsupported(String),
+
     Failed(Error),
 }
 
@@ -62,10 +63,13 @@ struct Scope {
 /// How one level's rows are laid out in its JSON arrays.
 struct Layout {
     model: ModelId,
+
     /// Field index of each column, in array order.
     columns: Vec<usize>,
+
     /// The column mask, when some columns show on some rows only.
     mask: Option<Arc<crate::abilities::Mask>>,
+
     relations: Vec<Child>,
 }
 
@@ -73,6 +77,7 @@ struct Child {
     key: String,
     relation: RelationMeta,
     layout: Layout,
+
     /// Paging done after the application filters ran, because they can drop
     /// rows the database already counted.
     page: Option<(usize, Option<usize>)>,
@@ -130,6 +135,7 @@ impl<'a> Compiler<'a> {
             Some(ty) if !matches!(value, Value::Null) => ty.clone(),
             _ => infer(&value),
         };
+
         self.params.push(TypedValue { value, ty });
         format!("${}", self.params.len())
     }
@@ -141,10 +147,12 @@ impl<'a> Compiler<'a> {
         if !decodable(&c.ty) {
             return unsupported(format!("column type {:?}", c.ty));
         }
+
         let (storage, list) = match &column.storage_ty {
             db::Type::List(inner) => (inner.as_ref(), true),
             other => (other, false),
         };
+
         let one = |x: &str| -> Result<Option<String>> {
             Ok(match storage {
                 db::Type::Custom(name) => match name.as_str() {
@@ -166,6 +174,7 @@ impl<'a> Compiler<'a> {
                 _ => None,
             })
         };
+
         Ok(match (one("x")?, list) {
             (None, _) => sql,
             (Some(_), false) => one(&sql)?.unwrap(),
@@ -183,6 +192,7 @@ impl<'a> Compiler<'a> {
             .zip(&relation.target_fields)
             .map(|(s, t)| Ok(format!("{} = {}", self.col(inner, *t)?, self.col(outer, *s)?)))
             .collect::<Result<Vec<_>>>()?;
+
         Ok(parts.join(" AND "))
     }
 
@@ -225,6 +235,7 @@ impl<'a> Compiler<'a> {
             let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
             return Ok(format!("({})", parts.join(" + ")));
         }
+
         self.joined(operands, " OR ", "FALSE", scopes)
     }
 
@@ -238,6 +249,7 @@ impl<'a> Compiler<'a> {
             BinaryOp::Le => "<=",
             other => return unsupported(format!("operator {other:?}")),
         };
+
         match (b.lhs.as_ref(), b.rhs.as_ref()) {
             (Expr::Project(p), v @ Expr::Value(value)) if !value.is_null() => {
                 return self.projected_compare(p, op, v, scopes);
@@ -247,6 +259,7 @@ impl<'a> Compiler<'a> {
             }
             _ => {}
         }
+
         let (lhs, rhs) = self.pair(&b.lhs, &b.rhs, scopes)?;
         Ok(format!("({lhs} {op} {rhs})"))
     }
@@ -265,12 +278,15 @@ impl<'a> Compiler<'a> {
                 .collect::<Result<_>>()?,
             _ => return unsupported("IN with a non-list"),
         };
+
         if items.is_empty() {
             return Ok("FALSE".into());
         }
+
         if items.iter().any(|v| matches!(v, Value::Record(_) | Value::List(_))) {
             return unsupported("IN with records");
         }
+
         let params: Vec<String> = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect();
         Ok(format!("({lhs} IN ({}))", params.join(", ")))
     }
@@ -282,9 +298,11 @@ impl<'a> Compiler<'a> {
             let p = self.param(Value::String(term), Some(&db::Type::Text));
             return Ok(format!("({lhs} % {p})"));
         }
+
         let (lhs, ty) = self.operand(&l.expr, scopes, None)?;
         let (pattern, _) = self.operand(&l.pattern, scopes, ty.as_ref())?;
         let op = if l.case_insensitive { "ILIKE" } else { "LIKE" };
+
         Ok(match l.escape {
             None => format!("({lhs} {op} {pattern})"),
             Some(c) => format!("({lhs} {op} {pattern} ESCAPE '{}')", c.to_string().replace('\'', "''")),
@@ -298,6 +316,7 @@ impl<'a> Compiler<'a> {
             let p = self.param(Value::String(term), Some(&db::Type::Text));
             return Ok(format!("COALESCE({lhs}::text <-> {p}, 1)"));
         }
+
         let (lhs, ty) = self.operand(&s.expr, scopes, None)?;
         let (prefix, _) = self.operand(&s.prefix, scopes, ty.as_ref())?;
         Ok(format!("starts_with({lhs}, {prefix})"))
@@ -307,6 +326,7 @@ impl<'a> Compiler<'a> {
         if operands.is_empty() {
             return Ok(empty.into());
         }
+
         let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
         Ok(format!("({})", parts.join(sep)))
     }
@@ -338,6 +358,7 @@ impl<'a> Compiler<'a> {
                     (v, Some(db::Type::List(inner))) if !matches!(v, Value::List(_)) => Some(inner.as_ref().clone()),
                     (_, h) => h.cloned(),
                 };
+
                 Ok((self.param(v.clone(), hint.as_ref()), None))
             }
             Expr::Reference(ExprReference::Field { nesting, index }) => {
@@ -377,10 +398,12 @@ impl<'a> Compiler<'a> {
         let Expr::Reference(ExprReference::Field { nesting, index }) = p.base.as_ref() else {
             return unsupported("a projection of something else than a field");
         };
+
         let outer = scope_at(scopes, *nesting)?.clone();
         let meta = self.meta;
         let mut steps = vec![*index];
         steps.extend_from_slice(p.projection.as_slice());
+
         let (last, relations) = steps.split_last().expect("at least the base");
         let mut from = Vec::new();
         let mut current = outer.clone();
@@ -389,9 +412,11 @@ impl<'a> Compiler<'a> {
             let Some(r) = meta.model(current.model).relations.iter().find(|r| r.index == *step) else {
                 return unsupported("a path through a column");
             };
+
             if r.many {
                 return unsupported("a path through a has-many relation");
             }
+
             let next = Scope { model: r.target, alias: self.alias() };
             let join = self.join(r, &current, &next)?;
             if i == 0 {
@@ -400,9 +425,12 @@ impl<'a> Compiler<'a> {
             } else {
                 from.push(format!("JOIN {} {} ON {join}", self.table(r.target), next.alias));
             }
+
             current = next;
         }
+
         let column = self.column(current.model, *last)?;
+
         Ok(Path {
             from: from.join(" "),
             join: first_join,
@@ -428,6 +456,7 @@ impl<'a> Compiler<'a> {
             },
             _ => return unsupported("IN with a subquery on something else than a relation"),
         };
+
         let outer = scope_at(scopes, nesting)?.clone();
         let mut chain = Vec::new();
         let mut model = outer.model;
@@ -435,23 +464,29 @@ impl<'a> Compiler<'a> {
             let Some(r) = self.meta.model(model).relations.iter().find(|r| r.index == *step).cloned() else {
                 return unsupported("IN with a subquery on a column");
             };
+
             if r.many && i + 1 < steps.len() {
                 return unsupported("a path through a has-many relation");
             }
+
             model = r.target;
             chain.push(r);
         }
+
         let r = chain.pop().expect("at least one relation");
         let stmt::ExprSet::Select(select) = &query.body else {
             return unsupported("a subquery that is not a select");
         };
+
         if query.limit.is_some() || query.order_by.is_some() {
             return unsupported("a subquery with limit or order");
         }
+
         match &select.source {
             stmt::Source::Model(m) if m.id == r.target && m.via.is_none() => {}
             _ => return unsupported("a subquery of another model"),
         }
+
         // the single relations on the way, joined in the same subquery
         let mut from = Vec::new();
         let mut joins = Vec::new();
@@ -462,16 +497,20 @@ impl<'a> Compiler<'a> {
             from.push(format!("{} {}", self.table(step.target), next.alias));
             current = next;
         }
+
         let inner = Scope { model: r.target, alias: self.alias() };
         joins.push(self.join(&r, &current, &inner)?);
         from.push(format!("{} {}", self.table(r.target), inner.alias));
+
         // the subquery's filter sees its row and the query the field is in
         let mut nested = scopes[..scopes.len() - nesting].to_vec();
         nested.push(inner);
+
         let filter = match &select.filter.expr {
             Some(e) => self.expr(e, &nested)?,
             None => "TRUE".into(),
         };
+
         Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))
     }
 }
@@ -544,12 +583,15 @@ fn json_array(items: &[String]) -> String {
     if items.is_empty() {
         return "'[]'::json".into();
     }
+
     // json, not jsonb: Postgres builds json as text, several times faster
     if items.len() <= 90 {
         return format!("json_build_array({})", items.join(", "));
     }
+
     let parts =
         items.chunks(90).map(|c| format!("jsonb_build_array({})", c.join(", "))).collect::<Vec<_>>().join(" || ");
+
     format!("({parts})::json")
 }
 
@@ -562,6 +604,7 @@ struct Level<'s> {
     offset: Option<i64>,
     ability: Arc<Resolved>,
     selection: Option<SelectionField<'s>>,
+
     /// Application filters see the rows before masking: read hidden
     /// columns too (they are hidden after the filters ran).
     unmasked: bool,
@@ -582,6 +625,7 @@ impl Session {
         if ability.blocked {
             return Ok(("FALSE".into(), vec![]));
         }
+
         let schema = self.inner.db.schema().clone();
         let mut c = Compiler { meta: &self.inner.meta, schema: &schema, params: vec![], aliases: 0 };
         let scope = Scope { model, alias: table.to_string() };
@@ -589,6 +633,7 @@ impl Session {
             PlanError::Unsupported(what) => Error::new(format!("this ability can't be written as SQL: {what}")),
             PlanError::Failed(e) => e,
         })?;
+
         Ok((sql, c.params))
     }
 }
@@ -610,6 +655,7 @@ impl Session {
         if matches!(filter, Expr::Value(Value::Bool(false))) || limit == Some(0) {
             return Ok(vec![]);
         }
+
         let schema = self.inner.db.schema().clone();
         let meta = self.inner.meta.clone();
         let mut c = Compiler { meta: &meta, schema: &schema, params: vec![], aliases: 0 };
@@ -623,6 +669,7 @@ impl Session {
             selection: Some(*selection),
             unmasked: self.inner.abilities.app_filters.contains_key(&(model, action.to_string())),
         };
+
         let scope = Scope { model, alias: c.alias() };
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, &scope, &[], None)).await?;
         let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
@@ -637,6 +684,7 @@ impl Session {
                     (Some(sleep), "shared") => Some((sleep, crate::batch::SUBSCRIPTION_WINDOW)),
                     _ => None,
                 };
+
                 self.inner.batcher.read(&self.inner.db, sql, params, window).await?
             }
             Some(_) => {
@@ -644,6 +692,7 @@ impl Session {
                 for p in params {
                     query = query.bind_typed(p.value, p.ty);
                 }
+
                 let rows = query.exec(&mut self.db()).await.map_err(Error::from)?;
                 match rows.into_iter().next() {
                     Some(Value::Record(r)) => match r.fields.into_iter().next() {
@@ -656,6 +705,7 @@ impl Session {
                 }
             }
         };
+
         let rows = decode(&self.inner.meta, &layout, &text)?;
         let rows = self.app_filter_unmasked(model, action, rows).await?;
         Box::pin(self.filter_children(&layout, rows)).await.map_err(PlanError::Failed)
@@ -680,11 +730,14 @@ impl Session {
             ColumnAccess::Masked(mask) => Some(mask.clone()),
             ColumnAccess::All => None,
         };
+
         let needed = needed_columns(m, &level, parent.map(|(_, r, _)| r));
         let read: Vec<&ColumnMeta> =
             m.columns.iter().filter(|col| needed.as_ref().is_none_or(|n| n.contains(&col.index))).collect();
+
         let mut items =
             read.iter().map(|col| column_item(c, &level, col, scope, &scopes)).collect::<Result<Vec<_>>>()?;
+
         let columns = read.iter().map(|col| col.index).collect();
         // whether each mask group matched, to tell hidden from null
         if let Some(mask) = &mask {
@@ -692,6 +745,7 @@ impl Session {
                 items.push(format!("coalesce({}, FALSE)", c.expr(group, &scopes)?));
             }
         }
+
         let mut relations = Vec::new();
         for child in level.selection.iter().flat_map(|s| s.selection_set()) {
             let Some(relation) = m.relation(child.name()).cloned() else { continue };
@@ -699,6 +753,7 @@ impl Session {
             items.push(item);
             relations.push(child);
         }
+
         let conditions = row_conditions(c, &level, scope, &scopes, parent)?;
         let sql = rows_sql(c, &level, scope, &scopes, &items, &conditions)?;
         Ok((sql, Layout { model: level.model, columns, mask, relations }))
@@ -719,6 +774,7 @@ impl Session {
         let ability = self.ability(relation.target, &self.inner.read_action).await?;
         let app_filtered =
             self.inner.abilities.app_filters.contains_key(&(relation.target, self.inner.read_action.clone()));
+
         let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
         let offset = args.offset.filter(|o| *o > 0);
         // related rows only belong to a row if they expose the columns the
@@ -730,11 +786,13 @@ impl Session {
             joined,
             relation.rows(),
         ]);
+
         let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
             (false, _) => (Some(1), None, None),
             (true, false) => (limit, offset, None),
             (true, true) => (None, None, Some((offset.unwrap_or(0) as usize, limit.map(|l| l.max(0) as usize)))),
         };
+
         let child_scope = Scope { model: relation.target, alias: c.alias() };
         let child_level = Level {
             model: relation.target,
@@ -746,6 +804,7 @@ impl Session {
             selection: Some(child),
             unmasked: app_filtered,
         };
+
         let parent = Some((scope, &relation, parent_ability));
         let (rows_sql, layout) = Box::pin(self.level(c, child_level, &child_scope, scopes, parent)).await?;
         let item = if relation.many {
@@ -753,6 +812,7 @@ impl Session {
         } else {
             format!("(SELECT t.r FROM ({rows_sql}) t)")
         };
+
         Ok((item, Child { key, relation, layout, page }))
     }
 }
@@ -770,6 +830,7 @@ fn column_item(
     if level.unmasked || c.meta.model(level.model).primary_key.contains(&col.index) {
         return Ok(value);
     }
+
     Ok(match where_input::visible(&level.ability, col.index) {
         Expr::Value(Value::Bool(true)) => value,
         Expr::Value(Value::Bool(false)) => "NULL".into(),
@@ -788,6 +849,7 @@ fn row_conditions(
     let mut conditions = vec![c.expr(&level.filter, scopes)?];
     if let Some((outer_scope, relation, outer_ability)) = parent {
         conditions.push(c.join(relation, outer_scope, scope)?);
+
         // a row hiding the columns a relation joins on must not reveal it
         let parent_scopes = &scopes[..scopes.len() - 1];
         for f in &relation.source_fields {
@@ -797,6 +859,7 @@ fn row_conditions(
             }
         }
     }
+
     Ok(conditions)
 }
 
@@ -816,9 +879,11 @@ fn rows_sql(
             Ok(format!("{sql} {}", if *d == Direction::Desc { "DESC" } else { "ASC" }))
         })
         .collect::<Result<Vec<_>>>()?;
+
     // without an order there is nothing to keep: skip the window
     let position =
         if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {})", order.join(", ")) };
+
     let mut sql = format!(
         "SELECT {} AS r, {position} AS o FROM {} {} WHERE {}",
         json_array(items),
@@ -826,15 +891,19 @@ fn rows_sql(
         scope.alias,
         conditions.join(" AND ")
     );
+
     if !order.is_empty() {
         sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
     }
+
     if let Some(l) = level.limit {
         sql.push_str(&format!(" LIMIT {}", l.max(0)));
     }
+
     if let Some(o) = level.offset {
         sql.push_str(&format!(" OFFSET {}", o.max(0)));
     }
+
     Ok(sql)
 }
 
@@ -851,10 +920,12 @@ fn needed_columns(
     if level.unmasked {
         return None;
     }
+
     let mut needed: HashSet<usize> = m.primary_key.iter().copied().collect();
     if let Some(r) = parent {
         needed.extend(r.target_fields.iter().copied());
     }
+
     for field in selection.selection_set() {
         let name = field.name();
         if let Some(c) = m.column(name) {
@@ -866,6 +937,7 @@ fn needed_columns(
             return None;
         }
     }
+
     Some(needed)
 }
 
@@ -876,6 +948,7 @@ impl Session {
         for r in rows.iter_mut() {
             r.hidden = None;
         }
+
         Ok(self.app_filter_keep(model, action, &rows).await?.unwrap_or_else(|| vec![true; rows.len()]))
     }
 
@@ -883,6 +956,7 @@ impl Session {
         if !self.inner.abilities.app_filters.contains_key(&(model, action.to_string())) {
             return Ok(rows);
         }
+
         let keep = self.unmasked_keep(model, action, rows.clone()).await?;
         Ok(rows.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect())
     }
@@ -900,28 +974,35 @@ impl Session {
                     Some(Related::One(one)) => one.into_iter().collect(),
                     None => vec![],
                 };
+
                 for c in children {
                     owners.push(i);
                     flat.push(Arc::try_unwrap(c).unwrap_or_else(|a| (*a).clone()));
                 }
             }
+
             let filtered =
                 self.inner.abilities.app_filters.contains_key(&(child.relation.target, self.inner.read_action.clone()));
+
             let keep = if filtered {
                 self.unmasked_keep(child.relation.target, &self.inner.read_action, flat.clone()).await?
             } else {
                 vec![true; flat.len()]
             };
+
             let (flat, owners): (Vec<Row>, Vec<usize>) =
                 flat.into_iter().zip(owners).zip(keep).filter_map(|(pair, k)| k.then_some(pair)).unzip();
+
             let flat = Box::pin(self.filter_children(&child.layout, flat)).await?;
             let mut grouped: Vec<Vec<Arc<Row>>> = vec![vec![]; rows.len()];
             for (row, owner) in flat.into_iter().zip(owners) {
                 grouped[owner].push(Arc::new(row));
             }
+
             for (row, group) in rows.iter_mut().zip(grouped) {
                 let value = if child.relation.many {
                     let it = group.into_iter();
+
                     Related::Many(match child.page {
                         Some((offset, Some(limit))) => it.skip(offset).take(limit).collect(),
                         Some((offset, None)) => it.skip(offset).collect(),
@@ -930,9 +1011,11 @@ impl Session {
                 } else {
                     Related::One(group.into_iter().next())
                 };
+
                 row.related.insert(child.key.clone(), value);
             }
         }
+
         Ok(rows)
     }
 }
@@ -941,10 +1024,12 @@ impl Session {
 /// (no JSON tree in between).
 fn decode(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row>> {
     use serde::de::DeserializeSeed;
+
     let mut de = serde_json::Deserializer::from_str(text);
     let rows = Rows { meta, layout }
         .deserialize(&mut de)
         .map_err(|e| PlanError::Unsupported(format!("decoding the planned result: {e}")))?;
+
     de.end().map_err(|e| PlanError::Failed(Error::new(e.to_string())))?;
     Ok(rows)
 }
@@ -956,6 +1041,7 @@ struct Rows<'a> {
 
 impl<'de> serde::de::DeserializeSeed<'de> for Rows<'_> {
     type Value = Vec<Row>;
+
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Vec<Row>, D::Error> {
         d.deserialize_seq(self)
     }
@@ -963,14 +1049,17 @@ impl<'de> serde::de::DeserializeSeed<'de> for Rows<'_> {
 
 impl<'de> serde::de::Visitor<'de> for Rows<'_> {
     type Value = Vec<Row>;
+
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a list of rows")
     }
+
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<Row>, A::Error> {
         let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(row) = seq.next_element_seed(OneRow { meta: self.meta, layout: self.layout })? {
             rows.push(row);
         }
+
         Ok(rows)
     }
 }
@@ -980,6 +1069,7 @@ struct MaybeRow<'a>(OneRow<'a>);
 
 impl<'de> serde::de::DeserializeSeed<'de> for MaybeRow<'_> {
     type Value = Option<Row>;
+
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
         d.deserialize_option(self)
     }
@@ -987,17 +1077,22 @@ impl<'de> serde::de::DeserializeSeed<'de> for MaybeRow<'_> {
 
 impl<'de> serde::de::Visitor<'de> for MaybeRow<'_> {
     type Value = Option<Row>;
+
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a row or null")
     }
+
     fn visit_none<E>(self) -> std::result::Result<Option<Row>, E> {
         Ok(None)
     }
+
     fn visit_unit<E>(self) -> std::result::Result<Option<Row>, E> {
         Ok(None)
     }
+
     fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
         use serde::de::DeserializeSeed;
+
         self.0.deserialize(d).map(Some)
     }
 }
@@ -1009,6 +1104,7 @@ struct OneRow<'a> {
 
 impl<'de> serde::de::DeserializeSeed<'de> for OneRow<'_> {
     type Value = Row;
+
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Row, D::Error> {
         d.deserialize_seq(self)
     }
@@ -1016,11 +1112,14 @@ impl<'de> serde::de::DeserializeSeed<'de> for OneRow<'_> {
 
 impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
     type Value = Row;
+
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a row")
     }
+
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Row, A::Error> {
         use serde::de::Error as _;
+
         let layout = self.layout;
         let m = self.meta.model(layout.model);
         let mut values = vec![Value::Null; m.field_count];
@@ -1030,6 +1129,7 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
             values[*index] = crate::value::from_json_owned(&c.ty, json)
                 .map_err(|e| A::Error::custom(format!("`{}`: {}", c.name, e.message())))?;
         }
+
         let hidden = match &layout.mask {
             None => None,
             Some(mask) => {
@@ -1041,9 +1141,11 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
                         }
                     }
                 }
+
                 Some(hidden)
             }
         };
+
         let mut related = HashMap::with_capacity(layout.relations.len());
         for child in &layout.relations {
             let value = if child.relation.many {
@@ -1053,8 +1155,10 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
                 let row = seq.next_element_seed(MaybeRow(OneRow { meta: self.meta, layout: &child.layout }))?.flatten();
                 Related::One(row.map(Arc::new))
             };
+
             related.insert(child.key.clone(), value);
         }
+
         // nothing else is expected; drain anything left to stay in sync
         while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
         Ok(Row { model: layout.model, values, hidden, related })

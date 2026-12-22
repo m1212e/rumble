@@ -28,6 +28,7 @@ type PgClient = {
   ): unknown;
   release?: () => void;
 };
+
 type PgPool = {
   query(text: string, values?: unknown[]): Promise<unknown>;
   connect(): Promise<PgClient>;
@@ -55,6 +56,7 @@ export function postgresPubSub(
 ): PubSub {
   const channel = options.channel ?? DEFAULT_CHANNEL;
   const ident = `"${channel.replaceAll('"', '""')}"`;
+
   return {
     async publish(message) {
       await pool.query("select pg_notify($1, $2)", [channel, message]);
@@ -66,7 +68,9 @@ export function postgresPubSub(
           onMessage(n.payload);
         }
       });
+
       await client.query(`listen ${ident}`);
+
       return () => {
         client.query(`unlisten ${ident}`).finally(() => client.release?.());
       };
@@ -100,6 +104,7 @@ type RedisClient = {
 export function redisPubSub(options: {
   publisher: RedisClient;
   subscriber: RedisClient;
+
   /**
    * The channel to share changes on. Use the same one on every instance.
    *
@@ -109,6 +114,7 @@ export function redisPubSub(options: {
 }): PubSub {
   const channel = options.channel ?? DEFAULT_CHANNEL;
   const { publisher, subscriber } = options;
+
   return {
     async publish(message) {
       await publisher.publish(channel, message);
@@ -121,6 +127,7 @@ export function redisPubSub(options: {
         subscriber.on("message", (c, m) => c === channel && onMessage(m));
         await subscriber.subscribe(channel);
       }
+
       return () => {
         subscriber.unsubscribe(channel);
       };
@@ -144,19 +151,24 @@ export function batchedPublish(
     sending = true;
     // the changes of this tick go out together
     await Promise.resolve();
+
     while (queue.length > 0) {
       const batch = queue;
       queue = [];
+
       for (const message of packChanges(instance, batch)) {
         await Promise.resolve(pubsub.publish(message)).catch((e) =>
           onError(`pubsub publish failed: ${e}`),
         );
       }
     }
+
     sending = false;
   };
+
   return (change: string) => {
     queue.push(change);
+
     if (!sending) {
       void flush();
     }

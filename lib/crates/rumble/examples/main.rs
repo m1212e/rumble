@@ -139,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingArgs, User>| async move {
         Ok(format!("Hello {}, you have provided the number: {:?}", r.parent.name, r.args.amount))
     });
+
     r.implement_object::<Post>();
     r.implement_object::<Comment>();
 
@@ -168,6 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // NOT_FOUND when the caller can't update that user
         let mut users =
             r.guarded.update_or_throw(User::filter_by_id(r.args.user_id), |u| u.name(r.args.new_name)).await?;
+
         Ok(users.remove(0))
     });
 
@@ -179,6 +181,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut db = tx.toasty.clone();
             let own: Vec<Post> =
                 Post::filter(Post::fields().author_id().eq(tx.context.user_id).and(can_delete)).exec(&mut db).await?;
+
             let ids: Vec<i32> = own.iter().map(|p| p.id).collect();
             let deleted = tx.guarded.delete(Post::filter(Post::fields().id().in_list(ids))).await?;
             Ok(deleted.len() as i32)

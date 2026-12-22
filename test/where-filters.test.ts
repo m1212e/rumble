@@ -14,6 +14,7 @@ describe("where argument filters", async () => {
     const s = await makeSeededDBInstanceForTest();
     db = s.db;
     data = s.data;
+
     const r = await makeRumbleSeedInstance(db, data.users.at(0)?.id);
     rumble = r.rumble;
     build = r.build;
@@ -22,6 +23,7 @@ describe("where argument filters", async () => {
   describe("float / numeric where", () => {
     test("gt returns only comments with someNumber above the threshold", async () => {
       rumble.abilityBuilder.comments.allow(["read"]);
+
       const { executor } = build();
 
       const allNumbers = data.comments.map((c) => c.someNumber ?? 0);
@@ -41,9 +43,12 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const comments: Array<{ id: string; someNumber: number }> = (r as any)
         .data.comments;
+
       expect(comments.length).toBeGreaterThan(0);
+
       for (const c of comments) {
         expect(c.someNumber).toBeGreaterThan(threshold);
       }
@@ -51,6 +56,7 @@ describe("where argument filters", async () => {
 
     test("lt returns only comments with someNumber below the threshold", async () => {
       rumble.abilityBuilder.comments.allow(["read"]);
+
       const { executor } = build();
 
       const allNumbers = data.comments.map((c) => c.someNumber ?? 0);
@@ -70,9 +76,12 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const comments: Array<{ id: string; someNumber: number }> = (r as any)
         .data.comments;
+
       expect(comments.length).toBeGreaterThan(0);
+
       for (const c of comments) {
         expect(c.someNumber).toBeLessThan(threshold);
       }
@@ -80,6 +89,7 @@ describe("where argument filters", async () => {
 
     test("eq returns only comments matching a specific value", async () => {
       rumble.abilityBuilder.comments.allow(["read"]);
+
       const { executor } = build();
 
       const targetNumber = data.comments[0].someNumber ?? 0;
@@ -96,9 +106,12 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const comments: Array<{ id: string; someNumber: number }> = (r as any)
         .data.comments;
+
       expect(comments.length).toBeGreaterThan(0);
+
       for (const c of comments) {
         expect(c.someNumber).toBe(targetNumber);
       }
@@ -108,6 +121,7 @@ describe("where argument filters", async () => {
   describe("string where", () => {
     test("eq returns only users with that exact firstName", async () => {
       rumble.abilityBuilder.users.allow(["read"]);
+
       const { executor } = build();
 
       const targetFirstName = data.users[0].firstName!;
@@ -124,9 +138,12 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const users: Array<{ id: string; firstName: string }> = (r as any).data
         .users;
+
       expect(users.length).toBeGreaterThan(0);
+
       for (const u of users) {
         expect(u.firstName).toBe(targetFirstName);
       }
@@ -134,6 +151,7 @@ describe("where argument filters", async () => {
 
     test("isNull returns only users where firstName is null", async () => {
       rumble.abilityBuilder.users.allow(["read"]);
+
       const { executor } = build();
 
       const r = await executor({
@@ -154,6 +172,7 @@ describe("where argument filters", async () => {
 
     test("isNotNull returns all users with a firstName set", async () => {
       rumble.abilityBuilder.users.allow(["read"]);
+
       const { executor } = build();
 
       const r = await executor({
@@ -168,9 +187,12 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const users: Array<{ id: string; firstName: string | null }> = (r as any)
         .data.users;
+
       expect(users.length).toBeGreaterThan(0);
+
       for (const u of users) {
         expect(u.firstName).not.toBeNull();
       }
@@ -181,6 +203,7 @@ describe("where argument filters", async () => {
     test("filtering posts by author's firstName returns only matching posts", async () => {
       rumble.abilityBuilder.users.allow(["read"]);
       rumble.abilityBuilder.posts.allow(["read"]);
+
       const { executor } = build();
 
       // Pick the firstName shared by the first post's author
@@ -200,6 +223,7 @@ describe("where argument filters", async () => {
       });
 
       expect((r as any).errors).toBeUndefined();
+
       const returnedPosts: Array<{ id: string }> = (r as any).data.posts;
       expect(returnedPosts.length).toBeGreaterThan(0);
 
@@ -215,6 +239,7 @@ describe("where argument filters", async () => {
   describe("where combined with limit", () => {
     test("where + limit compose correctly", async () => {
       rumble.abilityBuilder.users.allow(["read"]);
+
       const { executor } = build();
 
       const r = await executor({

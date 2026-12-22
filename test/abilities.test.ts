@@ -85,6 +85,7 @@ describe("test rumble abilities", async () => {
 
     // all users should be readable
     expect((r as any).data.users.length).toEqual(9);
+
     // no user should have any posts returned
     expect(
       (r as any).data.users.filter((u: any) => u.posts.length > 0).length,
@@ -111,6 +112,7 @@ describe("test rumble abilities", async () => {
     });
 
     expect((r as any).data.users.length).toEqual(9);
+
     expect(
       (r as any).data.users.filter((u: any) => u.posts.length === 1).length,
     ).toEqual(2);
@@ -177,6 +179,7 @@ describe("test rumble abilities", async () => {
     });
 
     expect((r as any).data.comments.length).toEqual(9);
+
     expect(
       (r as any).data.comments.filter((u: any) => u.author).length,
     ).toEqual(9);
@@ -231,6 +234,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments.allow("read").when(() => {
       return undefined;
     });
+
     rumble.abilityBuilder.comments.allow("read");
 
     const { executor } = build();
@@ -486,6 +490,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments.allow("read").when({
       where: (c) => and(c.published.eq(true), c.published.eq(false)),
     });
+
     // we do not want this to take action since we already have a published condition
     // acting differently would allow to override the published condition which might lead to unexpected behavior
     rumble.abilityBuilder.comments.allow("read");
@@ -604,6 +609,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments.allow("read").when({
       where: (c) => c.published.eq(true),
     });
+
     // ability B: only unpublished comments
     rumble.abilityBuilder.comments.allow("read").when({
       where: (c) => c.published.eq(false),
@@ -644,6 +650,7 @@ describe("test rumble abilities", async () => {
     // single filter is not reduced via OR; all returned comments must be published
     // (SQLite stores booleans as 0/1, so use truthy check)
     expect((r as any).errors).toBeUndefined();
+
     expect((r as any).data.comments.every((c: any) => !!c.published)).toBe(
       true,
     );
@@ -654,6 +661,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments
       .allow("read")
       .when(({ userId }, c) => c.ownerId.eq(userId));
+
     // static: only published comments
     rumble.abilityBuilder.comments.allow("read").when({
       where: (c) => c.published.eq(true),
@@ -723,6 +731,7 @@ describe("test rumble abilities", async () => {
   // postId is notNull in schema, so querying it when excluded triggers a real GraphQL error
   test("static allow() first, then allow().when(columns) second — all columns should be accessible via OR", async () => {
     rumble.abilityBuilder.comments.allow("read"); // unrestricted
+
     rumble.abilityBuilder.comments.allow("read").when({
       columns: { id: true, postId: false },
     });
@@ -747,6 +756,7 @@ describe("test rumble abilities", async () => {
     rumble.abilityBuilder.comments.allow("read").when({
       columns: { id: true, postId: false },
     });
+
     // bare allow() after .when() is intentionally a no-op (safety: won't silently override conditions)
     rumble.abilityBuilder.comments.allow("read");
 

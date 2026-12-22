@@ -107,6 +107,7 @@ function makeTSObjectTypeField(
     const makePOptional = argsStringMap
       .entries()
       .every(([, value]) => value.includes("| undefined"));
+
     const argsString =
       argsStringMap.size > 0
         ? `p${makePOptional ? "?" : ""}: {

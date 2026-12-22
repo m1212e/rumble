@@ -99,6 +99,7 @@ describe("test rumble basics", async () => {
     });
 
     expect((r as any).data.users.length).toBeGreaterThan(0);
+
     expect((r as any).data.users[0].fullName).toBe(
       `${(r as any).data.users[0].firstName} ${(r as any).data.users[0].lastName}`,
     );
@@ -126,6 +127,7 @@ describe("test rumble basics", async () => {
     const s = await makeSeededDBInstanceForTest();
     const r = await makeRumbleSeedInstance(s.db, s.data.users[0].id, 2);
     r.rumble.abilityBuilder.users.allow(["read"]);
+
     const { executor } = r.build();
 
     const result = await executor({
@@ -144,6 +146,7 @@ describe("test rumble basics", async () => {
 
   test("isAllowed guard on countQuery blocks access when it returns false", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
+
     // Register a count query for comments with access permanently denied
     rumble.implementCount({
       table: "comments",
@@ -165,6 +168,7 @@ describe("test rumble basics", async () => {
 
   test("isAllowed guard on countQuery permits access when it returns true", async () => {
     rumble.abilityBuilder.comments.allow(["read"]);
+
     rumble.implementCount({
       table: "comments",
       isAllowed: async () => true,

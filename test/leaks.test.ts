@@ -13,6 +13,7 @@ async function setup(
   r.abilityBuilder.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
+
   let stopped = 0;
   r.subscriptionField("waiting", {
     type: "Int",
@@ -20,6 +21,7 @@ async function setup(
     subscribe: async function* ({ signal }) {
       try {
         yield 1;
+
         await new Promise((resolve) =>
           signal.addEventListener("abort", resolve),
         );
@@ -28,6 +30,7 @@ async function setup(
       }
     },
   });
+
   return { r, data, stopped: () => stopped };
 }
 
@@ -49,6 +52,7 @@ describe("subscriptions leave nothing behind", () => {
         body: JSON.stringify({ query }),
       }),
     );
+
     const reader = sse.body!.getReader();
     await reader.read();
 
@@ -57,10 +61,13 @@ describe("subscriptions leave nothing behind", () => {
       send: (d) => sent.push(d),
       close: () => {},
     });
+
     ws.message(JSON.stringify({ type: "connection_init" }));
+
     ws.message(
       JSON.stringify({ type: "subscribe", id: "1", payload: { query } }),
     );
+
     while (sent.length < 2) {
       await tick(10);
     }
@@ -93,13 +100,17 @@ describe("subscriptions leave nothing behind", () => {
         },
         {},
       );
+
       await sub.next();
     })();
+
     expect(r.activeSubscriptions()).toBe(1);
+
     for (let i = 0; i < 100 && r.activeSubscriptions() > 0; i++) {
       Bun.gc(true);
       await tick(20);
     }
+
     expect(r.activeSubscriptions()).toBe(0);
   });
 
@@ -111,12 +122,15 @@ describe("subscriptions leave nothing behind", () => {
       },
       {},
     );
+
     const first = await sub.next();
     expect((first.value as any).errors).toBeUndefined();
+
     const last = await sub.next();
     expect((last.value as any).errors[0].extensions.code).toBe(
       "SUBSCRIPTION_EXPIRED",
     );
+
     expect((await sub.next()).done).toBe(true);
     await tick();
     expect(r.activeSubscriptions()).toBe(0);

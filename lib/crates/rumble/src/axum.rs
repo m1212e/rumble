@@ -38,15 +38,18 @@ async fn handle(State(service): State<Service>, request: Request<Body>) -> Respo
         if !engine.websocket_origin_allowed(header("origin"), header("host")) {
             return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
         }
+
         let head = service.head(&engine, &parts);
         if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &service).await {
             let limit = engine.limits().max_body_bytes;
+
             return upgrade
                 .max_message_size(limit.unwrap_or(usize::MAX))
                 .protocols([ws::PROTOCOL])
                 .on_upgrade(move |socket| serve_socket(service, engine, head, socket));
         }
     }
+
     service.call(Request::from_parts(parts, body)).await.map(Body::new)
 }
 
@@ -59,6 +62,7 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
         head.connection_params = Some(params);
         context(head)
     });
+
     let reader = async move {
         while let Some(Ok(message)) = source.next().await {
             match message {
@@ -72,6 +76,7 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
             }
         }
     };
+
     let writer = async move {
         while let Some(message) = out.next().await {
             let message = match message {
@@ -80,14 +85,17 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
                     let _ = sink
                         .send(Message::Close(Some(axum::extract::ws::CloseFrame { code, reason: reason.into() })))
                         .await;
+
                     break;
                 }
             };
+
             if sink.send(message).await.is_err() {
                 break;
             }
         }
     };
+
     // the socket ends when either side does
     futures_util::future::select(Box::pin(reader), Box::pin(writer)).await;
 }

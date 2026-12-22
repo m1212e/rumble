@@ -16,6 +16,7 @@ async function writeFileIfChanged(path: string, content: string) {
       return;
     }
   } catch {}
+
   await writeFile(path, content);
 }
 
@@ -27,6 +28,7 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
     getIntrospectedSchema(schema),
     { includeEnums: true, includeScalars: true, includeInputs: true },
   );
+
   return JSON.stringify(introspection, null, minify ? undefined : 2);
 }
 
@@ -52,36 +54,44 @@ export async function generateFromSchema({
 }: {
   /** The schema to generate the client for. */
   schema: GraphQLSchema;
+
   /** The folder to write the client to. */
   outputPath: string;
+
   /**
    * Where the generated code imports the client runtime from.
    *
    * @default "@m1212e/rumble/client"
    */
   rumbleImportPath?: string;
+
   /** The URL the client sends its requests to. */
   apiUrl?: string;
+
   /**
    * Uses your own urql client. Pass the module that exports it as
    * `urqlClient`.
    */
   useExternalUrqlClient?: boolean | string;
+
   /**
    * Clears `outputPath` before writing.
    *
    * @default true
    */
   removeExisting?: boolean;
+
   /**
    * Resolves queries to a store to subscribe to, instead of to their data.
    */
   forceReactivity?: boolean;
+
   /**
    * Adds the id field to every selection, so caches can match rows. Pass a
    * name if your id field is not `id`.
    */
   autoIncludeIdField?: string | boolean;
+
   /** Writes the schema file on one line instead of indented. */
   minifySchema?: boolean;
 }) {
@@ -106,6 +116,7 @@ export async function generateFromSchema({
     if (key.startsWith("__")) {
       continue;
     }
+
     typeMap.set(key, object);
   }
 

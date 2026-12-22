@@ -25,6 +25,7 @@ describe("pgDriver reads", () => {
 
   test("rows come as arrays, writes as their row count", async () => {
     expect(await driver.query("select 1, 'a'", [], true)).toEqual([[1, "a"]]);
+
     expect(
       await driver.query(
         "select * from (values (1), (2), (3)) v(x) where x > $1",
@@ -32,6 +33,7 @@ describe("pgDriver reads", () => {
         false,
       ),
     ).toBe(2);
+
     // a statement without a row count
     expect(await driver.query("set local work_mem = '4MB'", [], false)).toBe(0);
   });
@@ -40,6 +42,7 @@ describe("pgDriver reads", () => {
     // a local time zone that is not UTC: a timestamp read as local time would be off
     const tz = process.env.TZ;
     process.env.TZ = "America/New_York";
+
     try {
       expect(
         await one(
@@ -96,6 +99,7 @@ describe("pgDriver connections", () => {
   test("a pool runs as many statements as it has connections, and transactions on one of them", async () => {
     const driver = pgDriver(asPg(pool));
     expect(driver.maxConnections).toBe(3);
+
     expect(
       pgDriver(asPg(new Pool({ connectionString: url }))).maxConnections,
     ).toBe(10);
@@ -104,16 +108,20 @@ describe("pgDriver connections", () => {
     expect(tx.maxConnections).toBe(1);
     expect(tx.begin).toBeUndefined();
     await tx.query("begin", [], false);
+
     const [[pid]] = (await tx.query(
       "select pg_backend_pid()",
       [],
       true,
     )) as number[][];
+
     // the same connection for every statement of the transaction
     expect(
       (await tx.query("select pg_backend_pid()", [], true)) as number[][],
     ).toEqual([[pid]]);
+
     await tx.query("rollback", [], false);
+
     const total = pool.totalCount;
     tx.release(false);
     // kept in the pool
@@ -131,6 +139,7 @@ describe("pgDriver connections", () => {
   test("a single client runs one statement at a time and has no begin", async () => {
     const client = new Client({ connectionString: url });
     await client.connect();
+
     try {
       const driver = pgDriver(asPg(client));
       expect(driver.maxConnections).toBe(1);
@@ -147,6 +156,7 @@ describe("toDriver", () => {
     const driver: Driver = {
       query: async (_sql, _params, _returning) => 0,
     };
+
     expect(toDriver(driver)).toBe(driver);
   });
 
@@ -154,6 +164,7 @@ describe("toDriver", () => {
     const db = drizzle({ client: pool, relations });
     const driver = toDriver(db);
     expect(driver.maxConnections).toBe(3);
+
     expect(await driver.query("select 'via drizzle'", [], true)).toEqual([
       ["via drizzle"],
     ]);
@@ -173,6 +184,7 @@ describe("toDriver", () => {
   test("anything else is refused", () => {
     const message =
       "rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`";
+
     expect(() => toDriver(undefined)).toThrow(message);
     expect(() => toDriver({})).toThrow(message);
     expect(() => toDriver({ $client: {} })).toThrow(message);

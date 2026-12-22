@@ -14,17 +14,23 @@ use crate::Error;
 pub enum ScalarKind {
     String,
     Int,
+
     /// 64 bit integers, the `BigInt` scalar.
     BigInt,
+
     Float,
     Boolean,
     Json,
+
     /// A point in time, ISO 8601 text.
     DateTime,
+
     /// A calendar date, `YYYY-MM-DD`.
     Date,
+
     /// One of [`Meta::enums`], by index.
     Enum(usize),
+
     /// A primary or foreign key: `ID`, sent as a string whatever the
     /// column's type.
     Id,
@@ -73,6 +79,7 @@ impl ScalarKind {
 pub struct EnumMeta {
     /// The GraphQL type name, e.g. `MoodEnum`.
     pub name: String,
+
     pub values: Vec<String>,
 }
 
@@ -80,13 +87,17 @@ pub struct EnumMeta {
 pub struct ColumnMeta {
     /// Index of the field in the Toasty model.
     pub index: usize,
+
     pub name: String,
     pub ty: Type,
     pub kind: ScalarKind,
+
     /// Holds an array of `kind`.
     pub list: bool,
+
     /// Plain text that fuzzy search can look at.
     pub text: bool,
+
     pub nullable: bool,
     pub primary_key: bool,
 }
@@ -110,10 +121,13 @@ pub struct RelationMeta {
     pub target: ModelId,
     pub many: bool,
     pub nullable: bool,
+
     /// Fields on this model whose values identify the related rows.
     pub source_fields: Vec<usize>,
+
     /// The matching fields on the target model.
     pub target_fields: Vec<usize>,
+
     /// Which of those rows count as related, e.g. only published posts.
     pub filter: Option<Expr>,
 }
@@ -128,12 +142,16 @@ impl RelationMeta {
 #[derive(Debug, Clone)]
 pub struct ModelMeta {
     pub id: ModelId,
+
     /// The name the host addresses the model by, e.g. `users`.
     pub name: String,
+
     pub columns: Vec<ColumnMeta>,
     pub relations: Vec<RelationMeta>,
+
     /// Field indices of the primary key.
     pub primary_key: Vec<usize>,
+
     /// Number of Toasty fields, relations included.
     pub field_count: usize,
 }
@@ -165,6 +183,7 @@ pub struct Meta {
 pub struct ColumnHints {
     /// Kind per (model, field index), when it differs from the Toasty type.
     pub kinds: HashMap<(ModelId, usize), ScalarKind>,
+
     pub enums: Vec<EnumMeta>,
 }
 
@@ -179,6 +198,7 @@ impl ModelMeta {
             match &field.ty {
                 FieldTy::Primitive(p) => {
                     let kind = hints.kinds.get(&(id, index)).copied().unwrap_or_else(|| ScalarKind::from_type(&p.ty));
+
                     columns.push(ColumnMeta {
                         index,
                         name,
@@ -192,6 +212,7 @@ impl ModelMeta {
                 }
                 FieldTy::BelongsTo(bt) => {
                     let keys = &bt.foreign_key.fields;
+
                     relations.push(RelationMeta {
                         index,
                         name,
@@ -209,7 +230,9 @@ impl ModelMeta {
                     let FieldTy::BelongsTo(bt) = &pair.ty else {
                         return Err(Error::new(format!("the pair of `{name}` is not a belongs-to relation")));
                     };
+
                     let keys = &bt.foreign_key.fields;
+
                     relations.push(RelationMeta {
                         index,
                         name,
@@ -225,7 +248,9 @@ impl ModelMeta {
                 _ => {}
             }
         }
+
         mark_keys(&mut columns, &relations);
+
         Ok(Self {
             id,
             name,
@@ -248,10 +273,13 @@ impl Meta {
             let name = names.get(&model.id()).cloned().unwrap_or_else(|| model.name().snake_case());
             models.push(ModelMeta::read(schema, root, name, hints)?);
         }
+
         models.sort_by_key(|m| m.id.0);
+
         if models.iter().enumerate().any(|(i, m)| m.id.0 != i) {
             return Err(Error::new("embedded models are not supported yet"));
         }
+
         let by_name = models.iter().map(|m| (m.name.clone(), m.id)).collect();
         Ok(Self { models, by_name, enums: hints.enums.clone() })
     }
@@ -288,6 +316,7 @@ impl Meta {
             .iter_mut()
             .find(|r| r.name == name)
             .ok_or_else(|| Error::new(format!("unknown relation `{name}` on `{}`", m.name)))?;
+
         // the row a key points at may not match
         relation.nullable = !relation.many;
         relation.filter = Some(filter);

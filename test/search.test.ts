@@ -12,12 +12,14 @@ const author = pg.pgTable("author", {
   bio: pg.text(),
   born: pg.integer(),
 });
+
 const book = pg.pgTable("book", {
   id: pg.text().primaryKey(),
   title: pg.text().notNull(),
   blurb: pg.text(),
   authorId: pg.text().notNull(),
 });
+
 const relations = defineRelations({ author, book }, (r) => ({
   book: {
     author: r.one.author({
@@ -41,9 +43,11 @@ const DDL = `
 `;
 
 type Columns = "id" | "name" | "bio" | "born";
+
 type Options = {
   authorSearch?: false | { columns: Columns[] };
   bookSearch?: false | { columns: ("id" | "title" | "blurb" | "authorId")[] };
+
   /** the author columns the caller may read; all without */
   authorColumns?: Columns[];
 };
@@ -60,6 +64,7 @@ async function makeInstance({
   } else {
     r.abilityBuilder.author.allow("read");
   }
+
   r.abilityBuilder.book.allow("read");
   r.implementObject({ table: "author", search: authorSearch });
   r.implementObject({ table: "book", search: bookSearch });
@@ -70,6 +75,7 @@ async function makeInstance({
 
 const runner = async (options: Options = {}) => {
   const r = await makeInstance(options);
+
   return (query: string, variables: Record<string, unknown> = {}) =>
     r.execute({ query, variables }, {}) as Promise<any>;
 };
@@ -83,6 +89,7 @@ describe("search", () => {
     const result = await (await runner())(BOOKS, {
       search: { term: "The Dispossessed" },
     });
+
     expect(result.errors).toBeUndefined();
     expect(result.data.books[0].id).toBe("b1");
   });
@@ -92,6 +99,7 @@ describe("search", () => {
       `query ($search: BookSearchInputArgument) { books(search: $search, limit: 2) { id author { id } } }`,
       { search: { term: "Small Gods" } },
     );
+
     expect(result.errors).toBeUndefined();
     expect(result.data.books[0]).toEqual({ id: "b3", author: { id: "a2" } });
   });
@@ -100,6 +108,7 @@ describe("search", () => {
     const result = await (await runner())(
       `{ books(search: { term: "Small Gods" }, orderBy: { authorId: desc }) { id } }`,
     );
+
     expect(result.errors).toBeUndefined();
     expect(ids(result.data.books)).toEqual(["b3", "b2"]);
   });
@@ -116,6 +125,7 @@ describe("search", () => {
       )(BOOKS, {
         search: { term: "A tortoise and a prophet" },
       });
+
       expect(result.errors).toBeUndefined();
       expect(result.data.books).toEqual([]);
     });
@@ -126,6 +136,7 @@ describe("search", () => {
       )(BOOKS, {
         search: { term: "Small Gods" },
       });
+
       expect(ids(result.data.books)).toEqual(["b3"]);
     });
 
@@ -136,8 +147,10 @@ describe("search", () => {
         `query ($search: BookSearchInputArgument) { authors { books(search: $search) { id } } }`,
         { search: { term: "An anarchist moon" } },
       );
+
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toHaveLength(2);
+
       for (const a of result.data.authors) {
         expect(a.books).toEqual([]);
       }
@@ -148,14 +161,18 @@ describe("search", () => {
         authorSearch: { columns: ["name", "bio"] },
         authorColumns: ["id", "name"],
       });
+
       const byBio = await run(AUTHORS, {
         search: { term: "Wrote about a flat world" },
       });
+
       expect(byBio.errors).toBeUndefined();
       expect(byBio.data.authors).toEqual([]);
+
       const byName = await run(AUTHORS, {
         search: { term: "Terry Pratchett" },
       });
+
       expect(ids(byName.data.authors)).toEqual(["a2"]);
     });
 
@@ -166,6 +183,7 @@ describe("search", () => {
           authorColumns: ["id", "name"],
         })
       )(AUTHORS, { search: { term: "Wrote about a flat world" } });
+
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toEqual([]);
     });
@@ -176,6 +194,7 @@ describe("search", () => {
       const result = await (await runner())(BOOKS, {
         search: { term: "Small Gods", fields: ["title"] },
       });
+
       expect(result.errors).toBeUndefined();
       expect(ids(result.data.books)).toEqual(["b3"]);
     });
@@ -184,6 +203,7 @@ describe("search", () => {
       const result = await (await runner())(
         `{ books(search: { term: "Small Gods", fields: [blurb] }) { id } }`,
       );
+
       expect(result.errors).toBeUndefined();
       expect(ids(result.data.books)).toEqual(["b2"]);
     });
@@ -197,6 +217,7 @@ describe("search", () => {
           fields: ["title", "blurb"],
         },
       });
+
       expect(result.errors?.[0]?.message).toMatch(/blurb/);
     });
 
@@ -207,6 +228,7 @@ describe("search", () => {
           search: { term: "Wrote about a flat world", fields: ["bio"] },
         },
       );
+
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toEqual([]);
     });
@@ -215,6 +237,7 @@ describe("search", () => {
       const result = await (await runner())(BOOKS, {
         search: { term: "Small Gods", fields: [] },
       });
+
       expect(result.errors).toBeUndefined();
       expect(result.data.books).toEqual([]);
     });
@@ -224,6 +247,7 @@ describe("search", () => {
         `query ($search: BookSearchInputArgument) { authors(where: { id: { eq: "a1" } }) { books(search: $search) { id } } }`,
         { search: { term: "Small Gods", fields: ["title"] } },
       );
+
       expect(result.errors).toBeUndefined();
       // b2 has it only in its blurb
       expect(result.data.authors[0].books).toEqual([]);
@@ -271,9 +295,11 @@ describe("search", () => {
       expect(all).toMatch(
         /enum AuthorSearchFieldEnum \{\s*id\s*name\s*bio\s*\}/,
       );
+
       const some = (
         await makeInstance({ authorSearch: { columns: ["name"] } })
       ).sdl();
+
       expect(some).toMatch(/enum AuthorSearchFieldEnum \{\s*name\s*\}/);
     });
   });

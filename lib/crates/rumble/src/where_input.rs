@@ -23,6 +23,7 @@ use crate::value::from_gql_as;
 ///   needs the columns the relation joins on to be exposed
 pub struct Guard {
     pub abilities: HashMap<ModelId, Arc<Resolved>>,
+
     /// Columns hidden from an AI caller: filtering or sorting by them is
     /// refused, not just matched against nothing, so the caller learns why.
     pub hidden: HashMap<ModelId, Vec<usize>>,
@@ -34,11 +35,13 @@ impl Guard {
         if self.hidden.get(&model).is_some_and(|h| h.contains(&index)) {
             let m = meta.model(model);
             let name = m.columns.iter().find(|c| c.index == index).map(|c| c.name.as_str()).unwrap_or("?");
+
             return Err(Error::forbidden(format!(
                 "cannot {what} by `{name}` of `{}`: it is hidden from AI callers",
                 m.name
             )));
         }
+
         Ok(())
     }
 
@@ -72,6 +75,7 @@ pub fn visible(ability: &Resolved, index: usize) -> Expr {
             if mask.guaranteed[index] {
                 return filter::always();
             }
+
             filter::or(mask.groups.iter().filter(|(_, cols)| cols.contains(&index)).map(|(f, _)| f.clone()).collect())
         }
     }
@@ -80,6 +84,7 @@ pub fn visible(ability: &Resolved, index: usize) -> Expr {
 /// The models a where input reaches, so their abilities can be resolved first.
 pub fn models_used(meta: &Meta, model: ModelId, input: &Gql, out: &mut HashSet<ModelId>) {
     out.insert(model);
+
     let Gql::Object(fields) = input else { return };
     let m = meta.model(model);
     for (key, value) in fields {
@@ -106,12 +111,14 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
     let Gql::Object(fields) = input else {
         return Ok(filter::always());
     };
+
     let m = meta.model(model);
     let mut operands = Vec::new();
     for (key, value) in fields {
         if matches!(value, Gql::Null) {
             continue;
         }
+
         let key = key.as_str();
         match key {
             "AND" => operands.push(filter::and(list(value, |v| to_guarded_expr(meta, model, v, guard))?)),
@@ -120,6 +127,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
             _ => {
                 if let Some(column) = m.column(key) {
                     guard.usable(model, meta, column.index, "filter")?;
+
                     let path = Path::field(model, column.index);
                     operands.push(filter::and(vec![
                         guard.visible(model, column.index),
@@ -132,6 +140,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                         guard.visible_all(r.target, &r.target_fields),
                         r.rows(),
                     ]);
+
                     let path = Path::field(model, r.index);
                     let related = if r.many {
                         filter::any(path, r.target, inner)
@@ -140,6 +149,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                         query.single = false;
                         Expr::in_subquery(path.into_stmt(), query)
                     };
+
                     operands.push(filter::and(vec![guard.visible_all(model, &r.source_fields), related]));
                 } else {
                     return Err(Error::new(format!("unknown field `{key}` in the where argument of `{}`", m.name)));
@@ -147,6 +157,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
             }
         }
     }
+
     Ok(filter::and(operands))
 }
 
@@ -179,6 +190,7 @@ fn same_elements(path: Path, value: toasty_core::stmt::Value) -> Expr {
         toasty_core::stmt::Value::List(items) => items.len() as i64,
         _ => 1,
     };
+
     filter::and(vec![
         Expr::array_is_superset(path.clone().into_stmt(), value.clone()),
         Expr::array_is_superset(value, path.clone().into_stmt()),
@@ -193,11 +205,13 @@ pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, E
     let Gql::Object(ops) = value else {
         return Ok(filter::compare(path.clone(), Op::Eq, one(value)?));
     };
+
     let mut operands = Vec::new();
     for (op, arg) in ops {
         if matches!(arg, Gql::Null) {
             continue;
         }
+
         let p = || path.clone();
         operands.push(match op.as_str() {
             "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => filter::compare(p(), Op::parse(op.as_str())?, one(arg)?),
@@ -229,5 +243,6 @@ pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, E
             other => return Err(Error::new(format!("unknown filter operator `{other}`"))),
         });
     }
+
     Ok(filter::and(operands))
 }

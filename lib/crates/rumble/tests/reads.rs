@@ -24,6 +24,7 @@ fn database(name: &str, ddl: &str) -> String {
     let url = database_url();
     let psql =
         |url: &str, sql: &str| std::process::Command::new("psql").arg(url).arg("-Atc").arg(sql).output().unwrap();
+
     CLEAN.call_once(|| {
         let out = psql(&url, "select datname from pg_database where datname like 'rumble\\_rs\\_test\\_rd\\_%'");
         for db in String::from_utf8_lossy(&out.stdout).lines() {
@@ -33,10 +34,12 @@ fn database(name: &str, ddl: &str) -> String {
             }
         }
     });
+
     let db = format!("rumble_rs_test_rd_{name}_{}", std::process::id());
     let _ = psql(&url, &format!("drop database if exists {db} with (force)"));
     let out = psql(&url, &format!("create database {db}"));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
     let url = format!("{}/{db}", &url[..url.rfind('/').unwrap()]);
     let out = psql(&url, ddl);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -103,6 +106,7 @@ fn same(got: &Json, want: &Json) {
     if got == want {
         return;
     }
+
     let mut diffs = vec![];
     if let (Some(g), Some(w)) = (got.as_array(), want.as_array()) {
         for (i, (g, w)) in g.iter().zip(w).enumerate() {
@@ -113,6 +117,7 @@ fn same(got: &Json, want: &Json) {
             }
         }
     }
+
     panic!("{got} != {want}\n{}", diffs.join("\n"));
 }
 
@@ -136,6 +141,7 @@ mod recorder {
 
     #[derive(Default, Clone)]
     pub struct Recorder(Arc<Mutex<Vec<Span>>>);
+
     struct Seq(u64);
     struct Fields<'a>(&'a mut HashMap<String, String>);
 
@@ -143,6 +149,7 @@ mod recorder {
         fn record_str(&mut self, field: &Field, value: &str) {
             self.0.insert(field.name().into(), value.into());
         }
+
         fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
             self.0.insert(field.name().into(), format!("{value:?}"));
         }
@@ -159,6 +166,7 @@ mod recorder {
             spans.push(Span { seq, parent, name: attrs.metadata().name(), fields });
             span.extensions_mut().insert(Seq(seq));
         }
+
         fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
             let seq = ctx.span(id).unwrap().extensions().get::<Seq>().unwrap().0;
             values.record(&mut Fields(&mut self.0.lock().unwrap()[seq as usize].fields));
@@ -167,6 +175,7 @@ mod recorder {
 
     pub fn global() -> &'static Recorder {
         static RECORDER: OnceLock<Recorder> = OnceLock::new();
+
         RECORDER.get_or_init(|| {
             let recorder = Recorder::default();
             tracing::subscriber::set_global_default(tracing_subscriber::registry().with(recorder.clone())).unwrap();
@@ -185,12 +194,14 @@ mod recorder {
             else {
                 return vec![];
             };
+
             let mut out = vec![root.clone()];
             for s in spans.iter().skip(root.seq as usize + 1) {
                 if s.parent.is_some_and(|p| out.iter().any(|o| o.seq == p)) {
                     out.push(s.clone());
                 }
             }
+
             out
         }
 
@@ -281,6 +292,7 @@ const THING_FIELDS: &str = "id small big real double price flag name uid doc doc
 async fn things(name: &str) -> rumble::Engine {
     let mut b = builder(name, THINGS_DDL, THINGS).await;
     expose(&mut b, &[("things", "Thing")]);
+
     let things = b.model("things").unwrap();
     b.abilities.allow(things, vec!["read".into()]);
     b.finish().unwrap()
@@ -294,6 +306,7 @@ async fn column_types_map_to_graphql_types() {
         let i = &sdl[sdl.find(head).unwrap_or_else(|| panic!("no {head}"))..];
         i[..i.find('}').unwrap()].to_string()
     };
+
     let ty = block("type Thing {");
     for (field, gql) in [
         ("id", "ID!"),
@@ -324,10 +337,12 @@ async fn column_types_map_to_graphql_types() {
     ] {
         assert!(ty.contains(&format!("\t{field}: {gql}\n")), "{field}: {gql} in {ty}");
     }
+
     assert_eq!(
         block("enum MoodEnum {").split_whitespace().skip(3).collect::<Vec<_>>(),
         ["SAD", "OK", "HAPPY"].map(str::to_lowercase)
     );
+
     // operators follow the kinds: ordered kinds compare, strings match
     // patterns, arrays test elements
     let ops = |input: &str| -> Vec<String> {
@@ -338,6 +353,7 @@ async fn column_types_map_to_graphql_types() {
             .filter(|l| !l.is_empty())
             .collect()
     };
+
     let base = ["eq", "ne", "in", "notIn", "isNull", "isNotNull"];
     let ordered = ["gt", "gte", "lt", "lte"];
     let patterns = ["like", "ilike", "notLike", "notIlike"];
@@ -347,9 +363,11 @@ async fn column_types_map_to_graphql_types() {
         v.sort();
         v
     };
+
     let mut got = ops("StringWhereInputArgument");
     got.sort();
     assert_eq!(got, sorted([&base[..], &ordered, &patterns, &logic].concat()));
+
     for input in [
         "IntWhereInputArgument",
         "BigIntWhereInputArgument",
@@ -361,6 +379,7 @@ async fn column_types_map_to_graphql_types() {
         got.sort();
         assert_eq!(got, sorted([&base[..], &ordered, &logic].concat()), "{input}");
     }
+
     for input in
         ["BooleanWhereInputArgument", "JSONWhereInputArgument", "MoodEnumWhereInputArgument", "IDWhereInputArgument"]
     {
@@ -368,11 +387,14 @@ async fn column_types_map_to_graphql_types() {
         got.sort();
         assert_eq!(got, sorted([&base[..], &logic].concat()), "{input}");
     }
+
     let mut got = ops("StringArrayWhereInputArgument");
     got.sort();
     assert_eq!(got, sorted([&base[..], &["arrayContains", "arrayContained", "arrayOverlaps"], &logic].concat()));
+
     let arrays = block("input StringArrayWhereInputArgument {");
     assert!(arrays.contains("eq: [String!]\n") && arrays.contains("in: [[String!]!]"), "{arrays}");
+
     let thing_where = block("input ThingWhereInputArgument {");
     for (field, input) in
         [("id", "ID"), ("moods", "MoodEnumArray"), ("at", "DateTime"), ("nums", "IntArray"), ("price", "Float")]
@@ -390,12 +412,14 @@ async fn values_read_back_in_one_statement() {
         &format!("{{ things(where: {{id: {{in: [1, 2]}}}}, orderBy: {{id: asc}}) {{ {THING_FIELDS} }} }}"),
     )
     .await;
+
     assert!(fallbacks.is_empty(), "{fallbacks:?}");
     assert_eq!(sql.len(), 1, "{sql:?}");
     // timestamps as ISO 8601 in UTC, per element in arrays
     assert!(sql[0].contains(r#"to_char(r1."at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#), "{}", sql[0]);
     assert!(sql[0].contains(r#"to_char(r1."atz" AT TIME ZONE 'UTC'"#), "{}", sql[0]);
     assert!(sql[0].contains(r#"unnest(r1."stamps") WITH ORDINALITY"#), "{}", sql[0]);
+
     same(
         &data["things"],
         &json!([{
@@ -438,6 +462,7 @@ async fn null_converted_columns_read_as_null() {
     let r = things("types_null_converted").await;
     let res =
         r.execute(r.session(Arc::new(())), r#"{ thing(id: "3") { uid doc docb day clock span ip price } }"#).await;
+
     let data = serde_json::to_value(&res.data).unwrap();
     assert_eq!(
         data["thing"],
@@ -480,10 +505,12 @@ async fn check_filters(r: &rumble::Engine, list: &str, cases: &[(&str, &[&str])]
         let data = serde_json::to_value(&res.data).unwrap();
         let got: Vec<String> =
             data[list].as_array().into_iter().flatten().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+
         if !res.errors.is_empty() || got != *want {
             failed.push(format!("{filter}: got {got:?}, want {want:?} {:?}", res.errors));
         }
     }
+
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
@@ -504,6 +531,7 @@ async fn filters_compare_in_the_column_type() {
         ("{ doc: { isNull: true } }", &["3"]),
         ("{ uid: { isNotNull: true } }", &["1", "2"]),
     ];
+
     check_filters(&r, "things", cases).await;
 }
 
@@ -524,6 +552,7 @@ async fn array_filters() {
         ("{ nums: { arrayContained: [1, 2, 3, 4] } }", &["1", "2"]),
         ("{ nums: { eq: [] } }", &["2"]),
     ];
+
     check_filters(&r, "things", cases).await;
 }
 
@@ -653,7 +682,9 @@ async fn fallback_mode_reads_level_by_level() {
             "{ users(orderBy: {rank: asc}, limit: 1) { name posts(orderBy: {rank: asc}) { id } } }",
         )
         .await;
+
         assert_eq!(data["users"], json!([{ "name": "Ada", "posts": [{ "id": "p1" }, { "id": "p2" }] }]));
+
         match mode {
             Mode::Planned => {
                 assert!(fallbacks.is_empty(), "{fallbacks:?}");
@@ -786,6 +817,7 @@ async fn check_other_filters(mode: Mode) {
     for list in ["users", "comments", "profiles"] {
         let cases: Vec<(&str, &[&str])> =
             OTHER_FILTERS.iter().filter(|(l, _, _)| *l == list).map(|(_, f, ids)| (*f, *ids)).collect();
+
         check_filters(&r, list, &cases).await;
     }
 }
@@ -885,6 +917,7 @@ async fn check_reads(mode: Mode) {
             failed.push(format!("{query}\n  got  {got}\n  want {want}\n  {:?}", res.errors));
         }
     }
+
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -903,15 +936,19 @@ async fn a_planned_read_selects_what_it_needs() {
     let r = blog("plan_columns", Mode::Planned).await;
     let (_, sql, _) =
         traced(&r, "PlanColumns", "{ posts(limit: 2, orderBy: {rank: asc}) { title author { name } } }").await;
+
     assert_eq!(sql.len(), 1, "{sql:?}");
+
     let sql = &sql[0];
     // the post's key, the asked title and the column the author joins on
     for col in [r#"r1."id""#, r#"r1."title""#, r#"r1."owner_id""#] {
         assert!(sql.contains(col), "{col} in {sql}");
     }
+
     for col in ["\"body\"", "\"views\"", "\"labels\"", "\"email\"", "\"age\""] {
         assert!(!sql.contains(col), "{col} not in {sql}");
     }
+
     assert!(sql.contains(r#"(SELECT t.r FROM (SELECT json_build_array(r2."id", r2."name") AS r"#), "{sql}");
     assert!(sql.contains(r#"r2."id" = r1."owner_id""#), "{sql}");
     assert!(sql.contains("row_number() OVER (ORDER BY r1.\"rank\" ASC)"), "{sql}");
@@ -928,9 +965,11 @@ async fn a_planned_read_selects_what_it_needs() {
     let mut b = blog_builder("plan_custom").await;
     allow_all(&mut b, Mode::Planned);
     object_field(&mut b, "posts", "shout", |parent| json!(parent["title"].as_str().unwrap().to_uppercase()));
+
     let r = b.finish().unwrap();
     let (data, sql, _) = traced(&r, "PlanCustom", r#"{ post(id: "p1") { shout } }"#).await;
     assert_eq!(data, json!({ "post": { "shout": "HELLO WORLD" } }));
+
     for col in ["\"body\"", "\"views\"", "\"labels\"", "\"rating\""] {
         assert!(sql[0].contains(col), "{col} in {}", sql[0]);
     }
@@ -942,6 +981,7 @@ async fn default_limit_caps_lists_unless_asked_for_more() {
         let mut b = blog_builder(&format!("default_limit_{mode:?}").to_lowercase()).await;
         allow_all(&mut b, mode);
         b.default_limit = Some(2);
+
         let r = b.finish().unwrap();
         let ids = |data: &Json| column(data, "posts", "id");
         assert_eq!(
@@ -949,7 +989,9 @@ async fn default_limit_caps_lists_unless_asked_for_more() {
             [json!("p1"), json!("p2")],
             "{mode:?}"
         );
+
         assert_eq!(ids(&run(&r, "{ posts(orderBy: {rank: asc}, limit: 3) { id } }").await).len(), 3, "{mode:?}");
+
         let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}) { id } } }"#).await;
         assert_eq!(data["post"]["comments"], json!([{ "id": "c1" }, { "id": "c2" }]), "{mode:?}");
     }
@@ -989,23 +1031,30 @@ fn columns(names: &[&str]) -> Option<Vec<String>> {
 async fn masked_blog(mode: Mode) -> rumble::Engine {
     let mut b = blog_builder(&format!("masked_{mode:?}").to_lowercase()).await;
     grant(&mut b, "users", Grant { columns: columns(&["id", "name", "rank"]), ..Default::default() });
+
     let admins = match mode {
         Mode::Planned => eq(&b, "users", &["admin"], true),
         Mode::Fallback => rank_between(&b, "users", 1, 1),
     };
+
     grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
+
     let first = rumble::filter::compare(path(&b, "users", &["rank"]), rumble::filter::Op::Le, rumble::Value::I32(2));
     grant(&mut b, "users", Grant { filter: Some(first), columns: columns(&["email"]), ..Default::default() });
     grant(&mut b, "posts", Grant { columns: columns(&["id", "title", "rank"]), ..Default::default() });
+
     let published = match mode {
         Mode::Planned => eq(&b, "posts", &["published"], true),
         Mode::Fallback => rumble::filter::or(vec![rank_between(&b, "posts", 1, 1), rank_between(&b, "posts", 3, 4)]),
     };
+
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
+
     for model in ["comments", "profiles"] {
         let id = b.model(model).unwrap();
         b.abilities.allow(id, vec!["read".into()]);
     }
+
     b.finish().unwrap()
 }
 
@@ -1013,7 +1062,9 @@ async fn check_masks(mode: Mode) {
     let r = masked_blog(mode).await;
     let (data, _, fallbacks) =
         traced(&r, &format!("Masks{mode:?}"), "{ users(orderBy: {rank: asc}) { id name email age tags } }").await;
+
     assert_eq!(fallbacks.is_empty(), mode == Mode::Planned, "{fallbacks:?}");
+
     assert_eq!(
         data["users"],
         json!([
@@ -1024,6 +1075,7 @@ async fn check_masks(mode: Mode) {
         ]),
         "{mode:?}"
     );
+
     // a hidden non-null column is an error, not a made up value
     let res = r.execute(r.session(Arc::new(())), r#"{ user(id: "u2") { name admin } }"#).await;
     assert_eq!(res.errors.len(), 1, "{mode:?}: {:?}", res.errors);
@@ -1041,7 +1093,9 @@ async fn check_masks(mode: Mode) {
         ("{ posts: { published: { eq: false } } }", &[]),
         ("{ posts: { title: { ilike: \"hello%\" } } }", &["u1"]),
     ];
+
     check_filters(&r, "users", cases).await;
+
     check_filters(&r, "posts", &[(r#"{ body: { isNull: true } }"#, &[]), ("{ author: { age: { gt: 18 } } }", &["p1"])])
         .await;
 
@@ -1051,6 +1105,7 @@ async fn check_masks(mode: Mode) {
         ["cannot sort by `age`: it is readable on some rows only"],
         "{mode:?}"
     );
+
     // unpublished posts hide their author, and are not among their author's posts
     let data = run(&r, "{ posts(orderBy: {rank: asc}) { id ownerId author { name } } }").await;
     assert_eq!(
@@ -1063,6 +1118,7 @@ async fn check_masks(mode: Mode) {
         ]),
         "{mode:?}"
     );
+
     let data = run(&r, r#"{ user(id: "u1") { posts { id } } }"#).await;
     assert_eq!(data["user"]["posts"], json!([{ "id": "p1" }]), "{mode:?}");
 }
@@ -1086,23 +1142,28 @@ async fn ability_limits_cap_reads() {
             Mode::Planned => None,
             Mode::Fallback => Some(rank_between(&b, "posts", 0, 100)),
         };
+
         grant(&mut b, "posts", Grant { filter: every.clone(), limit: Some(1), ..Default::default() });
         grant(&mut b, "posts", Grant { filter: every, limit: Some(3), ..Default::default() });
         // one grant without a limit lifts it
         grant(&mut b, "comments", Grant { limit: Some(1), ..Default::default() });
         grant(&mut b, "comments", Grant::default());
         grant(&mut b, "users", Grant { limit: Some(2), ..Default::default() });
+
         let r = b.finish().unwrap();
         let ids = |data: &Json, key: &str| column(data, key, "id").len();
         let data = run(&r, "{ posts(orderBy: {rank: asc}) { id } }").await;
         assert_eq!(ids(&data, "posts"), 3, "{mode:?}");
+
         assert_eq!(
             ids(&run(&r, "{ posts(limit: 10) { id } }").await, "posts"),
             3,
             "an ability limit beats a larger one asked for"
         );
+
         assert_eq!(ids(&run(&r, "{ posts(limit: 2) { id } }").await, "posts"), 2, "a smaller one asked for wins");
         assert_eq!(ids(&run(&r, "{ comments { id } }").await, "comments"), 5, "{mode:?}");
+
         // per parent row in relations
         let data = run(&r, "{ users(orderBy: {rank: asc}) { id comments(orderBy: {rank: asc}) { id } } }").await;
         assert_eq!(
@@ -1110,6 +1171,7 @@ async fn ability_limits_cap_reads() {
             json!([{ "id": "u1", "comments": [{ "id": "c3" }] }, { "id": "u2", "comments": [{ "id": "c1" }, { "id": "c5" }] }]),
             "{mode:?}"
         );
+
         let data = run(&r, r#"{ user(id: "u1") { posts(orderBy: {rank: desc}) { id } } }"#).await;
         assert_eq!(data["user"]["posts"], json!([{ "id": "p2" }, { "id": "p1" }]), "{mode:?}");
     }
@@ -1118,6 +1180,7 @@ async fn ability_limits_cap_reads() {
 #[test]
 fn limits_resolve_between_ability_request_and_default() {
     use rumble::loader::resolve_limit;
+
     assert_eq!(resolve_limit(None, None, None), None);
     assert_eq!(resolve_limit(None, Some(5), None), Some(5));
     assert_eq!(resolve_limit(Some(3), Some(5), None), Some(3));
@@ -1145,6 +1208,7 @@ async fn asking_for_exactly_the_ability_limit_reads_it() {
     let mut b = blog_builder("limit_equal").await;
     b.default_limit = Some(1);
     grant(&mut b, "posts", Grant { limit: Some(2), ..Default::default() });
+
     let r = b.finish().unwrap();
     assert_eq!(ids(&r, "{ posts(limit: 2) { id } }", "posts").await.len(), 2, "asked for the ability's limit");
 }
@@ -1160,22 +1224,28 @@ async fn rules_combine_by_registration_order() {
     // a bare allow first: everything, later rules don't narrow it
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
+
     let admins = eq(&b, "users", &["admin"], true);
     grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
+
     // a rule first: a later bare allow adds nothing
     let published = eq(&b, "posts", &["published"], false);
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
+
     let posts = b.model("posts").unwrap();
     b.abilities.allow(posts, vec!["read".into()]);
+
     // another action's rules don't count for reads
     let comments = b.model("comments").unwrap();
     b.abilities.allow(comments, vec!["delete".into()]);
+
     let r = b.finish().unwrap();
     assert_eq!(ids(&r, "{ users { id } }", "users").await.len(), 4);
     assert_eq!(ids(&r, "{ posts { id } }", "posts").await, ["p2"]);
     assert!(ids(&r, "{ comments { id } }", "comments").await.is_empty());
     assert_eq!(errors(&r, r#"{ comment(id: "c1") { id } }"#).await, ["comment not found"]);
     assert_eq!(errors(&r, r#"{ post(id: "p1") { id } }"#).await, ["post not found"]);
+
     // relations to rows the caller can't read are empty
     let data = run(&r, r#"{ user(id: "u1") { posts { id } comments { id } } }"#).await;
     assert_eq!(data["user"], json!({ "posts": [{ "id": "p2" }], "comments": [] }));
@@ -1185,6 +1255,7 @@ async fn rules_combine_by_registration_order() {
 async fn dynamic_rules_answer_per_request() {
     #[derive(Clone)]
     struct Me(Option<&'static str>);
+
     let mut b = blog_builder("dynamic").await;
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
@@ -1196,8 +1267,10 @@ async fn dynamic_rules_answer_per_request() {
         rule,
         Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
             let owner = owner.clone();
+
             Box::pin(async move {
                 let me = ctx.downcast_ref::<Me>().unwrap().0;
+
                 Ok(match me {
                     Some("u1") => rumble::Outcome::Allow,
                     Some(id) => {
@@ -1209,6 +1282,7 @@ async fn dynamic_rules_answer_per_request() {
             })
         })),
     );
+
     // users: an Option<Expr> answer, `None` denies
     let admins = eq(&b, "users", &["admin"], true);
     let rule = b.abilities.allow(users, vec!["read".into()]);
@@ -1216,36 +1290,43 @@ async fn dynamic_rules_answer_per_request() {
         rule,
         Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
             let admins = admins.clone();
+
             Box::pin(async move {
                 let me = ctx.downcast_ref::<Me>().unwrap().0;
                 Ok(me.map(|_| admins).into())
             })
         })),
     );
+
     // comments: a failing rule fails the read
     let rule = b.abilities.allow(comments, vec!["read".into()]);
     b.abilities.set(
         rule,
         Rule::Dynamic(Arc::new(|_| Box::pin(async { Err(rumble::Error::new("the rule service is down")) }))),
     );
+
     let r = b.finish().unwrap();
     let as_user = |me: Option<&'static str>| r.session(Arc::new(Me(me)));
     let list = |me, query: &'static str| {
         let s = as_user(me);
         let r = &r;
+
         async move {
             let res = r.execute(s, query).await;
             assert!(res.errors.is_empty(), "{:?}", res.errors);
             serde_json::to_value(&res.data).unwrap()
         }
     };
+
     assert_eq!(column(&list(Some("u1"), "{ posts { id } }").await, "posts", "id").len(), 4);
     assert_eq!(column(&list(Some("u2"), "{ posts { id } }").await, "posts", "id"), [json!("p3")]);
     assert!(column(&list(None, "{ posts { id } }").await, "posts", "id").is_empty());
     assert_eq!(column(&list(Some("u2"), "{ users { id } }").await, "users", "id"), [json!("u1")]);
     assert!(column(&list(None, "{ users { id } }").await, "users", "id").is_empty());
+
     let res = r.execute(as_user(Some("u1")), "{ comments { id } }").await;
     assert_eq!(res.errors[0].message, "the rule service is down");
+
     // a rule is resolved once per request, whatever reads it
     let data = list(Some("u2"), r#"{ users { posts { id } } }"#).await;
     assert_eq!(data["users"], json!([{ "posts": [] }]), "u2 reads u1 but not u1's posts");
@@ -1255,6 +1336,7 @@ async fn dynamic_rules_answer_per_request() {
 async fn an_ability_naming_an_unknown_column_fails_reads() {
     let mut b = blog_builder("unknown_column").await;
     grant(&mut b, "users", Grant { columns: columns(&["id", "nickname"]), ..Default::default() });
+
     let r = b.finish().unwrap();
     assert_eq!(errors(&r, "{ users { id } }").await, ["unknown column `nickname` in an ability of `users`"]);
 }
@@ -1269,6 +1351,7 @@ fn app_filter(b: &mut Builder, model: &str, seen: Arc<std::sync::Mutex<Vec<Json>
         Arc::new(move |_ctx, rows: rumble::FilterRows| {
             let rows = rows.json();
             seen.lock().unwrap().extend(rows.iter().cloned());
+
             let kept = rows.iter().enumerate().filter(|(_, r)| keep(r)).map(|(i, _)| i).collect();
             Box::pin(async move { Ok(kept) })
         }),
@@ -1280,13 +1363,16 @@ async fn application_filters_see_whole_rows_and_page_after_filtering() {
     for mode in [Mode::Planned, Mode::Fallback] {
         let mut b = blog_builder(&format!("app_filters_{mode:?}").to_lowercase()).await;
         allow_all(&mut b, mode);
+
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         app_filter(&mut b, "comments", seen.clone(), |c| c["text"] != "nice");
         app_filter(&mut b, "posts", Arc::new(Default::default()), |p| p["views"].as_i64().unwrap() < 1000);
+
         let r = b.finish().unwrap();
 
         let data = run(&r, "{ comments(orderBy: {rank: asc}) { id } }").await;
         assert_eq!(column(&data, "comments", "id"), ["c2", "c3", "c4", "c5"].map(|s| json!(s)), "{mode:?}");
+
         // the filter saw every column, though only the id was asked for
         let first = seen.lock().unwrap()[0].clone();
         assert_eq!(
@@ -1298,16 +1384,20 @@ async fn application_filters_see_whole_rows_and_page_after_filtering() {
         // relation pages count the rows the filters kept
         let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}, limit: 1) { id } } }"#).await;
         assert_eq!(data["post"]["comments"], json!([{ "id": "c2" }]), "{mode:?}");
+
         let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}, offset: 1) { id } } }"#).await;
         assert_eq!(data["post"]["comments"], json!([{ "id": "c5" }]), "{mode:?}");
+
         // deeper levels are filtered too
         let data =
             run(&r, r#"{ user(id: "u2") { comments(orderBy: {rank: asc}) { id post { id } } posts { id } } }"#).await;
+
         assert_eq!(
             data["user"],
             json!({ "comments": [{ "id": "c5", "post": { "id": "p1" } }], "posts": [] }),
             "{mode:?}"
         );
+
         // a filtered row of a non-null belongs-to is missing: an error, not a made up row
         let res = r.execute(r.session(Arc::new(())), r#"{ user(id: "u1") { comments { post { id } } } }"#).await;
         assert_eq!(res.errors.len(), 1, "{mode:?}");
@@ -1321,12 +1411,14 @@ async fn application_filters_see_whole_rows_and_page_after_filtering() {
 async fn a_failing_application_filter_fails_the_read() {
     let mut b = blog_builder("app_filter_fails").await;
     allow_all(&mut b, Mode::Planned);
+
     let users = b.model("users").unwrap();
     b.abilities.app_filter(
         users,
         vec!["read".into()],
         Arc::new(|_ctx, _rows| Box::pin(async { Err(rumble::Error::new("filter broke")) })),
     );
+
     let r = b.finish().unwrap();
     assert_eq!(errors(&r, "{ users { id } }").await, ["filter broke"]);
     assert_eq!(errors(&r, r#"{ post(id: "p1") { author { id } } }"#).await, ["filter broke"]);
@@ -1336,37 +1428,48 @@ async fn a_failing_application_filter_fails_the_read() {
 async fn what_is_hidden_from_ai_callers() {
     #[derive(Clone)]
     struct Ai(bool);
+
     let mut b = blog_builder("ai_hidden").await;
     allow_all(&mut b, Mode::Planned);
+
     let users = b.model("users").unwrap();
     let profiles = b.model("profiles").unwrap();
     b.abilities.hide_from_ai(users, columns(&["email"]));
     b.abilities.hide_from_ai(users, columns(&["age"]));
     b.abilities.hide_from_ai(profiles, None);
     b.ai_detect = Some(Arc::new(|ctx: &rumble::Ctx| ctx.downcast_ref::<Ai>().is_some_and(|a| a.0)));
+
     let r = b.finish().unwrap();
     let query = r#"{ user(id: "u1") { name email age profile { bio } } }"#;
     let res = r.execute(r.session(Arc::new(Ai(false))), query).await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
+
     assert_eq!(
         serde_json::to_value(&res.data).unwrap()["user"],
         json!({ "name": "Ada", "email": "ada@x", "age": 36, "profile": { "bio": "loves math" } })
     );
+
     let ai = || r.session(Arc::new(Ai(true)));
     assert!(ai().is_ai());
+
     let res = r.execute(ai(), query).await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
+
     assert_eq!(
         serde_json::to_value(&res.data).unwrap()["user"],
         json!({ "name": "Ada", "email": null, "age": null, "profile": null })
     );
+
     // filtering or sorting by what is hidden is refused, not matched against nothing
     let res = r.execute(ai(), r#"{ users(where: {email: {eq: "ada@x"}}) { id } }"#).await;
     assert_eq!(res.errors[0].message, "cannot filter by `email` of `users`: it is hidden from AI callers");
+
     let res = r.execute(ai(), "{ users(orderBy: {age: asc}) { id } }").await;
     assert_eq!(res.errors[0].message, "cannot sort by `age` of `users`: it is hidden from AI callers");
+
     let res = r.execute(ai(), r#"{ posts(where: {author: {email: {isNull: false}}}) { id } }"#).await;
     assert_eq!(res.errors[0].message, "cannot filter by `email` of `users`: it is hidden from AI callers");
+
     let res = r.execute(ai(), "{ profiles { id } }").await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
     assert_eq!(serde_json::to_value(&res.data).unwrap(), json!({ "profiles": [] }));
@@ -1392,26 +1495,33 @@ async fn hiding_keys_or_unknown_columns_from_ai_is_refused() {
 /// `Post::fields().author().admin().eq(true)`.
 fn relational_rules(b: &mut Builder, mode: Mode) {
     use rumble::filter::{self, Op};
+
     // posts of admins, through a belongs-to
     let admin_author = eq(b, "posts", &["author", "admin"], true);
     grant(b, "posts", Grant { filter: Some(admin_author), ..Default::default() });
+
     // comments on posts by Ada, two belongs-to steps, value first
     let ada =
         rumble::Expr::eq(rumble::Value::from("Ada"), path(b, "comments", &["post", "author", "name"]).into_stmt());
+
     grant(b, "comments", Grant { filter: Some(ada), ..Default::default() });
+
     // users with an unpublished post, through a has-many
     let posts = b.model("posts").unwrap();
     let unpublished = filter::any(path(b, "users", &["posts"]), posts, eq(b, "posts", &["published"], false));
     grant(b, "users", Grant { filter: Some(unpublished), ..Default::default() });
+
     // users whose posts all have views below 1000: u1, and u3 and u4 without posts
     let low = filter::compare(path(b, "posts", &["views"]), Op::Lt, rumble::Value::I64(1000));
     let all_low = filter::all(path(b, "users", &["posts"]), posts, low);
     grant(b, "users", Grant { filter: Some(all_low), columns: columns(&["id", "name", "rank"]), ..Default::default() });
+
     // profiles of users without a post rated above 4, and whose user is u2 by its name
     let high = filter::compare(path(b, "posts", &["rating"]), Op::Gt, rumble::Value::F64(4.0));
     let none_high = filter::none(path(b, "profiles", &["user", "posts"]), posts, high);
     let bob = filter::compare(path(b, "profiles", &["user", "name"]), Op::Ge, rumble::Value::from("Bob"));
     grant(b, "profiles", Grant { filter: Some(filter::and(vec![none_high, bob])), ..Default::default() });
+
     if mode == Mode::Fallback {
         // matches no post, but makes the planner give up
         let none = rank_between(b, "posts", 100, 200);
@@ -1422,6 +1532,7 @@ fn relational_rules(b: &mut Builder, mode: Mode) {
 async fn check_relational_rules(mode: Mode) {
     let mut b = blog_builder(&format!("relational_{mode:?}").to_lowercase()).await;
     relational_rules(&mut b, mode);
+
     let r = b.finish().unwrap();
     let (data, sql, fallbacks) = traced(
         &r,
@@ -1429,27 +1540,33 @@ async fn check_relational_rules(mode: Mode) {
         "{ posts(orderBy: {rank: asc}) { id } users(orderBy: {rank: asc}) { id email } comments(orderBy: {rank: asc}) { id } profiles { id } }",
     )
     .await;
+
     assert_eq!(fallbacks.is_empty(), mode == Mode::Planned, "{fallbacks:?}");
+
     if mode == Mode::Planned {
         let posts = sql.iter().find(|s| s.contains(r#""posts" r1"#)).unwrap();
         assert!(
             posts.contains(r#"EXISTS (SELECT 1 FROM "users" r2 WHERE r2."id" = r1."owner_id" AND r2."admin" = $1)"#),
             "{posts}"
         );
+
         let comments = sql.iter().find(|s| s.contains(r#""comments" r1"#)).unwrap();
         assert!(
             comments.contains(r#"EXISTS (SELECT 1 FROM "posts" r2 JOIN "users" r3 ON r3."id" = r2."owner_id" WHERE r2."id" = r1."post_id" AND r3."name" = $1)"#),
             "{comments}"
         );
     }
+
     assert_eq!(column(&data, "posts", "id"), [json!("p1"), json!("p2")], "{mode:?}");
     assert_eq!(column(&data, "comments", "id"), ["c1", "c2", "c4", "c5"].map(|s| json!(s)), "{mode:?}");
+
     // u1 by its unpublished post (all columns); u3 and u4 by the all-rule (no email)
     assert_eq!(
         data["users"],
         json!([{ "id": "u1", "email": "ada@x" }, { "id": "u3", "email": null }, { "id": "u4", "email": null }]),
         "{mode:?}"
     );
+
     assert_eq!(data["profiles"], json!([{ "id": "pr2" }]), "{mode:?}");
 }
 
@@ -1467,6 +1584,7 @@ async fn relational_rules_level_by_level() {
 async fn abilities_as_sql_for_host_queries() {
     use rumble::filter::{self, Op};
     use toasty_core::schema::db::Type as Db;
+
     let mut b = blog_builder("ability_sql").await;
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
@@ -1490,9 +1608,12 @@ async fn abilities_as_sql_for_host_queries() {
         filter::compare(p(&b, &["author", "age"]), Op::Lt, rumble::Value::I32(30)),
         filter::any(p(&b, &["comments"]), comments, filter::is_null(path(&b, "comments", &["authorId"]))),
     ]);
+
     grant(&mut b, "posts", Grant { filter: Some(shapes), ..Default::default() });
+
     let between = rank_between(&b, "users", 1, 2);
     grant(&mut b, "users", Grant { filter: Some(between), ..Default::default() });
+
     let r = b.finish().unwrap();
     let s = r.session(Arc::new(()));
     let (sql, params) = s.ability_sql(posts, "read", "p").await.unwrap();
@@ -1507,6 +1628,7 @@ async fn abilities_as_sql_for_host_queries() {
             r#" OR EXISTS (SELECT 1 FROM "comments" r2 WHERE r2."post_id" = p."id" AND (r2."author_id" IS NULL)))"#,
         )
     );
+
     let types: Vec<String> = params.iter().map(|p| format!("{:?}", p.ty)).collect();
     let values: Vec<String> = params.iter().map(|p| format!("{:?}", p.value)).collect();
     assert_eq!(params.len(), 12, "{values:?}");
@@ -1521,6 +1643,7 @@ async fn abilities_as_sql_for_host_queries() {
     // no rule: nothing; a rule the planner can't write: an error
     let (sql, params) = s.ability_sql(comments, "read", "c").await.unwrap();
     assert_eq!((sql.as_str(), params.len()), ("FALSE", 0));
+
     let e = s.ability_sql(users, "read", "u").await.unwrap_err();
     assert_eq!(e.message(), "this ability can't be written as SQL: expression ExprBetween");
 }
@@ -1536,10 +1659,12 @@ fn map(pairs: Json) -> serde_json::Map<String, Json> {
 async fn sessions_read_find_and_count_through_abilities() {
     use rumble::filter::{self, Op};
     use rumble::loader::ListArgs;
+
     let mut b = blog_builder("session_reads").await;
     let published = eq(&b, "posts", &["published"], true);
     grant(&mut b, "posts", Grant { columns: columns(&["id", "title", "rank", "published"]), ..Default::default() });
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
+
     let rule = b.abilities.allow(b.model("users").unwrap(), vec!["read".into()]);
     let _ = rule;
     let r = b.finish().unwrap();
@@ -1561,12 +1686,15 @@ async fn sessions_read_find_and_count_through_abilities() {
         )
         .await
         .unwrap();
+
     assert_eq!(rows[0]["id"], "p4");
     assert_eq!(rows[0]["views"], 0, "published rows show everything");
+
     assert_eq!(
         rows[1],
         json!({ "id": "p3", "title": "Bobs post", "rank": 3, "published": true, "body": "b", "views": 5000000000i64, "ownerId": "u2", "rating": 3.0, "labels": [] })
     );
+
     let rows = s
         .find(
             posts,
@@ -1580,6 +1708,7 @@ async fn sessions_read_find_and_count_through_abilities() {
         )
         .await
         .unwrap();
+
     assert_eq!(rows, [json!({ "id": "p2", "title": "hello again", "rank": 2, "published": false })]);
     assert!(s.find(posts, ListArgs::default(), "delete").await.unwrap().is_empty(), "no delete rule");
 
@@ -1596,13 +1725,17 @@ async fn sessions_read_find_and_count_through_abilities() {
         )
         .await
         .unwrap();
+
     assert_eq!(rows.len(), 4);
+
     let views = r.meta().by_name("posts").unwrap().column("views").unwrap().index;
     assert!(!rows[0].is_hidden(views) && rows[1].is_hidden(views));
     assert_eq!(rows[1].to_json(r.meta()), json!({ "id": "p2", "title": "hello again", "rank": 2, "published": false }));
+
     let id = r.meta().by_name("posts").unwrap().column("id").unwrap().index;
     assert_eq!(rows[1].key(&[id]), [rumble::Value::from("p2")]);
     assert_eq!(rows[1].hkey(&[id]), rumble::loader::hkey(&[rumble::Value::from("p2")]));
+
     let single = s.read(posts, ListArgs::default(), true, None).await.unwrap();
     assert_eq!(single.len(), 1, "a single read reads one row");
 
@@ -1617,11 +1750,13 @@ async fn sessions_read_find_and_count_through_abilities() {
     let filter = rumble::loader::key_filter(posts, &[id, owner], pairs);
     let rows = s.find(posts, ListArgs { filter: Some(filter), ..Default::default() }, "read").await.unwrap();
     assert_eq!(rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), [json!("p1")]);
+
     let none = rumble::loader::key_filter(posts, &[id], vec![]);
     assert!(s.find(posts, ListArgs { filter: Some(none), ..Default::default() }, "read").await.unwrap().is_empty());
 
     // counts follow the read rules and the filter
     assert_eq!(s.count(posts, None, None).await.unwrap(), 4);
+
     let unpublished = filter::compare(path_in(&r, "posts", &["published"]), Op::Eq, rumble::Value::Bool(false));
     assert_eq!(s.count(posts, Some(unpublished), None).await.unwrap(), 1);
     assert_eq!(s.count(posts, None, Some("delete")).await.unwrap(), 0);
@@ -1630,6 +1765,7 @@ async fn sessions_read_find_and_count_through_abilities() {
     // the key of a row a host resolver returns
     assert_eq!(s.key_of_json(posts, &json!({ "id": "p1", "title": "x" })).unwrap(), [rumble::Value::from("p1")]);
     assert_eq!(s.key_of_json(posts, &json!("p2")).unwrap(), [rumble::Value::from("p2")]);
+
     assert_eq!(
         s.key_of_json(posts, &json!({ "title": "x" })).unwrap_err().message(),
         "a `posts` row returned by a resolver has no `id`"
@@ -1641,10 +1777,12 @@ async fn sessions_read_find_and_count_through_abilities() {
         rumble::loader::column_value(meta, posts, "views", &async_graphql::Value::from(7)).unwrap(),
         rumble::Value::I64(7)
     );
+
     assert_eq!(
         rumble::loader::column_value(meta, posts, "nope", &async_graphql::Value::Null).unwrap_err().message(),
         "unknown column `nope` on `posts`"
     );
+
     assert_eq!(rumble::loader::key_text(&[rumble::Value::from("p1")]), "p1");
     assert_eq!(rumble::loader::key_text(&["p1".into(), rumble::Value::I64(2)]), r#"["p1","2"]"#);
     assert_eq!(rumble::loader::key_text(&[rumble::Value::I64(42)]), "42");
@@ -1658,35 +1796,43 @@ fn path_in(r: &rumble::Engine, model: &str, segments: &[&str]) -> toasty_core::s
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_write_what_they_may_and_return_it_as_readable() {
     use rumble::filter::{self, Op};
+
     let mut b = blog_builder("session_writes").await;
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
+
     grant(
         &mut b,
         "posts",
         Grant { columns: columns(&["id", "title", "rank", "published", "views", "labels"]), ..Default::default() },
     );
+
     let rule = b.abilities.allow(posts, vec!["create".into(), "delete".into(), "update".into()]);
     let mine = eq(&b, "posts", &["ownerId"], "u2");
     b.abilities.set(rule, Rule::Static(Grant { filter: Some(mine), ..Default::default() }));
+
     let r = b.finish().unwrap();
     let s = r.session(Arc::new(()));
     let new = map(
         json!({ "id": "p9", "title": "New", "views": 1, "published": false, "ownerId": "u2", "rank": 9, "labels": ["a"] }),
     );
+
     let created = s.insert(posts, &[new], "create").await.unwrap();
     assert_eq!(
         created,
         [json!({ "id": "p9", "title": "New", "rank": 9, "published": false, "views": 1, "labels": ["a"] })]
     );
+
     // a row outside the create rule is refused and not kept
     let other = map(json!({ "id": "p8", "title": "x", "views": 1, "published": false, "ownerId": "u1", "rank": 8 }));
     assert_eq!(s.insert(posts, &[other], "create").await.unwrap_err().message(), "Not allowed to create this `posts`");
     assert_eq!(s.count(posts, None, None).await.unwrap(), 5);
     assert!(s.insert(posts, &[], "create").await.unwrap().is_empty());
+
     let unknown = map(json!({ "id": "p7", "nope": 1 }));
     assert_eq!(s.insert(posts, &[unknown], "create").await.unwrap_err().message(), "unknown column `nope` on `posts`");
+
     assert_eq!(
         s.insert(users, &[map(json!({ "id": "u9" }))], "create").await.unwrap_err().message(),
         "Not allowed to create `users`"
@@ -1698,8 +1844,10 @@ async fn sessions_write_what_they_may_and_return_it_as_readable() {
     let updated = s.update(posts, all, &map(json!({ "title": "Renamed" })), "update").await.unwrap();
     assert_eq!(updated.iter().map(|p| p["id"].clone()).collect::<Vec<_>>(), [json!("p3"), json!("p9")]);
     assert!(updated.iter().all(|p| p["title"] == "Renamed"));
+
     let p1 = filter::compare(id.clone(), Op::Eq, rumble::Value::from("p1"));
     assert!(s.update(posts, p1, &map(json!({ "title": "x" })), "update").await.unwrap().is_empty());
+
     let p9 = filter::compare(id.clone(), Op::Eq, rumble::Value::from("p9"));
     assert_eq!(
         s.update(posts, p9.clone(), &map(json!({ "id": "p10" })), "update").await.unwrap_err().message(),
@@ -1710,6 +1858,7 @@ async fn sessions_write_what_they_may_and_return_it_as_readable() {
     let deleted = s.delete(posts, p9.clone(), "delete").await.unwrap();
     assert_eq!(deleted[0]["title"], "Renamed");
     assert!(s.delete(posts, p9, "delete").await.unwrap().is_empty());
+
     let p1 = filter::compare(id, Op::Eq, rumble::Value::from("p1"));
     assert!(s.delete(posts, p1, "delete").await.unwrap().is_empty(), "outside the delete rule");
     assert_eq!(s.count(posts, None, None).await.unwrap(), 4);
@@ -1719,19 +1868,24 @@ async fn sessions_write_what_they_may_and_return_it_as_readable() {
 async fn reads_inside_a_transaction_see_its_writes() {
     let mut b = blog_builder("tx_reads").await;
     allow_all(&mut b, Mode::Planned);
+
     let posts = b.model("posts").unwrap();
     b.abilities.allow(posts, vec!["create".into()]);
+
     let r = b.finish().unwrap();
     let tx = r.session(Arc::new(())).begin().await.unwrap();
     let new = map(json!({ "id": "p9", "title": "Draft", "views": 0, "published": false, "ownerId": "u3", "rank": 9 }));
     tx.session().insert(posts, &[new], "create").await.unwrap();
+
     let query = r#"query InTx { user(id: "u3") { posts { title author { name } } } }"#;
     let res = r.execute(tx.session().clone(), query).await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
+
     assert_eq!(
         serde_json::to_value(&res.data).unwrap()["user"]["posts"],
         json!([{ "title": "Draft", "author": { "name": "Cyd" } }])
     );
+
     let outside = run(&r, r#"{ user(id: "u3") { posts { title } } }"#).await;
     assert_eq!(outside["user"]["posts"], json!([]), "not before the commit");
     tx.rollback().await.unwrap();
@@ -1747,14 +1901,18 @@ async fn count_queries_count_what_the_caller_may_read() {
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
     b.abilities.allow(users, vec!["read".into()]);
     b.schema.counts.push(rumble::CountConfig { model: posts, name: None, is_allowed: None, list_action: None });
+
     let mut users_count = rumble::CountConfig { model: users, name: None, is_allowed: None, list_action: None };
     users_count.name("people").is_allowed(|admin: &bool| *admin);
     b.schema.counts.push(users_count);
+
     let r = b.finish().unwrap();
     let data = run(&r, r#"{ postsCount all: postsCount(where: {views: {lt: 100}}) byBob: postsCount(where: {author: {name: {eq: "Bob"}}}) }"#).await;
     assert_eq!(data, json!({ "postsCount": 3, "all": 2, "byBob": 1 }));
+
     let res = r.execute(r.session(Arc::new(true)), "{ people(where: {age: {isNull: true}}) }").await;
     assert_eq!(serde_json::to_value(&res.data).unwrap(), json!({ "people": 1 }));
+
     let res = r.execute(r.session(Arc::new(false)), "{ people }").await;
     assert_eq!(res.errors[0].message, "Not allowed");
 }
@@ -1774,6 +1932,7 @@ async fn rule_from_context(name: &str) -> rumble::Engine {
             })),
         );
     }
+
     b.finish().unwrap()
 }
 
@@ -1793,6 +1952,7 @@ async fn the_planner_writes_expressions_as_sql() {
     use rumble::Value as V;
     use rumble::filter::{self, Op};
     use toasty_core::stmt::{BinaryOp, ExprAnd, ExprLike};
+
     let r = rule_from_context("planner_sql").await;
     let p = |segments: &[&str]| path_in(&r, "posts", segments);
     let ok = |res: Result<(String, Vec<String>), String>| res.unwrap();
@@ -1821,14 +1981,18 @@ async fn the_planner_writes_expressions_as_sql() {
         assert_eq!(sql, "($2 = $1)", "the side typing the other comes first");
         assert!(params.iter().all(|p| p.starts_with(&format!("{ty} "))), "{value:?}: {params:?}");
     }
+
     // a value against a column takes the column's type, also for NULL
     let (sql, params) = ok(sql_of(&r, "posts", filter::compare(p(&["title"]), Op::Ne, V::Null)).await);
     assert_eq!((sql.as_str(), params), (r#"(t."title" <> $1)"#, vec!["Text Null".to_string()]));
+
     let (sql, params) = ok(sql_of(&r, "posts", Expr::eq(V::I64(3), p(&["views"]).into_stmt())).await);
     assert_eq!((sql.as_str(), params), (r#"($1 = t."views")"#, vec!["Integer(8) I64(3)".to_string()]));
+
     // a list against a scalar column is a list of its type
     let (_, params) =
         ok(sql_of(&r, "posts", Expr::array_is_superset(V::List(vec!["a".into()]), p(&["title"]).into_stmt())).await);
+
     assert_eq!(params, ["List(Text) List([String(\"a\")])"]);
 
     // logic: empty AND and OR, nested NOT
@@ -1837,6 +2001,7 @@ async fn the_planner_writes_expressions_as_sql() {
         ok(sql_of(&r, "posts", Expr::or_from_vec(vec![empty_and, filter::is_null(p(&["body"]))])).await).0,
         r#"(TRUE OR (t."body" IS NULL))"#
     );
+
     assert_eq!(
         ok(sql_of(&r, "posts", Expr::not(Expr::not(filter::is_null(p(&["body"]))))).await).0,
         r#"(NOT (NOT (t."body" IS NULL)))"#
@@ -1847,13 +2012,17 @@ async fn the_planner_writes_expressions_as_sql() {
     let (sql, params) =
         ok(sql_of(&r, "posts", Expr::in_list(title(), Expr::list([Expr::from(V::from("a")), V::from("b").into()])))
             .await);
+
     assert_eq!((sql.as_str(), params.len()), (r#"(t."title" IN ($1, $2))"#, 2));
     assert_eq!(ok(sql_of(&r, "posts", Expr::in_list(title(), Expr::list(Vec::<Expr>::new()))).await).0, "FALSE");
+
     assert_eq!(
         cant(sql_of(&r, "posts", Expr::in_list(title(), Expr::list([title()]))).await),
         "an IN list of expressions"
     );
+
     assert_eq!(cant(sql_of(&r, "posts", Expr::in_list(title(), title())).await), "IN with a non-list");
+
     let record = V::Record(toasty_core::stmt::ValueRecord::from_vec(vec![V::from("a")]));
     assert_eq!(cant(sql_of(&r, "posts", Expr::in_list(title(), V::List(vec![record]))).await), "IN with records");
 
@@ -1866,18 +2035,22 @@ async fn the_planner_writes_expressions_as_sql() {
             case_insensitive: false,
         })
     };
+
     assert_eq!(ok(sql_of(&r, "posts", like(Some('!'))).await).0, r#"(t."title" LIKE $1 ESCAPE '!')"#);
     assert_eq!(ok(sql_of(&r, "posts", like(Some('\''))).await).0, r#"(t."title" LIKE $1 ESCAPE '''')"#);
 
     // a column through belongs-to relations, as a value
     let (sql, _) = ok(sql_of(&r, "posts", filter::is_null(p(&["author", "email"]))).await);
     assert_eq!(sql, r#"((SELECT r1."email" FROM "users" r1 WHERE r1."id" = t."owner_id" LIMIT 1) IS NULL)"#);
+
     let (sql, params) = ok(sql_of(&r, "posts", filter::compare(p(&["author", "age"]), Op::Ge, V::I32(18))).await);
     assert_eq!(sql, r#"EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = t."owner_id" AND r1."age" >= $1)"#);
     assert_eq!(params, ["Integer(4) I32(18)"]);
+
     // a value first only reads as EXISTS for = and <>
     let (sql, _) =
         ok(sql_of(&r, "posts", Expr::binary_op(V::I32(18), BinaryOp::Lt, p(&["author", "age"]).into_stmt())).await);
+
     assert_eq!(sql, r#"($1 < (SELECT r1."age" FROM "users" r1 WHERE r1."id" = t."owner_id" LIMIT 1))"#);
 
     // what it can't write
@@ -1886,31 +2059,39 @@ async fn the_planner_writes_expressions_as_sql() {
         cant(sql_of(&r, "posts", Expr::binary_op(p(&["views"]).into_stmt(), BinaryOp::Add, V::I64(1))).await),
         "operator +"
     );
+
     assert_eq!(cant(sql_of(&r, "posts", rank_between_in(&r, "posts")).await), "expression ExprBetween");
+
     assert_eq!(
         cant(sql_of(&r, "users", filter::compare(u(&["posts", "title"]), Op::Eq, V::from("x"))).await),
         "a path through a has-many relation"
     );
+
     let posts = r.meta().by_name("posts").unwrap().id;
     let comments = r.meta().by_name("comments").unwrap().id;
     assert_eq!(
         cant(sql_of(&r, "users", filter::any(u(&["posts", "author", "posts"]), posts, filter::always())).await),
         "a path through a has-many relation"
     );
+
     assert_eq!(
         cant(sql_of(&r, "users", filter::any(u(&["name"]), posts, filter::always())).await),
         "IN with a subquery on a column"
     );
+
     assert_eq!(
         cant(sql_of(&r, "users", filter::any(u(&["posts"]), comments, filter::always())).await),
         "a subquery of another model"
     );
+
     let mut ordered = toasty_core::stmt::Query::new_select(posts, filter::always());
     ordered.order_by = Some(toasty_core::stmt::OrderBy { exprs: vec![] });
+
     assert_eq!(
         cant(sql_of(&r, "users", Expr::in_subquery(u(&["posts"]).into_stmt(), ordered)).await),
         "a subquery with limit or order"
     );
+
     assert_eq!(
         cant(
             sql_of(
@@ -1922,6 +2103,7 @@ async fn the_planner_writes_expressions_as_sql() {
         ),
         "IN with a subquery on something else than a relation"
     );
+
     let outer = Expr::ref_field(1, toasty_core::schema::app::FieldId { model: posts, index: 0 });
     assert_eq!(cant(sql_of(&r, "posts", Expr::eq(outer, V::from("x"))).await), "a reference to an outer query");
     assert_eq!(cant(sql_of(&r, "posts", Expr::from(V::I32(1))).await), "expression I32");
@@ -1933,6 +2115,7 @@ async fn the_planner_writes_expressions_as_sql() {
         filter::any(p(&["author", "comments"]), comments, filter::is_null(path_in(&r, "comments", &["post", "body"]))),
     )
     .await);
+
     assert_eq!(
         sql,
         r#"EXISTS (SELECT 1 FROM "users" r1, "comments" r2 WHERE r1."id" = t."owner_id" AND r2."author_id" = r1."id" AND ((SELECT r3."body" FROM "posts" r3 WHERE r3."id" = r2."post_id" LIMIT 1) IS NULL))"#
@@ -1948,6 +2131,7 @@ fn rank_between_in(r: &rumble::Engine, model: &str) -> rumble::Expr {
 async fn expressions_the_planner_writes_select_the_same_rows() {
     use rumble::filter::{self, Op};
     use rumble::{Expr, Value as V};
+
     // the same rules, planned and level by level (one more rule the planner
     // can't write, matching nothing, makes it give up)
     let r = rule_from_context("planner_rows").await;
@@ -1975,25 +2159,31 @@ async fn expressions_the_planner_writes_select_the_same_rows() {
         ),
         (filter::none(p(&["comments"]), comments, filter::always()), &["p4"]),
     ];
+
     let _ = posts;
     let mut failed = vec![];
     for (rule, want) in rules {
         for fallback in [false, true] {
             let rule =
                 if fallback { filter::or(vec![rule.clone(), rank_between_in(&r, "posts")]) } else { rule.clone() };
+
             let rule =
                 if fallback { filter::and(vec![rule, filter::compare(p(&["rank"]), Op::Gt, V::I32(1))]) } else { rule };
+
             let want: Vec<&str> =
                 if fallback { want.iter().copied().filter(|id| *id != "p1").collect() } else { want.to_vec() };
+
             let res = r.execute(r.session(Arc::new(rule.clone())), "{ posts(orderBy: {rank: asc}) { id } }").await;
             let data = serde_json::to_value(&res.data).unwrap();
             let got: Vec<String> =
                 data["posts"].as_array().into_iter().flatten().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+
             if got != want || !res.errors.is_empty() {
                 failed.push(format!("fallback {fallback}: {rule:?}\n  got {got:?} want {want:?} {:?}", res.errors));
             }
         }
     }
+
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -2020,11 +2210,14 @@ async fn an_empty_or_is_false() {
 #[should_panic(expected = "grants more level by level")]
 async fn a_rule_on_a_related_null_grants_the_same_rows_level_by_level() {
     use rumble::filter;
+
     let r = rule_from_context("related_null").await;
     let rule =
         filter::or(vec![filter::is_null(path_in(&r, "posts", &["author", "email"])), rank_between_in(&r, "posts")]);
+
     let res = r.execute(r.session(Arc::new(rule)), "{ posts(orderBy: {rank: asc}) { id } }").await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
+
     let data = serde_json::to_value(&res.data).unwrap();
     // p1 by the rank rule, p4 by the missing author
     assert_eq!(column(&data, "posts", "id"), [json!("p1"), json!("p4")], "grants more level by level");
@@ -2065,6 +2258,7 @@ async fn rust_models_read_every_integer_width() {
     let url = database("gadgets", GADGETS_DDL);
     let mut db = toasty::Db::builder();
     db.models(toasty::models!(Gadget));
+
     let db = db.build(rumble::sql_bridge::Bridge(PostgreSQL::new(&url).unwrap())).await.unwrap();
     let mut b = Builder::new(db, &Default::default()).unwrap();
     {
@@ -2089,6 +2283,7 @@ async fn rust_models_read_every_integer_width() {
         ] {
             assert_eq!(kind(column), want, "{column}");
         }
+
         assert!(m.column("tags").unwrap().list && !m.column("tags").unwrap().text, "fuzzy search skips arrays");
         assert!(m.column("label").unwrap().text && m.column("label").unwrap().nullable);
         assert!(!m.column("tiny").unwrap().text && m.column("id").unwrap().primary_key);
@@ -2099,17 +2294,22 @@ async fn rust_models_read_every_integer_width() {
         assert_eq!(b.meta().by_name("nope").unwrap_err().message(), "unknown model `nope`");
         assert_eq!(b.meta().models().count(), 1);
     }
+
     let gadgets = b.model("gadget").unwrap();
     b.schema.objects.push(ObjectConfig::new(gadgets, "Gadget"));
+
     let mut q = QueryConfig::new(gadgets);
     q.list_name("gadgets").single_name("gadget");
     b.schema.queries.push(q);
     b.abilities.allow(gadgets, vec!["read".into()]);
+
     let r = b.finish().unwrap();
     let fields = "id tiny small int big ubyte ushort uint single double on label tags counts";
     let (data, _, fallbacks) =
         traced(&r, "Gadgets", &format!("{{ gadgets(orderBy: {{id: asc}}) {{ {fields} }} }}")).await;
+
     assert!(fallbacks.is_empty(), "{fallbacks:?}");
+
     assert_eq!(
         data["gadgets"],
         json!([
@@ -2120,6 +2320,7 @@ async fn rust_models_read_every_integer_width() {
               "tags": [], "counts": [] },
         ])
     );
+
     let cases: &[(&str, &[&str])] = &[
         ("{ tiny: { lt: 0 } }", &["1"]),
         ("{ ubyte: { gt: 200 } }", &["2"]),
@@ -2131,6 +2332,7 @@ async fn rust_models_read_every_integer_width() {
         ("{ counts: { arrayContains: [2] } }", &["1"]),
         (r#"{ label: { isNull: true } }"#, &["2"]),
     ];
+
     check_filters(&r, "gadgets", cases).await;
 }
 
@@ -2169,10 +2371,12 @@ mod values {
     #[test]
     fn from_json_as_reads_the_kind_into_the_type() {
         assert_eq!(from_json_as(&T::I32, K::Int, &json!(null)).unwrap(), V::Null);
+
         assert_eq!(
             from_json_as(&T::List(Box::new(T::I32)), K::Int, &json!([1, 2])).unwrap(),
             V::List(vec![V::I32(1), V::I32(2)])
         );
+
         // JSON documents are written as their text
         assert_eq!(from_json_as(&T::String, K::Json, &json!({ "a": 1 })).unwrap(), V::from(r#"{"a":1}"#));
         assert_eq!(from_json_as(&T::String, K::Json, &json!("x")).unwrap(), V::from(r#""x""#));
@@ -2208,9 +2412,11 @@ mod values {
             (V::List(vec![V::I8(1), V::from("x")]), json!([1, "x"])),
             (V::Record(toasty_core::stmt::ValueRecord::from_vec(vec![V::I32(1), V::Null])), json!([1, null])),
         ];
+
         for (value, want) in cases {
             assert_eq!(to_json(&value), want, "{value:?}");
         }
+
         // anything else as its debug text rather than nothing
         assert!(to_json(&V::Bytes(vec![1, 2])).as_str().is_some_and(|s| s.contains("[1, 2]")));
     }
@@ -2227,10 +2433,12 @@ mod values {
         assert_eq!(to_gql_as(&V::I64(5), K::Id), Gql::from("5"));
         assert_eq!(to_gql_as(&V::from(r#"{"a":1}"#), K::Json), Gql::from_json(json!({ "a": 1 })).unwrap());
         assert_eq!(to_gql_as(&V::from("1.5"), K::Float), Gql::from(1.5));
+
         assert_eq!(
             to_gql_as(&V::List(vec![V::from("a"), V::Null]), K::String),
             Gql::List(vec![Gql::from("a"), Gql::Null])
         );
+
         assert_eq!(to_gql_as(&V::F64(f64::NAN), K::Float), Gql::Null);
         assert_eq!(to_gql(&V::Null), Gql::Null);
         assert_eq!(to_gql(&V::Bool(false)), Gql::Boolean(false));
@@ -2259,6 +2467,7 @@ mod values {
         assert_eq!(ok(T::F32, json!(1.5)), V::F32(1.5));
         assert_eq!(ok(T::F64, json!(3)), V::F64(3.0));
         assert_eq!(ok(T::List(Box::new(T::Bool)), json!([true, null])), V::List(vec![V::Bool(true), V::Null]));
+
         let err = |ty: T, json: serde_json::Value| from_json(&ty, &json).unwrap_err().message().to_string();
         assert_eq!(err(T::Bool, json!("yes")), r#"expected a value of type Bool, got "yes""#);
         assert_eq!(err(T::I32, json!("x")), r#"expected a value of type I32, got "x""#);
@@ -2274,18 +2483,22 @@ mod values {
     fn from_json_owned_moves_and_checks_alike() {
         assert_eq!(from_json_owned(&T::String, json!("s")).unwrap(), V::from("s"));
         assert_eq!(from_json_owned(&T::Uuid, json!(null)).unwrap(), V::Null);
+
         assert_eq!(
             from_json_owned(&T::List(Box::new(T::String)), json!(["a", "b"])).unwrap(),
             V::List(vec!["a".into(), "b".into()])
         );
+
         assert_eq!(from_json_owned(&T::I64, json!(5)).unwrap(), V::I64(5));
         assert_eq!(from_json_owned(&T::String, json!(5)).unwrap(), V::from("5"));
         assert!(from_json_owned(&T::List(Box::new(T::I32)), json!([true])).is_err());
         assert_eq!(from_gql(&T::I32, &Gql::from(4)).unwrap(), V::I32(4));
+
         assert_eq!(
             from_gql(&T::List(Box::new(T::String)), &Gql::List(vec![Gql::from("a")])).unwrap(),
             V::List(vec!["a".into()])
         );
+
         assert!(from_gql(&T::Bool, &Gql::from("x")).is_err());
     }
 }
@@ -2311,6 +2524,7 @@ mod filters {
         ] {
             assert_eq!(Op::parse(name).unwrap(), op, "{name}");
         }
+
         assert_eq!(Op::parse("like").unwrap_err().message(), "unknown operator `like`");
         assert_eq!(Op::parse("EQ").unwrap_err().message(), "unknown operator `EQ`");
     }
@@ -2338,30 +2552,37 @@ mod filters {
 #[tokio::test(flavor = "multi_thread")]
 async fn paths_resolve_names_to_fields() {
     use rumble::filter::{self, Op};
+
     let b = blog_builder("paths").await;
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
     let (_, target) = filter::path(meta, posts, &["title"]).unwrap();
     assert_eq!((target.model, target.column, target.many), (posts, Some(toasty_core::stmt::Type::String), false));
+
     let (_, target) = filter::path(meta, posts, &["author", "tags"]).unwrap();
     assert_eq!((target.model, target.many), (users, false));
     assert_eq!(target.column, Some(toasty_core::stmt::Type::List(Box::new(toasty_core::stmt::Type::String))));
+
     let (_, target) = filter::path(meta, users, &["posts"]).unwrap();
     assert_eq!((target.model, target.column, target.many), (posts, None, true));
+
     let err = |segments: &[&str]| filter::path(meta, posts, segments).unwrap_err().message().to_string();
     assert_eq!(err(&["title", "length"]), "`title` on `posts` is a column, it has no fields");
     assert_eq!(err(&["nope"]), "unknown field `nope` on `posts`");
     assert_eq!(err(&["author", "nope"]), "unknown field `nope` on `users`");
     assert_eq!(err(&[]), "empty path");
+
     // IN lists: empty ones decide alone
     let (title, _) = filter::path(meta, posts, &["title"]).unwrap();
     assert_eq!(filter::in_list(title.clone(), vec![]), filter::never());
     assert_eq!(filter::not_in_list(title.clone(), vec![]), filter::always());
+
     assert_eq!(
         filter::not_in_list(title.clone(), vec!["a".into()]),
         rumble::Expr::not(filter::in_list(title.clone(), vec!["a".into()]))
     );
+
     assert_eq!(
         filter::compare(title.clone(), Op::Ge, "a".into()),
         rumble::Expr::binary_op(title.clone().into_stmt(), toasty_core::stmt::BinaryOp::Ge, rumble::Value::from("a"))
@@ -2404,11 +2625,13 @@ mod signatures {
         assert_eq!(<Option<String> as InputType>::from_json(json!(null)).unwrap(), None);
         assert_eq!(<Option<String> as InputType>::from_json(json!("s")).unwrap(), Some("s".into()));
         assert_eq!(<Vec<bool> as InputType>::from_json(json!([true, false])).unwrap(), [true, false]);
+
         assert_eq!(
             <Vec<bool> as InputType>::from_json(json!(true)).unwrap(),
             [true],
             "a single value is a list of one"
         );
+
         assert_eq!(<Vec<bool> as InputType>::from_json(json!(null)).unwrap_err().message(), "expected a list");
         assert!(<Vec<bool> as InputType>::from_json(json!([1])).is_err());
         assert_eq!(<Id as InputType>::from_json(json!("x")).unwrap(), Id("x".into()));
@@ -2422,9 +2645,12 @@ mod signatures {
             name: String,
             times: Option<i32>,
         }
+
         assert!(<Raw as Args>::args().is_empty() && <() as Args>::args().is_empty());
+
         let raw = <Raw as Args>::from_args(json!({ "name": "Ada" })).unwrap();
         assert_eq!(raw.clone().parse::<Greet>().unwrap(), Greet { name: "Ada".into(), times: None });
+
         let err = Raw(json!({ "times": 1 })).parse::<Greet>().unwrap_err();
         assert!(err.message().starts_with("invalid arguments: missing field `name`"), "{}", err.message());
         <() as Args>::from_args(json!({ "ignored": 1 })).unwrap();
@@ -2444,14 +2670,17 @@ mod host_types {
             Json::String(s) => Ok(Json::String(s.to_uppercase())),
             other => Err(rumble::Error::new(format!("not text: {other}"))),
         });
+
         t.scalars.insert(
             "Code".into(),
             ScalarType { name: "Code".into(), description: None, parse: Some(upper.clone()), serialize: Some(upper) },
         );
+
         t.scalars.insert(
             "Plain".into(),
             ScalarType { name: "Plain".into(), description: None, parse: None, serialize: None },
         );
+
         t.inputs.insert(
             "Range".into(),
             InputType {
@@ -2467,18 +2696,22 @@ mod host_types {
                 })),
             },
         );
+
         t.inputs.insert(
             "Loose".into(),
             InputType { name: "Loose".into(), description: None, fields: vec![], validate: None },
         );
+
         t.objects.insert(
             "Pair".into(),
             ObjectType { name: "Pair".into(), description: None, fields: vec![("a".into(), "Int".into())] },
         );
+
         t.enums.insert(
             "Color".into(),
             EnumType { name: "Color".into(), description: None, values: vec!["RED".into(), "BLUE".into()] },
         );
+
         t
     }
 
@@ -2492,10 +2725,12 @@ mod host_types {
         assert_eq!(t.parse("Unknown", json!(3)).unwrap(), json!(3));
         assert_eq!(t.parse("[Code!]!", json!(["a", "b"])).unwrap(), json!(["A", "B"]));
         assert_eq!(t.parse(" [Code] ", json!("a")).unwrap(), json!(["A"]), "a single value is a list of one");
+
         assert_eq!(
             t.parse("Range!", json!({ "from": "x", "to": ["y"], "extra": "z" })).unwrap(),
             json!({ "from": "X", "to": ["Y"], "extra": "z" })
         );
+
         assert_eq!(t.parse("Range", json!({ "from": "zz" })).unwrap_err().message(), "from must not be ZZ");
         assert_eq!(t.parse("Range", json!("x")).unwrap_err().message(), "expected an object for `Range`");
         assert_eq!(t.parse("Range", json!({ "from": 1 })).unwrap_err().message(), "not text: 1");
@@ -2510,22 +2745,27 @@ mod host_types {
         assert!(t.output("Code", json!(null)).unwrap().is_none());
         assert_eq!(value("Code!", json!("ab")), Some(Some(async_graphql::Value::from("AB"))));
         assert_eq!(value("Int", json!(3)), Some(Some(async_graphql::Value::from(3))));
+
         assert_eq!(
             value("Color", json!("RED")),
             Some(Some(async_graphql::Value::Enum(async_graphql::Name::new("RED"))))
         );
+
         assert_eq!(
             t.output("Color", json!("GREEN")).err().unwrap().message(),
             r#"`"GREEN"` is not a value of `Color`"#
         );
+
         assert_eq!(t.output("Color", json!(1)).err().unwrap().message(), "`1` is not a value of `Color`");
         assert_eq!(t.output("Code", json!(2)).err().unwrap().message(), "not text: 2");
         assert_eq!(t.output("[Int]", json!(1)).err().unwrap().message(), "expected a list for `[Int]`");
+
         let list = t.output("[Code]!", json!(["a", null])).unwrap().unwrap();
         let items = list.as_list().unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].as_value(), Some(&async_graphql::Value::from("A")));
         assert_eq!(items[1].as_value(), Some(&async_graphql::Value::Null));
+
         let pair = t.output("Pair!", json!({ "a": 1 })).unwrap().unwrap();
         assert!(pair.as_value().is_none(), "objects resolve field by field");
     }
@@ -2539,15 +2779,19 @@ mod scalars {
     fn emails() {
         assert_eq!(normalize_email_address(&json!("A.b+c@Sub.Example.ORG")).unwrap(), "a.b+c@sub.example.org");
         assert_eq!(normalize_email_address(&json!(5)).unwrap_err().message(), "Email address is not a string: 5");
+
         assert_eq!(
             normalize_email_address(&json!({ "a": 1 })).unwrap_err().message(),
             "Email address is not a string: [object Object]"
         );
+
         assert_eq!(
             normalize_email_address(&json!(["a", 1])).unwrap_err().message(),
             "Email address is not a string: a,1"
         );
+
         assert_eq!(normalize_email_address(&json!("no-at")).unwrap_err().message(), "Invalid email address: no-at");
+
         let long_label = format!("a@{}.de", "b".repeat(64));
         assert!(normalize_email_address(&json!(long_label)).is_err(), "labels have at most 63 characters");
         assert!(normalize_email_address(&json!(format!("a@{}.de", "b".repeat(63)))).is_ok());
@@ -2557,10 +2801,12 @@ mod scalars {
     #[test]
     fn phones() {
         assert_eq!(normalize_phone_number(&json!("+1 650-253-0000")).unwrap(), "+16502530000");
+
         assert_eq!(
             normalize_phone_number(&json!(null)).unwrap_err().message(),
             "Phone number value is not a string: null"
         );
+
         assert!(
             normalize_phone_number(&json!("+49 1")).unwrap_err().message().starts_with("Invalid phone number: +49 1.")
         );
@@ -2591,29 +2837,39 @@ mod scalars {
             serde_json::to_value(ok).unwrap(),
             json!({ "streetAddress": "Unter den Linden 1\nHaus 2", "locality": "Berlin", "region": null, "postalCode": "10117", "countryCode": "DE" })
         );
+
         assert_eq!(p(json!({ "streetAddress": "x" })).unwrap_err(), "countryCode: countryCode is required.");
+
         assert_eq!(
             p(json!({ "streetAddress": "x", "countryCode": "XX" })).unwrap_err(),
             "countryCode: Unknown country code: XX"
         );
+
         assert_eq!(
             p(json!({ "countryCode": "DE" })).unwrap_err(),
             "streetAddress: streetAddress is required for country DE. locality: locality is required for country DE. postalCode: postalCode is required for country DE."
         );
+
         let bad_zip =
             p(json!({ "streetAddress": "x", "locality": "y", "postalCode": "1234", "countryCode": "DE" })).unwrap_err();
+
         assert!(bad_zip.starts_with("postalCode: Invalid postal code for country DE. Example: "), "{bad_zip}");
+
         let bad_region =
             p(json!({ "streetAddress": "x", "locality": "y", "region": "Atlantis", "postalCode": "94043", "countryCode": "US" })).unwrap_err();
+
         assert_eq!(bad_region, "region: Invalid region for country US.");
+
         // a region by its name, and a postal code of another region
         let ok = p(json!({ "streetAddress": "x", "locality": "y", "region": "New York", "postalCode": "10001", "countryCode": "US" })).unwrap();
         assert_eq!(ok.region.as_deref(), Some("NY"));
+
         let wrong = p(json!({ "streetAddress": "x", "locality": "y", "region": "NY", "postalCode": "94043", "countryCode": "US" })).unwrap_err();
         assert!(wrong.starts_with("postalCode: Invalid postal code for region NY in country US."), "{wrong}");
         // countries without postal codes or regions; requirements rumble
         // does not model (NZ's dependent locality) are skipped
         assert!(p(json!({ "streetAddress": "x", "countryCode": "AG" })).is_ok());
+
         assert_eq!(
             p(json!({ "streetAddress": "x", "countryCode": "NZ" })).unwrap_err(),
             "locality: locality is required for country NZ. postalCode: postalCode is required for country NZ."
@@ -2640,52 +2896,64 @@ async fn list_arguments_from_clients() {
     let s = r.session(Arc::new(()));
     let find = |json: Json| {
         let s = s.clone();
+
         async move {
             let a = s.list_args(posts, &args(json), None).await?;
             let rows = s.find(posts, a, "read").await?;
             Ok::<Vec<String>, rumble::Error>(rows.iter().map(|r| r["id"].as_str().unwrap().to_string()).collect())
         }
     };
+
     let ok = |res: Result<Vec<String>, rumble::Error>| res.unwrap();
     let err = |res: Result<Vec<String>, rumble::Error>| res.unwrap_err().message().to_string();
     // shorthands GraphQL validation would not let through, but hosts may send
     assert_eq!(ok(find(json!({ "where": { "title": "Bobs post" } })).await), ["p3"], "a bare value is eq");
     assert_eq!(ok(find(json!({ "where": { "id": { "in": "p2" } } })).await), ["p2"], "a single value is a list of one");
     assert_eq!(ok(find(json!({ "where": { "labels": { "in": [["tech"]] } } })).await), ["p2"]);
+
     assert_eq!(
         err(find(json!({ "where": { "labels": { "in": ["tech"] } } })).await),
         r#"expected a value of type List(String), got "tech""#,
         "an array column's `in` takes arrays"
     );
+
     assert_eq!(ok(find(json!({ "where": { "views": { "OR": { "lt": 5 } } } })).await), ["p4"]);
+
     assert_eq!(
         ok(find(json!({ "where": { "AND": { "published": { "eq": false } } }, "orderBy": { "id": "desc" } })).await),
         ["p2"]
     );
+
     assert_eq!(
         ok(find(json!({ "where": "anything but an object", "orderBy": { "rank": "desc" }, "limit": 2 })).await),
         ["p4", "p3"]
     );
+
     assert_eq!(
         ok(find(json!({ "where": null, "orderBy": { "rank": "sideways", "id": null }, "offset": 3, "limit": "x" }))
             .await),
         ["p4"],
         "anything but desc sorts ascending; a limit that is not a number is no limit"
     );
+
     assert_eq!(
         err(find(json!({ "where": { "nope": { "eq": 1 } } })).await),
         "unknown field `nope` in the where argument of `posts`"
     );
+
     assert_eq!(err(find(json!({ "where": { "title": { "regex": "a" } } })).await), "unknown filter operator `regex`");
     assert_eq!(err(find(json!({ "where": { "title": { "like": 5 } } })).await), "expected a string pattern, got 5");
+
     assert_eq!(
         err(find(json!({ "where": { "views": { "gt": "many" } } })).await),
         r#"expected a value of type I64, got "many""#
     );
+
     assert_eq!(
         err(find(json!({ "where": { "author": { "nope": { "eq": 1 } } } })).await),
         "unknown field `nope` in the where argument of `users`"
     );
+
     assert_eq!(err(find(json!({ "orderBy": { "author": "asc" } })).await), "cannot order by `author`");
 }
 
@@ -2693,6 +2961,7 @@ async fn list_arguments_from_clients() {
 async fn guarded_filters_see_only_what_the_caller_may_read() {
     use rumble::where_input::{Guard, models_used, to_guarded_expr};
     use std::collections::HashMap;
+
     let b = blog_builder("guard").await;
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
@@ -2704,26 +2973,33 @@ async fn guarded_filters_see_only_what_the_caller_may_read() {
         "title": { "eq": "x" }
     }))
     .unwrap();
+
     let mut used = std::collections::HashSet::new();
     models_used(meta, posts, &input, &mut used);
     assert_eq!(used, [posts, users, comments].into_iter().collect());
+
     // nobody may read anything: every condition is false
     let nothing = Guard { abilities: HashMap::new(), hidden: HashMap::new() };
     assert_eq!(nothing.read_filter(posts), rumble::filter::never());
     assert_eq!(nothing.visible(posts, 0), rumble::filter::never());
+
     let title = async_graphql::Value::from_json(json!({ "title": { "eq": "x" } })).unwrap();
     assert_eq!(to_guarded_expr(meta, posts, &title, &nothing).unwrap(), rumble::filter::never());
+
     let all = Arc::new(rumble::abilities::Resolved::unrestricted());
     let everything =
         Guard { abilities: [(posts, all.clone()), (users, all)].into_iter().collect(), hidden: HashMap::new() };
+
     let expr = to_guarded_expr(meta, posts, &title, &everything).unwrap();
     assert_eq!(expr, rumble::filter::compare(path(&b, "posts", &["title"]), rumble::filter::Op::Eq, "x".into()));
     assert!(everything.usable(posts, meta, 1, "filter").is_ok(), "nothing hidden");
+
     let hidden = Guard { abilities: HashMap::new(), hidden: [(posts, vec![1])].into_iter().collect() };
     assert_eq!(
         hidden.usable(posts, meta, 1, "sort").unwrap_err().message(),
         "cannot sort by `title` of `posts`: it is hidden from AI callers"
     );
+
     let blocked = rumble::abilities::Resolved::blocked();
     assert!(blocked.blocked && blocked.filter == rumble::filter::never() && blocked.limit.is_none());
 }
@@ -2735,6 +3011,7 @@ async fn guarded_filters_see_only_what_the_caller_may_read() {
 fn catalogs_refuse_what_they_cannot_build() {
     let build =
         |json: &str| Catalog::from_json(json).and_then(|c| c.build().map(|_| ())).unwrap_err().message().to_string();
+
     let model = |fields: &str| format!(r#"{{"models":[{{"name":"a","table":"a","fields":[{fields}]}}]}}"#);
     assert!(build("{").starts_with("invalid catalog: "));
     assert!(build(r#"{"models":[{"name":"a"}]}"#).starts_with("invalid catalog: missing field"));
@@ -2742,18 +3019,21 @@ fn catalogs_refuse_what_they_cannot_build() {
     assert_eq!(build(&model(r#"{"name":"id","primaryKey":true}"#)), "field `id` has no type");
     assert_eq!(build(&model(r#"{"name":"id","type":"","primaryKey":true}"#)), "a.id: empty column type");
     assert_eq!(build(&model(r#"{"name":"id","type":"[]","primaryKey":true}"#)), "a.id: empty column type");
+
     assert_eq!(
         build(&model(
             r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"zz","key":"id","references":"id"}}"#
         )),
         "unknown model `zz`"
     );
+
     assert_eq!(
         build(&model(
             r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"a","key":"nope","references":"id"}}"#
         )),
         "unknown field `nope` on model 0"
     );
+
     assert_eq!(
         build(&model(
             r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","hasMany":{"target":"a","pair":"nope"}}"#
@@ -2773,6 +3053,7 @@ async fn catalog_types_schemas_and_enums() {
       insert into shop.items values
         (1, '{t,f}', '{1}', '{9007199254740993}', '{0.5}', '{0.25}', 'high', '{low,high}', '10.0.0.0/8', null),
         (2, '{}', '{}', '{}', '{}', '{}', 'low', '{low}', '::1/128', 1);"#;
+
     let catalog = r#"{"models":[{"name":"items","table":"items","schema":"shop","fields":[
       {"name":"id","type":"i64","primaryKey":true},
       {"name":"flags","type":"bool[]"},
@@ -2787,6 +3068,7 @@ async fn catalog_types_schemas_and_enums() {
       {"name":"parent","belongsTo":{"target":"items","key":"parentId","references":"id"}},
       {"name":"children","hasMany":{"target":"items","pair":"parent"}}
     ]}]}"#;
+
     let mut b = builder("catalog_types", ddl, catalog).await;
     let items = b.model("items").unwrap();
     let m = b.meta().model(items).clone();
@@ -2794,17 +3076,21 @@ async fn catalog_types_schemas_and_enums() {
         b.meta().enums,
         [rumble::meta::EnumMeta { name: "Level".into(), values: vec!["low".into(), "high".into()] }]
     );
+
     assert_eq!(m.column("level").unwrap().kind, m.column("levels").unwrap().kind, "one enum, registered once");
     assert_eq!(b.meta().type_name(m.column("level").unwrap().kind), "Level");
     assert_eq!(b.meta().type_name(m.column("parentId").unwrap().kind), "ID", "foreign keys are IDs");
     assert_eq!(b.meta().type_name(m.column("net").unwrap().kind), "String");
     assert_eq!(b.meta().type_name(m.column("longs").unwrap().kind), "BigInt");
+
     let rel = m.relation("parent").unwrap();
     assert!(!rel.many && rel.nullable && rel.source_fields == [9] && rel.target_fields == [0]);
+
     let rel = m.relation("children").unwrap();
     assert!(rel.many && !rel.nullable && rel.source_fields == [0] && rel.target_fields == [9]);
     expose(&mut b, &[("items", "Item")]);
     b.abilities.allow(items, vec!["read".into()]);
+
     let r = b.finish().unwrap();
     let (data, sql, _) = traced(
         &r,
@@ -2812,7 +3098,9 @@ async fn catalog_types_schemas_and_enums() {
         "{ items(orderBy: {id: asc}) { id flags shorts longs reals doubles level levels net parent { id } children { id } } }",
     )
     .await;
+
     assert!(sql[0].contains(r#"FROM "shop"."items" r1"#), "{}", sql[0]);
+
     assert_eq!(
         data["items"],
         json!([
@@ -2823,6 +3111,7 @@ async fn catalog_types_schemas_and_enums() {
               "levels": ["low"], "net": "::1/128", "parent": { "id": "1" }, "children": [] },
         ])
     );
+
     check_filters(
         &r,
         "items",
@@ -2846,9 +3135,11 @@ async fn a_null_text_typed_column_reads_as_null() {
     let ddl = "create table shapes (id int4 primary key, seg lseg); insert into shapes values (1, null);";
     let catalog = r#"{"models":[{"name":"shapes","table":"shapes","fields":[
       {"name":"id","type":"i32","primaryKey":true},{"name":"seg","type":"lseg","nullable":true}]}]}"#;
+
     let mut b = builder("null_lseg", ddl, catalog).await;
     expose(&mut b, &[("shapes", "Shape")]);
     b.abilities.allow(b.model("shapes").unwrap(), vec!["read".into()]);
+
     let r = b.finish().unwrap();
     assert_eq!(run(&r, r#"{ shape(id: "1") { seg } }"#).await["shape"]["seg"], json!(null), "a null lseg");
 }
@@ -2859,6 +3150,7 @@ async fn a_has_many_must_pair_with_a_belongs_to() {
     let catalog = r#"{"models":[{"name":"a","table":"a","fields":[
       {"name":"id","type":"i32","primaryKey":true},{"name":"other","type":"i32"},
       {"name":"many","hasMany":{"target":"a","pair":"other"}}]}]}"#;
+
     let url = database("bad_pair", ddl);
     let catalog = Catalog::from_json(catalog).unwrap();
     let res = Builder::from_catalog(&catalog, PostgreSQL::new(&url).unwrap()).await;
@@ -2874,14 +3166,18 @@ async fn search_matches_similar_text_closest_first() {
     for mode in [Mode::Planned, Mode::Fallback] {
         let mut b = blog_builder(&format!("search_{mode:?}").to_lowercase()).await;
         b.schema.search = Some(rumble::Search { threshold: Some(0.2) });
+
         // emails show on Ada's row only: not searched, it would tell hidden values apart
         let users = b.model("users").unwrap();
         grant(&mut b, "users", Grant { columns: columns(&["id", "name", "rank", "admin"]), ..Default::default() });
+
         let admins = match mode {
             Mode::Planned => eq(&b, "users", &["admin"], true),
             Mode::Fallback => rank_between(&b, "users", 1, 1),
         };
+
         grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
+
         for model in ["posts", "comments", "profiles"] {
             let id = b.model(model).unwrap();
             let rule = b.abilities.allow(id, vec!["read".into()]);
@@ -2890,55 +3186,69 @@ async fn search_matches_similar_text_closest_first() {
                 b.abilities.set(rule, Rule::Static(Grant { filter: every, ..Default::default() }));
             }
         }
+
         let (comments, posts) = (b.model("comments").unwrap(), b.model("posts").unwrap());
         b.schema.objects.iter_mut().find(|o| o.model == comments).unwrap().no_search();
         b.schema.objects.iter_mut().find(|o| o.model == posts).unwrap().search(["title"]);
+
         let _ = users;
         let r = b.finish().unwrap();
         let sdl = r.sdl();
         let block =
             |name: &str| sdl.split(&format!("enum {name} ")).nth(1).map(|s| s.split('}').next().unwrap().to_string());
+
         assert_eq!(
             block("PostSearchFieldEnum").unwrap().split_whitespace().collect::<Vec<_>>(),
             ["{", "title"],
             "{mode:?}"
         );
+
         // every text column, keys included; arrays are not searched
         assert_eq!(
             block("UserSearchFieldEnum").unwrap().split_whitespace().collect::<Vec<_>>(),
             ["{", "id", "name", "email"],
             "{mode:?}"
         );
+
         assert!(!sdl.contains("CommentSearch"), "{mode:?}");
+
         let ids = |q: &'static str| {
             let r = &r;
             async move { ids(r, q, q.split(['(', ' ']).nth(1).unwrap()).await }
         };
+
         assert_eq!(ids(r#"{ posts(search: {term: "Bobs pots"}) { id } }"#).await, ["p3"], "{mode:?}");
         assert_eq!(ids(r#"{ posts(search: {term: "hello wrld"}) { id } }"#).await[0], "p1", "closest first, {mode:?}");
+
         assert_eq!(
             ids(r#"{ posts(search: {term: ""}, orderBy: {rank: asc}) { id } }"#).await,
             ["p1", "p2", "p3", "p4"],
             "{mode:?}"
         );
+
         assert_eq!(
             ids(r#"{ posts(search: {term: "hello"}, where: {published: {eq: false}}) { id } }"#).await,
             ["p2"],
             "with a filter, {mode:?}"
         );
+
         assert!(
             ids(r#"{ posts(search: {term: "first"}) { id } }"#).await.is_empty(),
             "the body is not searched, {mode:?}"
         );
+
         assert_eq!(ids(r#"{ users(search: {term: "Bob"}) { id } }"#).await, ["u2"], "{mode:?}");
+
         assert!(
             ids(r#"{ users(search: {term: "x"}) { id } }"#).await.is_empty(),
             "masked emails are not searched, {mode:?}"
         );
+
         assert!(
             ids(r#"{ users(search: {term: "ada@x", fields: [email]}) { id } }"#).await.is_empty(),
             "nothing searchable: no row, {mode:?}"
         );
+
         let data = run(&r, r#"{ user(id: "u1") { posts(search: {term: "again"}) { id } } }"#).await;
         assert_eq!(data["user"]["posts"], json!([{ "id": "p2" }]), "{mode:?}");
     }
@@ -2949,6 +3259,7 @@ fn rank_between_any(b: &Builder, model: &str) -> Option<rumble::Expr> {
     let id = b.model(model).unwrap();
     let column = if b.meta().model(id).column("rank").is_some() { "rank" } else { "id" };
     let p = path(b, model, &[column]).into_stmt();
+
     Some(match column {
         "rank" => rumble::Expr::between(p, rumble::Value::I32(-1000), rumble::Value::I32(1000)),
         _ => rumble::Expr::between(p, rumble::Value::from("a"), rumble::Value::from("zzz")),
@@ -2958,12 +3269,16 @@ fn rank_between_any(b: &Builder, model: &str) -> Option<rumble::Expr> {
 #[test]
 fn rules_register_and_refine() {
     use rumble::abilities::{Outcome, RuleId};
+
     let id = RuleId::from_index(3);
     assert_eq!(id.index(), 3);
+
     assert!(
         matches!(Outcome::from(Grant { limit: Some(1), ..Default::default() }), Outcome::Grant(g) if g.limit == Some(1))
     );
+
     assert!(matches!(Outcome::from(None::<rumble::Expr>), Outcome::Deny));
+
     assert!(
         matches!(Outcome::from(rumble::filter::always()), Outcome::Grant(g) if g.filter == Some(rumble::filter::always()))
     );
@@ -2972,6 +3287,7 @@ fn rules_register_and_refine() {
 #[tokio::test(flavor = "multi_thread")]
 async fn abilities_resolve_once_per_request_until_refreshed() {
     use std::sync::atomic::{AtomicUsize, Ordering};
+
     let mut b = blog_builder("refresh").await;
     let users = b.model("users").unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -2982,6 +3298,7 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
         counted.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(rumble::Outcome::Allow) })
     }));
+
     // two grants exposing the same columns share one mask group
     let posts = b.model("posts").unwrap();
     let published = eq(&b, "posts", &["published"], true);
@@ -2993,6 +3310,7 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
     b.abilities.hide_from_ai(posts, columns(&["title"]));
     b.abilities.hide_from_ai(b.model("comments").unwrap(), columns(&["text"]));
     b.ai_detect = Some(Arc::new(|ctx: &rumble::Ctx| ctx.downcast_ref::<bool>().copied().unwrap_or(false)));
+
     let r = b.finish().unwrap();
     let s = r.session(Arc::new(false));
     s.ability(users, "read").await.unwrap();
@@ -3006,18 +3324,22 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
     let rumble::abilities::ColumnAccess::Masked(mask) = &posts_ability.columns else { panic!("masked") };
     assert_eq!(mask.groups.len(), 1, "{mask:?}");
     assert_eq!(mask.groups[0].1, [1], "title, on published posts or u1's");
+
     let data = run(&r, "{ posts(orderBy: {rank: asc}) { title } }").await;
     assert_eq!(
         column(&data, "posts", "title"),
         [json!("Hello World"), json!("hello again"), json!("Bobs post"), json!("Orphan_100%")]
     );
+
     // the AI sees no title at all; titles are non-null, so that is an error
     let ai = r.session(Arc::new(true));
     let mask = match &ai.ability(posts, "read").await.unwrap().columns {
         rumble::abilities::ColumnAccess::Masked(m) => m.clone(),
         _ => panic!("masked"),
     };
+
     assert!(mask.groups.is_empty() && !mask.guaranteed[1] && mask.guaranteed[0], "{mask:?}");
+
     let comments = r.meta().by_name("comments").unwrap().id;
     assert!(ai.ability(comments, "read").await.unwrap().blocked, "still blocked");
 }
@@ -3029,6 +3351,7 @@ async fn options_turn_features_on_off_and_keep_webhooks() {
     let mut b = blog_builder("options").await;
     // what `rumble::rumble()` passes when nothing is set
     b.configure(rumble::Options { api_docs: Some(false), ..Default::default() });
+
     {
         // what the setup defaults to
         assert_eq!(b.subscription_debounce, Some(std::time::Duration::from_millis(100)));
@@ -3053,6 +3376,7 @@ async fn options_turn_features_on_off_and_keep_webhooks() {
             "changeFeed": { "slot": "mine" }
         }))
         .unwrap();
+
         // webhooks are set in code, not in the options: they survive
         b.http.rest = Some(rumble::RestConfig::default().webhooks(rumble::WebhookConfig::new(|_, _| async { Ok(()) })));
         b.configure(options);
@@ -3065,6 +3389,7 @@ async fn options_turn_features_on_off_and_keep_webhooks() {
         assert!(!b.schema.errors.mask && b.http.graphiql);
         assert_eq!(b.http.cors.as_ref().unwrap().origins, ["https://app.example"]);
         assert!(!b.http.compression);
+
         let rest = b.http.rest.as_ref().unwrap();
         assert_eq!((rest.base_path.as_str(), rest.relation_depth), ("/v1", 1));
         assert!(rest.webhooks.is_some(), "the webhooks set before stay");
@@ -3072,6 +3397,7 @@ async fn options_turn_features_on_off_and_keep_webhooks() {
         assert_eq!(b.max_subscription_lifetime, Some(std::time::Duration::from_millis(1500)));
         assert_eq!(b.subscription_debounce, Some(std::time::Duration::from_millis(250)));
         assert!(!b.multiplex_subscriptions);
+
         let feed = b.change_feed.as_ref().unwrap();
         assert_eq!((feed.slot.as_str(), feed.interval_ms), ("mine", 500.0), "the rest from the defaults");
 
@@ -3081,6 +3407,7 @@ async fn options_turn_features_on_off_and_keep_webhooks() {
             "maxSubscriptionLifetimeSeconds": 0, "subscriptionDebounceMs": 0
         }))
         .unwrap();
+
         b.configure(options);
         assert!(b.schema.search.is_none() && b.http.rest.is_none() && b.http.mcp.is_none() && b.change_feed.is_none());
         assert_eq!(b.max_subscription_lifetime, None);
@@ -3115,6 +3442,7 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble::Engine {
              insert into notes values ('n1', '{{a,b}}', {labels_of_n1}, 'happy', 's1'), ('n2', '{{b}}', '{{x}}', 'sad', 's2');"
         ),
     );
+
     let catalog = rumble::Catalog::from_json(
         r#"{"models":[{"name":"notes","table":"notes","fields":[
             {"name":"id","type":"string","primaryKey":true},
@@ -3124,12 +3452,15 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble::Engine {
             {"name":"secret","type":"string","nullable":true}]}]}"#,
     )
     .unwrap();
+
     let mut b = Builder::from_catalog(&catalog, PostgreSQL::new(&url).unwrap()).await.unwrap();
     let notes = b.model("notes").unwrap();
     b.schema.objects.push(rumble::ObjectConfig::new(notes, "Note"));
     b.schema.queries.push(rumble::QueryConfig::new(notes));
+
     let r = b.abilities.allow(notes, vec!["read".into()]);
     b.abilities.set(r, rumble::Rule::Static(Grant::all().columns(["id", "tags", "labels", "mood"])));
+
     let r = b.abilities.allow(notes, vec!["read".into()]);
     let (id, _) = rumble::filter::path(b.meta(), notes, &["id"]).unwrap();
     let n2 = rumble::filter::compare(id, rumble::filter::Op::Eq, rumble::Value::String("n2".into()));
@@ -3154,8 +3485,10 @@ async fn catalog_arrays_enums_and_masked_nullable_columns() {
     ] {
         assert!(sdl.contains(line), "missing `{line}` in\n{sdl}");
     }
+
     let res = response(&rumble, "{ notes(orderBy: {id: asc}) { id tags labels mood secret } }").await;
     assert!(res["errors"].is_null(), "a hidden nullable column is null, not an error: {res}");
+
     assert_eq!(
         res["data"]["notes"],
         json!([
@@ -3163,11 +3496,13 @@ async fn catalog_arrays_enums_and_masked_nullable_columns() {
             { "id": "n2", "tags": ["b"], "labels": ["x"], "mood": "sad", "secret": "s2" }
         ])
     );
+
     let res = response(
         &rumble,
         r#"{ a: notes(where: {tags: {arrayContains: ["a"]}}) { id } b: notes(where: {tags: {arrayOverlaps: ["b"]}}, orderBy: {id: asc}) { id } }"#,
     )
     .await;
+
     assert_eq!(res["data"], json!({ "a": [{ "id": "n1" }], "b": [{ "id": "n1" }, { "id": "n2" }] }), "{res}");
 }
 
@@ -3202,6 +3537,7 @@ async fn enum_columns_can_be_filtered() {
 async fn custom_fields_returning_rows_take_lenient_shapes() {
     let mut b = blog_builder("lenient_rows").await;
     allow_all(&mut b, Mode::Planned);
+
     let posts = b.model("posts").unwrap();
     // null for a list, a single key where a list is expected
     for (name, value) in [("nullList", json!(null)), ("oneKey", json!("p1"))] {
@@ -3218,6 +3554,7 @@ async fn custom_fields_returning_rows_take_lenient_shapes() {
             mcp: false,
         });
     }
+
     let r = b.finish().unwrap();
     assert_eq!(
         run(&r, "{ nullList { id } oneKey { id } }").await,

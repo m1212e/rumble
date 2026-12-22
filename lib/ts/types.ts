@@ -73,8 +73,10 @@ export type Columns<Row> =
 export type AbilityGrant<F, Row = Record<string, unknown>, W = never> = {
   /** Limits the rule to matching rows. Leave it out to match every row. */
   where?: W | Filter | ((fields: F) => Filter);
+
   /** Limits the columns the rule exposes. Leave it out to expose all. */
   columns?: Columns<Row>;
+
   /** Caps how many rows one read returns under this rule. */
   limit?: number;
 };
@@ -164,12 +166,14 @@ export type TypeDef<K extends TypeKind = never> =
        * ```
        */
       type: TypeSpec<K>;
+
       /**
        * Allows `null`. A nullable argument or input field may be left out.
        *
        * @default false
        */
       nullable?: boolean;
+
       /** Describes it in the schema, e.g. in GraphiQL. */
       description?: string;
     };
@@ -207,12 +211,14 @@ export type ExactDef<D> = D extends { type: infer S }
        * ```
        */
       type: ExactSpec<S>;
+
       /**
        * Allows `null`. A nullable argument or input field may be left out.
        *
        * @default false
        */
       nullable?: boolean;
+
       /** Describes it in the schema, e.g. in GraphiQL. */
       description?: string;
     } & { [K in Exclude<keyof D, DefOptions>]: never }
@@ -281,11 +287,13 @@ export type RequestTools<DB, Action extends string> = {
         offset?: number;
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
+
       /** Reads the first matching row the caller may read. */
       findFirst(opts?: {
         where?: Where<DB, T>;
         action?: Action;
       }): Promise<RowOf<DB, T> | undefined>;
+
       /**
        * Like `findFirst`, but throws a `NOT_FOUND` error when the caller
        * can't read a matching row.
@@ -299,14 +307,17 @@ export type RequestTools<DB, Action extends string> = {
         where?: Where<DB, T>;
         action?: Action;
       }): Promise<RowOf<DB, T>>;
+
       /** Counts the matching rows the caller may read. */
       count(opts?: { where?: Where<DB, T> }): Promise<number>;
+
       /** Updates the matching rows the caller may update and returns them. */
       update(opts: {
         where: Where<DB, T>;
         set: Partial<RowOf<DB, T>>;
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
+
       /**
        * Like `update`, but throws a `NOT_FOUND` error when no row the caller
        * may update matches.
@@ -324,6 +335,7 @@ export type RequestTools<DB, Action extends string> = {
         set: Partial<RowOf<DB, T>>;
         action?: Action;
       }): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
+
       /**
        * Inserts one or more rows the caller may create and returns them.
        *
@@ -338,11 +350,13 @@ export type RequestTools<DB, Action extends string> = {
       ): Promise<
         V extends unknown[] ? RowOf<DB, T>[] : RowOf<DB, T> | undefined
       >;
+
       /** Deletes the matching rows the caller may delete and returns them. */
       delete(opts: {
         where: Where<DB, T>;
         action?: Action;
       }): Promise<RowOf<DB, T>[]>;
+
       /**
        * Like `delete`, but throws a `NOT_FOUND` error when no row the caller
        * may delete matches.
@@ -351,8 +365,10 @@ export type RequestTools<DB, Action extends string> = {
         where: Where<DB, T>;
         action?: Action;
       }): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
+
       /** Returns the caller's ability as a filter for `where`. */
       filter(action: Action): Promise<Filter>;
+
       /**
        * Returns the caller's ability as a condition for your own Drizzle
        * queries. It limits rows only, not columns.
@@ -366,6 +382,7 @@ export type RequestTools<DB, Action extends string> = {
       sql(action: Action): Promise<(table?: TableOf<DB, T>) => SQL>;
     };
   };
+
   /**
    * Runs `fn` in one transaction. A throw rolls it back. `tx` is Drizzle's
    * transaction, for your own queries: it checks no abilities.
@@ -447,12 +464,14 @@ export type FieldConfig<
    * ```
    */
   type: S;
+
   /**
    * Allows `null`.
    *
    * @default false
    */
   nullable?: N;
+
   /**
    * The field's arguments. The resolver gets them typed as `args`.
    * JSDoc on an argument shows when you hover it in the resolver.
@@ -467,8 +486,10 @@ export type FieldConfig<
    * ```
    */
   args?: A & ExactDefs<A>;
+
   /** Describes the field in the schema, e.g. in GraphiQL. */
   description?: string;
+
   /** Returns the field's value. */
   resolve: (params: ResolverParams<Parent, A, Ctx, DB, Action>) => R;
 };
@@ -494,8 +515,10 @@ export type ResolverParams<
 > = RequestTools<DB, Action> & {
   /** The object the field belongs to. `null` on root fields. */
   parent: Parent;
+
   /** The field's arguments, typed from `args`. */
   args: ArgsOf<A>;
+
   /** The request's context, built by the `context` option. */
   context: Ctx;
 };
@@ -605,6 +628,7 @@ export type AppFilterFn<Ctx, Row, Prefetched> = (p: {
 export type AppFilterBuilder<Ctx, Row> = {
   /** Keeps only the rows the function returns. */
   by(filter: AppFilterFn<Ctx, Row, undefined>): void;
+
   /** Loads data for the filter before it runs; `by` gets it as `prefetched`. */
   prefetch<P>(prefetch: (p: { context: Ctx }) => P | Promise<P>): {
     by(filter: AppFilterFn<Ctx, Row, Awaited<P>>): void;

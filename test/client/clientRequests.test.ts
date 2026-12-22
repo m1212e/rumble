@@ -10,10 +10,12 @@ let inEffect = true;
 mock.module("svelte/reactivity", () => ({
   createSubscriber: (start: (update: () => void) => () => void) => {
     let started = false;
+
     return () => {
       if (started || !inEffect) {
         return;
       }
+
       started = true;
       start(() => updates++);
     };
@@ -96,6 +98,7 @@ function recordingClient(updates = makeSubject<any>().source) {
         return merge([fromValue(first), updates]);
       }),
   } as any;
+
   return { client, calls };
 }
 
@@ -124,6 +127,7 @@ function pendingClient() {
       return answers.source;
     },
   } as any;
+
   return { client, answer: answers.next, subscriptions: () => subscriptions };
 }
 
@@ -145,6 +149,7 @@ describe("the requests behind a result", () => {
   test("subscribing right after the await joins the running subscription", async () => {
     // only the test's own subscriber, no Svelte effect keeping the request alive
     inEffect = false;
+
     const subject = makeSubject<any>();
     const { client, calls } = recordingClient(subject.source);
     const result = await request(client, "subscription");
@@ -153,6 +158,7 @@ describe("the requests behind a result", () => {
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
     );
+
     await tick();
     await tick();
     expect(calls).toEqual([{ kind: "subscription" }]);
@@ -168,16 +174,19 @@ describe("the requests behind a result", () => {
   test("subscribing once the first request is let go asks again", async () => {
     // only the test's own subscriber, no Svelte effect keeping the request alive
     inEffect = false;
+
     const subject = makeSubject<any>();
     const { client, calls } = recordingClient(subject.source);
     const result = await request(client, "subscription");
     // the promise lets go of its request a tick after the first result
     await tick();
     await tick();
+
     const seen: string[] = [];
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
     );
+
     await tick();
     expect(calls).toEqual([{ kind: "subscription" }, { kind: "subscription" }]);
     expect(seen).toEqual(["a"]);
@@ -187,6 +196,7 @@ describe("the requests behind a result", () => {
   test("a query's observable, started after the first result, asks again with the client's policy", async () => {
     // only the test's own subscriber, no Svelte effect keeping the request alive
     inEffect = false;
+
     const { client, calls } = recordingClient();
     const result = await request(client, "query");
     await tick();
@@ -197,12 +207,15 @@ describe("the requests behind a result", () => {
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
     );
+
     await tick();
+
     // a plain query again: no request policy forced over the client's
     expect(calls).toEqual([
       { kind: "query", context: undefined },
       { kind: "query", context: undefined },
     ]);
+
     expect(seen).toEqual(["a"]);
     unsubscribe();
   });
@@ -214,6 +227,7 @@ describe("the requests behind a result", () => {
   // subscribed anew) asks nothing and receives nothing.
   test.failing("a result subscribed again after everyone left asks again and gets data", async () => {
     inEffect = false;
+
     const { client, calls } = recordingClient();
     const result = await request(client, "query");
     const seen: string[] = [];
@@ -234,22 +248,27 @@ describe("the requests behind a result", () => {
   // mutation since) delivers the fresh data first, and the old first result then overwrites it.
   test.failing("a refresh answered at once is not overwritten by the older first result", async () => {
     inEffect = false;
+
     let answers = 0;
     const client = {
       query: () =>
         make<any>((observer) => {
           answers++;
+
           observer.next({
             data: { items: [{ id: "1", name: answers === 1 ? "old" : "new" }] },
           });
+
           return () => {};
         }),
     } as any;
+
     const result = await request(client, "query");
     const seen: string[] = [];
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
     );
+
     await tick();
     expect(answers).toBe(2);
     expect(seen.at(-1)).toBe("new");
@@ -267,6 +286,7 @@ describe("the requests behind a result", () => {
     expect(() =>
       subject.next({ error: new Error("Server responded with 502") }),
     ).not.toThrow();
+
     await tick();
     expect(result[0].name).toBe("a");
 
@@ -279,6 +299,7 @@ describe("the requests behind a result", () => {
     const client = {
       subscription: () => fromValue({ error: new Error("nope") }),
     } as any;
+
     await expect(request(client, "subscription")).rejects.toThrow("nope");
   });
 
@@ -304,6 +325,7 @@ describe("the requests behind a result", () => {
     const unsubscribe = result.subscribe((items: any) =>
       seen.push(items?.[0]?.name),
     );
+
     expect(typeof unsubscribe).toBe("function");
     expect(unsubscribe.unsubscribe).toBe(unsubscribe);
 
@@ -326,6 +348,7 @@ describe("the requests behind a result", () => {
     const result = await request(client, "subscription", (error) =>
       errors.push(error),
     );
+
     result.subscribe(() => {});
     await tick();
 

@@ -74,6 +74,7 @@ describe("normalizePersonName", () => {
       expect(normalizePersonName("Ana - Maria")).toBe("Ana-Maria");
       expect(normalizePersonName("Mara- Sofie")).toBe("Mara-Sofie");
       expect(normalizePersonName("Fellner -Oepp")).toBe("Fellner-Oepp");
+
       expect(normalizePersonName("Schulte  \u2013  von Drach")).toBe(
         "Schulte-von Drach",
       );

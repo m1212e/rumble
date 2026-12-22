@@ -14,6 +14,7 @@ const loaders = {
   "edge-light": "wasm.edge-light",
   default: "wasm",
 };
+
 const distPackage = {
   type: "module",
   imports: {

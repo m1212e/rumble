@@ -17,6 +17,7 @@ async function setup() {
   r.implementObject({ table: "posts" });
   r.implementObject({ table: "comments" });
   r.implementQuery({ table: "users" });
+
   let where: () => Filter = () => Filter.always();
   let table = "posts";
   r.queryField("ids", {
@@ -26,16 +27,20 @@ async function setup() {
         .map((row) => row.id)
         .sort(),
   });
+
   /** The ids of `t`'s rows matching the filter `make` builds. */
   const ids = async (t: string, make: () => Filter) => {
     table = t;
     where = make;
+
     const res: any = await r.execute({ query: "{ ids }" }, {});
     if (res.errors) {
       throw new Error(res.errors[0].message);
     }
+
     return res.data.ids as string[];
   };
+
   return { r, ids, ...seeded.data };
 }
 
@@ -61,6 +66,7 @@ describe("combinators", async () => {
     expect(
       await ids("posts", () => and(p.id.eq(a!.id), p.ownerId.eq(a!.ownerId!))),
     ).toEqual([a!.id]);
+
     expect(
       await ids("posts", () => and(p.id.eq(a!.id), p.id.eq(b!.id))),
     ).toEqual([]);
@@ -88,15 +94,19 @@ describe("combinators", async () => {
     const withPosts = sorted(
       users.filter((x) => posts.some((y) => y.ownerId === x.id)),
     );
+
     expect(await ids("users", () => u.posts.some())).toEqual(withPosts);
+
     expect(
       await ids("users", () => u.posts.none((x: any) => x.id.isNotNull())),
     ).toEqual(sorted(users.filter((x) => !withPosts.includes(x.id))));
+
     // every post of theirs is the one post: owners of exactly `a`
     const onlyA = users.filter((x) => {
       const own = posts.filter((y) => y.ownerId === x.id);
       return own.length === 0 || own.every((y) => y.id === a!.id);
     });
+
     expect(
       await ids("users", () => u.posts.every((x: any) => x.id.eq(a!.id))),
     ).toEqual(sorted(onlyA));
@@ -106,12 +116,15 @@ describe("combinators", async () => {
     expect(() => (p as any).nope).toThrow(
       'rumble: "posts" has no field "nope"',
     );
+
     expect(() => (p as any).author.nope).toThrow(
       'rumble: "users" has no field "nope"',
     );
+
     expect(() => (r.fields as any).nothing.id).toThrow(
       'rumble: unknown table "nothing"',
     );
+
     // symbols are no field names
     expect((p as any)[Symbol.iterator]).toBeUndefined();
   });
@@ -125,6 +138,7 @@ describe("has-one paths", () => {
       personId: pg.text("person_id").notNull(),
       bio: pg.text(),
     });
+
     const db = await makeDBForTest(
       `create table people (id text primary key);
        create table profiles (id text primary key, person_id text not null, bio text);
@@ -139,10 +153,12 @@ describe("has-one paths", () => {
         },
       })),
     );
+
     const r = await rumble({ db });
     r.abilityBuilder.people.allow("read");
     r.abilityBuilder.profiles.allow("read");
     r.implementObject({ table: "people", refName: "Person" });
+
     r.queryField("byBio", {
       type: ["String"],
       args: { bio: "String" },
@@ -153,6 +169,7 @@ describe("has-one paths", () => {
           })
         ).map((row: any) => row.id),
     });
+
     const res: any = await r.execute({ query: `{ byBio(bio: "math") }` }, {});
     expect(res).toEqual({ data: { byBio: ["ada"] } });
   });
@@ -164,11 +181,13 @@ describe("ability builder", () => {
     const a = posts[0]!;
     r.abilityBuilder.posts.allow("update").when(r.fields.posts.id.eq(a.id));
     r.implementObject({ table: "posts" });
+
     r.queryField("updatable", {
       type: ["String"],
       resolve: async ({ guarded }) =>
         (await guarded.posts.findMany({ action: "update" })).map((x) => x.id),
     });
+
     const res: any = await r.execute({ query: "{ updatable }" }, {});
     expect(res).toEqual({ data: { updatable: [a.id] } });
   });
@@ -181,6 +200,7 @@ describe("ability builder", () => {
       r.abilityBuilder.users.allow("read").when({ columns } as any);
       r.implementObject({ table: "users" });
       r.implementQuery({ table: "users" });
+
       return r.execute(
         {
           query: `{ users(limit: 1, orderBy: { id: asc }) { firstName lastName } }`,
@@ -188,10 +208,12 @@ describe("ability builder", () => {
         {},
       );
     };
+
     // `lastName: false` alone: every other column stays granted
     expect(await read({ lastName: false })).toEqual({
       data: { users: [{ firstName: user.firstName, lastName: null }] },
     });
+
     expect(await read({})).toEqual({
       data: { users: [{ firstName: null, lastName: null }] },
     });

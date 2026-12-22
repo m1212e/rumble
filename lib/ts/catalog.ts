@@ -29,10 +29,12 @@ type CatalogField = {
 type CatalogModel = {
   name: string;
   table: string;
+
   /** Postgres schema (`pgSchema`); the connection's `search_path` without. */
   schema?: string;
   fields: CatalogField[];
 };
+
 export type Catalog = { models: CatalogModel[] };
 
 /** Column names, by table key, as the host sees them. */
@@ -77,9 +79,11 @@ function columnType(column: any): {
       `column "${column.name}" has ${column.dimensions} dimensions; only one is supported`,
     );
   }
+
   if (column.enum?.enumName) {
     const e = column.enum;
     const type = e.schema ? `${e.schema}.${e.enumName}` : e.enumName;
+
     return {
       type: type + array,
       enum: {
@@ -88,10 +92,12 @@ function columnType(column: any): {
       },
     };
   }
+
   const sql = String(column.getSQLType())
     .replace(/\s*\([^)]*\)/, "")
     .trim()
     .toLowerCase();
+
   return { type: (SQL_TYPES[sql] ?? sql) + array };
 }
 
@@ -105,6 +111,7 @@ type Edge = {
   src: string[];
   tgt: string[];
   kind: "belongsTo" | "hasOne" | "hasMany";
+
   /** A `belongsTo` whose target may be missing though its key is set. */
   optional: boolean;
 };
@@ -127,6 +134,7 @@ function tableModel(key: string, entry: any) {
       pk.columns.map((c) => c.name),
     ),
   );
+
   const isKey = (c: any) => Boolean(c.primary || composite.has(c.name));
   const fields: CatalogField[] = Object.entries(cols).map(([name, c]) => ({
     name,
@@ -136,10 +144,12 @@ function tableModel(key: string, entry: any) {
     primaryKey: isKey(c),
     auto: c.columnType?.includes("Serial") || undefined,
   }));
+
   const primaryKey = fields.filter((f) => f.primaryKey).map((f) => f.name);
   if (primaryKey.length === 0) {
     throw new RumbleError(`table "${key}" has no primary key`);
   }
+
   return {
     model: {
       name: key,
@@ -166,26 +176,32 @@ function edges(
         `column ${column._.column.name} not found on ${tableKey}`,
       );
     }
+
     return found[0];
   };
+
   const isPk = (table: string, cols: string[]) => {
     const { primaryKey } = columns[table]!;
+
     return (
       cols.length === primaryKey.length &&
       cols.every((c) => primaryKey.includes(c))
     );
   };
+
   const edge = (from: string, name: string, rel: any): Edge => {
     if (rel.through) {
       throw new RumbleError(
         `relation ${from}.${name}: \`through\` is not supported yet, relate both tables to the junction table instead`,
       );
     }
+
     if (rel.isFilterReversed && rel.where !== EmptyFilter) {
       throw new RumbleError(
         `relation ${from}.${name} takes over the \`where\` of its other side, which is not supported: give it its own \`from\` and \`to\``,
       );
     }
+
     const target = rel.targetTableName as string;
     const src = rel.sourceColumns.map((c: any) => columnKey(from, c));
     const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
@@ -194,12 +210,14 @@ function edges(
         `relation ${from}.${name}: composite keys are not supported yet`,
       );
     }
+
     const e = { from, name, target, src, tgt };
     const kind = kindOf(rel, e);
     // a key shared by both tables: the other row may not exist
     const optional = kind === "belongsTo" && isPk(from, src);
     return { ...e, kind, optional };
   };
+
   // a `one` from a primary key to a non key is a has-one
   const kindOf = (
     rel: any,
@@ -208,15 +226,18 @@ function edges(
     if (rel.relationType === "many" || rel.constructor?.name === "Many") {
       return "hasMany";
     }
+
     const hasOne = isPk(e.from, e.src) && !isPk(e.target, e.tgt);
     return hasOne ? "hasOne" : "belongsTo";
   };
+
   const out: Edge[] = [];
   for (const [from, entry] of tables) {
     for (const [name, rel] of Object.entries(entry.relations ?? {})) {
       out.push(edge(from, name, rel));
     }
   }
+
   return out;
 }
 
@@ -230,14 +251,17 @@ function nameEnums(models: CatalogModel[]) {
     .flatMap((f) =>
       f.enum ? [{ type: f.type!.replace("[]", ""), enum: f.enum }] : [],
     );
+
   const clashing = () =>
     Object.values(groupBy(enums, (e) => e.enum.name)).filter(
       (same) => uniq(same.map((e) => e.type)).length > 1,
     );
+
   for (const e of clashing().flat()) {
     const schema = e.type.includes(".") ? e.type.split(".")[0]! : "";
     e.enum.name = pascal(schema) + e.enum.name;
   }
+
   const left = clashing()[0];
   if (left) {
     throw new RumbleError(
@@ -255,6 +279,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
   const tables = (Object.entries(relations) as Tables).filter(
     ([, e]) => !is(e.table, View),
   );
+
   const models = new Map<string, CatalogModel>();
   const columns: ColumnInfo = {};
   for (const [key, entry] of tables) {
@@ -262,13 +287,16 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
     columns[key] = info;
     models.set(key, model);
   }
+
   nameEnums([...models.values()]);
+
   const all = edges(relations, tables, columns);
 
   // belongs-to first, so has-many and has-one can name their pair
   const belongsTo: BelongsTo[] = [];
   const addBelongsTo = (b: BelongsTo) => {
     belongsTo.push(b);
+
     models.get(b.from)!.fields.push({
       name: b.field,
       nullable: b.optional || undefined,
@@ -279,6 +307,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
       },
     });
   };
+
   for (const e of all.filter((e) => e.kind === "belongsTo")) {
     addBelongsTo({
       from: e.from,
@@ -301,10 +330,12 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
         b.key.join() === e.tgt.join() &&
         b.references.join() === e.src.join(),
     );
+
     if (existing) {
       paired.add(existing);
       return existing.field;
     }
+
     // the other side has no `one` relation left for it: add a hidden one
     const field = `__${e.from}_${e.name}`;
     const hidden: BelongsTo = {
@@ -314,6 +345,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
       target: e.from,
       references: e.src,
     };
+
     addBelongsTo(hidden);
     paired.add(hidden);
     return field;

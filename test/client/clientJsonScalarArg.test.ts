@@ -73,6 +73,7 @@ function makeFakeClient(capture: {
     mutation: (operationString: string, variables: any) => {
       capture.operationString = operationString;
       capture.variables = variables;
+
       return fromValue({
         data: { [operationString.match(/\{ (\w+)/)![1]]: true },
       });

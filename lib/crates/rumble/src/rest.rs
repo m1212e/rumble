@@ -31,11 +31,13 @@ use crate::{Engine, Error};
 pub struct RestConfig {
     /// Where the routes live (default `/api`).
     pub base_path: String,
+
     /// How many levels of relations are returned in full before related
     /// rows come as their primary key only. `0` (the default, as in SOFA):
     /// `{ "id": "b1", "author": { "id": "a1" } }`; `1`: the author in full,
     /// with its own relations as keys.
     pub relation_depth: usize,
+
     /// Subscriptions delivered to webhooks (`{base}/webhook`).
     #[serde(skip)]
     pub webhooks: Option<crate::webhook::WebhookConfig>,
@@ -51,6 +53,7 @@ impl Default for RestConfig {
 pub(crate) enum Kind {
     Query,
     Mutation,
+
     /// Not a route: served through webhooks.
     Subscription,
 }
@@ -60,10 +63,13 @@ pub(crate) struct Route {
     pub(crate) kind: Kind,
     pub(crate) field: String,
     pub(crate) description: Option<String>,
+
     /// Path segments after the field name, by argument name.
     pub(crate) path_args: Vec<String>,
+
     pub(crate) args: Vec<(String, String)>,
     pub(crate) ty: String,
+
     /// The HTTP method of a mutation.
     method: &'static str,
 }
@@ -92,8 +98,10 @@ impl Route {
         // required arguments are always passed, so a missing one is reported
         let given: Vec<&(String, String)> =
             self.args.iter().filter(|(n, t)| variables.contains_key(n) || t.ends_with('!')).collect();
+
         let decls: Vec<String> = given.iter().map(|(n, t)| format!("${n}: {t}")).collect();
         let pass: Vec<String> = given.iter().map(|(n, _)| format!("{n}: ${n}")).collect();
+
         format!(
             "{} {}{{ {}{} {} }}",
             match self.kind {
@@ -144,16 +152,20 @@ pub(crate) fn keys(registry: &Registry) -> Keys {
             }
         }
     }
+
     keys
 }
 
 /// How a route shows a field of an object type.
 enum Shape<'a> {
     Leaf,
+
     /// An embedded object, or a relation still within the relation depth.
     Expand,
+
     /// A relation past the relation depth: the related rows' keys.
     Keys(&'a [String]),
+
     Skip,
 }
 
@@ -167,6 +179,7 @@ fn shape<'a>(
     if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
         return Shape::Skip;
     }
+
     match registry.types.get(named(&f.ty)) {
         Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => Shape::Leaf,
         Some(MetaType::Object { .. }) => match keys.get(named(&f.ty)) {
@@ -184,6 +197,7 @@ fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations
     let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) else {
         return String::new();
     };
+
     let mut out = Vec::new();
     for f in fields.values().filter(|f| !hide.field(named(ty), f)) {
         match shape(registry, keys, f, depth, relations) {
@@ -199,6 +213,7 @@ fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations
             Shape::Skip => {}
         }
     }
+
     if out.is_empty() { String::new() } else { format!("{{ {} }}", out.join(" ")) }
 }
 
@@ -211,6 +226,7 @@ fn mutation_method(name: &str) -> &'static str {
             return method;
         }
     }
+
     "POST"
 }
 
@@ -220,15 +236,18 @@ pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
         .into_iter()
         .chain(registry.mutation_type.as_deref().map(|m| (m, Kind::Mutation)))
         .chain(registry.subscription_type.as_deref().map(|s| (s, Kind::Subscription)));
+
     for (root, kind) in roots {
         let mutation = kind == Kind::Mutation;
         let Some(MetaType::Object { fields, .. }) = registry.types.get(root) else {
             continue;
         };
+
         for f in fields.values() {
             if f.name.starts_with("__") {
                 continue;
             }
+
             let method = if mutation { mutation_method(&f.name) } else { "QUERY" };
             // required ids are path segments, except for POST (creating)
             let path_args = if method == "POST" {
@@ -236,6 +255,7 @@ pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
             } else {
                 f.args.values().filter(|a| a.ty == "ID!").map(|a| a.name.clone()).collect()
             };
+
             routes.push(Route {
                 kind,
                 field: f.name.clone(),
@@ -247,6 +267,7 @@ pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
             });
         }
     }
+
     routes
 }
 
@@ -258,6 +279,7 @@ pub(crate) fn rest_path<'u>(config: &RestConfig, url: &'u str) -> Option<&'u str
         Some(i) => path[i + 3..].find('/').map(|j| &path[i + 3 + j..]).unwrap_or("/"),
         None => path,
     };
+
     let rest = path.strip_prefix(config.base_path.trim_end_matches('/'))?;
     (rest.is_empty() || rest.starts_with('/')).then_some(rest)
 }
@@ -269,6 +291,7 @@ fn arg_value(registry: &Registry, ty: &str, raw: &str) -> Result<Json, String> {
     if list {
         return parse_json();
     }
+
     match (named(ty), registry.types.get(named(ty))) {
         ("Int", _) => raw.parse::<i64>().map(Json::from).map_err(|_| "not an integer".into()),
         ("Float", _) => raw.parse::<f64>().map(Json::from).map_err(|_| "not a number".into()),
@@ -285,6 +308,7 @@ pub(crate) fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
             _ => None,
         })
     };
+
     errors.iter().map(|e| Error::status_of_code(code(e).as_deref()).unwrap_or(400)).max().unwrap_or(400)
 }
 
@@ -315,6 +339,7 @@ impl Engine {
         if segments.len() == 1 && segments[0] == "openapi.json" && method == "GET" {
             return Some(json_response(200, &self.openapi_for(config)));
         }
+
         // the explorer, with the API docs (development by default)
         let wants_html = request.header("accept").is_some_and(|a| a.contains("text/html"));
         if let (true, Some(assets)) = (self.http.graphiql && method == "GET", &self.ui) {
@@ -325,21 +350,25 @@ impl Engine {
                     crate::ui::explorer(&config.base_path),
                 ));
             }
+
             if let [dir, name] = segments.as_slice()
                 && dir == "_assets"
             {
                 return Some(crate::ui::serve(assets, name).await);
             }
         }
+
         let Some(name) = segments.first() else {
             return Some(HttpResponse::error(404, "no such route"));
         };
+
         if segments[0] == "webhook"
             && self.has_subscriptions()
             && let Some(webhooks) = &config.webhooks
         {
             return Some(self.webhook(config, webhooks, &method, &segments[1..], request, ctx).await);
         }
+
         let Some(route) = self
             .routes
             .iter()
@@ -347,28 +376,34 @@ impl Engine {
         else {
             return Some(HttpResponse::error(404, format!("no route `{name}`")));
         };
+
         let allowed: &[&str] = if route.kind == Kind::Mutation { &[route.method] } else { &["QUERY", "GET"] };
         if !allowed.contains(&method.as_str()) {
             let allow = allowed.join(", ");
             return Some(HttpResponse::method_not_allowed(format!("use {allow}"), &allow));
         }
+
         let registry = self.schema.registry();
         let variables = match route_variables(registry, route, request, &segments[1..]) {
             Ok(variables) => variables,
             Err(response) => return Some(response),
         };
+
         let query = route.operation(registry, &self.keys, config, &variables);
         let ctx = match ctx.await {
             Ok(c) => c,
             Err(e) => return Some(self.context_failed(&e)),
         };
+
         let gql =
             async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(variables)));
+
         let response = self.execute(self.session_via(ctx, "rest"), gql).await;
         if !response.errors.is_empty() {
             let status = status_of(&response.errors);
             return Some(json_response(status, &json!({ "errors": response.errors })));
         }
+
         let data = response.data.into_json().unwrap_or(Json::Null);
         Some(json_response(200, data.get(&route.field).unwrap_or(&Json::Null)))
     }
@@ -387,9 +422,11 @@ impl Engine {
         for r in self.routes.iter().filter(|r| r.kind != Kind::Subscription) {
             let path =
                 format!("{base}/{}{}", r.field, r.path_args.iter().map(|p| format!("/{{{p}}}")).collect::<String>());
+
             let tag = entity(registry, &self.routes, r);
             paths.insert(path, route_docs(registry, &self.keys, config, r, tag, &mut used));
         }
+
         let mut schemas = Map::new();
         let mut i = 0;
         while i < used.len() {
@@ -397,11 +434,14 @@ impl Engine {
             if let Some(s) = named_schema(registry, &name, &mut used) {
                 schemas.insert(name, s);
             }
+
             i += 1;
         }
+
         if config.webhooks.is_some() && self.has_subscriptions() {
             webhook_docs(&self.routes, base, &mut paths, &mut schemas);
         }
+
         json!({
             "openapi": "3.2.0",
             "info": { "title": "rumble API", "version": "1.0.0" },
@@ -434,20 +474,25 @@ fn route_docs(
             path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
             continue;
         }
+
         let complex =
             ty.starts_with('[') || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
+
         let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
         if complex {
             p["content"] = json!({ "application/json": { "schema": schema.clone() } });
         } else {
             p["schema"] = schema.clone();
         }
+
         query_params.push(p);
         body.insert(name.clone(), schema);
+
         if ty.ends_with('!') {
             required.push(Json::String(name.clone()));
         }
     }
+
     let output = output_schema(registry, keys, &r.ty, 0, config.relation_depth, used, &Hide::default());
     let op = |id: String, parameters: Vec<Json>, with_body: bool| {
         let mut op = json!({
@@ -459,17 +504,21 @@ fn route_docs(
                 "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
             }
         });
+
         if let Some(d) = &r.description {
             op["description"] = Json::String(d.clone());
         }
+
         if with_body && !body.is_empty() {
             op["requestBody"] = json!({
                 "required": !required.is_empty(),
                 "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } },
             });
         }
+
         op
     };
+
     let mut item = Map::new();
     if r.kind == Kind::Mutation {
         item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params, true));
@@ -478,6 +527,7 @@ fn route_docs(
         path_params.extend(query_params);
         item.insert("get".into(), op(format!("{}_get", r.field), path_params, false));
     }
+
     Json::Object(item)
 }
 
@@ -493,31 +543,40 @@ fn route_variables(
         let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
             return Err(unknown(&k));
         };
+
         let value =
             arg_value(registry, ty, &v).map_err(|e| HttpResponse::error(400, format!("argument `{k}`: {e}")))?;
+
         variables.insert(k, value);
     }
+
     if !request.method.eq_ignore_ascii_case("GET") && !request.body.is_empty() {
         let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
             return Err(HttpResponse::error(400, "send the arguments as a JSON object"));
         };
+
         if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
             return Err(unknown(k));
         }
+
         variables.extend(body);
     }
+
     for (name, value) in route.path_args.iter().zip(path) {
         variables.insert(name.clone(), Json::String(value.clone()));
     }
+
     Ok(variables)
 }
 
 fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, schemas: &mut Map<String, Json>) {
     let subscriptions: Vec<&str> =
         routes.iter().filter(|r| r.kind == Kind::Subscription).map(|r| r.field.as_str()).collect();
+
     let id = json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } });
     let answer = json!({ "200": { "description": "The subscription", "content": { "application/json": {
         "schema": { "$ref": "#/components/schemas/WebhookDetailResponse" } } } } });
+
     paths.insert(
         format!("{base}/webhook"),
         json!({ "post": {
@@ -529,6 +588,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
         "responses": answer,
     } }),
     );
+
     paths.insert(
         format!("{base}/webhook/{{id}}"),
         json!({
@@ -550,6 +610,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
             },
         }),
     );
+
     let variables = json!({ "type": "object", "description": "The subscription's arguments." });
     schemas.insert(
         "WebhookCreateBody".into(),
@@ -563,7 +624,9 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
             },
         }),
     );
+
     schemas.insert("WebhookUpdateBody".into(), json!({ "type": "object", "properties": { "variables": variables } }));
+
     schemas.insert(
         "WebhookDetailResponse".into(),
         json!({
@@ -593,15 +656,18 @@ pub(crate) fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>)
     if let Some(inner) = ty.trim_end_matches('!').strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         return json!({ "type": "array", "items": type_schema(registry, inner, used) });
     }
+
     let name = named(ty);
     if let Some(s) = scalar_schema(name) {
         return s;
     }
+
     match registry.types.get(name) {
         Some(MetaType::InputObject { .. } | MetaType::Enum { .. }) => {
             if !used.iter().any(|u| u == name) {
                 used.push(name.to_string());
             }
+
             json!({ "$ref": format!("#/components/schemas/{name}") })
         }
         // host scalars
@@ -621,14 +687,17 @@ pub(crate) fn named_schema(registry: &Registry, name: &str, used: &mut Vec<Strin
             let mut required = Vec::new();
             for f in input_fields.values() {
                 props.insert(f.name.clone(), input_field_schema(registry, f, used));
+
                 if f.ty.ends_with('!') {
                     required.push(f.name.clone());
                 }
             }
+
             let mut s = json!({ "type": "object", "properties": props, "description": description });
             if !required.is_empty() {
                 s["required"] = json!(required);
             }
+
             Some(s)
         }
         _ => None,
@@ -642,6 +711,7 @@ fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<St
     {
         m.insert("description".into(), Json::String(d.clone()));
     }
+
     s
 }
 
@@ -658,9 +728,11 @@ pub(crate) fn output_schema(
     if let Some(inner) = ty.trim_end_matches('!').strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         return json!({ "type": "array", "items": output_schema(registry, keys, inner, depth, relations, used, hide) });
     }
+
     let Some(MetaType::Object { fields, description, .. }) = registry.types.get(named(ty)) else {
         return type_schema(registry, ty, used);
     };
+
     let mut props = Map::new();
     for f in fields.values().filter(|f| !hide.field(named(ty), f)) {
         let schema = match shape(registry, keys, f, depth, relations) {
@@ -673,6 +745,7 @@ pub(crate) fn output_schema(
                         item.insert(k.clone(), type_schema(registry, &kf.ty, used));
                     }
                 }
+
                 let item = json!({ "type": "object", "properties": item });
                 if f.ty.starts_with('[') { json!({ "type": "array", "items": item }) } else { item }
             }
@@ -682,8 +755,10 @@ pub(crate) fn output_schema(
             }
             Shape::Skip => continue,
         };
+
         props.insert(f.name.clone(), schema);
     }
+
     json!({ "type": "object", "properties": props, "description": description })
 }
 
@@ -694,15 +769,18 @@ impl Engine {
         if !e.is_internal() {
             return (e.context_status(), e.message().to_owned());
         }
+
         if let Some(report) = &self.errors.report {
             report(e);
         }
+
         let message = if self.errors.mask { "Unexpected error.".to_owned() } else { e.message().to_owned() };
         (e.context_status(), message)
     }
 
     pub(crate) fn context_failed(&self, e: &Error) -> HttpResponse {
         let (status, message) = self.context_failure(e);
+
         json_response(
             status,
             &json!({ "errors": [{ "message": message, "extensions": { "code": e.code().unwrap_or(if status == 401 { "UNAUTHENTICATED" } else { "INTERNAL_SERVER_ERROR" }) } }] }),
@@ -725,9 +803,11 @@ impl Engine {
 fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
     let object =
         |ty: &str| matches!(registry.types.get(named(ty)), Some(MetaType::Object { .. })).then(|| named(ty).to_owned());
+
     if let Some(name) = object(&route.ty) {
         return name;
     }
+
     routes
         .iter()
         .filter(|r| r.kind == Kind::Query && r.field != route.field && route.field.starts_with(&r.field))
@@ -740,10 +820,12 @@ fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
 fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
     let mut names: Vec<String> =
         routes.iter().filter(|r| r.kind != Kind::Subscription).map(|r| entity(registry, routes, r)).collect();
+
     names.sort();
     names.dedup();
     // the catch-all last
     names.sort_by_key(|n| n == OTHER);
+
     let mut out: Vec<Json> = names
         .into_iter()
         .map(|name| {
@@ -752,15 +834,19 @@ fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
                 _ if name == OTHER => Some("Fields that serve no single entity.".to_owned()),
                 _ => None,
             };
+
             let mut tag = json!({ "name": name });
             if let Some(d) = description {
                 tag["description"] = Json::String(d);
             }
+
             tag
         })
         .collect();
+
     if webhooks {
         out.push(json!({ "name": WEBHOOKS, "description": "Subscriptions delivered to your URL: every event is POSTed there as a GraphQL result." }));
     }
+
     out
 }

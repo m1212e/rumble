@@ -21,10 +21,13 @@ use crate::{Error, Session};
 /// The state a transaction session shares.
 pub(crate) struct TxState {
     pub db: toasty::Db,
+
     /// Changes to announce once the transaction commits.
     pub pending: Mutex<Vec<Change>>,
+
     /// The transaction's connection, for savepoints.
     conn: Shared,
+
     /// One write at a time in a savepoint: rolling back to a savepoint
     /// would take back a concurrent write's statements, too.
     writes: Arc<tokio::sync::Mutex<()>>,
@@ -52,6 +55,7 @@ pub(crate) enum WriteScope<'s> {
         /// The write's session: the caller's transaction, with changes of
         /// its own until the write is kept.
         session: Box<Session>,
+
         parent: Arc<TxState>,
         _turn: tokio::sync::OwnedMutexGuard<()>,
     },
@@ -79,6 +83,7 @@ impl WriteScope<'_> {
             WriteScope::Own(tx) => tx.commit().await,
             WriteScope::Savepoint { session, parent, _turn } => {
                 parent.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await?;
+
                 let own = session.tx.as_ref().expect("a transaction session");
                 let changes = std::mem::take(&mut *own.pending.lock().unwrap());
                 parent.pending.lock().unwrap().extend(changes);
@@ -107,10 +112,13 @@ impl WriteScope<'_> {
 pub struct Transaction {
     session: Arc<Session>,
     state: Arc<TxState>,
+
     /// Counts against the transactions rumble may have open at once.
     _slot: Option<tokio::sync::OwnedSemaphorePermit>,
+
     /// The connection, when rumble opened the transaction (not the host).
     owned: Option<Shared>,
+
     done: bool,
 }
 
@@ -138,6 +146,7 @@ impl Idle {
                 return Some(conn);
             }
         }
+
         None
     }
 
@@ -158,7 +167,9 @@ impl Session {
             Some(conn) => conn,
             None => self.inner.db.driver().connect(&ConnectContext::default()).await?,
         };
+
         conn.exec(self.inner.db.schema(), TxOp::start().into()).await?;
+
         let shared: Shared = Arc::new(tokio::sync::Mutex::new(Some(conn)));
         let mut tx = self.transaction_on(shared.clone()).await?;
         tx.owned = Some(shared);
@@ -180,6 +191,7 @@ impl Session {
         for model in self.inner.db.schema().app.models.values() {
             models.add(model.clone());
         }
+
         let mut builder = toasty::Db::builder();
         builder
             .models(models)
@@ -187,10 +199,12 @@ impl Session {
             .pool_wait_timeout(None)
             .pool_create_timeout(None)
             .max_pool_size(1);
+
         let conn_handle = conn.clone();
         let db = builder.build(Pinned { conn, capability: self.inner.db.driver().capability() }).await?;
         let state =
             Arc::new(TxState { db, pending: Mutex::new(vec![]), conn: conn_handle, writes: Default::default() });
+
         let session = Arc::new(self.in_transaction(state.clone()));
         Ok(Transaction { session, state, _slot: None, owned: None, done: false })
     }
@@ -204,6 +218,7 @@ impl Session {
             Some(tx) => {
                 let turn = tx.writes.clone().lock_owned().await;
                 tx.op(TxOp::Savepoint(WRITE_SAVEPOINT.into())).await?;
+
                 // the same transaction, collecting the write's changes apart
                 let own = Arc::new(TxState {
                     db: tx.db.clone(),
@@ -211,6 +226,7 @@ impl Session {
                     conn: tx.conn.clone(),
                     writes: Default::default(),
                 });
+
                 Ok(WriteScope::Savepoint {
                     session: Box::new(self.in_transaction(own)),
                     parent: tx.clone(),
@@ -239,6 +255,7 @@ impl Session {
                 if let Err(rollback) = scope.rollback().await {
                     tracing::error!(error = %rollback, "rolling back a refused write failed");
                 }
+
                 Err(e)
             }
         }
@@ -260,22 +277,27 @@ impl Transaction {
     /// writes to query subscriptions.
     pub async fn commit(mut self) -> Result<(), Error> {
         self.done = true;
+
         if let Some(conn) = self.owned.take() {
             self.end(conn, TxOp::Commit).await?;
         }
+
         let pending = std::mem::take(&mut *self.state.pending.lock().unwrap());
         for change in pending {
             self.session.inner.pubsub.publish(change);
         }
+
         Ok(())
     }
 
     /// Rolls back (when rumble opened the transaction) and forgets the writes.
     pub async fn rollback(mut self) -> Result<(), Error> {
         self.done = true;
+
         if let Some(conn) = self.owned.take() {
             self.end(conn, TxOp::Rollback).await?;
         }
+
         Ok(())
     }
 
@@ -298,16 +320,19 @@ impl Drop for Transaction {
     fn drop(&mut self) {
         let Some(conn) = self.owned.take().filter(|_| !self.done) else { return };
         tracing::debug!("transaction dropped without commit: rolling back");
+
         let schema = self.state.db.schema().clone();
         let inner = self.session.inner.clone();
         let rollback = async move {
             let _ = finish(conn, schema, TxOp::Rollback, inner).await;
         };
+
         // without a runtime the connection closes, which rolls back too
         #[cfg(not(target_arch = "wasm32"))]
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(rollback);
         }
+
         #[cfg(target_arch = "wasm32")]
         drop(rollback);
     }

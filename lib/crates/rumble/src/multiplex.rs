@@ -47,6 +47,7 @@ impl Spec {
         if let Some(name) = &self.operation_name {
             r = r.operation_name(name.clone());
         }
+
         r
     }
 
@@ -75,8 +76,10 @@ pub(crate) struct Group {
 /// member takes a result only when its own abilities still resolve alike.
 pub(crate) struct Run {
     response: Response,
+
     /// `None` when host code saw the context: nobody may take it.
     fingerprint: Option<String>,
+
     /// The abilities the run resolved, `(model, action)`.
     abilities: std::collections::BTreeSet<(usize, String)>,
 }
@@ -99,6 +102,7 @@ enum State {
         stream: BoxStream<'static, Response>,
         first: bool,
     },
+
     Member {
         group: Arc<Group>,
         results: watch::Receiver<Option<Arc<Run>>>,
@@ -111,6 +115,7 @@ impl Engine {
     pub(crate) fn shared(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
         let this = self.clone();
         let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
+
         stream::unfold(State::Alone { stream: alone, first: true }, move |state| {
             let (this, session, spec) = (this.clone(), session.clone(), spec.clone());
             async move { this.step(state, &session, &spec).await }
@@ -126,6 +131,7 @@ impl Engine {
                 if !first || response.is_err() {
                     return Some((response, State::Alone { stream, first: false }));
                 }
+
                 let next = match self.join(session, spec).await {
                     Some(group) => {
                         // unseen: the member gets the group's latest result
@@ -135,15 +141,18 @@ impl Engine {
                     }
                     None => State::Alone { stream, first: false },
                 };
+
                 Some((response, next))
             }
             State::Member { group, mut results } => {
                 results.changed().await.ok()?;
+
                 let run = results.borrow_and_update().clone()?;
                 if let Err(e) = session.renew().await {
                     let error = async_graphql::ServerError::new(e.message().to_owned(), None);
                     return Some((Response::from_errors(vec![error]), State::Done));
                 }
+
                 // the result must have run under the abilities this member
                 // has now: neither the member's nor the group's may have
                 // changed since it joined
@@ -151,12 +160,15 @@ impl Engine {
                     (false, Some(_)) => session.fingerprint_of(&run.abilities).await,
                     _ => None,
                 };
+
                 if current.is_none() || current != run.fingerprint {
                     // its abilities changed: run alone again, and maybe join another group
                     drop(group);
+
                     let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
                     return Box::pin(self.step(State::Alone { stream: alone, first: true }, session, spec)).await;
                 }
+
                 Some((clone_response(&run.response), State::Member { group, results }))
             }
         }
@@ -169,13 +181,16 @@ impl Engine {
         if !self.subscriptions.multiplex {
             return None;
         }
+
         let fingerprint = session.fingerprint().await?;
         let key = format!("{}\u{0}{fingerprint}", spec.key());
         let mut groups = self.subscriptions.groups.0.lock().unwrap();
         if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
             return Some(group);
         }
+
         groups.retain(|_, g| g.strong_count() > 0);
+
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
         // an AI member (over MCP, say) shares runs with AI callers only
@@ -187,8 +202,10 @@ impl Engine {
         // it, which may end first
         let span = self.operation_span(&runner, &spec.request(), true, true);
         tracing::debug!(groups = groups.len() + 1, "query subscription group starts");
+
         let mut results =
             crate::telemetry::in_span(span.clone(), self.schema.execute_stream(spec.request().data(runner)));
+
         let (tx, rx) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
         let this = self.clone();
@@ -198,6 +215,7 @@ impl Engine {
                 while let Some(mut response) = results.next().await {
                     span.in_scope(|| this.finish(&trace, &span, &mut response));
                     *trace.lock().unwrap() = Default::default();
+
                     let ran_under = checker.fingerprint().await;
                     let abilities = checker.touched().abilities;
                     if ran_under.as_deref() != Some(fingerprint.as_str()) {
@@ -205,6 +223,7 @@ impl Engine {
                         // and members leave it with this result
                         this.subscriptions.groups.0.lock().unwrap().remove(&group_key);
                     }
+
                     if tx.send(Some(Arc::new(Run { response, fingerprint: ran_under, abilities }))).is_err() {
                         break;
                     }
@@ -212,9 +231,11 @@ impl Engine {
             },
             registration,
         );
+
         spawn(Box::pin(async move {
             let _ = task.await;
         }));
+
         let group = Arc::new(Group { results: rx, stop });
         groups.insert(key, Arc::downgrade(&group));
         Some(group)

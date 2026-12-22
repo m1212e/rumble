@@ -30,8 +30,10 @@ type Report = Arc<dyn Fn(&Error) + Send + Sync>;
 pub struct ChangeFeed {
     /// The replication slot, created when missing (default `rumble_changes`).
     pub slot: String,
+
     /// Milliseconds between reads (default 500).
     pub interval_ms: f64,
+
     /// The schema of the tables (default: the connection's current schema).
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub schema: Option<String>,
@@ -51,8 +53,10 @@ struct Table {
 
 pub(crate) struct Feed {
     config: ChangeFeed,
+
     /// By schema (none: the connection's) and table.
     tables: HashMap<(Option<String>, String), Table>,
+
     sleep: crate::webhook::Sleep,
     report: Option<Report>,
 }
@@ -72,10 +76,12 @@ impl Feed {
                         _ => None,
                     })
                     .collect();
+
                 let (in_schema, table) = crate::sql_bridge::split_table_name(&schema.table_for(m.id).name);
                 ((in_schema.map(str::to_string), table.to_string()), Table { model: m.name.clone(), keys })
             })
             .collect();
+
         Self { config, tables, sleep, report }
     }
 
@@ -83,10 +89,12 @@ impl Feed {
     pub async fn run(self, inner: Weak<Inner>) {
         let report = |_: &Inner, e: Error| {
             tracing::error!(error = %e, "change feed failed");
+
             if let Some(report) = &self.report {
                 report(&Error::new(format!("change feed: {}", e.message())));
             }
         };
+
         let interval = Duration::from_secs_f64(self.config.interval_ms.max(10.0) / 1000.0);
         let mut schema = None;
         loop {
@@ -101,16 +109,19 @@ impl Feed {
                     }
                 }
             }
+
             let span = crate::telemetry::span!(
                 parent: None,
                 "rumble.change_feed.read",
                 rumble.instance = engine.instance.as_str(),
                 rumble.change_feed.changes = tracing::field::Empty,
             );
+
             match tracing::Instrument::instrument(self.read(&engine), span.clone()).await {
                 Ok(lines) => {
                     let changes = self.changes(schema.as_deref().unwrap_or_default(), &lines);
                     span.record("rumble.change_feed.changes", changes.len());
+
                     for change in changes {
                         engine.pubsub.publish(change);
                     }
@@ -124,6 +135,7 @@ impl Feed {
                 }
                 Err(e) => report(&engine, e),
             }
+
             drop(engine);
             (self.sleep)(interval).await;
         }
@@ -134,10 +146,12 @@ impl Feed {
         let exists =
             text(inner, "select count(*)::text from pg_replication_slots where slot_name = $1", &self.config.slot)
                 .await?;
+
         if exists == "0" {
             text(inner, "select pg_create_logical_replication_slot($1, 'test_decoding')::text", &self.config.slot)
                 .await?;
         }
+
         match &self.config.schema {
             Some(schema) => Ok(schema.clone()),
             None => text(inner, "select current_schema()::text where $1::text is not null", "").await,
@@ -151,6 +165,7 @@ impl Feed {
             &self.config.slot,
         )
         .await?;
+
         serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))
     }
 
@@ -164,18 +179,22 @@ impl Feed {
                 None if s == schema => self.tables.get(&(None, table.to_string()))?,
                 None => return None,
             };
+
             let Some(kind) = kind else { return Some(Change::any(t.model.clone())) };
             let key = |tuple: Vec<(&str, String)>| -> Option<String> {
                 let values: HashMap<&str, String> = tuple.into_iter().collect();
                 let key: Option<Vec<serde_json::Value>> =
                     t.keys.iter().map(|k| values.get(k.as_str()).cloned().map(Into::into)).collect();
+
                 key.map(|k| crate::pubsub::key_text(&k))
             };
+
             Some(match tuples.into_iter().map(key).collect::<Option<Vec<_>>>() {
                 Some(keys) => Change { model: t.model.clone(), rows: Some((kind, keys)) },
                 None => Change::any(t.model.clone()),
             })
         });
+
         // one change per model and kind
         let packed = crate::pubsub::pack("", changes.map(|c| c.encode()));
         packed.iter().flat_map(|m| crate::pubsub::unpack(&m[1..]).collect::<Vec<_>>()).collect()
@@ -186,6 +205,7 @@ async fn text(inner: &Inner, sql: &str, param: &str) -> Result<String, Error> {
     let query = toasty::sql::query(sql.to_owned())
         .column_types([Type::String])
         .bind_typed(Value::String(param.to_owned()), toasty_core::schema::db::Type::Text);
+
     let mut db = inner.db.clone();
     let rows = query.exec(&mut db).await?;
     match rows.into_iter().next() {
@@ -215,11 +235,13 @@ fn parse_line(line: &str) -> Option<((&str, &str), Option<ChangeKind>, Vec<Tuple
         "TRUNCATE" => None,
         _ => return None,
     };
+
     // an update of the key prints `old-key: … new-tuple: …`: both rows changed
     let tuples = match tuple.trim_start().strip_prefix("old-key:").and_then(|t| t.split_once("new-tuple:")) {
         Some((old, new)) => vec![parse_tuple(old), parse_tuple(new)],
         None => vec![parse_tuple(tuple)],
     };
+
     Some((table, kind, tuples))
 }
 
@@ -228,10 +250,12 @@ fn parse_tuple(mut s: &str) -> Tuple<'_> {
     let mut out = Vec::new();
     loop {
         s = s.trim_start();
+
         let Some(open) = s.find('[') else { return out };
         let name = s[..open].trim_matches('"');
         let Some(close) = s[open..].find("]:") else { return out };
         s = &s[open + close + 2..];
+
         let (value, rest) = match s.strip_prefix('\'') {
             Some(quoted) => {
                 let mut value = String::new();
@@ -244,11 +268,14 @@ fn parse_tuple(mut s: &str) -> Tuple<'_> {
                             value.push('\'');
                             continue;
                         }
+
                         end = i + 1;
                         break;
                     }
+
                     value.push(c);
                 }
+
                 (Some(value), &quoted[end..])
             }
             None => {
@@ -257,9 +284,11 @@ fn parse_tuple(mut s: &str) -> Tuple<'_> {
                 (if raw == "null" { None } else { Some(raw.to_owned()) }, &s[end..])
             }
         };
+
         if let Some(value) = value {
             out.push((name, value));
         }
+
         s = rest;
     }
 }
@@ -285,13 +314,17 @@ mod tests {
             "table public.posts: UPDATE: id[text]:'it''s 1' title[character varying]:'a b' n[integer]:3 x[text]:null",
         )
         .unwrap();
+
         assert_eq!((table, kind), (("public", "posts"), Some(ChangeKind::Update)));
         assert_eq!(tuples[0], [("id", "it's 1".to_string()), ("title", "a b".into()), ("n", "3".into())]);
+
         let (_, kind, tuples) =
             parse_line("table public.posts: UPDATE: old-key: id[text]:'p1' new-tuple: id[text]:'p9' title[text]:'x'")
                 .unwrap();
+
         assert_eq!(kind, Some(ChangeKind::Update));
         assert_eq!((tuples[0][0].1.as_str(), tuples[1][0].1.as_str()), ("p1", "p9"));
+
         let (_, kind, _) = parse_line("table public.posts: TRUNCATE: (no-flags)").unwrap();
         assert_eq!(kind, None);
         assert!(parse_line("BEGIN").is_none());

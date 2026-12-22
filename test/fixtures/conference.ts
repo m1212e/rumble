@@ -26,29 +26,34 @@ function tables(name: string) {
     id: pg.text().primaryKey(),
     name: pg.text().notNull(),
   });
+
   const users = s.table("users", {
     id: pg.text().primaryKey(),
     name: pg.text().notNull(),
     // nullable: a hidden nullable column reads null, a non-null one errors
     email: pg.text(),
   });
+
   const members = s.table("members", {
     id: pg.text().primaryKey(),
     conferenceId: pg.text().notNull(),
     userId: pg.text().notNull(),
     role: pg.text().notNull(),
   });
+
   const committees = s.table("committees", {
     id: pg.text().primaryKey(),
     name: pg.text().notNull(),
     conferenceId: pg.text().notNull(),
   });
+
   const speakers = s.table("speakers", {
     id: pg.text().primaryKey(),
     committeeId: pg.text().notNull(),
     userId: pg.text().notNull(),
     position: pg.integer().notNull(),
   });
+
   const notes = s.table("notes", {
     id: pg.text().primaryKey(),
     committeeId: pg.text().notNull(),
@@ -56,6 +61,7 @@ function tables(name: string) {
     text: pg.text().notNull(),
     private: pg.boolean().notNull(),
   });
+
   const relations = defineRelations(
     { conferences, users, members, committees, speakers, notes },
     (r) => ({
@@ -109,6 +115,7 @@ function tables(name: string) {
       },
     }),
   );
+
   return {
     schema: { conferences, users, members, committees, speakers, notes },
     relations,
@@ -144,6 +151,7 @@ async function seed(
           `(${r.map((v) => (typeof v === "string" ? `'${v}'` : String(v))).join(", ")})`,
       )
       .join(", ");
+
   const confs: unknown[][] = [];
   const users: unknown[][] = [];
   const members: unknown[][] = [];
@@ -151,9 +159,11 @@ async function seed(
   const notes: unknown[][] = [];
   for (let c = 0; c < conferences; c++) {
     confs.push([`conf-${c}`, `Conference ${c}`]);
+
     for (let u = 0; u < perConference; u++) {
       const id = `user-${c}-${u}`;
       users.push([id, `User ${c}/${u}`, `${id}@example.com`]);
+
       members.push([
         `m-${c}-${u}`,
         `conf-${c}`,
@@ -161,8 +171,10 @@ async function seed(
         u === 0 ? "ADMIN" : u < 6 ? "CHAIR" : "DELEGATE",
       ]);
     }
+
     for (let k = 0; k < 5; k++) {
       committees.push([`com-${c}-${k}`, `Committee ${c}/${k}`, `conf-${c}`]);
+
       for (let i = 0; i < 4; i++) {
         notes.push([
           `note-${c}-${k}-${i}`,
@@ -174,6 +186,7 @@ async function seed(
       }
     }
   }
+
   await pool.query(`
     insert into ${n}.conferences values ${values(confs)};
     insert into ${n}.users values ${values(users)};
@@ -193,14 +206,17 @@ export async function conferenceApp(
     idleTimeoutMillis: 100,
     allowExitOnIdle: true,
   });
+
   const { statements, values } = recordStatements(pool);
   await pool.query(
     `drop schema if exists ${name} cascade; create schema ${name};`,
   );
+
   await pool.query(ddl(name));
   await seed(pool, name, options.conferences ?? 3, options.perConference ?? 40);
   statements.length = 0;
   values.length = 0;
+
   const { schema, relations } = tables(name);
   const db = drizzle({ client: pool, relations });
 
@@ -209,17 +225,21 @@ export async function conferenceApp(
     db,
     context: (request): Ctx => {
       contexts++;
+
       const auth = request.headers.get("authorization") ?? "";
       if (auth === `Bearer ${MACHINE_TOKEN}`) {
         return { machine: true };
       }
+
       return { userId: auth.replace(/^Bearer /, "") || undefined };
     },
   });
+
   const ab = r.abilityBuilder;
   // servers with the machine token read everything
   const machine = ({ machine }: Ctx) =>
     machine ? ("allow" as const) : undefined;
+
   for (const t of [
     "conferences",
     "users",
@@ -239,6 +259,7 @@ export async function conferenceApp(
         ? { where: (c) => c.members.some((m) => m.userId.eq(userId)) }
         : undefined,
     );
+
   ab.committees.allow("read").when(({ userId }: Ctx) =>
     userId
       ? {
@@ -246,6 +267,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   ab.members.allow("read").when(({ userId }: Ctx) =>
     userId
       ? {
@@ -253,6 +275,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   ab.speakers.allow("read").when(({ userId }: Ctx) =>
     userId
       ? {
@@ -261,6 +284,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   // chairs and admins run the speakers list
   ab.speakers.allow(["create", "delete"]).when(({ userId }: Ctx) =>
     userId
@@ -272,6 +296,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   // notes: public ones for the conference, private ones for their author
   ab.notes.allow("read").when(({ userId }: Ctx) =>
     userId
@@ -283,6 +308,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   // people: names for everyone sharing a conference, the email for yourself
   ab.users.allow("read").when(({ userId }: Ctx) =>
     userId
@@ -295,6 +321,7 @@ export async function conferenceApp(
         }
       : undefined,
   );
+
   ab.users
     .allow("read")
     .when(({ userId }: Ctx) =>
@@ -312,6 +339,7 @@ export async function conferenceApp(
     r.implementObject({ table: t });
     r.implementQuery({ table: t });
   }
+
   r.mutationField("addSpeaker", {
     type: "String",
     args: { committeeId: "String", userId: "String" },
@@ -323,6 +351,7 @@ export async function conferenceApp(
         userId: args.userId,
         position: Date.now() % 1_000_000,
       });
+
       return id;
     },
   });
@@ -333,6 +362,7 @@ export async function conferenceApp(
     schema,
     pool,
     statements,
+
     /** The parameters of each recorded statement. */
     values,
     contexts: () => contexts,

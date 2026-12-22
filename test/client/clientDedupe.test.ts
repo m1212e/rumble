@@ -73,6 +73,7 @@ describe("client subscription deduplication", () => {
     const sub = result.subscribe({
       next: (v: any) => received.push(JSON.parse(JSON.stringify(v))),
     });
+
     await tick();
     // the first result and its replay for the subscriber collapse into one
     expect(received).toEqual([[{ id: "1", name: "a" }]]);
@@ -111,9 +112,11 @@ describe("client subscription deduplication", () => {
     const sub1 = result.subscribe({
       next: (v: any) => first.push(JSON.parse(JSON.stringify(v))),
     });
+
     const sub2 = result.subscribe({
       next: (v: any) => second.push(JSON.parse(JSON.stringify(v))),
     });
+
     await tick();
     expect(first).toEqual([[{ id: "1", name: "a" }]]);
     expect(second).toEqual([[{ id: "1", name: "a" }]]);
@@ -121,6 +124,7 @@ describe("client subscription deduplication", () => {
     push([{ id: "1", name: "b" }]);
     await tick();
     expect(first.length).toBe(2);
+
     expect(second).toEqual([
       [{ id: "1", name: "a" }],
       [{ id: "1", name: "b" }],
@@ -137,6 +141,7 @@ describe("client subscription deduplication", () => {
     const received: any[] = [];
     const sub = result.subscribe({ next: (v: any) => received.push(v) });
     await tick();
+
     const before = received.length;
     expect(() => subject.next({ error: new Error("boom") })).not.toThrow();
     subject.next({ data: { items: [{ id: "1", name: "a" }] } });

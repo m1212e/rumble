@@ -18,6 +18,7 @@ export type GraphQLResponse = {
     message: string;
     path?: (string | number)[];
     locations?: unknown;
+
     /** Holds the error `code`; check it to tell kinds of errors apart. */
     extensions?: Record<string, unknown>;
   }[];
@@ -36,6 +37,7 @@ type WebSocketPeer = {
 type ContextExtra<Event> = {
   event?: Event;
   connectionParams?: Record<string, unknown>;
+
   /** The request came over MCP: an AI agent calls. */
   mcp?: boolean;
 };
@@ -50,6 +52,7 @@ function responseInbox() {
   const queue: GraphQLResponse[] = [];
   let done = false;
   let wake: (() => void) | undefined;
+
   return {
     push: (json: string) => {
       queue.push(JSON.parse(json));
@@ -64,7 +67,9 @@ function responseInbox() {
       while (queue.length === 0 && !done) {
         await new Promise<void>((r) => (wake = r));
       }
+
       wake = undefined;
+
       const value = queue.shift();
       return value ? { value, done: false } : { value: undefined, done: true };
     },
@@ -92,6 +97,7 @@ export function createTransport<Ctx, Event>(
       request.variables ? JSON.stringify(request.variables) : undefined,
       request.operationName ?? undefined,
     );
+
     return JSON.parse(result);
   }
 
@@ -102,12 +108,15 @@ export function createTransport<Ctx, Event>(
       request.method === "GET" || request.method === "HEAD"
         ? ""
         : await readBody(request, e.maxBodyBytes());
+
     if (body === undefined) {
       return tooLarge(e.maxBodyBytes()!);
     }
+
     const mcp = e.isMcpUrl(request.url);
     const context = () =>
       makeContext(request, mcp ? { mcp, event } : { event });
+
     const res = await e.handle(
       request.method,
       request.url,
@@ -115,6 +124,7 @@ export function createTransport<Ctx, Event>(
       body,
       context,
     );
+
     if (res.events) {
       // a subscription: server-sent events until the client goes away
       const events: Listener = res.events;
@@ -130,9 +140,11 @@ export function createTransport<Ctx, Event>(
           events.close();
         },
       });
+
       request.signal?.addEventListener("abort", () => events.close());
       return new Response(stream, { status: res.status, headers: res.headers });
     }
+
     return new Response(res.status === 204 ? null : res.body, {
       status: res.status,
       headers: res.headers,
@@ -150,8 +162,10 @@ export function createTransport<Ctx, Event>(
       request.variables ? JSON.stringify(request.variables) : undefined,
       request.operationName ?? undefined,
     );
+
     const inbox = responseInbox();
     listener.start(inbox.push, inbox.end);
+
     return {
       [Symbol.asyncIterator]() {
         return this;
@@ -161,6 +175,7 @@ export function createTransport<Ctx, Event>(
         if (!inbox.ended()) {
           listener.close();
         }
+
         inbox.end();
         return { value: undefined, done: true };
       },
@@ -175,11 +190,13 @@ export function createTransport<Ctx, Event>(
     const host =
       request?.headers.get("host") ??
       (request ? new URL(request.url).host : undefined);
+
     if (!e.websocketOriginAllowed(origin, host)) {
       // it would act with this browser's cookies
       peer.close(4403, "Forbidden");
       return undefined;
     }
+
     return e.websocket(
       (connectionParams: Record<string, unknown> | null) =>
         makeContext(request ?? new Request("http://localhost/"), {
@@ -194,6 +211,7 @@ export function createTransport<Ctx, Event>(
   const websocketHooks = {
     upgrade(request: Request) {
       const offered = request.headers.get("sec-websocket-protocol") ?? "";
+
       // browsers drop the connection when the server picks none of their offers
       return offered.split(",").some((p) => p.trim() === WEBSOCKET_PROTOCOL)
         ? { protocol: WEBSOCKET_PROTOCOL }

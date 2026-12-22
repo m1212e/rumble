@@ -52,6 +52,7 @@ impl Service {
 
     pub(crate) fn head(&self, engine: &Engine, parts: &http::request::Parts) -> RequestHead {
         let mcp = engine.http_config().mcp.as_ref();
+
         RequestHead {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
@@ -75,6 +76,7 @@ impl Service {
                 return plain(StatusCode::INTERNAL_SERVER_ERROR, "the API is misconfigured");
             }
         };
+
         let (parts, body) = request.into_parts();
         let head = self.head(&engine, &parts);
         let limit = engine.limits().max_body_bytes.unwrap_or(usize::MAX);
@@ -82,6 +84,7 @@ impl Service {
             Ok(b) => b.to_bytes(),
             Err(_) => return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
         };
+
         let request = HttpRequest {
             method: parts.method.to_string(),
             url: parts.uri.to_string(),
@@ -92,6 +95,7 @@ impl Service {
                 .collect(),
             body: body.to_vec(),
         };
+
         let context = self.rumble.context_fn();
         let response = engine.handle(request, move |_| context(head.clone())).await;
         into_http(response)
@@ -131,12 +135,15 @@ pub(crate) fn into_http(response: crate::HttpResponse) -> Response<ResponseBody>
             StreamBody::new(stream.map(|chunk| Ok(Frame::data(Bytes::from(chunk))))).boxed_unsync()
         }
     };
+
     let mut out = Response::new(body);
     *out.status_mut() = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+
     for (k, v) in response.headers {
         if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::try_from(v)) {
             out.headers_mut().append(k, v);
         }
     }
+
     out
 }

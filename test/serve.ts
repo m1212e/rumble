@@ -8,7 +8,9 @@ export async function serve(handle: (request: Request) => Promise<Response>) {
     silent: true,
     fetch: handle,
   });
+
   await server.ready();
+
   return {
     url: server.url!.replace(/\/$/, ""),
     stop: () => server.close(true),

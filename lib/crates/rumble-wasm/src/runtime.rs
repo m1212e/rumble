@@ -34,11 +34,13 @@ pub fn pump() {
     if PUMPING.with(|p| p.replace(true)) {
         return;
     }
+
     RT.with(|rt| {
         rt.block_on(async {
             let mut idle = 0;
             for _ in 0..1_000_000 {
                 tokio::task::yield_now().await;
+
                 let pending = PENDING.with(Cell::get);
                 let in_flight = IN_FLIGHT.with(Cell::get);
                 // Tasks that wait on JS cannot progress until a promise
@@ -46,6 +48,7 @@ pub fn pump() {
                 // channels: a few extra rounds let those run first.
                 if pending == 0 || in_flight > 0 {
                     idle += 1;
+
                     if idle > 16 {
                         break;
                     }
@@ -55,17 +58,20 @@ pub fn pump() {
             }
         })
     });
+
     PUMPING.with(|p| p.set(false));
 }
 
 /// A future for a JS promise that pumps the runtime once the promise settles.
 pub fn await_js(promise: Promise) -> JsFuture {
     IN_FLIGHT.with(|n| n.set(n.get() + 1));
+
     // JsFuture subscribes first, so its waker fires before the pump runs.
     let future = JsFuture::from(promise.clone());
     ON_SETTLE.with(|cb| {
         let _ = promise.then2(cb, cb);
     });
+
     future
 }
 
@@ -78,6 +84,7 @@ pub fn await_js_idle(promise: Promise) -> JsFuture {
     ON_IDLE_SETTLE.with(|cb| {
         let _ = promise.then2(cb, cb);
     });
+
     future
 }
 
@@ -95,15 +102,20 @@ where
 {
     let (tx, rx) = tokio::sync::oneshot::channel();
     PENDING.with(|n| n.set(n.get() + 1));
+
     let task = send_wrapper::SendWrapper::new(async move {
         let result = future.await;
         PENDING.with(|n| n.set(n.get() - 1));
+
         let _ = tx.send(send_wrapper::SendWrapper::new(result));
     });
+
     RT.with(|rt| {
         rt.spawn(task);
     });
+
     pump();
+
     wasm_bindgen_futures::future_to_promise(async move {
         match rx.await {
             Ok(result) => result.take(),
@@ -122,5 +134,6 @@ where
     RT.with(|rt| {
         rt.spawn(send_wrapper::SendWrapper::new(future));
     });
+
     pump();
 }

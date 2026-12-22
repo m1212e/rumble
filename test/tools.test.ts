@@ -14,34 +14,44 @@ async function setup() {
   const me = data.users.reduce((a, b) =>
     (owners.get(b.id)?.length ?? 0) > (owners.get(a.id)?.length ?? 0) ? b : a,
   );
+
   const r = await rumble({ db });
   r.abilityBuilder.users.allow("read");
+
   // own posts only, for every action
   r.abilityBuilder.posts
     .allow(["read", "update", "create", "delete"])
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+
   r.implementObject({ table: "posts" });
   r.implementQuery({ table: "posts" });
+
   let body: (tools: any) => Promise<unknown> = async () => null;
   r.queryField("run", {
     type: "JSON",
     nullable: true,
     resolve: async ({ ...tools }) => body(tools),
   });
+
   /** Runs `fn` with the request tools; resolves to its result or throws its error. */
   const run = async <T>(fn: (tools: any) => Promise<T>): Promise<T> => {
     body = fn;
+
     const res: any = await r.execute({ query: "{ run }" }, {
       userId: me.id,
     } as any);
+
     if (res.errors) {
       throw new Error(res.errors[0].message);
     }
+
     return res.data.run;
   };
+
   const mine = data.posts
     .filter((p) => p.ownerId === me.id)
     .sort((a, b) => a.id.localeCompare(b.id));
+
   return { r, db, data, me, mine, run };
 }
 
@@ -52,13 +62,16 @@ describe("reads", () => {
     const first = await run(({ guarded }) =>
       guarded.posts.findFirst({ where: (p: any) => p.id.eq(mine[0]!.id) }),
     );
+
     expect(first).toMatchObject({ id: mine[0]!.id, title: mine[0]!.title });
+
     // not the caller's: none, as if it did not exist
     expect(
       await run(({ guarded }) =>
         guarded.posts.findFirst({ where: (p: any) => p.id.eq(other.id) }),
       ),
     ).toBeNull();
+
     // without options: some row of the caller's
     const any: any = await run(({ guarded }) => guarded.posts.findFirst());
     expect(mine.map((p) => p.id)).toContain(any.id);
@@ -67,6 +80,7 @@ describe("reads", () => {
   test("count counts only what the caller may read", async () => {
     const { run, mine } = await setup();
     expect(await run(({ guarded }) => guarded.posts.count())).toBe(mine.length);
+
     expect(
       await run(({ guarded }) =>
         guarded.posts.count({ where: (p: any) => p.id.eq(mine[0]!.id) }),
@@ -77,10 +91,12 @@ describe("reads", () => {
   test("findMany pages with limit and offset", async () => {
     const { run, mine } = await setup();
     expect(mine.length).toBeGreaterThan(1);
+
     const all: any = await run(({ guarded }) => guarded.posts.findMany());
     const page: any = await run(({ guarded }) =>
       guarded.posts.findMany({ limit: 1, offset: 1 }),
     );
+
     expect(all).toHaveLength(mine.length);
     expect(page).toEqual([all[1]]);
   });
@@ -90,26 +106,35 @@ describe("reads", () => {
     const byFilter: any = await run(async ({ guarded }) =>
       guarded.posts.findMany({ where: Filter.always() }),
     );
+
     expect(byFilter).toHaveLength(mine.length);
+
     const byObject: any = await run(({ guarded }) =>
       guarded.posts.findMany({ where: { id: mine[0]!.id } }),
     );
+
     expect(byObject.map((p: any) => p.id)).toEqual([mine[0]!.id]);
+
     const reject = (where: unknown, message: string) =>
       expect(
         run(({ guarded }) => guarded.posts.findMany({ where } as any)),
       ).rejects.toThrow(message);
+
     await reject(42, 'rumble: expected a filter for "posts", got 42');
+
     await reject(
       { notAField: 1 },
       'rumble: unknown filter field "notAField" on "posts"',
     );
+
     await reject({ id: { equals: "x" } }, 'unknown filter operator "equals"');
     await reject({ id: null }, "use `{ isNull: true }`");
+
     await reject(
       { id: { arrayContains: ["x"] } },
       "`arrayContains` is not supported",
     );
+
     await reject({ RAW: () => undefined }, "`RAW` filters are not supported");
     await reject({ OR: {} }, "`OR` in a filter needs a non-empty list");
     await reject({ author: [] }, "expected a filter object, got []");
@@ -120,10 +145,12 @@ describe("reads", () => {
     const { run, mine } = await setup();
     const ids: any = await run(async ({ guarded }) => {
       const canUpdate = await guarded.posts.filter("update");
+
       return (await guarded.posts.findMany({ where: canUpdate })).map(
         (p: any) => p.id,
       );
     });
+
     expect(ids.sort()).toEqual(mine.map((p) => p.id));
   });
 
@@ -133,9 +160,11 @@ describe("reads", () => {
     r.abilityBuilder.posts
       .filter("read")
       .by(({ entities }) => entities.filter((p) => p.id !== dropped));
+
     const ids: any = await run(async ({ guarded }) =>
       (await guarded.posts.findMany()).map((p: any) => p.id),
     );
+
     expect(ids.sort()).toEqual(
       mine.filter((p) => p.id !== dropped).map((p) => p.id),
     );
@@ -152,6 +181,7 @@ describe("…OrThrow", () => {
         guarded.posts.findFirstOrThrow(where(mine[0]!.id)),
       ),
     ).toMatchObject({ id: mine[0]!.id });
+
     // a row the caller can't see counts as missing
     for (const call of [
       (guarded: any) => guarded.posts.findFirstOrThrow(where(other.id)),
@@ -166,16 +196,20 @@ describe("…OrThrow", () => {
         "No matching `posts` row",
       );
     }
+
     const [updated]: any = await run(({ guarded }) =>
       guarded.posts.updateOrThrow({
         ...where(mine[0]!.id),
         set: { title: "new" },
       }),
     );
+
     expect(updated).toMatchObject({ id: mine[0]!.id, title: "new" });
+
     const deleted: any = await run(({ guarded }) =>
       guarded.posts.deleteOrThrow(where(mine[0]!.id)),
     );
+
     expect(deleted.map((p: any) => p.id)).toEqual([mine[0]!.id]);
   });
 });
@@ -186,18 +220,23 @@ describe("writes", () => {
     const one: any = await run(({ guarded }) =>
       guarded.posts.insert({ id: "new-1", title: "one", ownerId: me.id }),
     );
+
     expect(one).toMatchObject({ id: "new-1", title: "one" });
+
     const many: any = await run(({ guarded }) =>
       guarded.posts.insert([
         { id: "new-2", title: "two", ownerId: me.id },
         { id: "new-3", title: "three", ownerId: me.id },
       ]),
     );
+
     expect(many.map((p: any) => p.id)).toEqual(["new-2", "new-3"]);
+
     const stored = await db
       .select({ id: schema.posts.id })
       .from(schema.posts)
       .where(eq(schema.posts.ownerId, me.id));
+
     expect(stored.map((p) => p.id)).toEqual(
       expect.arrayContaining(["new-1", "new-2", "new-3"]),
     );
@@ -214,21 +253,27 @@ describe("transactions", () => {
           where: (p: any) => p.id.eq(a!.id),
           set: { title: "outer" },
         });
+
         const inner = await outer
           .transaction(async (nested: any) => {
             // the nested tools run on the outer transaction's drizzle
             expect(nested.tx).not.toBe(outer.tx);
+
             await nested.guarded.posts.update({
               where: (p: any) => p.id.eq(b!.id),
               set: { title: "inner" },
             });
+
             throw new Error("undo inner");
           })
           .catch((e: Error) => e.message);
+
         return inner;
       }),
     );
+
     expect(outcome).toBe("undo inner");
+
     const titles = Object.fromEntries(
       (
         await db
@@ -236,6 +281,7 @@ describe("transactions", () => {
           .from(schema.posts)
       ).map((p) => [p.id, p.title]),
     );
+
     expect(titles[a!.id]).toBe("outer");
     expect(titles[b!.id]).toBe(b!.title);
   });
@@ -252,10 +298,12 @@ describe("transactions", () => {
         ),
       ),
     );
+
     const [row] = await db
       .select({ title: schema.posts.title })
       .from(schema.posts)
       .where(eq(schema.posts.id, mine[0]!.id));
+
     expect(row!.title).toBe("nested commit");
   });
 
@@ -265,24 +313,29 @@ describe("transactions", () => {
     const other: typeof db = Object.create(db, {
       transaction: { value: (fn: (tx: unknown) => unknown) => fn({}) },
     });
+
     const r = await rumble({ db: other });
     r.abilityBuilder.posts.allow("read");
     r.implementObject({ table: "posts" });
     r.implementQuery({ table: "posts" });
+
     r.queryField("tx", {
       type: "String",
       nullable: true,
       resolve: ({ transaction }) => transaction(async () => "ran"),
     });
+
     const res: any = await r.execute({ query: "{ tx }" }, {} as any);
     expect(res.errors?.[0]?.message).toBe(
       "rumble: transactions need drizzle's node-postgres driver",
     );
+
     // reads outside a transaction still work
     const posts: any = await r.execute(
       { query: "{ posts { id } }" },
       {} as any,
     );
+
     expect(posts.data.posts).toHaveLength(data.posts.length);
   });
 });

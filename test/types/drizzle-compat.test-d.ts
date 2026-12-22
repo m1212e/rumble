@@ -26,9 +26,11 @@ type DrizzleWhere<T extends Table> = NonNullable<
 >;
 
 type Tools = RequestTools<DB, "read" | "update" | "delete">["guarded"];
+
 type Opts<T extends Table, M extends keyof Tools[T]> = NonNullable<
   Parameters<Extract<Tools[T][M], (...args: any[]) => any>>[0]
 >;
+
 /** rumble's `where` for a table and tool. */
 type ToolWhere<
   T extends Table,
@@ -62,24 +64,31 @@ type ObjectWhere<
   T extends Table,
   M extends "findMany" | "findFirst" | "count" | "update" | "delete",
 > = Exclude<ToolWhere<T, M>, Filter | ((...args: never[]) => unknown)>;
+
 expectTypeOf<ObjectWhere<"posts", "findMany">>().toEqualTypeOf<
   DrizzleWhere<"posts">
 >();
+
 expectTypeOf<ObjectWhere<"posts", "findFirst">>().toEqualTypeOf<
   DrizzleWhere<"posts">
 >();
+
 expectTypeOf<ObjectWhere<"posts", "count">>().toEqualTypeOf<
   DrizzleWhere<"posts">
 >();
+
 expectTypeOf<ObjectWhere<"posts", "update">>().toEqualTypeOf<
   DrizzleWhere<"posts">
 >();
+
 expectTypeOf<ObjectWhere<"posts", "delete">>().toEqualTypeOf<
   DrizzleWhere<"posts">
 >();
+
 expectTypeOf<ObjectWhere<"users", "findMany">>().toEqualTypeOf<
   DrizzleWhere<"users">
 >();
+
 expectTypeOf<ObjectWhere<"comments", "findMany">>().toEqualTypeOf<
   DrizzleWhere<"comments">
 >();
@@ -98,9 +107,11 @@ export async function drizzleCompat() {
   await db.query.posts.findMany({ where: { title: { like: "%a%" } } });
   await db.query.posts.findMany({ where: { author: { email: "e" } } });
   await db.query.users.findMany({ where: { posts: true } });
+
   await db.query.comments.findMany({
     where: { OR: [{ published: true }, { someNumber: { gt: 3 } }] },
   });
+
   await db.query.comments.findMany({ where: { NOT: { published: true } } });
   await db.query.users.findMany({ where: { firstName: { isNull: true } } });
   await db.query.users.findMany({ where: { id: { in: ["a", "b"] } } });
@@ -125,13 +136,16 @@ export async function drizzleCompat() {
       await tools.posts.findFirst({ where: { title: { like: "%a%" } } });
       await tools.posts.count({ where: { author: { email: "e" } } });
       await tools.users.findMany({ where: { posts: true } });
+
       await tools.comments.findMany({
         where: { OR: [{ published: true }, { someNumber: { gt: 3 } }] },
       });
+
       await tools.posts.update({
         where: { id: "p" },
         set: { title: "t" },
       });
+
       await tools.posts.delete({ where: { id: { in: ["a"] } } });
 
       // what Drizzle rejects, rumble rejects: today and after
@@ -153,15 +167,18 @@ export async function drizzleCompat() {
 
   r.abilityBuilder.posts.allow("read").when({ where: postsWhere });
   r.abilityBuilder.posts.allow("read").when(() => ({ where: postsWhere }));
+
   r.abilityBuilder.posts
     .allow("update")
     .when((ctx) => ({ where: { ownerId: ctx.userId } }));
+
   r.abilityBuilder.users
     .allow("read")
     .when(() => ({ where: { posts: { title: { ilike: "%a%" } } } }));
 
   // @ts-expect-error unknown column, today and after
   r.abilityBuilder.posts.allow("read").when({ where: { notAColumn: 1 } });
+
   r.abilityBuilder.posts
     .allow("read")
     // @ts-expect-error wrong value type, today and after

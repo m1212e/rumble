@@ -16,24 +16,30 @@ async function setup(defaultLimit?: number) {
       userId: event?.userId ?? data.users[0]!.id,
     }),
   });
+
   const ids = async (query = "{ users { id } }") => {
     const res: any = await r.execute({ query }, { userId: data.users[0]!.id });
     if (res.errors) {
       throw new Error(res.errors[0].message);
     }
+
     return (res.data.users as { id: string }[]).map((u) => u.id).sort();
   };
+
   /** How many users the caller may `action`, through the request tools. */
   const count = async (action: string) => {
     const res: any = await r.execute(
       { query: `{ check(action: "${action}") }` },
       { userId: data.users[0]!.id },
     );
+
     return res.data.check as number;
   };
+
   const finish = () => {
     r.implementObject({ table: "users" });
     r.implementQuery({ table: "users" });
+
     r.queryField("check", {
       type: "Int",
       args: { action: "String" },
@@ -41,6 +47,7 @@ async function setup(defaultLimit?: number) {
         (await tools.users.findMany({ action: args.action as any })).length,
     });
   };
+
   return { r, data, ids, count, finish, me: data.users[0]!.id };
 }
 
@@ -66,6 +73,7 @@ describe("ability builder", () => {
     r.abilityBuilder.users
       .allow("read")
       .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+
     finish();
     expect(await ids()).toEqual([me]);
   });
@@ -73,9 +81,11 @@ describe("ability builder", () => {
   test("when() on a separate allow() after a bare allow() is ignored", async () => {
     const { r, finish, ids, data } = await setup(1000);
     r.abilityBuilder.users.allow("read");
+
     r.abilityBuilder.users
       .allow("read")
       .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+
     finish();
     expect((await ids()).length).toBe(data.users.length);
   });
@@ -85,6 +95,7 @@ describe("ability builder", () => {
     r.abilityBuilder.users
       .allow("read")
       .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+
     r.abilityBuilder.users.allow("read");
     finish();
     expect(await ids()).toEqual([me]);
@@ -115,9 +126,11 @@ describe("ability builder", () => {
     const { r, finish, ids, data } = await setup();
     const [a, b] = data.users;
     r.abilityBuilder.users.allow("read").when({ where: (u) => u.id.eq(a!.id) });
+
     r.abilityBuilder.users
       .allow("read")
       .when(async () => ({ where: (u) => u.id.eq(b!.id) }));
+
     finish();
     expect(await ids()).toEqual([a!.id, b!.id].sort());
   });
@@ -135,11 +148,14 @@ describe("ability builder", () => {
     r.abilityBuilder.users.allow("read").when(() => {
       throw new Error("boom");
     });
+
     finish();
+
     const res: any = await r.execute(
       { query: "{ users { id } }" },
       { userId: "x" },
     );
+
     expect(res.errors?.length).toBe(1);
     expect(res.data?.users ?? null).toBeNull();
   });
@@ -151,11 +167,14 @@ describe("ability builder", () => {
       calls++;
       return { where: (u) => u.id.eq(userId) };
     });
+
     finish();
+
     await r.execute(
       { query: '{ a: users { id } b: users { id } c: user(id: "x") { id } }' },
       { userId: me },
     );
+
     expect(calls).toBe(1);
   });
 

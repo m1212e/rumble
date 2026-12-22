@@ -143,16 +143,20 @@ pub(crate) fn load_row<M: Model>(meta: &Meta, row: &Row) -> Result<M, Error> {
             if !row.is_hidden(c.index) {
                 continue;
             }
+
             if !c.nullable {
                 return Err(Error::forbidden(format!(
                     "Not allowed to read `{}` of this `{}` (make the field an `Option` to read the row without it)",
                     c.name, m.name
                 )));
             }
+
             values[c.index] = Value::Null;
         }
     }
+
     let record = Value::Record(toasty_core::stmt::ValueRecord::from_vec(values));
+
     <M as toasty::schema::Load>::load(record)
         .map_err(|e| Error::internal(format!("reading a `{}` row: {e}", std::any::type_name::<M>())))
 }
@@ -181,12 +185,14 @@ fn key_json<M: Model + IntoExpr<M>>(model: &M) -> Result<Json, Error> {
     if let [single] = key.as_slice() {
         return Ok(crate::value::to_json(single));
     }
+
     let schema = M::schema();
     let root = schema.as_root_unwrap();
     let mut out = crate::JsonMap::new();
     for (field, value) in root.primary_key_fields().zip(&key) {
         out.insert(field.name.app.clone().unwrap_or_default(), crate::value::to_json(value));
     }
+
     Ok(Json::Object(out))
 }
 
@@ -198,16 +204,20 @@ fn key_json<M: Model + IntoExpr<M>>(model: &M) -> Result<Json, Error> {
 pub trait IntoOutput<K> {
     #[doc(hidden)]
     fn output(types: &mut crate::types::Types) -> crate::Output;
+
     #[doc(hidden)]
     fn into_json(self) -> Result<Json, Error>;
 }
 
 #[doc(hidden)]
 pub struct AsType;
+
 #[doc(hidden)]
 pub struct AsRow;
+
 #[doc(hidden)]
 pub struct AsOptionalRow;
+
 #[doc(hidden)]
 pub struct AsRows;
 
@@ -216,6 +226,7 @@ impl<T: OutputType> IntoOutput<AsType> for T {
         T::register(types);
         crate::Output::Type(T::type_ref())
     }
+
     fn into_json(self) -> Result<Json, Error> {
         OutputType::into_json(self)
     }
@@ -225,6 +236,7 @@ impl<M: Model + IntoExpr<M>> IntoOutput<AsRow> for M {
     fn output(_: &mut crate::types::Types) -> crate::Output {
         crate::Output::Model { model: M::id(), list: false, nullable: false }
     }
+
     fn into_json(self) -> Result<Json, Error> {
         key_json(&self)
     }
@@ -234,6 +246,7 @@ impl<M: Model + IntoExpr<M>> IntoOutput<AsOptionalRow> for Option<M> {
     fn output(_: &mut crate::types::Types) -> crate::Output {
         crate::Output::Model { model: M::id(), list: false, nullable: true }
     }
+
     fn into_json(self) -> Result<Json, Error> {
         self.as_ref().map_or(Ok(Json::Null), key_json)
     }
@@ -243,6 +256,7 @@ impl<M: Model + IntoExpr<M>> IntoOutput<AsRows> for Vec<M> {
     fn output(_: &mut crate::types::Types) -> crate::Output {
         crate::Output::Model { model: M::id(), list: true, nullable: false }
     }
+
     fn into_json(self) -> Result<Json, Error> {
         self.iter().map(key_json).collect::<Result<_, _>>().map(Json::Array)
     }
@@ -278,8 +292,10 @@ pub trait IntoRule<K> {
 
 #[doc(hidden)]
 pub struct Fixed;
+
 #[doc(hidden)]
 pub struct FromContext<C, O>(PhantomData<fn(&C) -> O>);
+
 #[doc(hidden)]
 pub struct FromContextAsync<C, O, Fut>(PhantomData<fn(Arc<C>) -> (O, Fut)>);
 
@@ -297,6 +313,7 @@ where
 {
     fn into_rule(self) -> Rule {
         let f = Arc::new(self);
+
         Rule::Dynamic(Arc::new(move |ctx: Ctx| {
             let outcome = context::<C>(&ctx).map(|c| f(c).into());
             Box::pin(async move { outcome })
@@ -313,6 +330,7 @@ where
 {
     fn into_rule(self) -> Rule {
         let f = Arc::new(self);
+
         Rule::Dynamic(Arc::new(move |ctx: Ctx| {
             let f = f.clone();
             Box::pin(async move { Ok(f(downcast::<C>(ctx)?).await?.into()) })
@@ -346,6 +364,7 @@ impl<'r, M: Model + IntoExpr<M> + Send + 'static> ModelAbilities<'r, M> {
     /// ```
     pub fn filter(&self, actions: impl Actions) -> FilterBuilder<'r, M> {
         self.r.configure("filter()", |_| ());
+
         FilterBuilder {
             r: self.r,
             actions: actions.names(),
@@ -385,8 +404,10 @@ pub struct FilterBuilder<'r, M, P = ()> {
 pub struct FilterArgs<C, M, P = ()> {
     /// The request context.
     pub context: Arc<C>,
+
     /// The rows the read returned.
     pub entities: Vec<M>,
+
     /// What [`prefetch`](FilterBuilder::prefetch) returned.
     pub prefetched: P,
 }
@@ -404,6 +425,7 @@ impl<'r, M> FilterBuilder<'r, M, ()> {
         Fut: Future<Output = Result<P, Error>> + Send + 'static,
     {
         let f = Arc::new(f);
+
         FilterBuilder {
             r: self.r,
             actions: self.actions,
@@ -433,6 +455,7 @@ impl<M: Model + IntoExpr<M> + Send + 'static, P: Send + 'static> FilterBuilder<'
         let prefetch = self.prefetch;
         let filter: crate::AppFilter = Arc::new(move |ctx: Ctx, input: FilterRows| {
             let (by, prefetch) = (by.clone(), prefetch.clone());
+
             Box::pin(async move {
                 let context = downcast::<C>(ctx.clone())?;
                 if input.rows.is_empty() {
@@ -440,6 +463,7 @@ impl<M: Model + IntoExpr<M> + Send + 'static, P: Send + 'static> FilterBuilder<'
                     let _ = prefetch(ctx).await;
                     return Ok(vec![]);
                 }
+
                 let prefetched = prefetch(ctx).await?;
                 let pk = &input.meta.model(M::id()).primary_key;
                 let mut index = HashMap::new();
@@ -448,6 +472,7 @@ impl<M: Model + IntoExpr<M> + Send + 'static, P: Send + 'static> FilterBuilder<'
                     index.insert(row.hkey(pk), i);
                     entities.push(load_row::<M>(&input.meta, row)?);
                 }
+
                 let kept = by(FilterArgs { context, entities, prefetched }).await?;
                 let mut keep = Vec::with_capacity(kept.len());
                 for entity in &kept {
@@ -455,9 +480,11 @@ impl<M: Model + IntoExpr<M> + Send + 'static, P: Send + 'static> FilterBuilder<'
                         keep.push(*i);
                     }
                 }
+
                 Ok(keep)
             })
         });
+
         let actions = self.actions;
         self.r.configure("by()", |b| b.abilities.app_filter(M::id(), actions, filter));
     }
@@ -478,6 +505,7 @@ impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
         self.r.configure("name()", |b| {
             b.schema.objects[self.index].name(name);
         });
+
         self
     }
 
@@ -486,6 +514,7 @@ impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
         self.r.configure("search()", |b| {
             b.schema.objects[self.index].search(columns);
         });
+
         self
     }
 
@@ -494,6 +523,7 @@ impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
         self.r.configure("no_search()", |b| {
             b.schema.objects[self.index].no_search();
         });
+
         self
     }
 
@@ -522,6 +552,7 @@ impl QueryBuilder<'_> {
         self.r.configure("list_name()", |b| {
             b.schema.queries[self.index].list_name(name);
         });
+
         self
     }
 
@@ -530,6 +561,7 @@ impl QueryBuilder<'_> {
         self.r.configure("single_name()", |b| {
             b.schema.queries[self.index].single_name(name);
         });
+
         self
     }
 
@@ -538,6 +570,7 @@ impl QueryBuilder<'_> {
         self.r.configure("list_action()", |b| {
             b.schema.queries[self.index].list_action(action);
         });
+
         self
     }
 
@@ -546,6 +579,7 @@ impl QueryBuilder<'_> {
         self.r.configure("read_action()", |b| {
             b.schema.queries[self.index].read_action(action);
         });
+
         self
     }
 }
@@ -562,6 +596,7 @@ impl CountBuilder<'_> {
         self.r.configure("name()", |b| {
             b.schema.counts[self.index].name(name);
         });
+
         self
     }
 
@@ -570,6 +605,7 @@ impl CountBuilder<'_> {
         self.r.configure("list_action()", |b| {
             b.schema.counts[self.index].list_action(action);
         });
+
         self
     }
 
@@ -582,6 +618,7 @@ impl CountBuilder<'_> {
         self.r.configure("is_allowed()", |b| {
             b.schema.counts[self.index].is_allowed(allowed);
         });
+
         self
     }
 }
@@ -592,19 +629,23 @@ impl CountBuilder<'_> {
 pub trait FieldKind: 'static {
     /// The `parent` of the resolver: the row on object fields, `()` elsewhere.
     type Parent: Send + 'static;
+
     #[doc(hidden)]
     fn parent(session: &Session, row: Option<&Row>) -> Result<Self::Parent, Error>;
 }
 
 /// A field of the query type.
 pub struct QueryField;
+
 /// A field of the mutation type.
 pub struct MutationField;
+
 /// A field of the object type of `M`.
 pub struct ObjectField<M>(PhantomData<fn() -> M>);
 
 impl FieldKind for QueryField {
     type Parent = ();
+
     fn parent(_: &Session, _: Option<&Row>) -> Result<(), Error> {
         Ok(())
     }
@@ -612,6 +653,7 @@ impl FieldKind for QueryField {
 
 impl FieldKind for MutationField {
     type Parent = ();
+
     fn parent(_: &Session, _: Option<&Row>) -> Result<(), Error> {
         Ok(())
     }
@@ -619,6 +661,7 @@ impl FieldKind for MutationField {
 
 impl<M: Model + Send + 'static> FieldKind for ObjectField<M> {
     type Parent = M;
+
     fn parent(session: &Session, row: Option<&Row>) -> Result<M, Error> {
         let row = row.ok_or_else(|| Error::internal("an object field resolved without its row"))?;
         load_row::<M>(session.meta(), row)
@@ -669,6 +712,7 @@ impl FieldBuilder<'_, MutationField> {
 impl<'r, K: FieldKind> FieldBuilder<'r, K> {
     fn new(r: &'r Rumble, place: Place, name: &str) -> Self {
         r.configure(place.what(), |_| ());
+
         Self {
             r,
             place,
@@ -728,6 +772,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
         let f = Arc::new(f);
         let resolve: crate::Resolver = Arc::new(move |p: ResolveParams| {
             let f = f.clone();
+
             Box::pin(async move {
                 let context = downcast::<C>(p.session.ctx())?;
                 let args = parse_args::<A>(p.args)?;
@@ -735,15 +780,18 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
                 f(Resolve::new(context, args, parent, p.session)).await?.into_json()
             })
         });
+
         let Self { r, place, name, output, mut args, description, mcp, .. } = self;
         r.configure(place.what(), move |b| {
             let output = output.unwrap_or_else(|| O::output(&mut b.schema.types));
             A::register(&mut b.schema.types);
+
             for (name, ty) in A::args() {
                 if !args.iter().any(|(n, _)| *n == name) {
                     args.push((name, ty));
                 }
             }
+
             let field = crate::CustomField {
                 name,
                 output,
@@ -753,6 +801,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
                 resolve,
                 mcp,
             };
+
             match place {
                 Place::Query => b.schema.query_fields.push(field),
                 Place::Mutation => b.schema.mutation_fields.push(field),
@@ -804,6 +853,7 @@ impl SubscriptionBuilder<'_> {
         S: futures_util::Stream<Item = Result<O, Error>> + Send + 'static,
     {
         use futures_util::StreamExt;
+
         let f = Arc::new(f);
         let subscribe: crate::Subscriber = Arc::new(move |p: ResolveParams| {
             let started = downcast::<C>(p.session.ctx()).and_then(|c| Ok((c, parse_args::<A>(p.args)?)));
@@ -814,15 +864,18 @@ impl SubscriptionBuilder<'_> {
                 Err(e) => futures_util::stream::once(async move { Err(e) }).boxed(),
             }
         });
+
         let FieldBuilder { r, name, output, args: mut field_args, description, .. } = self.0;
         r.configure("subscription_field()", move |b| {
             let output = output.unwrap_or_else(|| O::output(&mut b.schema.types));
             A::register(&mut b.schema.types);
+
             for (name, ty) in A::args() {
                 if !field_args.iter().any(|(n, _)| *n == name) {
                     field_args.push((name, ty));
                 }
             }
+
             b.schema.subscription_fields.push(crate::SubscriptionDef {
                 name,
                 output,
@@ -860,9 +913,11 @@ impl Rumble {
             if let Some(index) = b.schema.objects.iter().position(|o| o.model == M::id()) {
                 return index;
             }
+
             b.schema.objects.push(crate::ObjectConfig::new(M::id(), name));
             b.schema.objects.len() - 1
         });
+
         ObjectBuilder { r: self, index, _model: PhantomData }
     }
 
@@ -877,6 +932,7 @@ impl Rumble {
             b.schema.queries.push(crate::QueryConfig::new(M::id()));
             b.schema.queries.len() - 1
         });
+
         QueryBuilder { r: self, index }
     }
 
@@ -889,8 +945,10 @@ impl Rumble {
                 is_allowed: None,
                 list_action: None,
             });
+
             b.schema.counts.len() - 1
         });
+
         CountBuilder { r: self, index }
     }
 
@@ -931,12 +989,16 @@ impl Rumble {
 pub struct Resolve<C, A = (), P = ()> {
     /// The request context.
     pub context: Arc<C>,
+
     /// The arguments.
     pub args: A,
+
     /// The row of the object the field is on (`()` on queries and mutations).
     pub parent: P,
+
     /// Typed reads and writes, guarded by the caller's abilities.
     pub guarded: Guarded,
+
     /// The engine's request, the low-level way to read and write.
     pub session: Arc<Session>,
 }
@@ -973,6 +1035,7 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
                 if let Err(rollback) = tx.rollback().await {
                     tracing::error!(error = %rollback, "rolling back a transaction failed");
                 }
+
                 Err(e)
             }
         }
@@ -983,8 +1046,10 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
 pub struct Tx<C> {
     /// The request context.
     pub context: Arc<C>,
+
     /// Typed reads and writes, guarded by the caller's abilities.
     pub guarded: Guarded,
+
     /// Toasty in the transaction, for your own queries: it checks no abilities.
     pub toasty: toasty::Db,
 }
@@ -1025,6 +1090,7 @@ impl<T: Send + 'static> GuardedRequest<T> {
     /// The same call with its answer passed through `f`.
     fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> GuardedRequest<U> {
         let GuardedRequest { session, action, run } = self;
+
         GuardedRequest {
             session,
             action,
@@ -1062,10 +1128,12 @@ fn list_args(model: toasty_core::schema::app::ModelId, statement: Statement) -> 
         Source::Model(m) if m.id == model && m.via.is_none() => {}
         _ => return Err(unsupported("queries through a relation; filter by the foreign key instead")),
     }
+
     let order = query
         .order_by
         .map(|o| o.exprs.into_iter().map(|e| (e.expr, e.order.unwrap_or(Direction::Asc))).collect())
         .unwrap_or_default();
+
     let int = |e: CoreExpr| match e {
         CoreExpr::Value(Value::I64(n)) => Ok(n),
         CoreExpr::Value(Value::U64(n)) => Ok(n as i64),
@@ -1073,11 +1141,13 @@ fn list_args(model: toasty_core::schema::app::ModelId, statement: Statement) -> 
         CoreExpr::Value(Value::U32(n)) => Ok(n as i64),
         other => Err(Error::new(format!("`guarded` can't page by {other:?}"))),
     };
+
     let (limit, offset) = match query.limit {
         None => (None, None),
         Some(Limit::Offset(page)) => (Some(int(page.limit)?), page.offset.map(int).transpose()?),
         Some(Limit::Cursor(_)) => return Err(unsupported("cursor pagination")),
     };
+
     Ok(ListArgs { filter: select.filter.expr, order, limit, offset })
 }
 
@@ -1091,7 +1161,9 @@ fn insert_rows(
     let ExprSet::Values(values) = insert.source.body else {
         return Err(Error::new("`guarded` can't run this insert"));
     };
+
     let m = meta.model(model);
+
     values
         .rows
         .into_iter()
@@ -1102,14 +1174,17 @@ fn insert_rows(
                 if matches!(expr, CoreExpr::Default | CoreExpr::Value(Value::Null)) {
                     continue;
                 }
+
                 if m.column_by_index(index).is_none() {
                     return Err(Error::new(format!(
                         "`guarded` inserts one model at a time: insert the related rows of `{}` on their own",
                         m.name
                     )));
                 }
+
                 fields.push((index, expr));
             }
+
             Ok(fields)
         })
         .collect()
@@ -1148,6 +1223,7 @@ impl Guarded {
         Q: IntoStatement<Returning = List<M>>,
     {
         let args = list_args(M::id(), query.into_statement().into_untyped());
+
         self.request(
             "read",
             Box::new(move |s, action| {
@@ -1170,6 +1246,7 @@ impl Guarded {
         Q: IntoStatement<Returning = List<M>>,
     {
         let args = list_args(M::id(), query.into_statement().into_untyped());
+
         self.request(
             "read",
             Box::new(move |s, action| {
@@ -1208,6 +1285,7 @@ impl Guarded {
     {
         let args = list_args(M::id(), query.into_statement().into_untyped());
         let model = M::id();
+
         self.request(
             "read",
             Box::new(move |s, action| Box::pin(async move { s.count(model, args?.filter, Some(&action)).await })),
@@ -1226,6 +1304,7 @@ impl Guarded {
         I::Model: Send + 'static,
     {
         let many = self.insert_many([create]);
+
         GuardedRequest {
             session: many.session,
             action: many.action,
@@ -1243,7 +1322,9 @@ impl Guarded {
     {
         let statements: Vec<Statement> =
             creates.into_iter().map(|c| toasty::Statement::from(c.into_insert()).into_untyped()).collect();
+
         let model = <I::Model as Model>::id();
+
         self.request(
             "create",
             Box::new(move |s, action| {
@@ -1252,6 +1333,7 @@ impl Guarded {
                     for statement in statements {
                         rows.extend(insert_rows(s.meta(), model, statement)?);
                     }
+
                     let inserted = s.insert_rows(model, rows, &action).await?;
                     load_rows(s.meta(), &inserted)
                 })
@@ -1285,6 +1367,7 @@ impl Guarded {
                 .collect::<Result<Vec<_>, _>>(),
             _ => Err(Error::new("expected an update")),
         };
+
         self.request(
             "update",
             Box::new(move |s, action| {
@@ -1335,6 +1418,7 @@ impl Guarded {
         Q: IntoStatement<Returning = List<M>>,
     {
         let args = list_args(M::id(), query.into_statement().into_untyped());
+
         self.request(
             "delete",
             Box::new(move |s, action| {

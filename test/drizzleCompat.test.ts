@@ -13,11 +13,13 @@ import { type DB, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
 type Table = "users" | "posts" | "comments";
+
 type Rows = {
   users: (typeof schema.users.$inferSelect)[];
   posts: (typeof schema.posts.$inferSelect)[];
   comments: (typeof schema.comments.$inferSelect)[];
 };
+
 /** A case: a table and a Drizzle filter object, built from the seeded rows. */
 type Case = [name: string, table: Table, where: (d: Rows) => object];
 
@@ -230,19 +232,23 @@ async function seededWithNulls() {
     .update(schema.users)
     .set({ firstName: null })
     .where(inArray(schema.users.id, ids(data.users.slice(10), 20)));
+
   await db
     .update(schema.posts)
     .set({ ownerId: null })
     .where(inArray(schema.posts.id, ids(data.posts.slice(10), 20)));
+
   await db
     .update(schema.comments)
     .set({ published: null })
     .where(inArray(schema.comments.id, ids(data.comments.slice(10), 20)));
+
   const rows: Rows = {
     users: await db.query.users.findMany({ orderBy: { id: "asc" } }),
     posts: await db.query.posts.findMany({ orderBy: { id: "asc" } }),
     comments: await db.query.comments.findMany({ orderBy: { id: "asc" } }),
   };
+
   return { db, rows };
 }
 
@@ -253,6 +259,7 @@ async function drizzleIds(db: DB, table: Table, where: object) {
     columns: { id: true },
     orderBy: { id: "asc" },
   });
+
   return rows.map((r: { id: string }) => r.id).sort() as string[];
 }
 
@@ -270,18 +277,22 @@ async function rumbleOn(db: DB) {
     all.abilityBuilder[t].allow([...actions]);
     all.implementObject({ table: t });
   }
+
   let body: (tools: any) => Promise<unknown> = async () => null;
   all.queryField("run", {
     type: "JSON",
     nullable: true,
     resolve: ({ ...tools }) => body(tools),
   });
+
   const tools = async <T>(fn: (tools: any) => Promise<T>): Promise<T> => {
     body = fn;
+
     const res: any = await all.execute({ query: "{ run }" }, {} as any);
     if (res.errors) {
       throw new Error(res.errors[0].message);
     }
+
     return res.data.run;
   };
 
@@ -291,20 +302,26 @@ async function rumbleOn(db: DB) {
     ruled.abilityBuilder[t]
       .allow("read")
       .when(() => ({ where: current as any }));
+
     ruled.implementObject({ table: t });
     ruled.implementQuery({ table: t });
   }
+
   const ability = async (table: Table, where: object) => {
     current = where;
+
     const res: any = await ruled.execute(
       { query: `{ ${table} { id } }` },
       {} as any,
     );
+
     if (res.errors) {
       throw new Error(res.errors[0].message);
     }
+
     return sorted(res.data[table]);
   };
+
   return { tools, ability };
 }
 
@@ -334,6 +351,7 @@ describe("drizzle itself", () => {
         partial++;
       }
     }
+
     expect(partial).toBeGreaterThan(cases.length * 0.7);
   });
 });
@@ -342,6 +360,7 @@ describe("what drizzle rejects, rumble rejects", () => {
   test.each(rejected)("drizzle: %s (%s)", async (_n, table, where) => {
     await expect(drizzleIds(db, table, where(rows))).rejects.toThrow();
   });
+
   // passes today too, as rumble rejects every object
   test.each(rejected)("tools: %s (%s)", async (_n, table, where) => {
     const w = where(rows);
@@ -349,6 +368,7 @@ describe("what drizzle rejects, rumble rejects", () => {
       r.tools(({ guarded }) => guarded[table].findMany({ where: w })),
     ).rejects.toThrow();
   });
+
   test.each(rejected)("abilities: %s (%s)", async (_n, table, where) => {
     await expect(r.ability(table, where(rows))).rejects.toThrow();
   });
@@ -367,6 +387,7 @@ describe("harness", () => {
         sorted(await guarded.posts.findMany({ where: own })),
       ),
     ).toEqual(one(rows).sort());
+
     expect(
       await r.tools(({ guarded }) => guarded.posts.count({ where: own })),
     ).toBe(3);
@@ -386,11 +407,13 @@ describe("harness", () => {
         sorted(await guarded.posts.update({ where: w, set: untouched.posts })),
       ),
     ).toEqual(want);
+
     expect(
       await tools(async ({ guarded }) =>
         sorted(await guarded.posts.delete({ where: w })),
       ),
     ).toEqual(want);
+
     expect(await drizzleIds(fresh.db, "posts", { id: { in: want } })).toEqual(
       [],
     );
@@ -404,6 +427,7 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
     const got = await r.tools(async ({ guarded }) =>
       sorted(await guarded[table].findMany({ where: w })),
     );
+
     expect(got).toEqual(expected);
   });
 
@@ -413,6 +437,7 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
     const got = await r.tools(({ guarded }) =>
       guarded[table].count({ where: w }),
     );
+
     expect(got).toBe(expected.length);
   });
 
@@ -422,6 +447,7 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
     const got: any = await r.tools(({ guarded }) =>
       guarded[table].findFirst({ where: w }),
     );
+
     if (expected.length === 0) {
       expect(got ?? null).toBeNull();
     } else {
@@ -449,6 +475,7 @@ describe("writes: update and delete change exactly drizzle's rows", () => {
     const updated = await tools(async ({ guarded }) =>
       sorted(await guarded[table].update({ where: w, set: untouched[table] })),
     );
+
     expect(updated).toEqual(expected);
   });
 
@@ -461,7 +488,9 @@ describe("writes: update and delete change exactly drizzle's rows", () => {
     const deleted = await tools(async ({ guarded }) =>
       sorted(await guarded[table].delete({ where: w })),
     );
+
     expect(deleted).toEqual(expected);
+
     // and nothing else: what is left is what drizzle leaves
     const left = await drizzleIds(fresh.db, table, {});
     expect(left).toEqual(before.filter((id) => !expected.includes(id)));

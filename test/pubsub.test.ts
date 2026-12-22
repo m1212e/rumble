@@ -20,6 +20,7 @@ async function until(check: () => boolean, ms = 3000) {
     if (Date.now() > deadline) {
       throw new Error("condition not met in time");
     }
+
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -37,6 +38,7 @@ function deferred() {
     resolve = res;
     reject = rej;
   });
+
   return { promise, resolve, reject };
 }
 
@@ -48,6 +50,7 @@ describe("batchedPublish", () => {
       "inst",
       () => {},
     );
+
     publish('users;update;["a"]');
     publish('users;update;["b"]');
     publish("posts");
@@ -63,6 +66,7 @@ describe("batchedPublish", () => {
       {
         publish: (m) => {
           sent.push(m);
+
           const gate = deferred();
           gates.push(gate);
           return gate.promise;
@@ -72,6 +76,7 @@ describe("batchedPublish", () => {
       "inst",
       () => {},
     );
+
     publish('users;update;["a"]');
     await microtasks();
     expect(sent).toEqual(['inst:users;update;["a"]']);
@@ -84,10 +89,12 @@ describe("batchedPublish", () => {
 
     gates[0]!.resolve();
     await microtasks();
+
     expect(sent).toEqual([
       'inst:users;update;["a"]',
       'inst:users;update;["b","c"]',
     ]);
+
     gates[1]!.resolve();
     await microtasks();
 
@@ -107,6 +114,7 @@ describe("batchedPublish", () => {
           if (fail) {
             throw new Error("broker down");
           }
+
           sent.push(m);
         },
         subscribe: () => {},
@@ -114,6 +122,7 @@ describe("batchedPublish", () => {
       "inst",
       (e) => errors.push(e),
     );
+
     publish("users");
     await microtasks();
     expect(errors).toEqual(["pubsub publish failed: Error: broker down"]);
@@ -135,6 +144,7 @@ describe("batchedPublish", () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => unhandled.push(e);
     process.on("unhandledRejection", onUnhandled);
+
     try {
       const publish = batchedPublish(
         {
@@ -142,6 +152,7 @@ describe("batchedPublish", () => {
             if (fail) {
               throw new Error("not connected");
             }
+
             sent.push(m);
           },
           subscribe: () => {},
@@ -149,6 +160,7 @@ describe("batchedPublish", () => {
         "inst",
         (e) => errors.push(e),
       );
+
       publish("users");
       await microtasks();
       await new Promise((r) => setTimeout(r, 0));
@@ -167,6 +179,7 @@ describe("batchedPublish", () => {
 describe("postgresPubSub", () => {
   const pool = new Pool({ connectionString: url, max: 4 });
   afterAll(() => pool.end());
+
   let n = 0;
   // a quote in the name: the channel must be quoted as an identifier
   const freshChannel = () => `rumble "pubsub" ${process.pid}_${n++}`;
@@ -182,6 +195,7 @@ describe("postgresPubSub", () => {
         return listening;
       },
     };
+
     const pubsub = postgresPubSub(spy, { channel });
     const got: string[] = [];
     const stop = (await pubsub.subscribe((m) => got.push(m))) as () => void;
@@ -218,17 +232,20 @@ describe("postgresPubSub", () => {
         return listening;
       },
     };
+
     const pubsub = postgresPubSub(spy, { channel });
     const stop = (await pubsub.subscribe(() => {})) as () => void;
     const total = pool.totalCount;
     // one connection is reserved for listening
     expect(pool.idleCount).toBe(total - 1);
+
     const channels = async () =>
       (
         (await listening.query("select pg_listening_channels() as c")) as {
           rows: { c: string }[];
         }
       ).rows.map((r) => r.c);
+
     expect(await channels()).toEqual([channel]);
 
     stop();
@@ -254,6 +271,7 @@ describe("postgresPubSub", () => {
       },
       { channel },
     );
+
     const first: string[] = [];
     const stop = (await pubsub.subscribe((m) => first.push(m))) as () => void;
     stop();
@@ -283,7 +301,9 @@ describe("redisPubSub", () => {
       string,
       (message: string, channel: string) => void
     >();
+
     const calls: unknown[][] = [];
+
     return {
       calls,
       isOpen: true,
@@ -296,6 +316,7 @@ describe("redisPubSub", () => {
         listener?: (message: string, channel: string) => void,
       ) => {
         calls.push(["subscribe", channel, typeof listener]);
+
         if (listener) {
           listeners.set(channel, listener);
         }
@@ -314,6 +335,7 @@ describe("redisPubSub", () => {
     const handlers: ((channel: string, message: string) => void)[] = [];
     const subscribed = new Set<string>();
     const calls: unknown[][] = [];
+
     return {
       calls,
       publish: (channel: string, message: string) => {
@@ -389,6 +411,7 @@ describe("an instance with a pubsub", () => {
       subscriptionDebounceMs: 0,
       onError: onError ? (m) => onError(m) : undefined,
     });
+
     r.abilityBuilder.comments.allow("read");
     r.implementObject({ table: "comments", refName: "Comment" });
     r.implementQuery({ table: "comments" });
@@ -404,11 +427,13 @@ describe("an instance with a pubsub", () => {
       publish: (m) => void published.push(m),
       subscribe: (onMessage) => {
         deliver = onMessage;
+
         return () => {
           stopped++;
         };
       },
     };
+
     return {
       pubsub,
       published,
@@ -425,9 +450,11 @@ describe("an instance with a pubsub", () => {
     r.deleted("comments", ["c3"]);
     await until(() => broker.published.length > 0);
     expect(broker.published).toHaveLength(1);
+
     const [message] = broker.published;
     const instance = message!.slice(0, message!.indexOf(":"));
     expect(instance).toMatch(/^[6-9B-DGHJ-NP-RTWb-dghjkmnp-rtwz]{30}$/);
+
     expect(message!.slice(instance.length + 1).split("\n")).toEqual([
       'comments;insert;["c1"]',
       'comments;update;["c2"]',
@@ -441,6 +468,7 @@ describe("an instance with a pubsub", () => {
     // learn this instance's id from what it publishes
     r.changed("users");
     await until(() => broker.published.length > 0);
+
     const own = broker.published[0]!.split(":")[0]!;
 
     const comment = data.comments[0]!;
@@ -448,12 +476,15 @@ describe("an instance with a pubsub", () => {
       { query: `subscription { comment(id: "${comment.id}") { text } }` },
       {},
     );
+
     expect((await sub.next()).value).toEqual({
       data: { comment: { text: comment.text } },
     });
+
     // a new query subscription checks once more right after it starts; let
     // that pass before the write below
     await new Promise((r) => setTimeout(r, 100));
+
     const next = sub.next();
     let seen: any;
     next.then((v) => (seen = v.value));
@@ -463,6 +494,7 @@ describe("an instance with a pubsub", () => {
       .update(schema.comments)
       .set({ text: "outside" })
       .where(eq(schema.comments.id, comment.id));
+
     broker.deliver(`${own}:comments`);
     broker.deliver("comments"); // no instance
     broker.deliver(":comments"); // empty instance
@@ -470,9 +502,11 @@ describe("an instance with a pubsub", () => {
     expect(seen).toBeUndefined();
 
     broker.deliver("another-instance:comments");
+
     expect((await next).value).toEqual({
       data: { comment: { text: "outside" } },
     });
+
     await sub.return!();
   });
 
@@ -496,6 +530,7 @@ describe("an instance with a pubsub", () => {
       },
       (m) => errors.push(m),
     );
+
     r.build();
     await until(() => errors.length > 0);
     expect(errors).toEqual(["pubsub subscribe failed: Error: no broker"]);

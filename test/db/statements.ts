@@ -16,8 +16,10 @@ export function recordStatements(pool: Pool) {
         statements.push(text);
         values.push((Array.isArray(a[1]) ? a[1] : (q as any)?.values) ?? []);
       }
+
       return query(...a);
     };
   });
+
   return { statements, values };
 }

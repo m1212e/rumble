@@ -23,6 +23,7 @@ export function makeQuery<
   schema: IntrospectionQuery;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;
+
   /** Receives the errors of refreshes. A failed refresh keeps the last data. */
   onError?: (error: CombinedError) => void;
 }) {

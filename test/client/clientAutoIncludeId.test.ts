@@ -62,6 +62,7 @@ function operationOf(input: Record<string, any>) {
       return fromValue({ data: { owner: { id: "1", items: [] } } });
     },
   } as any;
+
   makeGraphQLQueryRequest({
     queryName: "owner",
     schema,
@@ -69,6 +70,7 @@ function operationOf(input: Record<string, any>) {
     client,
     autoIncludeIdField: "id",
   });
+
   return operation.replace(/\s+/g, " ");
 }
 

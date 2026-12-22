@@ -79,15 +79,18 @@ query.latest({ id: true });
 // --- relations: optional arguments are checked there too ---
 
 query.items({ id: true, children: { id: true } });
+
 query.items({
   id: true,
   children: { __args: { where: { name: "a" } }, id: true },
 });
+
 query.items({
   id: true,
   // @ts-expect-error a misspelled argument of a relation
   children: { __args: { where: { nme: "a" } }, id: true },
 });
+
 query.items({ id: true, parent: { name: true } });
 query.items({ id: true, label: { __args: { locale: "de" } } });
 // @ts-expect-error a scalar field's required arguments

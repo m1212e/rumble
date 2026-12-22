@@ -48,14 +48,18 @@ fn database(name: &str) -> String {
         .arg("-c")
         .arg(format!("drop database if exists {db} with (force)"))
         .output();
+
     let out =
         std::process::Command::new("psql").arg(&url).arg("-c").arg(format!("create database {db}")).output().unwrap();
+
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
     let url = format!("{}/{db}", &url[..url.rfind('/').unwrap()]);
     let sql = "create table users (id text primary key, name text not null);
         create table posts (id text primary key, title text not null, published bool not null, owner_id text not null references users(id));
         insert into users values ('u1','Ada'),('u2','Bob');
         insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',false,'u2');";
+
     let out = std::process::Command::new("psql").arg(&url).arg("-c").arg(sql).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     url
@@ -68,19 +72,24 @@ type Announced = Arc<Mutex<Vec<String>>>;
 /// as they stay u1's.
 async fn engine(url: &str, atomic: bool) -> (rumble::Engine, Announced) {
     use rumble::{ObjectConfig, QueryConfig, Rule};
+
     let mut db = toasty::Db::builder();
     db.models(toasty::models!(User, Post));
+
     let db = db.build(rumble::sql_bridge::Bridge(PostgreSQL::new(url).unwrap())).await.unwrap();
     let mut b = rumble::Builder::new(db, &Default::default()).unwrap();
     b.atomic_writes = atomic;
+
     let (users, posts) = (b.model("user").unwrap(), b.model("post").unwrap());
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
+
     let rule = b.abilities.allow(posts, vec!["create".into(), "update".into(), "delete".into()]);
     b.abilities.set(rule, Rule::Static(Grant::filter(Post::fields().owner_id().eq("u1"))));
     b.schema.objects.push(ObjectConfig::new(users, "User"));
     b.schema.objects.push(ObjectConfig::new(posts, "Post"));
     b.schema.queries.push(QueryConfig::new(posts));
+
     let announced: Announced = Default::default();
     let a = announced.clone();
     b.on_change = Some(Arc::new(move |c: &str| a.lock().unwrap().push(c.to_string())));
@@ -102,6 +111,7 @@ fn ids_in_db(url: &str) -> Vec<String> {
         .arg("select id from posts order by id")
         .output()
         .unwrap();
+
     String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect()
 }
 
@@ -140,18 +150,22 @@ async fn rolled_back_and_dropped_transactions_leave_nothing() {
     let tx = session(&rumble).begin().await.unwrap();
     tx.session().insert(Post::id(), &[post("n2", "u1")], "create").await.unwrap();
     drop(tx);
+
     // the connection goes back for the next transaction, which sees nothing of n2
     let mut gone = false;
     for _ in 0..50 {
         let tx = session(&rumble).begin().await.unwrap();
         let rows = tx.session().find(Post::id(), Default::default(), "read").await.unwrap();
         tx.commit().await.unwrap();
+
         if rows.len() == 3 {
             gone = true;
             break;
         }
+
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
     assert!(gone, "the dropped transaction rolled back");
     assert_eq!(ids_in_db(&url), ["p1", "p2", "p3"]);
     assert!(announced.lock().unwrap().is_empty(), "nothing rolled back is announced: {announced:?}");
@@ -164,10 +178,12 @@ async fn a_refused_write_in_a_transaction_takes_back_only_itself() {
     let tx = session(&rumble).begin().await.unwrap();
     let s = tx.session();
     s.insert(Post::id(), &[post("n1", "u1")], "create").await.unwrap();
+
     // u2's post may not be created: this write alone is undone
     let err = s.insert(Post::id(), &[post("n2", "u2"), post("n3", "u1")], "create").await.unwrap_err();
     assert!(err.message().contains("Not allowed to create"), "{}", err.message());
     s.insert(Post::id(), &[post("n4", "u1")], "create").await.unwrap();
+
     // an update leaving the rule's rows is refused, a delete in it is fine
     let p1 = Post::fields().id().eq("p1").into();
     let set = json!({ "owner_id": "u2" }).as_object().unwrap().clone();
@@ -175,6 +191,7 @@ async fn a_refused_write_in_a_transaction_takes_back_only_itself() {
     s.delete(Post::id(), Post::fields().id().eq("p2").into(), "delete").await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(ids_in_db(&url), ["n1", "n4", "p1", "p3"]);
+
     assert_eq!(
         announced.lock().unwrap().as_slice(),
         [r#"post;insert;["n1"]"#, r#"post;insert;["n4"]"#, r#"post;delete;["p2"]"#],
@@ -189,6 +206,7 @@ async fn host_toasty_transactions_inside_become_savepoints() {
     let tx = session(&rumble).begin().await.unwrap();
     let mut db = tx.db();
     toasty::create!(Post { id: "n1", title: "outer", published: true, owner_id: "u1" }).exec(&mut db).await.unwrap();
+
     {
         // rolled back: only what it did goes
         let mut inner = db.transaction().await.unwrap();
@@ -196,16 +214,20 @@ async fn host_toasty_transactions_inside_become_savepoints() {
             .exec(&mut inner)
             .await
             .unwrap();
+
         inner.rollback().await.unwrap();
     }
+
     {
         let mut inner = db.transaction().await.unwrap();
         toasty::create!(Post { id: "n3", title: "kept", published: true, owner_id: "u2" })
             .exec(&mut inner)
             .await
             .unwrap();
+
         inner.commit().await.unwrap();
     }
+
     // the engine's session sees the transaction's own rows
     let rows = tx.session().find(Post::id(), Default::default(), "read").await.unwrap();
     assert_eq!(rows.len(), 5, "{rows:?}");
@@ -224,12 +246,14 @@ async fn handles_outliving_their_transaction_fail() {
     // a driver over the transaction's one connection
     assert_eq!(db.driver().url(), "rumble-transaction");
     assert_eq!(db.driver().max_connections(), Some(1));
+
     let err = db.driver().reset_db().await.unwrap_err();
     assert!(err.to_string().contains("reset_db inside a transaction"), "{err}");
     tx.commit().await.unwrap();
 
     let err = Post::filter_by_id("p1").get(&mut db).await.unwrap_err();
     assert!(err.to_string().contains("the transaction is over"), "{err}");
+
     let err = s.insert(Post::id(), &[post("late", "u1")], "create").await.unwrap_err();
     assert!(err.message().contains("the transaction is over"), "{}", err.message());
     assert_eq!(ids_in_db(&url), ["p1", "p2", "p3"]);
@@ -272,6 +296,7 @@ async fn writes_without_transactions_are_announced_at_once() {
     let (rumble, announced) = engine(&url, false).await;
     let s = session(&rumble);
     s.insert(Post::id(), &[post("n1", "u1")], "create").await.unwrap();
+
     let set = json!({ "title": "changed" }).as_object().unwrap().clone();
     s.update(Post::id(), Post::fields().id().eq("p1").into(), &set, "update").await.unwrap();
     assert_eq!(ids_in_db(&url), ["n1", "p1", "p2", "p3"]);
@@ -289,29 +314,37 @@ async fn open_transactions_are_capped_and_their_connections_reused() {
             .arg("select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()")
             .output()
             .unwrap();
+
         String::from_utf8(out.stdout).unwrap().trim().parse::<usize>().unwrap()
     };
+
     let s = session(&rumble);
     let mut open = Vec::new();
     for _ in 0..10 {
         open.push(s.begin().await.unwrap());
     }
+
     // the eleventh waits for one of them
     let waiting = tokio::time::timeout(Duration::from_millis(300), s.begin()).await;
     assert!(waiting.is_err(), "no more than the driver's 10 at once");
+
     let next = tokio::spawn({
         let s = s.clone();
         async move { s.begin().await.unwrap().commit().await.unwrap() }
     });
+
     open.pop().unwrap().commit().await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), next).await.expect("a slot came free").unwrap();
+
     for tx in open {
         tx.commit().await.unwrap();
     }
+
     // the connections stay for the next transactions
     let before = backends();
     for _ in 0..5 {
         session(&rumble).begin().await.unwrap().commit().await.unwrap();
     }
+
     assert_eq!(backends(), before, "no new connection per transaction");
 }

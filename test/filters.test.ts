@@ -50,6 +50,7 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out one on application level filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     rumble.abilityBuilder.users.filter("read").by(({ entities: _entities }) => {
       return [];
     });
@@ -71,6 +72,7 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out everything on application level filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     rumble.abilityBuilder.users.filter("read").by(({ entities: _entities }) => {
       return [];
     });
@@ -92,6 +94,7 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out some on application level filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
       return entities.slice(3);
     });
@@ -114,6 +117,7 @@ describe("test rumble abilities and filters", async () => {
   test("filter out related on application level filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
     rumble.abilityBuilder.posts.allow(["read"]);
+
     rumble.abilityBuilder.posts.filter("read").by(({ entities: _entities }) => {
       return [];
     });
@@ -135,6 +139,7 @@ describe("test rumble abilities and filters", async () => {
 
     // all users should be readable
     expect((r as any).data.users.length).toEqual(data.users.length);
+
     // no user should have any posts returned
     expect(
       (r as any).data.users.filter((u: any) => u.posts.length > 0).length,
@@ -166,6 +171,7 @@ describe("test rumble abilities and filters", async () => {
     });
 
     expect((r as any).errors).toBeUndefined();
+
     expect((r as any).data.post).toEqual({
       id: data.posts[0].id,
       author: null,
@@ -240,6 +246,7 @@ describe("test rumble abilities and filters", async () => {
 
   test("ensure presence of non requested fields on entity in filter", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
       for (const e of entities) {
         expect(e).toHaveProperty("email");
@@ -267,9 +274,11 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out some on multiple application level filters", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
       return entities.slice(0, 10);
     });
+
     rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
       return entities.slice(10, 20);
     });
@@ -291,12 +300,15 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out some on multiple application level filters with duplicates", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     const f1 = mock(({ entities }) => {
       return entities.slice(0, 10);
     });
+
     const f2 = mock(({ entities }) => {
       return entities.slice(0, 10);
     });
+
     rumble.abilityBuilder.users.filter("read").by(f1);
     rumble.abilityBuilder.users.filter("read").by(f2);
 
@@ -320,6 +332,7 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter out with prefetch", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     let ctxRef: any;
     let prefetchResultRef: any;
     const filter = mock(async ({ entities, context, prefetched }) => {
@@ -327,11 +340,13 @@ describe("test rumble abilities and filters", async () => {
       expect(prefetchResultRef).toBe(prefetched);
       return entities.slice(0, 10);
     });
+
     const prefetch = mock(async ({ context }) => {
       ctxRef = context;
       prefetchResultRef = { some: "data" };
       return prefetchResultRef;
     });
+
     rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
 
     const { executor } = build();
@@ -354,9 +369,11 @@ describe("test rumble abilities and filters", async () => {
 
   test("filter function throw", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     const filter = mock(async () => {
       throw new Error("Filter error");
     });
+
     rumble.abilityBuilder.users.filter("read").by(filter);
 
     const { executor } = build();
@@ -376,12 +393,15 @@ describe("test rumble abilities and filters", async () => {
 
   test("prefetch throw", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     const filter = mock(async () => {
       throw new Error("Filter error");
     });
+
     const prefetch = mock(async () => {
       throw new Error("Filter error");
     });
+
     rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
 
     const { executor } = build();
@@ -403,9 +423,11 @@ describe("test rumble abilities and filters", async () => {
   test("prefetch throw without entities to filter is not an unhandled rejection", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
     rumble.abilityBuilder.posts.allow(["read"]);
+
     const prefetch = mock(async () => {
       throw new Error("Prefetch error");
     });
+
     rumble.abilityBuilder.users
       .filter("read")
       .prefetch(prefetch)
@@ -433,6 +455,7 @@ describe("test rumble abilities and filters", async () => {
           }
         `),
       });
+
       // give a dangling rejection the chance to surface
       await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -446,13 +469,16 @@ describe("test rumble abilities and filters", async () => {
 
   test("nested prefetching", async () => {
     rumble.abilityBuilder.users.allow(["read"]);
+
     const prefetch = mock(async () => {
       return {};
     });
+
     rumble.abilityBuilder.users
       .filter(["read"])
       .prefetch(prefetch)
       .by(({ entities }) => entities);
+
     rumble.abilityBuilder.posts
       .filter(["read"])
       .prefetch(prefetch)
@@ -491,6 +517,7 @@ describe("test rumble abilities and filters", async () => {
 
       rumble.abilityBuilder.users.filter("read").by(({ entities }) => entities);
       rumble.abilityBuilder.posts.filter("read").by(({ entities }) => entities);
+
       rumble.abilityBuilder.comments
         .filter("read")
         .by(({ entities }) => entities);
@@ -523,6 +550,7 @@ describe("test rumble abilities and filters", async () => {
 
       rumble.abilityBuilder.users.filter("read").by(({ entities }) => entities);
       rumble.abilityBuilder.posts.filter("read").by(({ entities }) => entities);
+
       rumble.abilityBuilder.comments
         .filter("read")
         .by(({ entities }) => entities);

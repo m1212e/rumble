@@ -17,10 +17,13 @@ export function mapValuesDeep(input: any, fn: (value: any) => any) {
       if (seen.has(value)) {
         return value;
       }
+
       seen.add(value);
+
       for (const key of Object.keys(value)) {
         value[key] = recurse(value[key]);
       }
+
       return value;
     }
 

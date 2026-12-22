@@ -17,6 +17,7 @@ struct Field {
     ident: syn::Ident,
     ty: syn::Type,
     name: String,
+
     /// The doc comment, if any.
     doc: Option<String>,
 }
@@ -34,6 +35,7 @@ fn camel(name: &str) -> String {
             out.push(c);
         }
     }
+
     out
 }
 
@@ -50,6 +52,7 @@ fn rename(attrs: &[Attribute]) -> syn::Result<Option<String>> {
             }
         })?;
     }
+
     Ok(name)
 }
 
@@ -65,6 +68,7 @@ fn doc_text(attrs: &[Attribute]) -> Option<String> {
             _ => None,
         })
         .collect();
+
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -79,6 +83,7 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(&input.ident, "only structs can be derived"));
     };
+
     match &data.fields {
         Fields::Named(named) => named
             .named
@@ -110,6 +115,7 @@ pub fn derive_output(input: TokenStream) -> TokenStream {
         let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
         let idents: Vec<&syn::Ident> = fields.iter().map(|f| &f.ident).collect();
         let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
+
         Ok(quote! {
             impl #impl_g ::rumble::OutputType for #ident #ty_g #where_g {
                 fn type_ref() -> ::std::string::String {
@@ -165,6 +171,7 @@ pub fn derive_input(input: TokenStream) -> TokenStream {
         let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
         let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
         let read = read_fields(&fields, quote!(::rumble::InputType));
+
         Ok(quote! {
             impl #impl_g ::rumble::InputType for #ident #ty_g #where_g {
                 fn type_ref() -> ::std::string::String {
@@ -202,6 +209,7 @@ pub fn derive_args(input: TokenStream) -> TokenStream {
         let read = read_fields(&fields, quote!(::rumble::InputType));
         let (doc_names, docs): (Vec<&String>, Vec<&String>) =
             fields.iter().filter_map(|f| Some((&f.name, f.doc.as_ref()?))).unzip();
+
         Ok(quote! {
             impl #impl_g ::rumble::Args for #ident #ty_g #where_g {
                 fn args() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
@@ -227,8 +235,10 @@ fn screaming_snake(name: &str) -> String {
         if c.is_uppercase() && i > 0 {
             out.push('_');
         }
+
         out.extend(c.to_uppercase());
     }
+
     out
 }
 
@@ -244,6 +254,7 @@ fn derive_enum_impl(input: &DeriveInput) -> syn::Result<Tokens> {
     let Data::Enum(data) = &input.data else {
         return Err(syn::Error::new_spanned(&input.ident, "only enums can derive `Enum`"));
     };
+
     let ident = &input.ident;
     let name = rename(&input.attrs)?.unwrap_or_else(|| ident.to_string());
     let description = doc(&input.attrs);
@@ -253,9 +264,11 @@ fn derive_enum_impl(input: &DeriveInput) -> syn::Result<Tokens> {
         if !matches!(v.fields, Fields::Unit) {
             return Err(syn::Error::new_spanned(v, "enum values can't hold data"));
         }
+
         variants.push(&v.ident);
         values.push(rename(&v.attrs)?.unwrap_or_else(|| screaming_snake(&v.ident.to_string())));
     }
+
     Ok(quote! {
         impl ::rumble::OutputType for #ident {
             fn type_ref() -> ::std::string::String {

@@ -34,6 +34,7 @@ export type ErrorInfo = {
 export type WebhookOptions = {
   /** Ends each webhook subscription after this many seconds. */
   maxSubscriptionWebhookLifetimeSeconds?: number;
+
   /**
    * Sends a last message to the webhook when its subscription ends.
    *
@@ -43,6 +44,7 @@ export type WebhookOptions = {
    * ```
    */
   terminationMessage?: boolean | string | ((reason: string) => unknown);
+
   /**
    * Delivers a message to the webhook URL. Throw to end the subscription.
    *
@@ -67,6 +69,7 @@ export type RumbleOptions<
    * ```
    */
   db: DB;
+
   /**
    * Builds the per-request context that ability rules and resolvers receive.
    *
@@ -80,10 +83,12 @@ export type RumbleOptions<
     extra: {
       event?: Event;
       connectionParams?: Record<string, unknown>;
+
       /** Whether the request came in over MCP. */
       mcp?: boolean;
     },
   ) => Ctx | Promise<Ctx>;
+
   /**
    * Marks requests as coming from an AI agent, so `hideFromAI()` applies to
    * them. MCP requests always count as AI.
@@ -94,6 +99,7 @@ export type RumbleOptions<
    * ```
    */
   isAI?: (context: Ctx) => boolean;
+
   /**
    * Shares changes between server instances so subscriptions see writes
    * from all of them. Only needed when you run more than one instance.
@@ -104,12 +110,14 @@ export type RumbleOptions<
    * ```
    */
   pubsub?: PubSub;
+
   /**
    * The actions your ability rules can allow.
    *
    * @default ["read", "create", "update", "delete"]
    */
   actions?: readonly Action[];
+
   /**
    * Receives unexpected errors (anything but a `RumbleError`), e.g. to send
    * them to your error tracker.
@@ -117,11 +125,13 @@ export type RumbleOptions<
    * @default logs with `console.error`
    */
   onError?: (message: string, info: ErrorInfo) => void;
+
   /**
    * Runs after every MCP tool call, e.g. to keep an audit log of what agents
    * did.
    */
   onMcpCall?: (call: McpCall, ctx: Ctx) => void;
+
   /**
    * Serves a REST API next to GraphQL. Add `webhooks` to let clients
    * subscribe with a callback URL.
@@ -132,6 +142,7 @@ export type RumbleOptions<
    * ```
    */
   rest?: Toggle<RestConfig & { webhooks?: boolean | WebhookOptions }>;
+
   /**
    * Traces operations with OpenTelemetry. Needs `@opentelemetry/api`.
    *
@@ -141,6 +152,7 @@ export type RumbleOptions<
    * ```
    */
   otel?: OtelOptions;
+
   /**
    * Logs every operation through your logger.
    *
@@ -158,6 +170,7 @@ type AnyOptions = RumbleOptions<any, any, any, any>;
 export async function configure(builder: EngineBuilder, options: AnyOptions) {
   const apiDocs =
     options.apiDocs ?? globalThis.process?.env?.NODE_ENV === "development";
+
   const { rest } = options;
   builder.configure({
     defaultLimit: options.defaultLimit,
@@ -174,28 +187,37 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
     multiplexSubscriptions: options.multiplexSubscriptions,
     changeFeed: options.changeFeed,
   });
+
   builder.timers(sleep);
+
   if (apiDocs && readUiAsset) {
     builder.uiAssets(readUiAsset);
   }
+
   if (typeof rest === "object" && rest.webhooks) {
     configureWebhooks(builder, rest.webhooks);
   }
+
   const report = options.onError ?? logError;
   builder.onError(report);
+
   if (options.onMcpCall) {
     builder.onMcpCall(options.onMcpCall);
   }
+
   const onError = (message: string) => report(message, {});
   await configureTelemetry(builder, options);
+
   const instance = nanoid();
   const pubsub = options.pubsub;
   if (pubsub) {
     builder.onChange(batchedPublish(pubsub, instance, onError));
   }
+
   if (options.isAI) {
     builder.isAI(options.isAI);
   }
+
   return { apiDocs, onError, instance };
 }
 
@@ -212,6 +234,7 @@ async function configureTelemetry(builder: EngineBuilder, options: AnyOptions) {
   if (!hooks) {
     return;
   }
+
   builder.telemetry(
     hooks.start,
     hooks.set,

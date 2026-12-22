@@ -29,6 +29,7 @@ export async function makeRumbleSeedInstance(
       }),
     }),
   });
+
   r.implementQuery({ table: "users" });
   r.implementCount({ table: "users" });
 
@@ -46,9 +47,11 @@ export async function makeRumbleSeedInstance(
         where: (u) => u.id.eq(args.userId),
         set: { firstName: args.firstName },
       });
+
       if (!user) {
         throw new Error("User not found");
       }
+
       return user;
     },
   });
@@ -64,6 +67,7 @@ export async function makeRumbleSeedInstance(
         document: DocumentNode;
         variables?: Record<string, unknown>;
       }) => r.execute({ query: print(document), variables }, context);
+
       return { executor };
     },
   };

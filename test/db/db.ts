@@ -10,6 +10,7 @@ import { recordStatements } from "./statements";
 const url =
   process.env.DATABASE_URL ??
   "postgresql://postgres:postgres@localhost:5432/postgres";
+
 let counter = 0;
 const admin = new Pool({ connectionString: url, max: 2 });
 const pools: Pool[] = [];
@@ -19,6 +20,7 @@ async function dropStaleSchemas() {
   const { rows } = await admin.query<{ nspname: string }>(
     "select nspname from pg_namespace where nspname like 'rumble_test_%'",
   );
+
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0);
@@ -27,6 +29,7 @@ async function dropStaleSchemas() {
       return false;
     }
   };
+
   for (const { nspname } of rows) {
     const pid = Number(nspname.split("_")[2]);
     if (pid !== process.pid && !alive(pid)) {
@@ -34,14 +37,17 @@ async function dropStaleSchemas() {
     }
   }
 }
+
 const cleaned = dropStaleSchemas();
 
 export async function makeSeededDBInstanceForTest() {
   await cleaned;
+
   const name = `rumble_test_${process.pid}_${counter++}`;
   await admin.query(
     `drop schema if exists ${name} cascade; create schema ${name}`,
   );
+
   const pool = new Pool({
     connectionString: url,
     max: 4,
@@ -49,9 +55,12 @@ export async function makeSeededDBInstanceForTest() {
     allowExitOnIdle: true,
     options: `-c search_path=${name},public`,
   });
+
   pools.push(pool);
+
   const { statements } = recordStatements(pool);
   await pool.query(schema.ddl);
+
   const db = drizzle({ client: pool, relations });
 
   await seed(db, { users: schema.users }, { count: 200 }).refine((r) => ({
@@ -64,6 +73,7 @@ export async function makeSeededDBInstanceForTest() {
       },
     },
   }));
+
   const users = await db.query.users.findMany();
 
   await seed(db, { posts: schema.posts }, { count: 200 }).refine((r) => ({
@@ -76,6 +86,7 @@ export async function makeSeededDBInstanceForTest() {
       },
     },
   }));
+
   const posts = await db.query.posts.findMany();
 
   await seed(db, { comments: schema.comments }, { count: 200 }).refine((r) => ({
@@ -90,6 +101,7 @@ export async function makeSeededDBInstanceForTest() {
       },
     },
   }));
+
   const comments = await db.query.comments.findMany();
 
   return { db, data: { users, posts, comments }, schema, statements };
@@ -106,6 +118,7 @@ export async function makeDBForTest<R extends Record<string, any>>(
   await admin.query(
     `drop schema if exists ${name} cascade; create schema ${name}`,
   );
+
   const pool = new Pool({
     connectionString: url,
     max: 4,
@@ -113,6 +126,7 @@ export async function makeDBForTest<R extends Record<string, any>>(
     allowExitOnIdle: true,
     options: `-c search_path=${name},public`,
   });
+
   pools.push(pool);
   await pool.query(ddl);
   return drizzle({ client: pool, relations });

@@ -41,6 +41,7 @@ const graphqlSchema = buildSchema(/* GraphQL */ `
     items(limit: Int, after: ID): [Item]
   }
 `);
+
 const schema: IntrospectionQuery = introspectionFromSchema(graphqlSchema);
 
 type Sent = { operationString: string; variables: Record<string, any> };
@@ -52,6 +53,7 @@ function recordingClient() {
     sent.push({ operationString, variables });
     return never;
   };
+
   return {
     sent,
     client: { query: record, mutation: record, subscription: record } as any,
@@ -66,6 +68,7 @@ function sentMutation(args: Record<string, unknown>): Sent {
     client,
     schema,
   });
+
   return sent[0]!;
 }
 
@@ -121,7 +124,9 @@ describe("undefined client arguments", () => {
       __args: { limit: undefined, after: undefined },
       children: { __args: { limit: undefined, after: "1" }, id: true },
     };
+
     makeGraphQLQueryRequest({ queryName: "items", input, client, schema });
+
     makeGraphQLQueryRequest({
       queryName: "items",
       operationVerb: "subscription",
@@ -131,6 +136,7 @@ describe("undefined client arguments", () => {
     });
 
     expect(sent).toHaveLength(2);
+
     for (const { operationString, variables } of sent) {
       expect(operationString).not.toMatch(/\(\s*\)/);
       expect(operationString).not.toContain("limit");
@@ -145,6 +151,7 @@ describe("undefined client arguments", () => {
       title: null,
       fileId: undefined,
     });
+
     const result = await graphql({
       schema: graphqlSchema,
       source: operationString,
@@ -156,6 +163,7 @@ describe("undefined client arguments", () => {
         },
       },
     });
+
     expect(result.errors).toBeUndefined();
     expect(received).toStrictEqual({ id: "1", title: null });
   });
@@ -165,11 +173,13 @@ describe("undefined client arguments", () => {
       id: undefined,
       title: "x",
     });
+
     const result = await graphql({
       schema: graphqlSchema,
       source: operationString,
       variableValues: variables,
     });
+
     expect(result.errors?.[0]?.message).toContain("required");
   });
 });

@@ -17,6 +17,7 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
     let type_name = names
         .ty(q.model)
         .ok_or_else(|| Error::new(format!("`{}` needs an object type before it gets a query", m.name)))?;
+
     let list_name = q.list_name.clone().unwrap_or_else(|| plural(&m.name));
     let single_name = q.single_name.clone().unwrap_or_else(|| singular(&m.name));
     if list_name == single_name {
@@ -25,6 +26,7 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
             m.name
         )));
     }
+
     let searchable = names.search.contains_key(&q.model);
     let list_description = format!("List all {list_name}");
     let single_description = format!("Get a single {} by its id", singular(&m.name));
@@ -55,8 +57,10 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
 
 fn list_query(q: &QueryConfig, name: &str, type_name: &str) -> Field {
     let (model, action) = (q.model, q.list_action.clone());
+
     Field::new(name, TypeRef::named_nn_list_nn(type_name), move |ctx| {
         let action = action.clone();
+
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             let rows = read_list(session, model, ctx.field(), action.as_deref()).await?;
@@ -67,30 +71,37 @@ fn list_query(q: &QueryConfig, name: &str, type_name: &str) -> Field {
 
 fn list_subscription(q: &QueryConfig, name: &str, type_name: &str) -> SubscriptionField {
     let (model, action) = (q.model, q.list_action.clone());
+
     SubscriptionField::new(name, TypeRef::named_nn_list_nn(type_name), move |ctx| {
         let (run_action, ask_action) = (action.clone(), action.clone());
         let run: Run = Arc::new(move |session, field| {
             let action = run_action.clone();
+
             Box::pin(async move {
                 let rows = read_list(&session, model, field, action.as_deref()).await?;
                 Ok((rows_value(rows.clone()), rows))
             })
         });
+
         let ask: Ask = Arc::new(move |session, field, keys| {
             let action = ask_action.clone();
+
             Box::pin(async move {
                 // when unsure, run again
                 may_enter(&session, model, field, action.as_deref(), &keys).await.unwrap_or(true)
             })
         });
+
         subscription(ctx, model, None, run, Some(ask))
     })
 }
 
 fn single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, not_found: Arc<str>) -> Field {
     let (model, action) = (q.model, q.read_action.clone());
+
     Field::new(name, TypeRef::named_nn(type_name), move |ctx| {
         let (pk, not_found, action) = (pk.clone(), not_found.clone(), action.clone());
+
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             let key = single_key(session, model, &pk, &ctx)?;
@@ -108,17 +119,20 @@ fn single_subscription(
     not_found: Arc<str>,
 ) -> SubscriptionField {
     let (model, action) = (q.model, q.read_action.clone());
+
     SubscriptionField::new(name, TypeRef::named_nn(type_name), move |ctx| {
         let (not_found, action) = (not_found.clone(), action.clone());
         let key = session(&ctx).and_then(|s| single_key(s, model, &pk, &ctx));
         let watched = key.as_ref().ok().map(|k| crate::loader::key_text(k)).unwrap_or_default();
         let run: Run = Arc::new(move |session, field| {
             let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
+
             Box::pin(async move {
                 let row = read_single(&session, model, key?, field, action.as_deref(), &not_found).await?;
                 Ok((FieldValue::owned_any(RowRef(row.clone())), vec![row]))
             })
         });
+
         subscription(ctx, model, Some(watched), run, None)
     })
 }
@@ -131,6 +145,7 @@ pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field 
     let (guard, action) = (c.is_allowed.clone(), c.list_action.clone());
     let field = Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
         let (guard, action) = (guard.clone(), action.clone());
+
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             if let Some(allowed) = guard
@@ -138,11 +153,13 @@ pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field 
             {
                 return Err(gql_err(Error::forbidden("Not allowed")));
             }
+
             let args = session.list_args(model, &ctx.field().arguments()?, action.as_deref()).await.map_err(gql_err)?;
             let n = session.count(model, args.filter, action.as_deref()).await.map_err(gql_err)?;
             Ok(Some(FieldValue::value(Gql::from(n as i64))))
         })
     });
+
     match names.ty(model) {
         Some(type_name) => field.argument(InputValue::new("where", TypeRef::named(where_name(type_name)))),
         None => field,
@@ -174,6 +191,7 @@ async fn may_enter(
     if keys.is_empty() {
         return Ok(true);
     }
+
     let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
     let arguments = field.arguments().map_err(|e| Error::new(e.message))?;
     let args = session.list_args(model, &arguments, Some(&action)).await?;
@@ -181,6 +199,7 @@ async fn may_enter(
         args.filter.unwrap_or_else(crate::filter::always),
         crate::loader::key_filter(model, &m.primary_key, keys),
     ]);
+
     Ok(session.count(model, Some(filter), Some(&action)).await? > 0)
 }
 
@@ -188,9 +207,11 @@ async fn may_enter(
 fn parse_key(m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
     let parts: Vec<String> =
         if m.primary_key.len() == 1 { vec![key.to_owned()] } else { serde_json::from_str(key).ok()? };
+
     if parts.len() != m.primary_key.len() {
         return None;
     }
+
     m.primary_key
         .iter()
         .zip(parts)
@@ -213,6 +234,7 @@ fn single_key(
         let v = ctx.args.try_get(name)?;
         key.push(crate::loader::column_value(session.meta(), model, name, v.as_value()).map_err(gql_err)?);
     }
+
     Ok(key)
 }
 
@@ -236,5 +258,6 @@ async fn read_single<'a>(
         )
         .await
         .map_err(gql_err)?;
+
     rows.into_iter().next().ok_or_else(|| gql_err(Error::not_found(not_found)))
 }

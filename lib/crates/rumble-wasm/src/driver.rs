@@ -64,6 +64,7 @@ impl Driver for JsDriver {
 #[derive(Debug)]
 struct JsConnection {
     target: SendWrapper<JsValue>,
+
     /// The connection a transaction runs on, from the driver's `begin`
     /// (a pool hands every query to any of its connections).
     pinned: Option<SendWrapper<JsValue>>,
@@ -88,6 +89,7 @@ fn js_err(e: JsValue) -> toasty_core::Error {
         .as_string()
         .or_else(|| Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
         .unwrap_or_else(|| format!("{e:?}"));
+
     toasty_core::Error::driver_operation_failed(std::io::Error::other(msg))
 }
 
@@ -116,12 +118,15 @@ fn as_i64(value: &JsValue) -> Option<i64> {
     if let Some(s) = value.as_string() {
         return s.parse().ok();
     }
+
     if let Some(n) = value.as_f64() {
         return Some(n as i64);
     }
+
     if value.is_bigint() {
         return i64::try_from(js_sys::BigInt::from(value.clone())).ok();
     }
+
     None
 }
 
@@ -133,8 +138,10 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
     if value.is_null() || value.is_undefined() {
         return Ok(Value::Null);
     }
+
     let bad = |what: &'static str| toasty_core::Error::type_conversion(Value::Null, what);
     let int = || as_i64(&value).ok_or_else(|| bad("integer"));
+
     Ok(match ty {
         Some(stmt::Type::I8) => Value::I8(int()? as i8),
         Some(stmt::Type::I16) => Value::I16(int()? as i16),
@@ -169,6 +176,7 @@ fn cell(value: JsValue, ty: Option<&stmt::Type>) -> toasty_core::Result<Value> {
                         .collect::<Result<_, _>>()?,
                 ));
             }
+
             let items: Array = value.dyn_into().map_err(|_| bad("array"))?;
             Value::List(items.iter().map(|v| cell(v, Some(inner))).collect::<Result<_, _>>()?)
         }
@@ -196,12 +204,14 @@ fn parse_array(text: &str) -> Vec<Option<String>> {
     if inner.is_empty() {
         return out;
     }
+
     let mut chars = inner.chars().peekable();
     loop {
         let mut item = String::new();
         let quoted = chars.peek() == Some(&'"');
         if quoted {
             chars.next();
+
             while let Some(c) = chars.next() {
                 match c {
                     '\\' => item.extend(chars.next()),
@@ -210,18 +220,23 @@ fn parse_array(text: &str) -> Vec<Option<String>> {
                 }
             }
         }
+
         while let Some(&c) = chars.peek() {
             if c == ',' {
                 break;
             }
+
             item.push(c);
             chars.next();
         }
+
         out.push(if !quoted && item == "NULL" { None } else { Some(item) });
+
         if chars.next().is_none() {
             break;
         }
     }
+
     out
 }
 
@@ -233,6 +248,7 @@ fn pg_cast(ty: &db::Type) -> Option<String> {
     if let db::Type::List(inner) = ty {
         return pg_cast(inner).map(|t| format!("{t}[]"));
     }
+
     Some(
         match ty {
             db::Type::Boolean => "bool",
@@ -269,25 +285,31 @@ pub(crate) fn cast_params(sql: &str, params: &[TypedValue]) -> String {
                 while bytes.get(end).is_some_and(u8::is_ascii_digit) {
                     end += 1;
                 }
+
                 let n: usize = sql[i + 1..end].parse().unwrap_or(0);
                 out.push_str(&sql[last..end]);
+
                 if let Some(cast) = n.checked_sub(1).and_then(|k| params.get(k)).and_then(|p| pg_cast(&p.ty)) {
                     out.push_str("::");
                     out.push_str(&cast);
+
                     // Toasty types a list compared with an array column by its element
                     let list = matches!(params[n - 1].value, Value::List(_));
                     if list && !cast.ends_with("[]") {
                         out.push_str("[]");
                     }
                 }
+
                 last = end;
                 i = end;
                 continue;
             }
             _ => {}
         }
+
         i += 1;
     }
+
     out.push_str(&sql[last..]);
     out
 }
@@ -301,9 +323,11 @@ impl JsConnection {
             else {
                 return Ok(());
             };
+
             let promise: Promise = begin.call0(&self.target).map_err(js_err)?.dyn_into().map_err(js_err)?;
             SendWrapper::new(runtime::await_js(promise))
         };
+
         let pinned = fut.await.map_err(js_err)?;
         self.pinned = Some(SendWrapper::new(pinned));
         Ok(())
@@ -327,11 +351,13 @@ impl JsConnection {
         for p in params {
             args.push(&param(&p.value));
         }
+
         let promise: Promise = query
             .call3(target, &JsValue::from_str(sql), &args, &JsValue::from_bool(returning))
             .map_err(js_err)?
             .dyn_into()
             .map_err(js_err)?;
+
         Ok(SendWrapper::new(runtime::await_js(promise)))
     }
 
@@ -344,9 +370,11 @@ impl JsConnection {
             Ok(v) => SendWrapper::new(v),
             Err(e) => return Err(js_err(e)),
         };
+
         if let Ret::Count = ret {
             return Ok(ExecResponse::count(rows.as_f64().unwrap_or(0.0) as u64));
         }
+
         let rows: Array = rows.take().dyn_into().map_err(js_err)?;
         let mut out = Vec::with_capacity(rows.length() as usize);
         for row in rows.iter() {
@@ -357,10 +385,13 @@ impl JsConnection {
                     Ret::Types(tys) => tys.get(i),
                     _ => None,
                 };
+
                 values.push(cell(v, ty)?);
             }
+
             out.push(Ok(ValueRecord::from_vec(values)));
         }
+
         Ok(ExecResponse::value_stream(stmt::ValueStream::from_iter(out.into_iter())))
     }
 }
@@ -375,12 +406,14 @@ impl Connection for JsConnection {
                 if matches!(t, Transaction::Start { .. }) {
                     self.pin().await?;
                 }
+
                 let result = self.run(text, vec![], Ret::Count).await;
                 if matches!(t, Transaction::Commit | Transaction::Rollback)
                     || result.is_err() && matches!(t, Transaction::Start { .. })
                 {
                     self.unpin(result.is_err());
                 }
+
                 return result;
             }
             Operation::Insert(op) => (sql::Statement::from(op.stmt), op.params, op.ret),
@@ -391,6 +424,7 @@ impl Connection for JsConnection {
                     RawSqlRet::Infer => Ret::Infer,
                     RawSqlRet::Types(t) => Ret::Types(t),
                 };
+
                 return self.run(op.sql, op.params, ret).await;
             }
             other => {
@@ -400,9 +434,11 @@ impl Connection for JsConnection {
                 )));
             }
         };
+
         let text = serializer.serialize(&statement);
         let ret =
             if statement.returning_len().is_some() { Ret::Types(ret_tys.unwrap_or_default()) } else { Ret::Count };
+
         self.run(text, params, ret).await
     }
 

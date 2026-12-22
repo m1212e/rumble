@@ -8,10 +8,12 @@ let updates = 0;
 mock.module("svelte/reactivity", () => ({
   createSubscriber: (start: (update: () => void) => () => void) => {
     let started = false;
+
     return () => {
       if (started) {
         return;
       }
+
       started = true;
       start(() => updates++);
     };
@@ -85,6 +87,7 @@ describe("svelte subscriber of a subscription", () => {
       client,
       operationVerb: "subscription",
     });
+
     updates = 0;
 
     // the first read subscribes, and is handed the data it already shows

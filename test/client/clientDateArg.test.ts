@@ -60,6 +60,7 @@ describe("client date arguments", () => {
       client,
       schema,
     });
+
     return capture.variables;
   };
 

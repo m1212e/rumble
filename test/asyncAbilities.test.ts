@@ -48,6 +48,7 @@ describe("async abilities", async () => {
       const r = await run(`query { users { id } }`);
 
       expect(r.errors).toBeUndefined();
+
       expect(r.data.users.map((u: any) => u.id).sort()).toEqual(
         [...allowed].sort(),
       );
@@ -94,6 +95,7 @@ describe("async abilities", async () => {
       rumble.abilityBuilder.users
         .allow("read")
         .when((_ctx, f) => f.id.in(syncIds));
+
       rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(asyncIds);
@@ -150,6 +152,7 @@ describe("async abilities", async () => {
 
       // a post-fetch filter would load 3 arbitrary rows and keep ~0 of them
       expect(r.data.users).toHaveLength(3);
+
       for (const u of r.data.users) {
         expect(allowed).toContain(u.id);
       }
@@ -189,6 +192,7 @@ describe("async abilities", async () => {
       rumble.abilityBuilder.users.allow("read").when({
         where: (u) => u.id.eq(owner.id),
       });
+
       rumble.abilityBuilder.posts.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.ownerId.eq(owner.id);
@@ -198,10 +202,12 @@ describe("async abilities", async () => {
 
       expect(r.errors).toBeUndefined();
       expect(r.data.users).toHaveLength(1);
+
       const expected = data.posts
         .filter((p) => p.ownerId === owner.id)
         .map((p) => p.id)
         .sort();
+
       expect(r.data.users[0].posts.map((p: any) => p.id).sort()).toEqual(
         expected,
       );
@@ -213,6 +219,7 @@ describe("async abilities", async () => {
         await later(null);
         return f.id.eq(owner.id);
       });
+
       rumble.abilityBuilder.posts.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.ownerId.eq(owner.id);
@@ -222,6 +229,7 @@ describe("async abilities", async () => {
 
       expect(r.errors).toBeUndefined();
       expect(r.data.users).toHaveLength(1);
+
       expect(r.data.users[0].posts.length).toBe(
         data.posts.filter((p) => p.ownerId === owner.id).length,
       );

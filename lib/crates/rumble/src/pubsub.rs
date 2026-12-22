@@ -30,6 +30,7 @@ pub enum ChangeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub model: String,
+
     /// The written rows' primary keys (see [`key_text`]); `None`: any row.
     pub rows: Option<(ChangeKind, Vec<String>)>,
 }
@@ -44,6 +45,7 @@ pub fn pack(instance: &str, changes: impl IntoIterator<Item = String>) -> Vec<St
     for change in changes.into_iter().map(|c| Change::decode(&c)) {
         merge(&mut merged, change);
     }
+
     let mut out: Vec<String> = Vec::new();
     for change in merged.iter().map(Change::encode) {
         match out.last_mut() {
@@ -54,6 +56,7 @@ pub fn pack(instance: &str, changes: impl IntoIterator<Item = String>) -> Vec<St
             _ => out.push(format!("{instance}:{change}")),
         }
     }
+
     out
 }
 
@@ -62,11 +65,13 @@ fn merge(merged: &mut Vec<Change>, change: Change) {
     if merged.iter().any(|c| same_model(c) && c.rows.is_none()) {
         return;
     }
+
     let Some((kind, keys)) = change.rows else {
         merged.retain(|c| !same_model(c));
         merged.push(change);
         return;
     };
+
     match merged.iter_mut().find(|c| same_model(c) && c.rows.as_ref().is_some_and(|(k, _)| *k == kind)) {
         Some(Change { rows: Some((_, held)), .. }) => {
             for key in keys {
@@ -103,10 +108,12 @@ impl Change {
             ChangeKind::Update => "update",
             ChangeKind::Delete => "delete",
         };
+
         let message = format!("{};{kind};{}", self.model, Json::from(keys.clone()));
         if message.len() > MAX_MESSAGE {
             return self.model.clone();
         }
+
         message
     }
 
@@ -119,6 +126,7 @@ impl Change {
             Some("delete") => ChangeKind::Delete,
             _ => return Self::any(model),
         };
+
         match parts.next().and_then(|k| serde_json::from_str::<Vec<String>>(k).ok()) {
             Some(keys) => Self { model, rows: Some((kind, keys)) },
             None => Self::any(model),
@@ -135,6 +143,7 @@ pub fn key_text(values: &[Json]) -> String {
             other => other.to_string(),
         }
     }
+
     match values {
         [single] => one(single),
         many => Json::from(many.iter().map(one).collect::<Vec<_>>()).to_string(),
@@ -157,6 +166,7 @@ impl PubSub {
         if let Some(forward) = &self.forward {
             forward(&change.encode());
         }
+
         self.notify(change);
     }
 
@@ -181,6 +191,7 @@ impl PubSub {
             rumble.pubsub.changes = changes.len(),
         )
         .entered();
+
         for change in changes {
             self.notify(change);
         }
@@ -198,6 +209,7 @@ pub type Deliver = Arc<dyn Fn(&str) + Send + Sync>;
 #[async_trait::async_trait]
 pub trait PubSubBackend: Send + Sync + 'static {
     async fn publish(&self, message: String) -> Result<(), crate::Error>;
+
     /// Delivers the messages of every instance until the connection ends.
     async fn subscribe(&self, deliver: Deliver) -> Result<(), crate::Error>;
 }
@@ -208,6 +220,7 @@ pub const DEFAULT_CHANNEL: &str = "rumble_changes";
 /// A random id for this instance's messages.
 pub(crate) fn instance_id() -> String {
     use std::hash::{BuildHasher, Hasher};
+
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_usize(&h as *const _ as usize);
     format!("{:016x}", h.finish())
@@ -259,6 +272,7 @@ mod postgres {
                     }
                 }
             });
+
             Ok(Self { client, channel: super::DEFAULT_CHANNEL.into(), notifications: Mutex::new(Some(rx)) })
         }
 
@@ -283,13 +297,16 @@ mod postgres {
                 .unwrap()
                 .take()
                 .ok_or_else(|| Error::new("PostgresPubSub is already subscribed"))?;
+
             let ident = format!("\"{}\"", self.channel.replace('"', "\"\""));
             self.client.batch_execute(&format!("LISTEN {ident}")).await.map_err(pg)?;
+
             while let Some((channel, payload)) = rx.recv().await {
                 if channel == self.channel {
                     deliver(&payload);
                 }
             }
+
             Ok(())
         }
     }
@@ -341,12 +358,14 @@ mod redis_backend {
         async fn subscribe(&self, deliver: Deliver) -> Result<(), Error> {
             let mut pubsub = self.client.get_async_pubsub().await.map_err(rd)?;
             pubsub.subscribe(&self.channel).await.map_err(rd)?;
+
             let mut messages = pubsub.on_message();
             while let Some(msg) = messages.next().await {
                 if let Ok(payload) = msg.get_payload::<String>() {
                     deliver(&payload);
                 }
             }
+
             Ok(())
         }
     }
@@ -373,10 +392,13 @@ mod tests {
             "users;update;[\"u1\"]",
             "posts;delete;[\"p3\"]",
         ];
+
         let messages = pack("i", changes.map(String::from));
         assert_eq!(messages, ["i:posts;update;[\"p1\",\"p2\"]\nusers\nposts;delete;[\"p3\"]"]);
+
         let back: Vec<Change> = unpack(messages[0].split_once(':').unwrap().1).collect();
         assert_eq!(back.len(), 3);
+
         // large batches split at the message limit
         let many = (0..2000).map(|i| format!("m{i}"));
         let messages = pack("i", many);
@@ -389,6 +411,7 @@ mod tests {
         let c = change("posts", ChangeKind::Update, &["p1", "[\"a\",\"1\"]"]);
         assert_eq!(Change::decode(&c.encode()), c);
         assert_eq!(Change::decode("posts"), Change::any("posts"));
+
         let many = Change { model: "posts".into(), rows: Some((ChangeKind::Delete, vec!["x".repeat(100); 100])) };
         assert_eq!(many.encode(), "posts", "too long for NOTIFY: any row");
     }

@@ -33,14 +33,17 @@ impl Extension for Guard {
         {
             return Err(ServerError::new(format!("the document has more than {max} tokens"), None));
         }
+
         let doc = next.run(ctx, query, variables).await?;
         if let Some(max) = self.max_aliases {
             let n = doc.operations.iter().map(|(_, op)| aliases(&op.node.selection_set.node)).sum::<usize>()
                 + doc.fragments.values().map(|f| aliases(&f.node.selection_set.node)).sum::<usize>();
+
             if n > max {
                 return Err(ServerError::new(format!("the document has more than {max} aliases"), None));
             }
         }
+
         Ok(doc)
     }
 }
@@ -72,17 +75,21 @@ fn tokens(src: &str, max: usize) -> usize {
             b'"' if b[i..].starts_with(b"\"\"\"") => {
                 n += 1;
                 i += 3;
+
                 while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
                     i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
                 }
+
                 i += 3;
             }
             b'"' => {
                 n += 1;
                 i += 1;
+
                 while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
                     i += if b[i] == b'\\' { 2 } else { 1 };
                 }
+
                 i += 1;
             }
             b'.' if b[i..].starts_with(b"...") => {
@@ -92,6 +99,7 @@ fn tokens(src: &str, max: usize) -> usize {
             c if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' => {
                 n += 1;
                 i += 1;
+
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'.' | b'+' | b'-')) {
                     i += 1;
                 }
@@ -102,6 +110,7 @@ fn tokens(src: &str, max: usize) -> usize {
             }
         }
     }
+
     n
 }
 

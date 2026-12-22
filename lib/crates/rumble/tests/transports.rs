@@ -64,14 +64,17 @@ impl Field<'_> {
         self.args.push((name.into(), ty.into()));
         self
     }
+
     fn returns(mut self, ty: &str) -> Self {
         self.output = Some(ty.into());
         self
     }
+
     fn description(mut self, text: &str) -> Self {
         self.description = Some(text.into());
         self
     }
+
     fn resolve<T: serde::Serialize, F>(self, f: impl Fn(Call) -> F + Send + Sync + 'static)
     where
         F: std::future::Future<Output = Result<T, Error>> + Send + 'static,
@@ -89,6 +92,7 @@ impl Field<'_> {
             }),
             mcp,
         };
+
         match place {
             Place::Query => b.schema.query_fields.push(field),
             Place::Mutation => b.schema.mutation_fields.push(field),
@@ -136,11 +140,13 @@ fn fresh(name: &str) -> String {
     let _ = psql(&url, &format!("drop database if exists {db} with (force)"));
     let out = psql(&url, &format!("create database {db}"));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
     let url = format!("{}/{db}", &url[..url.rfind('/').unwrap()]);
     let sql = "create table users (id text primary key, first_name text, email text not null);
         create table posts (id text primary key, title text, published bool not null, owner_id text references users(id));
         insert into users values ('u1','Ada','ada@x'),('u2','Bob','bob@x');
         insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',true,'u2');";
+
     let out = psql(&url, sql);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     url
@@ -189,8 +195,10 @@ fn counted(
     calls: &Arc<AtomicUsize>,
 ) -> impl Fn(&HttpRequest) -> rumble::BoxFuture<Result<Ctx, Error>> + Send + Sync + 'static {
     let calls = calls.clone();
+
     move |_| {
         let calls = calls.clone();
+
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(Arc::new(()) as Ctx)
@@ -245,6 +253,7 @@ fn message(res: &HttpResponse) -> String {
 
 fn gunzip(bytes: &[u8]) -> Vec<u8> {
     use std::io::Read;
+
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
     out
@@ -294,6 +303,7 @@ async fn http_refuses_large_and_non_json_bodies() {
     b.schema.limits.max_body_bytes = Some(64);
     b.http.rest = Some(RestConfig::default());
     b.http.mcp = Some(McpConfig::default());
+
     let r = b.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let small = r#"{"query":"{ postsCount }"}"#;
@@ -304,13 +314,17 @@ async fn http_refuses_large_and_non_json_bodies() {
     assert_eq!(message(&res), "the request body is larger than 64 bytes");
     assert_eq!(header(&res, "content-type"), Some("application/json; charset=utf-8"));
     assert_eq!(header(&res, "x-content-type-options"), Some("nosniff"));
+
     // a declared length over the limit is refused before the body arrives
     let declared =
         request("POST", "/graphql", &[("content-type", "application/json"), ("content-length", "65")], small);
+
     assert_eq!(r.handle(declared, counted(&calls)).await.status, 413);
+
     // an unreadable length is no reason to refuse
     let odd = request("POST", "/graphql", &[("content-type", "application/json"), ("content-length", "lots")], small);
     assert_eq!(r.handle(odd, counted(&calls)).await.status, 200);
+
     // the limit comes first: a large form is 413, not 415
     let form = request("POST", "/graphql", &[("content-type", "text/plain")], large.as_bytes());
     assert_eq!(r.handle(form, counted(&calls)).await.status, 413);
@@ -326,6 +340,7 @@ async fn http_refuses_large_and_non_json_bodies() {
             assert_eq!(message(&res), "send the request as application/json");
         }
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // JSON by its essence, whatever the case and parameters
@@ -346,22 +361,27 @@ async fn http_methods_and_query_strings() {
         ran2.fetch_add(1, Ordering::SeqCst);
         async { Ok(true) }
     });
+
     let r = b.finish().unwrap();
     let get = |q: &str| request("GET", &format!("/graphql?{q}"), &[], "");
 
     let res = send(&r, get(&format!("query={}", enc("{ postsCount }")))).await;
     assert_eq!((res.status, body(&res)["data"]["postsCount"].as_i64()), (200, Some(3)), "{}", text(&res));
+
     let q = enc("query($id: ID!) { post(id: $id) { title } }");
     let res = send(&r, get(&format!("query={q}&variables={}", enc(r#"{"id":"p3"}"#)))).await;
     assert_eq!(body(&res)["data"]["post"]["title"], "B1", "{}", text(&res));
+
     // a full URL, lowercase method
     let res =
         send(&r, request("get", &format!("https://api.example/graphql?query={}", enc("{ postsCount }")), &[], ""))
             .await;
+
     assert_eq!(body(&res)["data"]["postsCount"], 3);
 
     let res = send(&r, get(&format!("query={q}&variables={}", enc("{nope")))).await;
     assert_eq!((res.status, message(&res)), (400, "`variables` is not valid JSON".into()));
+
     let res = send(&r, request("GET", "/graphql", &[("accept", "text/html")], "")).await;
     assert_eq!((res.status, message(&res)), (400, "missing `query`".into()), "no GraphiQL unless configured");
 
@@ -369,17 +389,22 @@ async fn http_methods_and_query_strings() {
     let res = send(&r, get(&format!("query={}", enc("mutation { touch }")))).await;
     assert_eq!((res.status, message(&res)), (405, "mutations need a POST request".into()));
     assert_eq!(header(&res, "allow"), Some("POST"));
+
     let doc = enc("query Q { postsCount } mutation M { touch }");
     let res = send(&r, get(&format!("query={doc}&operationName=M"))).await;
     assert_eq!(res.status, 405, "the named operation counts");
+
     let res = send(&r, get(&format!("query={doc}&operationName=Q"))).await;
     assert_eq!((res.status, body(&res)["data"]["postsCount"].as_i64()), (200, Some(3)));
+
     let query = |body: &str| request("QUERY", "/graphql", &[("content-type", "application/json")], body);
     let res = send(&r, query(r#"{"query":"mutation { touch }"}"#)).await;
     assert_eq!((res.status, header(&res, "allow")), (405, Some("POST")));
     assert_eq!(ran.load(Ordering::SeqCst), 0);
+
     let res = send(&r, query(r#"{"query":"{ postsCount }"}"#)).await;
     assert_eq!(body(&res)["data"]["postsCount"], 3);
+
     let res = send(&r, post("/graphql", r#"{"query":"mutation { touch }"}"#)).await;
     assert_eq!((res.status, body(&res)["data"]["touch"].as_bool()), (200, Some(true)));
     assert_eq!(ran.load(Ordering::SeqCst), 1);
@@ -388,7 +413,9 @@ async fn http_methods_and_query_strings() {
     let res =
         send(&r, request("QUERY", "/graphql", &[("content-type", "text/plain")], r#"{"query":"{ postsCount }"}"#))
             .await;
+
     assert_eq!(res.status, 415);
+
     let res = send(&r, post("/graphql", "{not json")).await;
     assert_eq!(res.status, 400);
     assert!(message(&res).starts_with("invalid request body"), "{}", text(&res));
@@ -398,6 +425,7 @@ async fn http_methods_and_query_strings() {
         assert_eq!((res.status, header(&res, "allow")), (405, Some("GET, POST, QUERY")), "{method}");
         assert_eq!(message(&res), "use GET, POST or QUERY");
     }
+
     let res = send(&r, request("OPTIONS", "/graphql", &[], "")).await;
     assert_eq!((res.status, res.body.bytes()), (204, Some(&[][..])));
 }
@@ -410,6 +438,7 @@ async fn http_response_media_types() {
     field(&mut b, Place::Query, "boom")
         .returns("String")
         .resolve(|_: Call| async { Err::<String, _>(Error::new("kaboom")) });
+
     let r = b.finish().unwrap();
     let ask = |query: &str, accept: &str| {
         request(
@@ -419,21 +448,25 @@ async fn http_response_media_types() {
             json!({ "query": query }).to_string(),
         )
     };
+
     let gql = "application/graphql-response+json";
     for broken in ["{ postsCount", "{ nope }"] {
         let res = send(&r, ask(broken, gql)).await;
         assert_eq!(res.status, 400, "{broken}");
         assert_eq!(header(&res, "content-type"), Some("application/graphql-response+json; charset=utf-8"));
         assert!(body(&res)["errors"].is_array());
+
         let res = send(&r, ask(broken, "application/json")).await;
         assert_eq!(res.status, 200, "{broken}");
         assert_eq!(header(&res, "content-type"), Some("application/json; charset=utf-8"));
     }
+
     let res = send(&r, ask("{ postsCount }", gql)).await;
     assert_eq!(
         (res.status, header(&res, "content-type")),
         (200, Some("application/graphql-response+json; charset=utf-8"))
     );
+
     // it ran, partly: 200 with the error
     let res = send(&r, ask("{ postsCount boom }", gql)).await;
     assert_eq!(res.status, 200, "{}", text(&res));
@@ -449,6 +482,7 @@ async fn http_context_failures() {
     let reported: Arc<Mutex<Vec<String>>> = Default::default();
     let engine = |mask: bool| {
         let (url, reported) = (url.clone(), reported.clone());
+
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
@@ -457,6 +491,7 @@ async fn http_context_failures() {
             b.finish().unwrap()
         }
     };
+
     let r = engine(true).await;
     let q = || post("/graphql", r#"{"query":"{ postsCount }"}"#);
     let cases = [
@@ -466,14 +501,18 @@ async fn http_context_failures() {
         (Error::bad_request("odd token"), 400, "odd token", "BAD_REQUEST"),
         (Error::internal("db password wrong"), 500, "Unexpected error.", "INTERNAL_SERVER_ERROR"),
     ];
+
     for (error, status, text, code) in cases {
         let res = r.handle(q(), refusing(error)).await;
         assert_eq!(res.status, status, "{text}");
+
         let b = body(&res);
         assert_eq!(b["errors"][0]["message"], text);
         assert_eq!(b["errors"][0]["extensions"]["code"], code);
     }
+
     assert_eq!(*reported.lock().unwrap(), vec!["db password wrong".to_string()], "only internal errors are reported");
+
     let r = engine(false).await;
     let res = r.handle(q(), refusing(Error::internal("db password wrong"))).await;
     assert_eq!((res.status, message(&res)), (500, "db password wrong".into()), "unmasked in development");
@@ -489,6 +528,7 @@ async fn http_context_failures() {
         let res = r.handle(req, counted(&calls)).await;
         assert!(res.status >= 204, "{}", res.status);
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -498,6 +538,7 @@ async fn cors_headers_follow_the_configuration() {
     let url = fresh("cors");
     let engine = |cors: Option<Cors>| {
         let url = url.clone();
+
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
@@ -506,13 +547,16 @@ async fn cors_headers_follow_the_configuration() {
             b.finish().unwrap()
         }
     };
+
     let preflight = |origin: &str, asked: Option<&str>| {
         let mut h = vec![("origin", origin), ("access-control-request-method", "POST")];
         if let Some(a) = asked {
             h.push(("access-control-request-headers", a));
         }
+
         request("OPTIONS", "/graphql", &h, "")
     };
+
     let cors_of = |res: &HttpResponse| -> Vec<(String, String)> {
         let mut h: Vec<(String, String)> = res
             .headers
@@ -520,9 +564,11 @@ async fn cors_headers_follow_the_configuration() {
             .filter(|(k, _)| k.starts_with("access-control-") || k == "vary")
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+
         h.sort();
         h
     };
+
     let pairs = |h: &[(&str, &str)]| -> Vec<(String, String)> {
         let mut h: Vec<(String, String)> = h.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         h.sort();
@@ -533,9 +579,11 @@ async fn cors_headers_follow_the_configuration() {
         .credentials()
         .allowed_headers(["content-type", "authorization"])
         .max_age(600);
+
     let r = engine(Some(listed)).await;
     let res = send(&r, preflight("https://app.example", Some("x-custom"))).await;
     assert_eq!(res.status, 204);
+
     assert_eq!(
         cors_of(&res),
         pairs(&[
@@ -548,8 +596,10 @@ async fn cors_headers_follow_the_configuration() {
             ("access-control-max-age", "600"),
         ])
     );
+
     let get =
         request("GET", &format!("/graphql?query={}", enc("{ postsCount }")), &[("origin", "https://app.example")], "");
+
     let res = send(&r, get).await;
     assert_eq!(
         cors_of(&res),
@@ -560,9 +610,11 @@ async fn cors_headers_follow_the_configuration() {
         ]),
         "no preflight headers on actual requests"
     );
+
     // REST answers get them too
     let res = send(&r, request("GET", "/api/posts", &[("origin", "https://app.example")], "")).await;
     assert_eq!((res.status, header(&res, "access-control-allow-origin")), (200, Some("https://app.example")));
+
     for origin in ["https://evil.example", "https://app.example.evil", "http://app.example"] {
         let res = send(&r, preflight(origin, Some("x-custom"))).await;
         assert_eq!(res.status, 204);
@@ -579,6 +631,7 @@ async fn cors_headers_follow_the_configuration() {
             ("access-control-allow-headers", "x-custom"),
         ])
     );
+
     let res = send(&r, preflight("https://anyone.example", None)).await;
     assert!(header(&res, "access-control-allow-headers").is_none());
 
@@ -586,6 +639,7 @@ async fn cors_headers_follow_the_configuration() {
     let r = engine(Some(Cors { origins: vec!["*".into(), "https://app.example".into()], ..Default::default() })).await;
     let res = send(&r, preflight("https://app.example", None)).await;
     assert_eq!(header(&res, "access-control-allow-origin"), Some("https://app.example"));
+
     let res = send(&r, preflight("https://other.example", None)).await;
     assert_eq!(header(&res, "access-control-allow-origin"), Some("*"));
     assert!(header(&res, "vary").is_none());
@@ -602,23 +656,28 @@ async fn graphiql_and_api_reference() {
     let url = fresh("graphiql");
     let engine = |graphiql: bool, assets: Option<Option<rumble::ui::Assets>>| {
         let url = url.clone();
+
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
             b.http.graphiql = graphiql;
             b.http.rest = Some(RestConfig::default());
+
             if let Some(assets) = assets {
                 b.ui_assets = assets;
             }
+
             b.finish().unwrap()
         }
     };
+
     let html = [("accept", "text/html,application/xhtml+xml")];
     let r = engine(true, None).await;
     for url in ["/graphql", "/graphql/", "http://api.example/graphql?debug=1"] {
         let res = send(&r, request("GET", url, &html, "")).await;
         assert_eq!(res.status, 200, "{url}");
         assert_eq!(header(&res, "content-type"), Some("text/html; charset=utf-8"));
+
         let page = text(&res);
         assert!(page.contains(r#"<script src="/graphql/_assets/graphiql.js">"#), "{url}: {page}");
         assert!(!page.contains("://"), "nothing from a CDN");
@@ -628,10 +687,12 @@ async fn graphiql_and_api_reference() {
         assert_eq!(header(&res, "referrer-policy"), Some("no-referrer"));
         assert_eq!(header(&res, "x-content-type-options"), Some("nosniff"));
     }
+
     // not for API clients, and a query still runs
     let res = send(&r, request("GET", "/graphql", &[("accept", "application/json")], "")).await;
     assert_eq!(res.status, 400);
     assert!(header(&res, "content-security-policy").is_none(), "only HTML pages get the CSP");
+
     let res = send(&r, request("GET", &format!("/graphql?query={}", enc("{ postsCount }")), &html, "")).await;
     assert_eq!(body(&res)["data"]["postsCount"], 3);
 
@@ -647,8 +708,10 @@ async fn graphiql_and_api_reference() {
         assert_eq!(header(&res, "cache-control"), Some("public, max-age=86400"));
         assert!(gunzip(res.body.bytes().unwrap()).len() > 1000, "{name}");
     }
+
     let res = send(&r, request("GET", "/graphql/_assets/secrets.js", &[], "")).await;
     assert_eq!((res.status, text(&res)), (404, "no such file".into()));
+
     let res = send(&r, request("GET", "/graphql/_assets/../Cargo.toml", &[], "")).await;
     assert_eq!(res.status, 400, "not an asset name: an ordinary GET without a query");
 
@@ -656,14 +719,18 @@ async fn graphiql_and_api_reference() {
     for url in ["/api", "/api/", "/api/docs"] {
         let res = send(&r, request("GET", url, &html, "")).await;
         assert_eq!(res.status, 200, "{url}");
+
         let page = text(&res);
         assert!(page.contains(r#"url: "/api/openapi.json""#) && page.contains("/api/_assets/scalar.js"), "{page}");
         assert_eq!(header(&res, "x-frame-options"), Some("DENY"));
     }
+
     let res = send(&r, request("GET", "/api/_assets/scalar.js", &[], "")).await;
     assert_eq!((res.status, header(&res, "content-encoding")), (200, Some("gzip")));
+
     let res = send(&r, request("GET", "/api/_assets/evil.js", &[], "")).await;
     assert_eq!(res.status, 404);
+
     let res = send(&r, request("GET", "/api", &[], "")).await;
     assert_eq!((res.status, message(&res)), (404, "no such route".into()));
 
@@ -673,10 +740,12 @@ async fn graphiql_and_api_reference() {
     assert_eq!(send(&r, request("GET", "/graphql/_assets/graphiql.js", &[], "")).await.status, 400);
     assert_eq!(send(&r, request("GET", "/api/docs", &html, "")).await.status, 404);
     assert_eq!(send(&r, request("GET", "/api/_assets/scalar.js", &[], "")).await.status, 404);
+
     // without files: no pages either
     let r = engine(true, Some(None)).await;
     assert_eq!(send(&r, request("GET", "/graphql", &html, "")).await.status, 400);
     assert_eq!(send(&r, request("GET", "/api", &html, "")).await.status, 404);
+
     // the host's files, which may lack one
     let asked: Arc<Mutex<Vec<String>>> = Default::default();
     let asked2 = asked.clone();
@@ -684,6 +753,7 @@ async fn graphiql_and_api_reference() {
         asked2.lock().unwrap().push(name.clone());
         Box::pin(async move { (name == "react.js").then(|| b"gz".to_vec()) })
     });
+
     let r = engine(true, Some(Some(assets))).await;
     let res = send(&r, request("GET", "/graphql/_assets/react.js", &[], "")).await;
     assert_eq!((res.status, res.body.bytes()), (200, Some(&b"gz"[..])));
@@ -699,6 +769,7 @@ async fn compresses_large_responses() {
     let url = fresh("gzip");
     let engine = |compression: bool| {
         let url = url.clone();
+
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
@@ -707,29 +778,36 @@ async fn compresses_large_responses() {
             b.finish().unwrap()
         }
     };
+
     let ask = |query: &str, encoding: Option<&str>| {
         let mut h = vec![("content-type", "application/json"), ("accept", "application/json, text/event-stream")];
         if let Some(e) = encoding {
             h.push(("accept-encoding", e));
         }
+
         request("POST", "/graphql", &h, json!({ "query": query }).to_string())
     };
+
     let r = engine(true).await;
     for encoding in ["gzip", "br;q=1.0, gzip;q=0.5", "*", "x-gzip"] {
         let res = send(&r, ask("{ big }", Some(encoding))).await;
         assert_eq!(header(&res, "content-encoding"), Some("gzip"), "{encoding}");
         assert_eq!(header(&res, "vary"), Some("Accept-Encoding"));
+
         let json: Json = serde_json::from_slice(&gunzip(res.body.bytes().unwrap())).unwrap();
         assert_eq!(json["data"]["big"].as_str().map(str::len), Some(4000));
         assert!(res.body.bytes().unwrap().len() < 1000, "compressed");
     }
+
     for encoding in [None, Some("gzip;q=0"), Some("identity"), Some("br")] {
         let res = send(&r, ask("{ big }", encoding)).await;
         assert_eq!(header(&res, "content-encoding"), None, "{encoding:?}");
         assert_eq!(body(&res)["data"]["big"].as_str().map(str::len), Some(4000));
     }
+
     let res = send(&r, ask("{ postsCount }", Some("gzip"))).await;
     assert_eq!((header(&res, "content-encoding"), body(&res)["data"]["postsCount"].as_i64()), (None, Some(3)), "small");
+
     let res = send(&r, ask("subscription { posts { id title } }", Some("gzip"))).await;
     assert_eq!(header(&res, "content-encoding"), None);
     assert!(chunk(&mut stream(res)).await.unwrap().starts_with("event: next"));
@@ -746,6 +824,7 @@ async fn sse_pings_and_completes() {
     let mut b = open("sse").await;
     b.sleep = Some(quick_pings());
     b.max_subscription_lifetime = Some(Duration::from_millis(400));
+
     let r = b.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let q = enc(r#"subscription { post(id: "p1") { title } }"#);
@@ -756,29 +835,36 @@ async fn sse_pings_and_completes() {
     let res = r
         .handle(request("GET", &format!("/graphql?query={q}"), &[("accept", "text/event-stream")], ""), counted(&calls))
         .await;
+
     assert_eq!(res.status, 200);
     assert_eq!(header(&res, "content-type"), Some("text/event-stream; charset=utf-8"));
     assert_eq!(header(&res, "cache-control"), Some("no-cache"));
     assert_eq!(header(&res, "x-accel-buffering"), Some("no"));
+
     let mut events = stream(res);
     assert_eq!(chunk(&mut events).await.unwrap(), "event: next\ndata: {\"data\":{\"post\":{\"title\":\"A1\"}}}\n\n");
     assert_eq!(chunk(&mut events).await.unwrap(), ": ping\n\n", "a comment while quiet");
+
     let mut rest = vec![];
     while let Some(c) = chunk(&mut events).await {
         rest.push(c);
     }
+
     let rest: Vec<&String> = rest.iter().filter(|c| *c != ": ping\n\n").collect();
     assert_eq!(rest.len(), 2, "{rest:?}");
+
     assert!(
         rest[0].starts_with("event: next\ndata: ") && rest[0].contains(rumble::SUBSCRIPTION_EXPIRED),
         "{}",
         rest[0]
     );
+
     assert_eq!(rest[1], "event: complete\ndata:\n\n");
 
     // bodies print as what they are
     let whole = Body::Bytes(b"{}".to_vec());
     assert_eq!((format!("{whole:?}"), whole.bytes()), ("Body::Bytes({})".to_string(), Some(&b"{}"[..])));
+
     let streamed = Body::Stream(futures_util::stream::empty().boxed());
     assert_eq!((format!("{streamed:?}"), streamed.bytes()), ("Body::Stream".to_string(), None));
 }
@@ -792,6 +878,7 @@ async fn rest_engine(url: &str, rest: RestConfig, deleted: Arc<Mutex<Vec<String>
     let mut b = builder(url).await;
     read_all(&mut b);
     b.http.rest = Some(rest);
+
     field(&mut b, Place::Query, "echo")
         .arg("n", "Int")
         .arg("f", "Float")
@@ -803,8 +890,10 @@ async fn rest_engine(url: &str, rest: RestConfig, deleted: Arc<Mutex<Vec<String>
         .returns("JSON")
         .description("Sends the arguments back.")
         .resolve(|r: Call| async move { Ok(r.args.0) });
+
     field(&mut b, Place::Mutation, "deletePost").arg("id", "ID!").returns("Boolean!").resolve(move |r: Call| {
         let deleted = deleted.clone();
+
         async move {
             let id = r.args.0["id"].as_str().unwrap_or_default().to_string();
             match id.as_str() {
@@ -818,6 +907,7 @@ async fn rest_engine(url: &str, rest: RestConfig, deleted: Arc<Mutex<Vec<String>
             }
         }
     });
+
     for name in ["putPost", "patchPost"] {
         field(&mut b, Place::Mutation, name)
             .arg("id", "ID!")
@@ -825,10 +915,12 @@ async fn rest_engine(url: &str, rest: RestConfig, deleted: Arc<Mutex<Vec<String>
             .returns("JSON")
             .resolve(|r: Call| async move { Ok(r.args.0) });
     }
+
     field(&mut b, Place::Mutation, "createPost")
         .arg("title", "String!")
         .returns("JSON")
         .resolve(|r: Call| async move { Ok(r.args.0) });
+
     b.finish().unwrap()
 }
 
@@ -848,6 +940,7 @@ async fn rest_methods_arguments_and_errors() {
     let res = call("GET", &q, "").await;
     assert_eq!(res.status, 200, "{}", text(&res));
     assert_eq!(body(&res), json!({ "n": 5, "f": 1.5, "b": true, "list": [1, 2], "j": { "a": [1] }, "s": "hi there" }));
+
     for (query, error) in [
         ("n=five", "argument `n`: not an integer"),
         ("f=x", "argument `f`: not a number"),
@@ -860,14 +953,18 @@ async fn rest_methods_arguments_and_errors() {
         assert_eq!(res.status, 400, "{query}");
         assert!(message(&res).starts_with(error), "{query}: {}", message(&res));
     }
+
     // QUERY takes a body; GET ignores one
     let res = call("QUERY", "/api/echo?n=1", r#"{"s":"x"}"#).await;
     assert_eq!(body(&res), json!({ "n": 1, "s": "x" }));
     assert_eq!(call("GET", "/api/echo", r#"{"zzz":1}"#).await.status, 200);
+
     let res = call("QUERY", "/api/echo", "[1]").await;
     assert_eq!((res.status, message(&res)), (400, "send the arguments as a JSON object".into()));
+
     let res = call("QUERY", "/api/echo", r#"{"zzz":1}"#).await;
     assert_eq!((res.status, message(&res)), (400, "unknown argument `zzz`".into()));
+
     // GraphQL errors of a bad argument: 400
     let res = call("QUERY", "/api/posts", r#"{"limit":"many"}"#).await;
     assert_eq!(res.status, 400);
@@ -876,12 +973,16 @@ async fn rest_methods_arguments_and_errors() {
     // mutations by the verb their name starts with; ids in the path
     let res = call("DELETE", "/api/deletePost/p1", "").await;
     assert_eq!((res.status, body(&res)), (200, json!(true)));
+
     let res = call("PUT", "/api/putPost/p%20x", r#"{"title":"T"}"#).await;
     assert_eq!(body(&res), json!({ "id": "p x", "title": "T" }), "decoded path segment");
+
     let res = call("PATCH", "/api/patchPost/p2", "").await;
     assert_eq!(body(&res), json!({ "id": "p2" }));
+
     let res = call("POST", "/api/createPost", r#"{"title":"New"}"#).await;
     assert_eq!(body(&res), json!({ "title": "New" }));
+
     for (method, url, allow) in [
         ("GET", "/api/deletePost/p1", "DELETE"),
         ("POST", "/api/deletePost/p1", "DELETE"),
@@ -894,6 +995,7 @@ async fn rest_methods_arguments_and_errors() {
         assert_eq!((res.status, header(&res, "allow")), (405, Some(allow)), "{method} {url}");
         assert_eq!(message(&res), format!("use {allow}"));
     }
+
     assert_eq!(*deleted.lock().unwrap(), vec!["p1".to_string()], "refused methods ran nothing");
 
     // resolver errors answer with their code's status
@@ -912,8 +1014,10 @@ async fn rest_methods_arguments_and_errors() {
         let res = call("GET", url, "").await;
         assert_eq!((res.status, message(&res)), (404, error.into()), "{url}");
     }
+
     let res = call("GET", "http://api.example/api/post/p%31?#frag", "").await;
     assert_eq!(body(&res)["title"], "A1", "{}", text(&res));
+
     let res = call("GET", "/api/webhook", "").await;
     assert_eq!((res.status, message(&res)), (404, "no route `webhook`".into()), "no webhooks configured");
 
@@ -925,7 +1029,9 @@ async fn rest_methods_arguments_and_errors() {
     ] {
         r.handle(req, counted(&calls)).await;
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
     let res = r.handle(request("GET", "/api/posts", &[], ""), refusing(Error::unauthenticated("sign in"))).await;
     assert_eq!((res.status, body(&res)["errors"][0]["extensions"]["code"].as_str()), (401, Some("UNAUTHENTICATED")));
 
@@ -933,8 +1039,10 @@ async fn rest_methods_arguments_and_errors() {
     let r = rest_engine(&url, RestConfig::default().base_path("/v1/"), deleted.clone()).await;
     let res = send(&r, request("GET", "/v1/posts?limit=1", &[], "")).await;
     assert_eq!((res.status, body(&res).as_array().map(Vec::len)), (200, Some(1)));
+
     let res = send(&r, request("GET", "/v1x/posts", &[], "")).await;
     assert_eq!((res.status, message(&res)), (400, "missing `query`".into()), "GraphQL's GET, not REST");
+
     let doc = r.openapi();
     assert!(doc["paths"]["/v1/posts"].is_object(), "{}", doc["paths"]);
 }
@@ -946,12 +1054,14 @@ async fn openapi_describes_every_route() {
     let r = rest_engine(&url, RestConfig::default(), Default::default()).await;
     let res = send(&r, request("GET", "/api/openapi.json", &[], "")).await;
     assert_eq!(res.status, 200);
+
     let doc = body(&res);
     assert_eq!(doc, r.openapi());
 
     let paths = doc["paths"].as_object().unwrap();
     let mut names: Vec<&str> = paths.keys().map(String::as_str).collect();
     names.sort();
+
     assert_eq!(
         names,
         vec![
@@ -967,14 +1077,18 @@ async fn openapi_describes_every_route() {
             "/api/users",
         ]
     );
+
     let delete = &paths["/api/deletePost/{id}"];
     assert_eq!(delete.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["delete"]);
+
     assert_eq!(
         delete["delete"]["parameters"],
         json!([{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }])
     );
+
     assert!(delete["delete"].get("requestBody").is_none(), "the id is in the path");
     assert_eq!(delete["delete"]["tags"], json!(["Other"]));
+
     let create = &paths["/api/createPost"]["post"];
     assert_eq!(create["requestBody"]["required"], true);
     assert_eq!(create["requestBody"]["content"]["application/json"]["schema"]["required"], json!(["title"]));
@@ -984,6 +1098,7 @@ async fn openapi_describes_every_route() {
     assert_eq!(echo["get"]["operationId"], "echo_get");
     assert_eq!(echo["query"]["operationId"], "echo");
     assert_eq!(echo["query"]["description"], "Sends the arguments back.");
+
     let params = echo["get"]["parameters"].as_array().unwrap();
     let param = |n: &str| params.iter().find(|p| p["name"] == n).unwrap().clone();
     assert_eq!(param("n"), json!({ "name": "n", "in": "query", "required": false, "schema": { "type": "integer" } }));
@@ -991,11 +1106,13 @@ async fn openapi_describes_every_route() {
     assert_eq!(param("f")["schema"], json!({ "type": "number" }));
     assert_eq!(param("j")["schema"], json!({}));
     assert_eq!(param("mail")["schema"], json!({ "type": "string" }), "host scalars are strings");
+
     // lists and input objects travel as JSON
     assert_eq!(
         param("list")["content"]["application/json"]["schema"],
         json!({ "type": "array", "items": { "type": "integer" } })
     );
+
     assert!(echo["query"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["list"].is_object());
     assert!(echo["get"].get("requestBody").is_none());
 
@@ -1003,6 +1120,7 @@ async fn openapi_describes_every_route() {
     let post = &paths["/api/post/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(post["properties"]["author"], json!({ "type": "object", "properties": { "id": { "type": "string" } } }));
     assert_eq!(post["properties"]["title"], json!({ "type": "string" }));
+
     let user = &paths["/api/user/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(user["properties"]["posts"]["type"], "array");
     assert_eq!(paths["/api/postsCount"]["query"]["tags"], json!(["Post"]), "counts go with their entity");
@@ -1014,19 +1132,23 @@ async fn openapi_describes_every_route() {
                 if let Some(Json::String(r)) = m.get("$ref") {
                     out.push(r.clone());
                 }
+
                 m.values().for_each(|v| refs(v, out));
             }
             Json::Array(a) => a.iter().for_each(|v| refs(v, out)),
             _ => {}
         }
     }
+
     let mut all = vec![];
     refs(&doc, &mut all);
     assert!(!all.is_empty());
+
     for r in &all {
         let name = r.strip_prefix("#/components/schemas/").unwrap();
         assert!(doc["components"]["schemas"][name].is_object(), "{r} is not defined");
     }
+
     let schemas = doc["components"]["schemas"].as_object().unwrap();
     assert!(schemas.values().any(|s| s["enum"].is_array()), "enums are components");
     assert!(schemas.values().any(|s| s["type"] == "object" && s["properties"].is_object()), "input objects too");
@@ -1040,7 +1162,9 @@ async fn openapi_describes_every_route() {
     let doc = r.openapi();
     let author = &doc["paths"]["/api/post/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"]
         ["properties"]["author"];
+
     assert_eq!(author["properties"]["firstName"], json!({ "type": "string" }), "{author}");
+
     assert_eq!(
         author["properties"]["posts"]["items"],
         json!({ "type": "object", "properties": { "id": { "type": "string" } } })
@@ -1056,11 +1180,13 @@ fn deliveries() -> (rumble::WebhookConfig, Deliveries) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(String, Json)>();
     let config = rumble::WebhookConfig::new(move |url, body| {
         let tx = tx.clone();
+
         async move {
             let _ = tx.send((url, body));
             Ok(())
         }
     });
+
     (config, rx)
 }
 
@@ -1077,33 +1203,41 @@ async fn webhook_engine(url: &str, hooks: rumble::WebhookConfig) -> Engine {
     let mut b = builder(url).await;
     read_all(&mut b);
     b.http.rest = Some(RestConfig::default().webhooks(hooks));
+
     subscription(&mut b, "ticks")
         .returns("Int!")
         .stream(|_: Call| futures_util::stream::iter(vec![Ok::<i32, Error>(1), Ok(2)]));
+
     b.finish().unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn webhook_requests_and_terminations() {
     use rumble::Termination;
+
     let url = fresh("webhooks");
     let (mut hooks, mut rx) = deliveries();
     let shown = format!(
         "{:?}",
         hooks.clone().max_lifetime(Duration::from_secs(5)).termination(Termination::Text("bye".into()))
     );
+
     assert!(shown.starts_with("WebhookConfig { max_lifetime: Some(5s), termination: Some(\"bye\")"), "{shown}");
+
     let shown = format!("{:?}", hooks.clone().termination(Termination::Custom(Arc::new(|_: &str| json!(null)))));
     assert!(shown.contains("termination: Some(\"custom\")"), "{shown}");
+
     let ids = Arc::new(AtomicUsize::new(0));
     let ids2 = ids.clone();
     hooks.new_id = Arc::new(move || format!("hook-{}", ids2.fetch_add(1, Ordering::SeqCst) + 1));
+
     let spawned = Arc::new(AtomicUsize::new(0));
     let spawned2 = spawned.clone();
     hooks.spawn = Arc::new(move |f| {
         spawned2.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(f);
     });
+
     let r = webhook_engine(&url, hooks.termination(Termination::Text("bye".into()))).await;
     let call = |method: &str, url: &str, body: &str| {
         let r = r.clone();
@@ -1134,13 +1268,16 @@ async fn webhook_requests_and_terminations() {
     ] {
         let res = call(method, url, body).await;
         assert_eq!((res.status, message(&res)), (status, error.into()), "{method} {url} {body}");
+
         if status == 405 {
             assert_eq!(header(&res, "allow"), Some("POST, DELETE"));
         }
     }
+
     assert_eq!(spawned.load(Ordering::SeqCst), 0, "nothing started");
     // (an unknown subscription used up an id)
     ids.store(0, Ordering::SeqCst);
+
     // a refused context starts nothing
     let start = request(
         "POST",
@@ -1148,21 +1285,26 @@ async fn webhook_requests_and_terminations() {
         &[("content-type", "application/json")],
         r#"{"subscription":"users","url":"http://h"}"#,
     );
+
     let res = r.handle(start.clone(), refusing(Error::unauthenticated("sign in"))).await;
     assert_eq!(res.status, 401);
+
     let res = r
         .handle(
             request("POST", "/api/webhook/x", &[("content-type", "application/json")], "{}"),
             refusing(Error::forbidden("no")),
         )
         .await;
+
     assert_eq!(res.status, 403);
     quiet(&mut rx).await;
 
     // variables may be null; the configured id, spawn and termination text
     let res =
         call("POST", "/api/webhook", r#"{"subscription":"post","variables":{"id":"p1"},"url":"http://h/1"}"#).await;
+
     assert_eq!((res.status, body(&res)), (200, json!({ "id": "hook-1" })));
+
     assert_eq!(
         delivery(&mut rx).await,
         (
@@ -1170,34 +1312,43 @@ async fn webhook_requests_and_terminations() {
             json!({ "data": { "post": { "id": "p1", "title": "A1", "published": true, "ownerId": "u1", "author": { "id": "u1" } } } })
         )
     );
+
     let res = call("POST", "/api/webhook/hook-1", r#"{"variables":{"id":"p3"}}"#).await;
     assert_eq!((res.status, body(&res)), (200, json!({ "id": "hook-1" })), "the same id");
+
     let (to, restarted) = delivery(&mut rx).await;
     assert_eq!((to.as_str(), &restarted["data"]["post"]["title"]), ("http://h/1", &json!("B1")), "the same URL");
     assert_eq!(spawned.load(Ordering::SeqCst), 2);
+
     let res = call("DELETE", "/api/webhook/hook-1", "").await;
     assert_eq!(res.status, 200);
+
     let (to, last) = delivery(&mut rx).await;
     assert_eq!(
         (to.as_str(), last),
         ("http://h/1", json!({ "extensions": { "webhook": { "termination": { "reason": "bye" } } } }))
     );
+
     quiet(&mut rx).await;
 
     // a finite subscription completes on its own
     let r = webhook_engine(&url, deliveries_with(&mut rx, Some(Termination::Reason), None)).await;
     let res = send(&r, post("/api/webhook", r#"{"subscription":"ticks","url":"http://h/t"}"#)).await;
     assert_eq!(res.status, 200, "{}", text(&res));
+
     let id = body(&res)["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(), 30, "a nanoid by default: {id}");
     assert_eq!(delivery(&mut rx).await.1, json!({ "data": { "ticks": 1 } }));
     assert_eq!(delivery(&mut rx).await.1, json!({ "data": { "ticks": 2 } }));
+
     assert_eq!(
         delivery(&mut rx).await.1["extensions"]["webhook"]["termination"]["reason"],
         "Subscription completed gracefully"
     );
+
     // gone already: stopping sends nothing more
     assert_eq!(send(&r, request("DELETE", &format!("/api/webhook/{id}"), &[], "")).await.status, 200);
+
     let res = send(&r, post(&format!("/api/webhook/{id}"), "{}")).await;
     assert_eq!(res.status, 404, "ended subscriptions can't be restarted");
     quiet(&mut rx).await;
@@ -1208,6 +1359,7 @@ async fn webhook_requests_and_terminations() {
     let res = send(&r, post("/api/webhook", r#"{"subscription":"users","url":"http://h/l"}"#)).await;
     assert_eq!(res.status, 200);
     assert!(delivery(&mut rx).await.1["data"]["users"].is_array());
+
     let (to, last) = delivery(&mut rx).await;
     assert_eq!(
         (to.as_str(), last),
@@ -1216,6 +1368,7 @@ async fn webhook_requests_and_terminations() {
             json!({ "extensions": { "webhook": { "termination": { "why": "Max subscription lifetime reached" } } } })
         )
     );
+
     r.changed("users");
     quiet(&mut rx).await;
 
@@ -1301,13 +1454,16 @@ async fn mcp_handshake_and_json_rpc() {
     let mut b = builder(&url).await;
     read_all(&mut b);
     b.http.mcp = Some(McpConfig::default().name("shop", "2.0").instructions("Read posts."));
+
     let r = b.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
 
     let (status, init) =
         rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": client("1999-01-01") }))
             .await;
+
     assert_eq!(status, 200);
+
     assert_eq!(
         init,
         json!({ "jsonrpc": "2.0", "id": 1, "result": {
@@ -1317,20 +1473,26 @@ async fn mcp_handshake_and_json_rpc() {
             "instructions": "Read posts.",
         } })
     );
+
     for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
         let (_, init) =
             rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": client(version) })).await;
+
         assert_eq!(init["result"]["protocolVersion"], version);
     }
+
     let (_, pong) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": "a", "method": "ping" })).await;
     assert_eq!(pong, json!({ "jsonrpc": "2.0", "id": "a", "result": {} }));
+
     let (status, unknown) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/list" })).await;
     assert_eq!(status, 200, "older protocols answer errors with 200");
     assert_eq!(unknown["error"], json!({ "code": -32601, "message": "unknown method `prompts/list`" }));
     assert_eq!(unknown["id"], 3);
+
     // params that are not an object count as none
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": [1] })).await;
     assert!(list["result"]["tools"].as_array().unwrap().len() >= 5, "{list}");
+
     assert_eq!(
         (list["result"]["ttlMs"].as_i64(), list["result"]["cacheScope"].as_str()),
         (Some(60_000), Some("public"))
@@ -1339,23 +1501,28 @@ async fn mcp_handshake_and_json_rpc() {
     // notifications get no answer, and run nothing
     let notify =
         rpc_request("/mcp", &[], &json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "posts" } }));
+
     let res = r.handle(notify, counted(&calls)).await;
     assert_eq!((res.status, text(&res), calls.load(Ordering::SeqCst)), (202, String::new(), 0));
+
     // one message per request: no batches
     for broken in ["[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", "{nope", "\"ping\"", ""] {
         let res = send(&r, request("POST", "/mcp", &[("content-type", "application/json")], broken)).await;
         assert_eq!(res.status, 400, "{broken}");
+
         assert_eq!(
             body(&res),
             json!({ "jsonrpc": "2.0", "error": { "code": -32700, "message": "send one JSON-RPC message as a JSON object" } })
         );
     }
+
     // an id is a string or an integer
     for id in [json!(null), json!(1.5), json!({})] {
         let (status, res) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).await;
         assert_eq!((status, res["error"]["code"].as_i64()), (400, Some(-32600)), "{res}");
         assert!(res.get("id").is_none(), "{res}");
     }
+
     for method in ["GET", "DELETE", "PUT"] {
         let res = send(&r, request(method, "/mcp", &[], "")).await;
         assert_eq!((res.status, header(&res, "allow"), text(&res)), (405, Some("POST"), "use POST".into()), "{method}");
@@ -1364,6 +1531,7 @@ async fn mcp_handshake_and_json_rpc() {
     // resources: none listed, a template per single-row query
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" })).await;
     assert_eq!(list["result"]["resources"], json!([]));
+
     let (_, templates) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/templates/list" })).await;
     let mut uris: Vec<&str> = templates["result"]["resourceTemplates"]
         .as_array()
@@ -1371,10 +1539,13 @@ async fn mcp_handshake_and_json_rpc() {
         .iter()
         .map(|t| t["uriTemplate"].as_str().unwrap())
         .collect();
+
     uris.sort();
     assert_eq!(uris, vec!["rumble://post/{id}", "rumble://user/{id}"]);
+
     let post =
         templates["result"]["resourceTemplates"].as_array().unwrap().iter().find(|t| t["name"] == "post").unwrap();
+
     assert_eq!(
         (post["mimeType"].as_str(), post["description"].as_str()),
         (Some("application/json"), Some("Get a single post by its id"))
@@ -1384,10 +1555,12 @@ async fn mcp_handshake_and_json_rpc() {
     let mut b = builder(&url).await;
     read_all(&mut b);
     b.http.mcp = Some(McpConfig::default());
+
     let r = b.finish().unwrap();
     let (_, init) =
         rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": client("2025-11-25") }))
             .await;
+
     assert!(init["result"].get("instructions").is_none(), "{init}");
     assert_eq!(init["result"]["serverInfo"], json!({ "name": "rumble", "version": "1.0.0" }));
 }
@@ -1397,11 +1570,13 @@ async fn mcp_handshake_and_json_rpc() {
 async fn mcp_stateless_protocol_headers() {
     let mut b = open("mcp_headers").await;
     b.http.mcp = Some(McpConfig::default());
+
     let r = b.finish().unwrap();
     let ok = |method: &'static str| vec![("mcp-protocol-version", MODERN), ("mcp-method", method)];
 
     let (status, discover) = rpc(&r, &ok("server/discover"), modern(json!(1), "server/discover", json!({}))).await;
     assert_eq!(status, 200, "{discover}");
+
     let result = &discover["result"];
     assert_eq!(result["supportedVersions"], json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"]));
     assert_eq!(result["capabilities"]["resources"]["subscribe"], true);
@@ -1413,24 +1588,31 @@ async fn mcp_stateless_protocol_headers() {
         assert_eq!(body["error"]["code"], -32020, "{body}");
         assert!(body["error"]["message"].as_str().unwrap().contains(what), "{body}");
     };
+
     let (status, body) =
         rpc(&r, &[("mcp-method", "server/discover")], modern(json!(2), "server/discover", json!({}))).await;
+
     mismatch(status, &body, "MCP-Protocol-Version");
+
     let (status, body) = rpc(
         &r,
         &[("mcp-protocol-version", "2025-06-18"), ("mcp-method", "server/discover")],
         modern(json!(3), "server/discover", json!({})),
     )
     .await;
+
     mismatch(status, &body, "MCP-Protocol-Version");
+
     let (status, body) = rpc(&r, &ok("tools/list"), modern(json!(4), "server/discover", json!({}))).await;
     mismatch(status, &body, "Mcp-Method");
 
     // a version the server does not speak statelessly
     let mut old = modern(json!(5), "tools/list", json!({}));
     old["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-06-18");
+
     let (status, body) = rpc(&r, &[("mcp-protocol-version", "2025-06-18"), ("mcp-method", "tools/list")], old).await;
     assert_eq!(status, 400);
+
     assert_eq!(
         body["error"],
         json!({ "code": -32022, "message": "Unsupported protocol version", "data": {
@@ -1452,6 +1634,7 @@ async fn mcp_stateless_protocol_headers() {
         if let Some(n) = name {
             h.push(("mcp-name", n));
         }
+
         let (status, body) = rpc(&r, &h, call(6)).await;
         if fine {
             assert_eq!(
@@ -1463,11 +1646,14 @@ async fn mcp_stateless_protocol_headers() {
             mismatch(status, &body, "Mcp-Name");
         }
     }
+
     let read = modern(json!(7), "resources/read", json!({ "uri": "rumble://post/p1" }));
     let (status, body) = rpc(&r, &ok("resources/read"), read.clone()).await;
     mismatch(status, &body, "Mcp-Name");
+
     let mut h = ok("resources/read");
     h.push(("mcp-name", "rumble://post/p1"));
+
     let (status, body) = rpc(&r, &h, read).await;
     assert_eq!(status, 200, "{body}");
 
@@ -1475,14 +1661,17 @@ async fn mcp_stateless_protocol_headers() {
     for (name, header) in [("???", "=?base64?Pz8/?="), ("???", "=?base64?Pz8_?="), (">>>", "=?base64?Pj4-?=")] {
         let mut h = ok("tools/call");
         h.push(("mcp-name", header));
+
         let (status, body) = rpc(&r, &h, modern(json!(10), "tools/call", json!({ "name": name }))).await;
         assert_eq!((status, body["error"]["code"].as_i64()), (200, Some(-32602)), "{header}: past the header check");
     }
+
     // `ping` and `initialize` are gone from this version
     for method in ["prompts/list", "ping", "initialize"] {
         let (status, body) = rpc(&r, &ok(method), modern(json!(8), method, json!({}))).await;
         assert_eq!((status, body["error"]["code"].as_i64()), (404, Some(-32601)), "{method}");
     }
+
     // every result names the server
     for method in ["tools/list", "resources/list", "resources/templates/list"] {
         let (_, body) = rpc(&r, &ok(method), modern(json!(8), method, json!({}))).await;
@@ -1490,8 +1679,10 @@ async fn mcp_stateless_protocol_headers() {
         assert_eq!(result["resultType"], "complete", "{method}");
         assert_eq!(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "rumble", "{method}");
     }
+
     let mut h = ok("tools/call");
     h.push(("mcp-name", "nope"));
+
     let (status, body) = rpc(&r, &h, modern(json!(9), "tools/call", json!({ "name": "nope" }))).await;
     assert_eq!((status, body["error"]["code"].as_i64()), (200, Some(-32602)));
     assert_eq!(body["error"]["message"], "unknown tool `nope`");
@@ -1504,6 +1695,7 @@ async fn mcp_tools_list_and_call() {
     let log: Log = Default::default();
     let engine = |config: McpConfig| {
         let (url, log) = (url.clone(), log.clone());
+
         async move {
             let mut b = builder(&url).await;
             let users = b.model("users").unwrap();
@@ -1514,6 +1706,7 @@ async fn mcp_tools_list_and_call() {
                 rule,
                 Rule::Static(Grant { columns: Some(vec!["id".into(), "email".into()]), ..Default::default() }),
             );
+
             let rule = b.abilities.allow(users, vec!["read".into()]);
             let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
             b.abilities.set(
@@ -1523,7 +1716,9 @@ async fn mcp_tools_list_and_call() {
                     ..Default::default()
                 }),
             );
+
             b.abilities.allow(posts, vec!["read".into()]);
+
             // a field that fails for u2 only
             b.schema.objects[0].fields.push(rumble::CustomField {
                 name: "badge".into(),
@@ -1541,10 +1736,13 @@ async fn mcp_tools_list_and_call() {
                 }),
                 mcp: false,
             });
+
             b.http.mcp = Some(config);
+
             b.on_mcp_call = Some(Arc::new(move |call: rumble::McpCall, _: &Ctx| {
                 log.lock().unwrap().push((call.tool, call.arguments, call.outcome, call.error));
             }));
+
             field(&mut b, Place::Mutation, "deletePost").arg("id", "ID!").returns("Boolean!").resolve(
                 |r: Call| async move {
                     match r.args.0["id"].as_str() {
@@ -1553,30 +1751,37 @@ async fn mcp_tools_list_and_call() {
                     }
                 },
             );
+
             field(&mut b, Place::Mutation, "publish")
                 .arg("id", "ID!")
                 .description("Publishes a post.")
                 .returns("Boolean!")
                 .resolve(|_: Call| async move { Ok(true) });
+
             b.finish().unwrap()
         }
     };
+
     let r = engine(McpConfig::default().mutations()).await;
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     let tool =
         |name: &str| tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name}: {list}")).clone();
+
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
+
     assert_eq!(
         names,
         vec!["deletePost", "post", "posts", "postsCount", "publish", "user", "users"],
         "no subscriptions"
     );
+
     assert_eq!(
         tool("deletePost")["annotations"],
         json!({ "readOnlyHint": false, "idempotentHint": false, "destructiveHint": true, "openWorldHint": false })
     );
+
     assert_eq!(tool("publish")["annotations"]["destructiveHint"], true);
     assert_eq!(tool("publish")["description"], "Publishes a post.");
     assert_eq!(tool("deletePost")["description"], "Runs the mutation `deletePost`, returning Boolean!.");
@@ -1584,6 +1789,7 @@ async fn mcp_tools_list_and_call() {
     assert_eq!(tool("post")["inputSchema"]["required"], json!(["id"]));
     assert_eq!(tool("post")["inputSchema"]["properties"]["id"], json!({ "type": "string" }));
     assert!(tool("post")["inputSchema"].get("$defs").is_none());
+
     let posts = tool("posts")["inputSchema"].to_string();
     assert!(!posts.contains("#/components/") && posts.contains("#/$defs/"), "{posts}");
     assert_eq!(tool("posts")["annotations"]["readOnlyHint"], true);
@@ -1592,29 +1798,37 @@ async fn mcp_tools_list_and_call() {
         let (r, req) = (r.clone(), tool_call(1, name, args));
         async move { rpc(&r, &[], req).await.1["result"].clone() }
     };
+
     let count = call(Json::Null, "postsCount").await;
     assert_eq!(
         count,
         json!({ "content": [{ "type": "text", "text": "3" }], "structuredContent": { "result": 3 }, "isError": false })
     );
+
     // a request of the wrong shape is no call
     for params in [json!({ "name": "posts", "arguments": [1] }), json!({ "arguments": {} })] {
         let (status, wrong) =
             rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params })).await;
+
         assert_eq!((status, wrong["error"]["code"].as_i64()), (200, Some(-32602)), "{wrong}");
         assert!(wrong["error"]["message"].as_str().unwrap().starts_with("invalid params: "), "{wrong}");
     }
+
     let unknown = call(json!({ "nope": 1 }), "posts").await;
     assert_eq!(unknown["content"][0]["text"], "unknown argument `nope`");
+
     let missing = call(json!({}), "post").await;
     assert_eq!(missing["isError"], true, "a required argument is reported: {missing}");
+
     // what could not be read is said, next to what could
     let partial = call(json!({ "orderBy": { "id": "asc" } }), "users").await;
     assert_eq!(partial["isError"], false, "{partial}");
+
     let users = &partial["structuredContent"]["result"];
     assert_eq!((&users[0]["badge"], &users[1]["badge"]), (&json!("gold"), &Json::Null), "{partial}");
     // a masked column is just left empty
     assert_eq!((&users[0]["firstName"], &users[1]["firstName"]), (&json!("Ada"), &Json::Null));
+
     assert!(
         partial["content"][0]["text"]
             .as_str()
@@ -1622,20 +1836,24 @@ async fn mcp_tools_list_and_call() {
             .ends_with("\n\nSome fields could not be read: no badge service"),
         "{partial}"
     );
+
     let refused = call(json!({ "id": "p3" }), "deletePost").await;
     assert_eq!((refused["isError"].as_bool(), &refused["content"][0]["text"]), (Some(true), &json!("not yours")));
     assert_eq!(call(json!({ "id": "p1" }), "deletePost").await["structuredContent"]["result"], true);
+
     // relations in full for one level, then keys
     let post = call(json!({ "id": "p1" }), "post").await;
     let author = &post["structuredContent"]["result"]["author"];
     assert_eq!(author["email"], "ada@x", "{post}");
     assert!(author["posts"].as_array().unwrap().iter().all(|p| p.as_object().unwrap().keys().eq(["id"])), "{post}");
+
     let (status, body) = rpc(&r, &[], tool_call(9, "nope", json!({}))).await;
     assert_eq!((status, body["error"]["code"].as_i64()), (200, Some(-32602)));
 
     let log = std::mem::take(&mut *log.lock().unwrap());
     let outcomes: Vec<(&str, &str, Option<&str>)> =
         log.iter().map(|(t, _, o, e)| (t.as_str(), *o, e.as_deref())).collect();
+
     assert_eq!(
         outcomes,
         vec![
@@ -1649,6 +1867,7 @@ async fn mcp_tools_list_and_call() {
         ],
         "unknown tools and malformed requests are not calls"
     );
+
     assert!(outcomes[2].2.is_some());
     assert_eq!(log[1].1, json!({ "nope": 1 }), "the arguments as sent");
 
@@ -1656,8 +1875,10 @@ async fn mcp_tools_list_and_call() {
     let r = engine(McpConfig::default().relation_depth(0)).await;
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     assert!(!list.to_string().contains("deletePost"));
+
     let (_, res) = rpc(&r, &[], tool_call(1, "deletePost", json!({ "id": "p1" }))).await;
     assert_eq!(res["error"]["message"], "unknown tool `deletePost`");
+
     let (_, res) = rpc(&r, &[], tool_call(1, "post", json!({ "id": "p1" }))).await;
     assert_eq!(res["result"]["structuredContent"]["result"]["author"], json!({ "id": "u1" }));
 }
@@ -1669,14 +1890,17 @@ async fn mcp_context_failures() {
     let mut b = open("mcp_ctx").await;
     b.http.mcp = Some(McpConfig::default());
     b.schema.errors.mask = true;
+
     let calls = Arc::new(AtomicUsize::new(0));
     let calls2 = calls.clone();
     b.on_mcp_call = Some(Arc::new(move |_, _| {
         calls2.fetch_add(1, Ordering::SeqCst);
     }));
+
     let r = b.finish().unwrap();
     let modern_headers =
         [("mcp-protocol-version", MODERN), ("mcp-method", "resources/read"), ("mcp-name", "rumble://post/p1")];
+
     for (error, status, message) in [
         (Error::unauthenticated("token expired"), 401, "token expired"),
         (Error::forbidden("not for agents"), 403, "not for agents"),
@@ -1696,7 +1920,9 @@ async fn mcp_context_failures() {
             assert!(header(&res, "www-authenticate").is_none(), "no OAuth configured");
         }
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
     // methods that read nothing need no context
     let res = r
         .handle(
@@ -1704,6 +1930,7 @@ async fn mcp_context_failures() {
             refusing(Error::unauthenticated("no")),
         )
         .await;
+
     assert_eq!(res.status, 200);
 }
 
@@ -1713,6 +1940,7 @@ async fn mcp_origins_and_paths() {
     let mut b = open("mcp_origin").await;
     b.http.mcp = Some(McpConfig::default().path("/agents/").allowed_origins(["https://agent.example"]));
     b.http.cors = Some(Cors { origins: vec!["https://app.example".into(), "*".into()], ..Default::default() });
+
     let r = b.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "postsCount" } });
@@ -1720,32 +1948,42 @@ async fn mcp_origins_and_paths() {
         let h: Vec<(&str, &str)> = origin.map(|o| ("origin", o)).into_iter().collect();
         rpc_request(url, &h, &ping)
     };
+
     for origin in [None, Some("https://agent.example"), Some("https://app.example")] {
         let res = r.handle(at(origin, "/agents"), counted(&calls)).await;
         assert_eq!((res.status, &body(&res)["result"]["structuredContent"]["result"]), (200, &json!(3)), "{origin:?}");
     }
+
     let res = r.handle(at(Some("https://app.example"), "/agents"), anyone).await;
     assert_eq!(header(&res, "access-control-allow-origin"), Some("https://app.example"), "CORS headers as elsewhere");
+
     let res = r.handle(at(Some("https://agent.example"), "/agents"), anyone).await;
     assert_eq!(header(&res, "access-control-allow-origin"), Some("*"), "listed for MCP, `*` for CORS");
     assert_eq!(calls.swap(0, Ordering::SeqCst), 3);
+
     for origin in ["https://evil.example", "null", "https://agent.example.evil"] {
         let res = r.handle(at(Some(origin), "/agents"), counted(&calls)).await;
         assert_eq!(res.status, 403, "{origin}");
+
         assert_eq!(
             body(&res),
             json!({ "jsonrpc": "2.0", "error": { "code": -32600, "message": "origin not allowed" } })
         );
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
     // the path with or without a trailing slash, a query, or as a full URL
     for url in ["/agents/", "/agents?session=1", "https://api.example/agents"] {
         assert_eq!(send(&r, at(None, url)).await.status, 200, "{url}");
     }
+
     let res = send(&r, at(None, "/mcp")).await;
     assert!(body(&res).get("jsonrpc").is_none(), "not the MCP endpoint: {}", text(&res));
+
     let res = send(&r, at(None, "/agents/x")).await;
     assert!(body(&res).get("jsonrpc").is_none());
+
     // preflights are answered as CORS says
     let res = send(&r, request("OPTIONS", "/agents", &[("origin", "https://app.example")], "")).await;
     assert_eq!((res.status, header(&res, "access-control-allow-origin")), (204, Some("https://app.example")));
@@ -1758,6 +1996,7 @@ async fn mcp_oauth_metadata_and_challenges() {
     let url = fresh("mcp_oauth");
     let engine = |oauth: McpOAuth| {
         let url = url.clone();
+
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
@@ -1765,21 +2004,26 @@ async fn mcp_oauth_metadata_and_challenges() {
             b.finish().unwrap()
         }
     };
+
     let oauth = McpOAuth {
         resource: "https://app.example.org/tools/mcp/".into(),
         authorization_servers: vec!["https://auth.example.org".into()],
         scopes_supported: vec!["posts:read".into()],
         resource_name: Some("Shop".into()),
     };
+
     assert_eq!(oauth.metadata_path(), "/.well-known/oauth-protected-resource/tools/mcp");
+
     let r = engine(oauth).await;
     let challenge =
         r#"Bearer resource_metadata="https://app.example.org/.well-known/oauth-protected-resource/tools/mcp""#;
+
     for url in
         ["/.well-known/oauth-protected-resource/tools/mcp", "/.well-known/oauth-protected-resource/tools/mcp/?x=1"]
     {
         let res = send(&r, request("GET", url, &[("origin", "https://anywhere.example")], "")).await;
         assert_eq!(res.status, 200, "{url}");
+
         assert_eq!(
             body(&res),
             json!({
@@ -1790,9 +2034,11 @@ async fn mcp_oauth_metadata_and_challenges() {
                 "resource_name": "Shop",
             })
         );
+
         assert_eq!(header(&res, "cache-control"), Some("max-age=3600"));
         assert_eq!(header(&res, "access-control-allow-origin"), Some("*"));
     }
+
     let calls = Arc::new(AtomicUsize::new(0));
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "postsCount" } });
     for auth in [None, Some("Basic dTpw"), Some("Bearer "), Some("Bearer")] {
@@ -1802,21 +2048,27 @@ async fn mcp_oauth_metadata_and_challenges() {
         assert_eq!(header(&res, "www-authenticate"), Some(challenge));
         assert_eq!(body(&res), json!({ "error": "sign in first" }));
     }
+
     assert_eq!(calls.load(Ordering::SeqCst), 0, "no context without a token");
+
     for auth in ["Bearer t", "bearer t", "BEARER t"] {
         let res = r.handle(rpc_request("/tools/mcp", &[("authorization", auth)], &list), counted(&calls)).await;
         assert_eq!((res.status, header(&res, "www-authenticate")), (200, None), "{auth}");
     }
+
     // a token the context refuses: sign in again
     let bearer = [("authorization", "Bearer old")];
     let res = r.handle(rpc_request("/tools/mcp", &bearer, &list), refusing(Error::unauthenticated("expired"))).await;
     assert_eq!((res.status, header(&res, "www-authenticate")), (401, Some(challenge)));
     assert_eq!(body(&res)["error"], json!({ "code": -32000, "message": "expired" }));
+
     let res = r.handle(rpc_request("/tools/mcp", &bearer, &list), refusing(Error::forbidden("no"))).await;
     assert_eq!((res.status, header(&res, "www-authenticate")), (403, None));
+
     // the metadata is for GET only; other paths are not protected
     let res = send(&r, post("/.well-known/oauth-protected-resource/tools/mcp", "{}")).await;
     assert!(body(&res).get("authorization_servers").is_none(), "{}", text(&res));
+
     let res = send(&r, post("/graphql", r#"{"query":"{ postsCount }"}"#)).await;
     assert_eq!(res.status, 200);
 
@@ -1827,15 +2079,18 @@ async fn mcp_oauth_metadata_and_challenges() {
         ..Default::default()
     })
     .await;
+
     let res = send(&r, request("GET", "/.well-known/oauth-protected-resource", &[], "")).await;
     let meta = body(&res);
     assert_eq!(res.status, 200);
     assert!(meta.get("scopes_supported").is_none() && meta.get("resource_name").is_none(), "{meta}");
+
     let res = send(&r, rpc_request("/tools/mcp", &[], &list)).await;
     assert_eq!(
         header(&res, "www-authenticate"),
         Some(r#"Bearer resource_metadata="https://app.example.org/.well-known/oauth-protected-resource""#)
     );
+
     // a bare path
     let r = engine(McpOAuth { resource: "/tools/mcp".into(), ..Default::default() }).await;
     let res = send(&r, rpc_request("/tools/mcp", &[], &list)).await;
@@ -1850,11 +2105,13 @@ async fn mcp_resources_read() {
     let url = fresh("mcp_resources");
     let engine = |hide_posts: bool| {
         let url = url.clone();
+
         async move {
             let mut b = builder(&url).await;
             let users = b.model("users").unwrap();
             let posts = b.model("posts").unwrap();
             b.abilities.allow(users, vec!["read".into()]);
+
             // only published posts
             let rule = b.abilities.allow(posts, vec!["read".into()]);
             let (p, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
@@ -1865,31 +2122,39 @@ async fn mcp_resources_read() {
                     ..Default::default()
                 }),
             );
+
             if hide_posts {
                 b.abilities.hide_from_ai(posts, None);
             }
+
             b.http.mcp = Some(McpConfig::default());
             b.finish().unwrap()
         }
     };
+
     let read = |id: i64, uri: &str| json!({ "jsonrpc": "2.0", "id": id, "method": "resources/read", "params": { "uri": uri } });
     let r = engine(false).await;
     let (status, res) = rpc(&r, &[], read(1, "rumble://post/p1")).await;
     assert_eq!(status, 200);
+
     let result = &res["result"];
     assert_eq!((result["ttlMs"].as_i64(), result["cacheScope"].as_str()), (Some(0), Some("private")));
+
     let content = &result["contents"][0];
     assert_eq!(
         (content["uri"].as_str(), content["mimeType"].as_str()),
         (Some("rumble://post/p1"), Some("application/json"))
     );
+
     let row: Json = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
     assert_eq!((row["title"].as_str(), row["author"]["email"].as_str()), (Some("A1"), Some("ada@x")), "{row}");
+
     let (_, res) = rpc(&r, &[], read(2, "rumble://post/p%33")).await;
     assert_eq!(
         serde_json::from_str::<Json>(res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap()["title"],
         "B1"
     );
+
     for uri in [
         "rumble://post/p2", // not published: the caller may not see it
         "rumble://post/nope",
@@ -1908,12 +2173,16 @@ async fn mcp_resources_read() {
     let r = engine(true).await;
     let (_, res) = rpc(&r, &[], read(4, "rumble://post/p1")).await;
     assert_eq!(res["error"]["code"], -32602);
+
     let (_, templates) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/templates/list" })).await;
     assert_eq!(templates["result"]["resourceTemplates"].as_array().unwrap().len(), 1, "{templates}");
+
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list" })).await;
     let names: Vec<&str> =
         list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+
     assert!(!names.contains(&"posts") && !names.contains(&"post"), "{names:?}");
+
     let (_, user) = rpc(&r, &[], read(7, "rumble://user/u1")).await;
     let row: Json = serde_json::from_str(user["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert!(row.get("posts").is_none(), "hidden relations are left out: {row}");
@@ -1929,10 +2198,12 @@ async fn bug_count_tool_of_a_model_hidden_from_ai_is_offered() {
     let posts = b.model("posts").unwrap();
     b.abilities.hide_from_ai(posts, None);
     b.http.mcp = Some(McpConfig::default());
+
     let r = b.finish().unwrap();
     let (_, list) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     let names: Vec<&str> =
         list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+
     // no data leaks: agents count nothing
     let (_, count) = rpc(&r, &[], tool_call(2, "postsCount", json!({}))).await;
     assert_eq!(count["result"]["structuredContent"]["result"], 0);
@@ -1945,6 +2216,7 @@ async fn mcp_listens_to_resources() {
     let mut b = open("mcp_listen").await;
     b.http.mcp = Some(McpConfig::default());
     b.subscription_debounce = Some(Duration::from_millis(10));
+
     let r = b.finish().unwrap();
     let headers = [("mcp-protocol-version", MODERN), ("mcp-method", "subscriptions/listen")];
     let listen = |uris: Json| {
@@ -1956,29 +2228,36 @@ async fn mcp_listens_to_resources() {
         rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1", "rumble://nope/1", "rumble://user/u2"]))),
     )
     .await;
+
     assert_eq!((res.status, header(&res, "content-type")), (200, Some("text/event-stream; charset=utf-8")));
     assert_eq!(header(&res, "cache-control"), Some("no-cache"));
+
     let mut events = stream(res);
     let event = |c: String| -> Json {
         serde_json::from_str(c.strip_prefix("data: ").unwrap().strip_suffix("\n\n").unwrap()).unwrap()
     };
+
     let tag = json!({ "io.modelcontextprotocol/subscriptionId": "sub-1" });
     assert_eq!(
         event(chunk(&mut events).await.unwrap()),
         json!({ "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
             "params": { "notifications": { "resourceSubscriptions": ["rumble://post/p1", "rumble://user/u2"] }, "_meta": tag } })
     );
+
     // the subscriptions start with the stream: nothing to say yet
     assert!(tokio::time::timeout(Duration::from_millis(300), events.next()).await.is_err());
     r.raw("update posts set title = 'A1 new' where id = 'p1'").await.unwrap();
     r.changed("posts");
+
     assert_eq!(
         event(chunk(&mut events).await.unwrap()),
         json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": { "uri": "rumble://post/p1", "_meta": tag } })
     );
+
     r.raw("update users set first_name = 'Bobby' where id = 'u2'").await.unwrap();
     r.changed("users");
     assert_eq!(event(chunk(&mut events).await.unwrap())["params"]["uri"], "rumble://user/u2");
+
     let quiet = tokio::time::timeout(Duration::from_millis(300), events.next()).await;
     assert!(quiet.is_err(), "nothing changed: {quiet:?}");
     drop(events);
@@ -1987,29 +2266,36 @@ async fn mcp_listens_to_resources() {
     let res = send(&r, rpc_request("/mcp", &headers, &listen(json!([])))).await;
     let mut events = stream(res);
     assert_eq!(event(chunk(&mut events).await.unwrap())["params"]["notifications"]["resourceSubscriptions"], json!([]));
+
     assert_eq!(
         event(chunk(&mut events).await.unwrap()),
         json!({ "jsonrpc": "2.0", "id": "sub-1", "result": { "resultType": "complete", "_meta": tag } })
     );
+
     assert!(chunk(&mut events).await.is_none());
 
     // every subscription is a URI
     let res = send(&r, rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1", 5])))).await;
     assert_eq!(body(&res)["error"]["code"], -32602);
+
     let many: Vec<String> = (0..101).map(|i| format!("rumble://post/p{i}")).collect();
     let res = send(&r, rpc_request("/mcp", &headers, &listen(json!(many)))).await;
     assert_eq!(res.status, 400);
     assert_eq!(body(&res)["error"]["code"], -32602);
+
     let res = r
         .handle(
             rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1"]))),
             refusing(Error::unauthenticated("who")),
         )
         .await;
+
     assert_eq!((res.status, body(&res)["error"]["code"].as_i64()), (401, Some(-32000)));
+
     // older protocols have no listen
     let (status, res) =
         rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen", "params": {} })).await;
+
     assert_eq!((status, res["error"]["code"].as_i64()), (200, Some(-32601)));
 }
 
@@ -2023,6 +2309,7 @@ fn socket(r: &Engine) -> Socket {
     let out = r.websocket(rx, |payload: Json| async move {
         if payload["token"] == "no" { Err(Error::new("no")) } else { Ok(Arc::new(()) as Ctx) }
     });
+
     (tx, out)
 }
 
@@ -2043,7 +2330,9 @@ async fn closes_with(r: &Engine, before: &[&str], message: &str, code: u16, reas
     for m in before {
         tx.unbounded_send(m.to_string()).unwrap();
     }
+
     tx.unbounded_send(message.to_string()).unwrap();
+
     loop {
         match next_ws(&mut out).await {
             Some(WsOutput::Text(_)) => continue,
@@ -2054,6 +2343,7 @@ async fn closes_with(r: &Engine, before: &[&str], message: &str, code: u16, reas
             None => panic!("ended without closing: {message}"),
         }
     }
+
     assert_eq!(next_ws(&mut out).await, None, "nothing after the close");
 }
 
@@ -2064,6 +2354,7 @@ async fn websocket_protocol_errors_close_the_socket() {
     let mut b = open("ws").await;
     b.schema.limits.max_body_bytes = Some(200);
     b.schema.limits.connection_init_timeout_ms = Some(100);
+
     let r = b.finish().unwrap();
     let sub = |id: &str| {
         format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"subscription {{ posts {{ id }} }}"}}}}"#)
@@ -2075,6 +2366,7 @@ async fn websocket_protocol_errors_close_the_socket() {
     closes_with(&r, &[], &sub("1"), 4401, "Unauthorized").await;
     closes_with(&r, &[INIT], INIT, 4429, "Too many initialisation requests").await;
     closes_with(&r, &[r#"{"type":"connection_init","payload":{"token":"no"}}"#], INIT, 4403, "Forbidden").await;
+
     closes_with(
         &r,
         &[INIT],
@@ -2083,6 +2375,7 @@ async fn websocket_protocol_errors_close_the_socket() {
         "Invalid message received",
     )
     .await;
+
     closes_with(
         &r,
         &[INIT],
@@ -2091,7 +2384,9 @@ async fn websocket_protocol_errors_close_the_socket() {
         "Invalid message received",
     )
     .await;
+
     closes_with(&r, &[INIT, &sub("1")], &sub("1"), 4409, "Subscriber for 1 already exists").await;
+
     let big = format!(r#"{{"type":"ping","payload":"{}"}}"#, "x".repeat(200));
     closes_with(&r, &[INIT], &big, 1009, "Message too big").await;
     // a close ends running subscriptions
@@ -2102,6 +2397,7 @@ async fn websocket_protocol_errors_close_the_socket() {
     let (_tx, mut out) = socket(&r);
     assert_eq!(next_ws(&mut out).await, Some(WsOutput::Close(4408, "Connection initialisation timeout".into())));
     assert_eq!(next_ws(&mut out).await, None);
+
     let (tx, mut out) = socket(&r);
     tx.unbounded_send(r#"{"type":"ping"}"#.into()).unwrap();
     assert_eq!(next_json(&mut out).await, json!({ "type": "pong" }), "pings before init are fine");
@@ -2116,6 +2412,7 @@ async fn websocket_protocol_errors_close_the_socket() {
 
     // a payload without a query is an operation that fails, not a broken message
     tx.unbounded_send(r#"{"type":"subscribe","id":"e","payload":{"nope":1}}"#.into()).unwrap();
+
     let error = next_json(&mut out).await;
     assert_eq!((error["type"].as_str(), error["id"].as_str()), (Some("error"), Some("e")), "{error}");
     assert!(error["payload"][0]["message"].is_string(), "{error}");
@@ -2125,12 +2422,15 @@ async fn websocket_protocol_errors_close_the_socket() {
     // ids are free again once their operation completed
     for _ in 0..2 {
         tx.unbounded_send(r#"{"type":"subscribe","id":"q","payload":{"query":"{ postsCount }"}}"#.into()).unwrap();
+
         assert_eq!(
             next_json(&mut out).await,
             json!({ "type": "next", "id": "q", "payload": { "data": { "postsCount": 3 } } })
         );
+
         assert_eq!(next_json(&mut out).await, json!({ "type": "complete", "id": "q" }));
     }
+
     // a completed subscription sends nothing more; the id is free again
     tx.unbounded_send(sub("s")).unwrap();
     assert_eq!(next_json(&mut out).await["type"], "next");
@@ -2150,6 +2450,7 @@ async fn websocket_protocol_errors_close_the_socket() {
     // without an init timeout the socket waits
     let mut b = open("ws_no_timeout").await;
     b.schema.limits.connection_init_timeout_ms = None;
+
     let r = b.finish().unwrap();
     let (_tx, mut out) = socket(&r);
     assert!(tokio::time::timeout(Duration::from_millis(300), out.next()).await.is_err());
@@ -2158,6 +2459,7 @@ async fn websocket_protocol_errors_close_the_socket() {
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_origins_and_protocol_header() {
     use rumble::ws::{PROTOCOL, accepts};
+
     assert_eq!(PROTOCOL, "graphql-transport-ws");
     assert!(accepts(Some("graphql-transport-ws")));
     assert!(accepts(Some("graphql-ws, graphql-transport-ws")));
@@ -2168,6 +2470,7 @@ async fn websocket_origins_and_protocol_header() {
 
     let mut b = open("ws_origin").await;
     b.http.cors = Some(Cors::origins(["https://app.example"]));
+
     let r = b.finish().unwrap();
     assert!(r.websocket_origin_allowed(None, None), "programs send no origin");
     assert!(r.websocket_origin_allowed(Some("https://api.example"), Some("api.example")));
@@ -2232,6 +2535,7 @@ mod typed {
             .build()
             .await
             .unwrap();
+
         r.abilities::<User>().allow("read");
         r.abilities::<Post>().allow("read");
         r.implement_object::<User>();
@@ -2251,12 +2555,14 @@ async fn tower_service_adapts_http_types() {
 
     #[derive(Clone)]
     struct User(&'static str);
+
     // path, over MCP, the signed-in user
     type Seen = Vec<(String, bool, Option<&'static str>)>;
     let seen: Arc<Mutex<Seen>> = Default::default();
     let seen2 = seen.clone();
     let r = typed::instance("tower", 256, Some(McpConfig::default()), move |head: rumble::RequestHead| {
         let seen = seen2.clone();
+
         async move {
             let user = head.extensions.get::<User>().map(|u| u.0);
             seen.lock().unwrap().push((head.uri.path().to_string(), head.mcp, user));
@@ -2264,9 +2570,11 @@ async fn tower_service_adapts_http_types() {
         }
     })
     .await;
+
     let service = rumble::tower::service(r.clone());
     let call = |req: http::Request<Full<Bytes>>| {
         let service = service.clone();
+
         async move {
             let res = service.oneshot(req).await.unwrap();
             let status = res.status().as_u16();
@@ -2274,11 +2582,13 @@ async fn tower_service_adapts_http_types() {
             (status, headers, res.into_body())
         }
     };
+
     let json_post = |uri: &str, body: String| {
         let mut req = http::Request::post(uri)
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body)))
             .unwrap();
+
         req.extensions_mut().insert(User("u1"));
         req
     };
@@ -2287,12 +2597,14 @@ async fn tower_service_adapts_http_types() {
     assert_eq!(status, 200);
     assert_eq!(headers["content-type"], "application/json; charset=utf-8");
     assert_eq!(headers["x-content-type-options"], "nosniff");
+
     let bytes = body.collect().await.unwrap().to_bytes();
     assert_eq!(serde_json::from_slice::<Json>(&bytes).unwrap()["data"]["postsCount"], 3);
 
     let (status, headers, _) = call(json_post("/mcp", tool_call(1, "postsCount", json!({})).to_string())).await;
     assert_eq!(status, 200);
     assert_eq!(headers["content-type"], "application/json");
+
     assert_eq!(
         *seen.lock().unwrap(),
         vec![("/graphql".to_string(), false, Some("u1")), ("/mcp".to_string(), true, Some("u1"))],
@@ -2302,8 +2614,10 @@ async fn tower_service_adapts_http_types() {
     // the body limit while reading, without a declared length
     let (status, _, body) =
         call(json_post("/graphql", format!(r#"{{"query":"{{ postsCount }}","x":"{}"}}"#, "x".repeat(300)))).await;
+
     assert_eq!(status, 413);
     assert_eq!(body.collect().await.unwrap().to_bytes(), "request body too large");
+
     let mut refused = json_post("/graphql", r#"{"query":"{ postsCount }"}"#.into());
     refused.headers_mut().insert("x-refuse", "1".parse().unwrap());
     assert_eq!(call(refused).await.0, 401);
@@ -2311,11 +2625,13 @@ async fn tower_service_adapts_http_types() {
     // event streams stay streams
     let mut sse = json_post("/graphql", r#"{"query":"subscription { posts { id } }"}"#.into());
     sse.headers_mut().insert("accept", "text/event-stream".parse().unwrap());
+
     let (status, headers, mut body) = call(sse).await;
     assert_eq!(
         (status, &headers["content-type"]),
         (200, &"text/event-stream; charset=utf-8".parse::<http::HeaderValue>().unwrap())
     );
+
     let frame = tokio::time::timeout(Duration::from_secs(2), body.frame()).await.unwrap().unwrap().unwrap();
     let data = frame.into_data().unwrap();
     assert!(data.starts_with(b"event: next\ndata: {\"data\":{\"posts\":"), "{data:?}");
@@ -2335,6 +2651,7 @@ async fn axum_router_serves_http_and_websockets() {
         }
     })
     .await;
+
     let app = axum::Router::new().nest("/graphql", rumble::axum::router(r.clone()));
 
     // plain HTTP; a protocol header without an upgrade is plain HTTP too
@@ -2342,36 +2659,45 @@ async fn axum_router_serves_http_and_websockets() {
         .header("content-type", "application/json")
         .body(axum::body::Body::from(r#"{"query":"{ postsCount }"}"#))
         .unwrap();
+
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), 200);
+
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(serde_json::from_slice::<Json>(&bytes).unwrap()["data"]["postsCount"], 3);
+
     let req = axum::http::Request::get("/graphql")
         .header("sec-websocket-protocol", "graphql-transport-ws")
         .body(axum::body::Body::empty())
         .unwrap();
+
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), 400, "no upgrade: GraphQL's GET without a query");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
     let ws_request = |protocol: Option<&str>, origin: Option<&str>| {
         let mut req = format!("ws://{addr}/graphql").into_client_request().unwrap();
         if let Some(p) = protocol {
             req.headers_mut().insert("sec-websocket-protocol", p.parse().unwrap());
         }
+
         if let Some(o) = origin {
             req.headers_mut().insert("origin", o.parse().unwrap());
         }
+
         req
     };
+
     async fn recv<S>(ws: &mut S) -> Message
     where
         S: futures_util::Stream<Item = Result<Message, tungstenite::Error>> + Unpin,
     {
         tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("a message within 2s").unwrap().unwrap()
     }
+
     let json_of = |m: Message| -> Json { serde_json::from_str(m.to_text().unwrap()).unwrap() };
 
     // a session, from this server's own page
@@ -2380,19 +2706,23 @@ async fn axum_router_serves_http_and_websockets() {
         tokio_tungstenite::connect_async(ws_request(Some("graphql-ws, graphql-transport-ws"), Some(&own)))
             .await
             .unwrap();
+
     assert_eq!(res.headers()["sec-websocket-protocol"], "graphql-transport-ws");
     ws.send(Message::Text(INIT.into())).await.unwrap();
     assert_eq!(json_of(recv(&mut ws).await), json!({ "type": "connection_ack" }));
     ws.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap();
+
     ws.send(Message::Text(
         r#"{"type":"subscribe","id":"1","payload":{"query":"subscription { post(id: \"p1\") { title } }"}}"#.into(),
     ))
     .await
     .unwrap();
+
     assert_eq!(
         json_of(recv(&mut ws).await),
         json!({ "type": "next", "id": "1", "payload": { "data": { "post": { "title": "A1" } } } })
     );
+
     r.raw("update posts set title = 'Axum' where id = 'p1'").await.unwrap();
     r.changed("posts");
     assert_eq!(json_of(recv(&mut ws).await)["payload"]["data"]["post"]["title"], "Axum");
@@ -2404,6 +2734,7 @@ async fn axum_router_serves_http_and_websockets() {
     // a refused init arrives as a close frame
     let (mut ws, _) = tokio_tungstenite::connect_async(ws_request(Some(PROTOCOL_NAME), None)).await.unwrap();
     ws.send(Message::Text(r#"{"type":"connection_init","payload":{"token":"no"}}"#.into())).await.unwrap();
+
     match recv(&mut ws).await {
         Message::Close(Some(frame)) => assert_eq!((u16::from(frame.code), frame.reason.as_str()), (4403, "Forbidden")),
         other => panic!("{other:?}"),
@@ -2414,6 +2745,7 @@ async fn axum_router_serves_http_and_websockets() {
     ws.send(Message::Text(INIT.into())).await.unwrap();
     recv(&mut ws).await;
     ws.send(Message::Text(format!(r#"{{"type":"ping","payload":"{}"}}"#, "x".repeat(600)).into())).await.unwrap();
+
     let after = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("the server ends the socket");
     assert!(!matches!(after, Some(Ok(Message::Text(_)))), "{after:?}");
 
@@ -2422,6 +2754,7 @@ async fn axum_router_serves_http_and_websockets() {
         Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
         other => panic!("{:?}", other.map(|(_, r)| r.status())),
     }
+
     // clients of another protocol are not upgraded
     match tokio_tungstenite::connect_async(ws_request(Some("graphql-ws"), None)).await {
         Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), 400),

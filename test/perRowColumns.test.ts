@@ -28,6 +28,7 @@ describe("per row column abilities", async () => {
     rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
     });
@@ -35,6 +36,7 @@ describe("per row column abilities", async () => {
 
   test("non null masked column errors on foreign rows only", async () => {
     registerSelfAndOthers();
+
     const { executor } = build();
     const r: any = await executor({
       document: parse(/* GraphQL */ `
@@ -49,6 +51,7 @@ describe("per row column abilities", async () => {
 
     expect(r.data).toBeNull();
     expect(r.errors.length).toBeGreaterThan(0);
+
     for (const error of r.errors) {
       expect(error.path.at(-1)).toEqual("email");
     }
@@ -58,6 +61,7 @@ describe("per row column abilities", async () => {
     rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
@@ -75,6 +79,7 @@ describe("per row column abilities", async () => {
     });
 
     expect(r.errors).toBeUndefined();
+
     const self = data.users[0];
     for (const u of r.data.users) {
       if (u.id === self.id) {
@@ -87,6 +92,7 @@ describe("per row column abilities", async () => {
 
   test("single query on own row returns the restricted column", async () => {
     registerSelfAndOthers();
+
     const { executor } = build();
     const self = data.users[0];
     const r: any = await executor({
@@ -105,6 +111,7 @@ describe("per row column abilities", async () => {
 
   test("single query on foreign row masks the restricted column", async () => {
     registerSelfAndOthers();
+
     const { executor } = build();
     const other = data.users[1];
     const r: any = await executor({
@@ -126,9 +133,11 @@ describe("per row column abilities", async () => {
     rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
+
     rumble.abilityBuilder.posts.allow("read");
 
     const { executor } = build();
@@ -147,6 +156,7 @@ describe("per row column abilities", async () => {
     });
 
     expect(r.errors).toBeUndefined();
+
     const self = data.users[0];
     let sawSelf = false;
     let sawOther = false;
@@ -154,6 +164,7 @@ describe("per row column abilities", async () => {
       if (!p.author) {
         continue;
       }
+
       if (p.author.id === self.id) {
         sawSelf = true;
         expect(p.author.lastName).toEqual(self.lastName);
@@ -162,7 +173,9 @@ describe("per row column abilities", async () => {
         expect(p.author.lastName).toBeNull();
       }
     }
+
     expect(sawOther).toBeTrue();
+
     if (!sawSelf) {
       expect(data.posts.some((p: any) => p.ownerId === self.id)).toBeFalse();
     }
@@ -174,6 +187,7 @@ describe("per row column abilities", async () => {
       where: u.id.eq(userId),
       columns: { id: true, firstName: true, lastName: true, email: true },
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       where: (u) => u.posts.some(),
       columns: { id: true, firstName: true },
@@ -193,9 +207,11 @@ describe("per row column abilities", async () => {
     });
 
     expect(r.errors).toBeUndefined();
+
     const owners = new Set(data.posts.map((p: any) => p.ownerId));
     const expectedIds = new Set([self.id, ...owners]);
     expect(new Set(r.data.users.map((u: any) => u.id))).toEqual(expectedIds);
+
     for (const u of r.data.users) {
       const original = data.users.find((d: any) => d.id === u.id)!;
       expect(u.firstName).toEqual(original.firstName);
@@ -207,15 +223,18 @@ describe("per row column abilities", async () => {
     const commentedPost = data.posts.find((p: any) =>
       data.comments.some((c: any) => c.postId === p.id),
     )!;
+
     const self = data.users.find((u: any) => u.id === commentedPost.ownerId)!;
     ({ rumble, build } = await makeRumbleSeedInstance(db, self.id));
 
     rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
       where: u.comments.some((c) => c.post.ownerId.eq(userId)),
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
+
     rumble.abilityBuilder.comments.allow("read");
 
     const commenters = new Set(
@@ -244,6 +263,7 @@ describe("per row column abilities", async () => {
     });
 
     expect(r.errors).toBeUndefined();
+
     let sawVisible = false;
     let sawMasked = false;
     for (const c of r.data.comments) {
@@ -256,6 +276,7 @@ describe("per row column abilities", async () => {
         expect(c.author.lastName).toBeNull();
       }
     }
+
     expect(sawMasked).toBeTrue();
     expect(sawVisible).toBeTrue();
   });
@@ -264,6 +285,7 @@ describe("per row column abilities", async () => {
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
+
     rumble.abilityBuilder.posts.allow("read");
 
     const { executor } = build();
@@ -282,8 +304,10 @@ describe("per row column abilities", async () => {
     });
 
     expect(r.errors).toBeUndefined();
+
     for (const p of r.data.posts) {
       expect(p.author.lastName).toBeNull();
+
       expect(p.author.fullName).toEqual(
         `${
           data.users.find((d: any) => d.id === p.author.id)!.firstName
@@ -295,6 +319,7 @@ describe("per row column abilities", async () => {
   test("custom resolvers using the read filter are masked per row", async () => {
     registerSelfAndOthers();
     rumble.abilityBuilder.users.allow("update");
+
     const { executor } = build();
     const [self, other] = data.users;
 
@@ -308,6 +333,7 @@ describe("per row column abilities", async () => {
         }
       `),
     });
+
     expect(own.errors).toBeUndefined();
     expect(own.data.updateUsername.email).toEqual(self.email);
 
@@ -321,18 +347,21 @@ describe("per row column abilities", async () => {
         }
       `),
     });
+
     expect(foreign.errors.length).toEqual(1);
     expect(foreign.errors[0].path).toEqual(["updateUsername", "email"]);
   });
 
   test("list resolvers returning promises are masked per row", async () => {
     registerSelfAndOthers();
+
     rumble.queryField("usersByIds", {
       type: [{ table: "users", name: "User" }],
       args: { ids: ["String"] },
       // rows (or their ids) come back through the caller's read abilities
       resolve: ({ args }) => args.ids,
     });
+
     const { executor } = build();
     const [self, other] = data.users;
 
@@ -354,6 +383,7 @@ describe("per row column abilities", async () => {
   test("runtime filters see the rows before they are masked", async () => {
     registerSelfAndOthers();
     rumble.abilityBuilder.posts.allow("read");
+
     const seenEmails: unknown[] = [];
     rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
       seenEmails.push(...entities.map((e) => e.email));
@@ -380,6 +410,7 @@ describe("per row column abilities", async () => {
 
     expect(r.errors).toBeUndefined();
     expect(seenEmails.length).toBeGreaterThan(5);
+
     for (const email of seenEmails) {
       expect(typeof email).toEqual("string");
     }
@@ -389,6 +420,7 @@ describe("per row column abilities", async () => {
     // returns the row without query(), so pothos reloads it
     const registerDirectUpdate = () => {
       rumble.abilityBuilder.users.allow("update");
+
       rumble.mutationField("renameDirect", {
         type: { table: "users", name: "User" },
         args: { id: "String", firstName: "String" },
@@ -399,6 +431,7 @@ describe("per row column abilities", async () => {
             .set({ firstName: args.firstName })
             .where(eq(schema.users.id, args.id))
             .returning();
+
           return row!;
         },
       });
@@ -418,11 +451,13 @@ describe("per row column abilities", async () => {
     test("applies the column abilities of the reloaded row", async () => {
       registerSelfAndOthers();
       registerDirectUpdate();
+
       const { executor } = build();
       const [self, other] = data.users;
 
       const own: any = await rename(executor, self.id, "id firstName email");
       expect(own.errors).toBeUndefined();
+
       expect(own.data.renameDirect).toEqual({
         id: self.id,
         firstName: "renamed",
@@ -438,11 +473,14 @@ describe("per row column abilities", async () => {
       rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
         where: u.id.eq(userId),
       }));
+
       // foreign rows don't get the id
       rumble.abilityBuilder.users.allow("read").when({
         columns: { firstName: true },
       });
+
       registerDirectUpdate();
+
       const { executor } = build();
       const other = data.users[1];
 
@@ -452,7 +490,9 @@ describe("per row column abilities", async () => {
         other.id,
         "firstName lastName",
       );
+
       expect(foreign.errors).toBeUndefined();
+
       expect(foreign.data.renameDirect).toEqual({
         firstName: "renamed",
         lastName: null,
@@ -468,7 +508,9 @@ describe("per row column abilities", async () => {
       rumble.abilityBuilder.users.allow("read").when({
         columns: { firstName: true },
       });
+
       rumble.abilityBuilder.posts.allow("read");
+
       const { executor } = build();
 
       // the same relation with differing args makes pothos reload the users
@@ -487,6 +529,7 @@ describe("per row column abilities", async () => {
           }
         `),
       });
+
       expect(reloaded.errors).toBeUndefined();
       expect(reloaded.data.users.length).toEqual(3);
 
@@ -499,8 +542,10 @@ describe("per row column abilities", async () => {
           }
         `),
       });
+
       expect(withId.data).toBeNull();
       expect(withId.errors.length).toBeGreaterThan(0);
+
       for (const error of withId.errors) {
         expect(error.path.at(-1)).toEqual("id");
       }
@@ -512,6 +557,7 @@ describe("per row column abilities", async () => {
         actions: ["read", "list"],
         context: () => ({ userId: data.users[0].id }),
       });
+
       r.implementObject({ refName: "User", table: "users" });
       r.implementObject({ refName: "Post", table: "posts" });
       r.implementObject({ refName: "Comment", table: "comments" });
@@ -520,6 +566,7 @@ describe("per row column abilities", async () => {
 
       let readAbilityUsed = false;
       r.abilityBuilder.users.allow("list");
+
       // grants nothing, only records that the read action was evaluated
       r.abilityBuilder.users.allow("read").when(() => {
         readAbilityUsed = true;
@@ -528,6 +575,7 @@ describe("per row column abilities", async () => {
 
       const executor = ({ document }: any) =>
         r.execute({ query: print(document) }, { userId: data.users[0].id });
+
       // the same relation with differing args can't be merged into the
       // list query, so pothos reloads the user rows to resolve the second one
       const result: any = await executor({
@@ -555,7 +603,9 @@ describe("per row column abilities", async () => {
       rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
         where: u.id.eq(userId),
       }));
+
       registerDirectUpdate();
+
       const { executor } = build();
       const [self, other] = data.users;
 

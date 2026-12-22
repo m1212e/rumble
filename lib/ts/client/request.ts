@@ -63,6 +63,7 @@ function dedupeResults(queryName: string) {
   return (source: Source<any>): Source<any> => {
     let hasLast = false;
     let last: unknown;
+
     return pipe(
       source,
       onStart(() => {
@@ -73,10 +74,12 @@ function dedupeResults(queryName: string) {
         if (v.error) {
           return true;
         }
+
         const data = v.data?.[queryName];
         if (hasLast && isEqual(last, data)) {
           return false;
         }
+
         hasLast = true;
         last = data;
         return true;
@@ -111,6 +114,7 @@ function shareLatest<T>(source: Source<T>): Source<T> {
     }),
     share,
   );
+
   return lazy(() =>
     running && hasLatest ? merge([fromValue(latest as T), shared]) : shared,
   );
@@ -123,9 +127,11 @@ function typeToString(type: any): string {
   if (type.kind === "NON_NULL") {
     return `${typeToString(type.ofType)}!`;
   }
+
   if (type.kind === "LIST") {
     return `[${typeToString(type.ofType)}]`;
   }
+
   return type.name;
 }
 
@@ -157,10 +163,12 @@ function allocateVarName(ctx: VarContext, baseName: string): string {
     ctx.usedNames.add(baseName);
     return baseName;
   }
+
   let i = 1;
   while (ctx.usedNames.has(`${baseName}${i}`)) {
     i++;
   }
+
   const name = `${baseName}${i}`;
   ctx.usedNames.add(name);
   return name;
@@ -186,6 +194,7 @@ function makeOperation({
     .filter((t) => t.kind === "OBJECT")
     .find((t) => t.name === schema.__schema[`${operationVerb}Type`]!.name)!
     .fields.find((f) => f.name === queryName)!;
+
   const types = schema.__schema.types;
 
   const varCtx: VarContext = {
@@ -249,6 +258,7 @@ export function makeGraphQLQueryRequest({
   operationVerb?: "query" | "subscription";
   forceReactivity?: boolean;
   autoIncludeIdField?: string;
+
   /**
    * Receives the errors of results, which keep the last data. The first
    * result's error also rejects the promise.
@@ -266,11 +276,14 @@ export function makeGraphQLQueryRequest({
           if (Object.hasOwn(ownMembers, prop)) {
             return ownMembers[prop];
           }
+
           svelteSubscriber();
+
           const val = Reflect.get(currentData, prop, receiver);
           if (typeof val === "function") {
             return val.bind(currentData);
           }
+
           return val;
         },
       }),
@@ -285,6 +298,7 @@ export function makeGraphQLQueryRequest({
     schema,
     autoIncludeIdField,
   });
+
   const run = () =>
     (operationVerb === "query"
       ? client.query(operationString, variables)
@@ -303,6 +317,7 @@ export function makeGraphQLQueryRequest({
     }),
     share,
   );
+
   const joinFirst = () =>
     !firstResultArrived || (operationVerb === "subscription" && firstRunning);
 
@@ -311,6 +326,7 @@ export function makeGraphQLQueryRequest({
   const observableSources: Source<any>[] = [
     lazy(() => (joinFirst() ? firstRequest : run())),
   ];
+
   const observable = toObservable(
     pipe(
       merge(observableSources),
@@ -322,6 +338,7 @@ export function makeGraphQLQueryRequest({
         if (!v.error) {
           return true;
         }
+
         onError?.(v.error);
         return false;
       }),
@@ -332,10 +349,12 @@ export function makeGraphQLQueryRequest({
           currentData = data;
           return dataProxy();
         }
+
         return data;
       }),
     ),
   );
+
   const subscribeable = asSubscribeable(observable);
 
   const subscriberReady = svelteReactivityReady.then(() => {
@@ -345,9 +364,11 @@ export function makeGraphQLQueryRequest({
         if (seen === currentData || isEqual(seen, currentData)) {
           return;
         }
+
         seen = currentData;
         setTimeout(update, 0);
       });
+
       return () => unsub.unsubscribe();
     });
   });
@@ -360,11 +381,13 @@ export function makeGraphQLQueryRequest({
         if (settled) {
           return;
         }
+
         settled = true;
         firstResultArrived = true;
         // let go of the request a tick later, never from inside its push: a streamed response
         // torn down while it hands over a result throws its abort into nowhere
         setTimeout(() => first.unsubscribe(), 0);
+
         if (v.error) {
           reject(v.error);
           return;
@@ -375,6 +398,7 @@ export function makeGraphQLQueryRequest({
           resolve(data);
           return;
         }
+
         if (typeof forceReactivity === "boolean" && forceReactivity) {
           subscriberReady.then(() => resolve(subscribeable));
           return;
@@ -525,6 +549,7 @@ function stringifySelection({
 `;
         }
       }
+
       return acc;
     }, "");
 
@@ -566,6 +591,7 @@ function serializeArguments({
 
         const varName = allocateVarName(varCtx, key);
         varCtx.declarations.push(`$${varName}: ${typeToString(gqlArg.type)}`);
+
         varCtx.variables[varName] = serializeArgValue({
           arg: value,
           gqlArg,
@@ -628,6 +654,7 @@ function serializeInputObject({
       gqlArg: subArgType,
     });
   }
+
   return result;
 }
 
@@ -664,11 +691,14 @@ function serializePrimitive(arg: unknown) {
   if (arg === undefined) {
     return null;
   }
+
   if (["string", "number", "bigint", "boolean"].includes(typeof arg)) {
     return arg;
   }
+
   if (typeof arg === "symbol" || typeof arg === "function") {
     throw new Error(`Cannot stringify a ${typeof arg} to send as gql arg`);
   }
+
   throw new Error("Cannot stringify an unknown type");
 }

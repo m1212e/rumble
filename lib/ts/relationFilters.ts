@@ -19,6 +19,7 @@ export function applyRelationFilters(
       if (where === undefined || where === EmptyFilter) {
         continue;
       }
+
       const filter = fields.fromObject(targetTableName, where);
       if (filter) {
         builder.filterRelation(table, name, filter);

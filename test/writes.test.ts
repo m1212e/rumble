@@ -29,38 +29,48 @@ describe.each([
                   if (args.length === 0) {
                     begins.push(Date.now());
                   }
+
                   return target.connect(...args);
                 }
               : Reflect.get(target, key),
         });
+
     const driverDb = new Proxy(db, {
       get: (target, key) =>
         key === "$client" ? client : Reflect.get(target, key),
     });
+
     const r = await rumble({
       db: driverDb,
       context: () => ({ userId: me.id }),
     });
+
     r.abilityBuilder.users.allow("read");
+
     r.abilityBuilder.posts
       .allow("read")
       .when({ columns: ["id", "title", "ownerId"] });
+
     // only posts of your own, and not their text
     r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
+
     r.abilityBuilder.posts
       .allow("delete")
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+
     // your own posts' titles and owners, and they must stay yours
     r.abilityBuilder.posts.allow("update").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
+
     r.implementObject({ table: "posts", refName: "Post" });
     r.implementObject({ table: "users", refName: "User" });
     r.implementQuery({ table: "posts" });
+
     r.mutationField("createPost", {
       type: "String",
       nullable: true,
@@ -71,13 +81,16 @@ describe.each([
           title: "new",
           ownerId: args.owner,
         };
+
         if (args.text) {
           values.text = args.text;
         }
+
         const post = await tools.posts.insert(values as any);
         return JSON.stringify(post);
       },
     });
+
     r.mutationField("deletePosts", {
       type: "Int",
       args: { owner: "String" },
@@ -85,6 +98,7 @@ describe.each([
         (await tools.posts.delete({ where: (p) => p.ownerId.eq(args.owner) }))
           .length,
     });
+
     r.mutationField("updatePost", {
       type: "String",
       nullable: true,
@@ -99,19 +113,24 @@ describe.each([
         if (args.title) {
           set.title = args.title;
         }
+
         if (args.text) {
           set.text = args.text;
         }
+
         if (args.owner) {
           set.ownerId = args.owner;
         }
+
         const rows = await tools.posts.update({
           where: (p) => p.id.eq(args.id),
           set: set as any,
         });
+
         return JSON.stringify(rows);
       },
     });
+
     r.mutationField("touchEverything", {
       type: "Int",
       args: { write: "String", how: "String" },
@@ -121,13 +140,17 @@ describe.each([
           null: null,
           nothing: () => undefined,
         }[args.how as "missing" | "null" | "nothing"];
+
         const write =
           args.write === "delete" ? tools.posts.delete : tools.posts.update;
+
         return (await (write as any)({ where, set: { title: "all" } })).length;
       },
     });
+
     const run = (query: string) =>
       r.execute({ query }, { userId: me.id }) as Promise<any>;
+
     return { run, me, data, db, begins };
   };
 
@@ -135,6 +158,7 @@ describe.each([
     const { run, me } = await setup();
     const res = await run(`mutation { createPost(owner: "${me.id}") }`);
     expect(res.errors).toBeUndefined();
+
     const post = JSON.parse(res.data.createPost);
     expect(post).toMatchObject({ title: "new", ownerId: me.id });
     expect(post).not.toHaveProperty("text");
@@ -154,6 +178,7 @@ describe.each([
     const res = await run(
       `mutation { createPost(owner: "${me.id}", text: "hi") }`,
     );
+
     expect(res.errors[0].message).toMatch(/Not allowed to set `text`/);
   });
 
@@ -163,10 +188,12 @@ describe.each([
     const other = data.users.find((u) =>
       data.posts.some((p) => p.ownerId === u.id && u.id !== me.id),
     )!;
+
     expect(
       (await run(`mutation { deletePosts(owner: "${other.id}") }`)).data
         .deletePosts,
     ).toBe(0);
+
     expect(
       (await run(`mutation { deletePosts(owner: "${me.id}") }`)).data
         .deletePosts,
@@ -182,19 +209,23 @@ describe.each([
     const ok = await run(
       `mutation { updatePost(id: "${post.id}", title: "renamed") }`,
     );
+
     expect(ok.errors).toBeUndefined();
     expect(JSON.parse(ok.data.updatePost)[0].title).toBe("renamed");
 
     const text = await run(
       `mutation { updatePost(id: "${post.id}", text: "secret") }`,
     );
+
     expect(text.errors[0].message).toMatch(/Not allowed to set `text`/);
 
     // handing the post to someone else takes it out of the caller's rows
     const moved = await run(
       `mutation { updatePost(id: "${post.id}", owner: "${other.id}") }`,
     );
+
     expect(moved.errors[0].message).toMatch(/Not allowed to update/);
+
     const [row] = await db.select().from(posts).where(eq(posts.id, post.id));
     expect(row!.ownerId).toBe(me.id);
     expect(row!.text).toBe(post.text);
@@ -209,9 +240,11 @@ describe.each([
         const res = await run(
           `mutation { touchEverything(write: "${write}", how: "${how}") }`,
         );
+
         expect(res.errors?.[0]?.message).toMatch(/needs `where`/);
       }
     }
+
     // and nothing was touched
     expect(await db.select().from(posts).orderBy(posts.id)).toEqual(before);
   });
@@ -233,7 +266,9 @@ describe.each([
     const res = await run(
       `mutation { updatePost(id: "${post.id}", title: "stolen", owner: "${other.id}") }`,
     );
+
     expect(res.errors[0].message).toMatch(/Not allowed to update/);
+
     const [row] = await db.select().from(posts).where(eq(posts.id, post.id));
     expect(row).toEqual(post);
   });
@@ -248,13 +283,16 @@ test("several rows that set every column go in at once", async () => {
     stars: pg.integer().notNull(),
     tags: pg.text().array().notNull(),
   });
+
   const db = await makeDBForTest(
     `create type mood as enum ('good', 'bad');
      create table notes (id uuid primary key, text text not null, mood mood not null, stars integer not null, tags text[] not null)`,
     defineRelations({ notes }, () => ({})),
   );
+
   const r = await rumble({ db });
   r.abilityBuilder.notes.allow(["read", "create"]);
+
   const rows = (["good", "bad"] as const).map((mood, i) => ({
     id: `00000000-0000-4000-8000-00000000000${i}`,
     text: `note ${i}`,
@@ -262,10 +300,12 @@ test("several rows that set every column go in at once", async () => {
     stars: i,
     tags: ["a", `b${i}`],
   }));
+
   r.queryField("insert", {
     type: "JSON",
     resolve: ({ guarded }) => guarded.notes.insert(rows) as any,
   });
+
   const { data, errors } = await r.execute({ query: "{ insert }" }, {});
   expect(errors).toBeUndefined();
   expect(data.insert).toEqual(rows);

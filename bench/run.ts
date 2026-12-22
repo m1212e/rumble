@@ -15,9 +15,11 @@ const { values } = parseArgs({
   args: process.argv.slice(2),
   options: { filter: { type: "string" } },
 });
+
 const url =
   process.env.DATABASE_URL ??
   "postgresql://postgres:postgres@localhost:5432/postgres";
+
 const SCHEMA = "rumble_bench";
 const pool = new Pool({
   connectionString: url,
@@ -33,6 +35,7 @@ await pool.query(`drop schema if exists ${SCHEMA} cascade; create schema ${SCHEM
   create table comments_table (id text primary key, text text, published boolean, "someNumber" numeric default 0,
     "postId" text not null references posts_table(id), "ownerId" text not null references users_table(id));
   create index on posts_table ("ownerId"); create index on comments_table ("postId"); create index on comments_table ("ownerId");`);
+
 const db = drizzle({ client: pool, relations });
 const userRows = Array.from({ length: 500 }, (_, i) => ({
   id: `user-${pad(i)}`,
@@ -40,6 +43,7 @@ const userRows = Array.from({ length: 500 }, (_, i) => ({
   lastName: i % 10 === 0 ? null : `Last${i}`,
   email: `user${i}@example.com`,
 }));
+
 const postRows = userRows.flatMap((u, i) =>
   Array.from({ length: 4 }, (_, j) => ({
     id: `post-${pad(i * 4 + j)}`,
@@ -48,6 +52,7 @@ const postRows = userRows.flatMap((u, i) =>
     ownerId: u.id,
   })),
 );
+
 const commentRows = postRows.flatMap((p, i) =>
   Array.from({ length: 3 }, (_, j) => ({
     id: `comment-${pad(i * 3 + j)}`,
@@ -58,6 +63,7 @@ const commentRows = postRows.flatMap((p, i) =>
     ownerId: userRows[(i + j) % userRows.length]!.id,
   })),
 );
+
 for (const [table, rows] of [
   [users, userRows],
   [posts, postRows],
@@ -67,6 +73,7 @@ for (const [table, rows] of [
     await db.insert(table as any).values(rows.slice(i, i + 500) as any);
   }
 }
+
 await pool.query("analyze");
 
 const viewer = userRows[1]!.id;
@@ -78,6 +85,7 @@ for (const [label, query] of Object.entries(queries)) {
   if (label === "guardedOrderBy") {
     continue;
   }
+
   assertOk(await open(query, variables, viewer), label);
 }
 
@@ -86,6 +94,7 @@ summary(() => {
     if (label === "guardedOrderBy") {
       continue;
     }
+
     bench(`request: ${label}`, async () => {
       do_not_optimize(await open(query, variables, viewer));
     });
@@ -97,6 +106,7 @@ const scenarioQueries: Record<Exclude<Scenario, "open">, string> = {
   columnMask: /* GraphQL */ `{ users(limit: 100) { id firstName lastName email } }`,
   relational: /* GraphQL */ `{ comments(limit: 100) { id text post { id title } } }`,
 };
+
 for (const [scenario, query] of Object.entries(scenarioQueries)) {
   const exec = await makeInstance(pool, scenario as Scenario);
   group(`abilities: ${scenario}`, () => {
@@ -117,8 +127,10 @@ group("concurrency", () => {
 });
 
 await run({ filter: values.filter ? new RegExp(values.filter) : undefined });
+
 if (!process.env.BENCH_KEEP) {
   await pool.query(`drop schema ${SCHEMA} cascade`);
 }
+
 await pool.end();
 process.exit(0);

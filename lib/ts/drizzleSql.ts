@@ -13,10 +13,13 @@ export function drizzleSql(
     if (part === "__rumble_table__") {
       return sql`${table}`;
     }
+
     if (/^\$\d+$/.test(part)) {
       return sql`${params[Number(part.slice(1)) - 1]}`;
     }
+
     return sql.raw(part);
   });
+
   return sql`(${sql.join(chunks)})`;
 }

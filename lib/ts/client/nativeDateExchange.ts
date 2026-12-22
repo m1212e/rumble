@@ -28,6 +28,7 @@ export const nativeDateExchange: Exchange = ({ client: _client, forward }) => {
 
           return value;
         });
+
         return r;
       }),
     ) as any;

@@ -46,11 +46,14 @@ use crate::{Ctx, Engine, Error};
 
 /// Protocol versions without the `initialize` handshake.
 const MODERN: &[ProtocolVersion] = &[ProtocolVersion::V_2026_07_28];
+
 /// Versions with the handshake, newest first.
 const LEGACY: &[ProtocolVersion] =
     &[ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_03_26];
+
 /// How long clients may keep the lists of tools and resources.
 const LIST_TTL_MS: u64 = 60_000;
+
 /// A request without a valid caller.
 const CONTEXT_FAILED: ErrorCode = ErrorCode(-32000);
 
@@ -61,22 +64,29 @@ const CONTEXT_FAILED: ErrorCode = ErrorCode(-32000);
 pub struct McpConfig {
     /// Where the endpoint is served (default `/mcp`).
     pub path: String,
+
     /// Offers mutation fields as tools too (default: queries only).
     pub mutations: bool,
+
     /// Levels of relations returned in full before related rows come as
     /// their keys (default 1).
     pub relation_depth: usize,
+
     /// The server name agents see (default `rumble`).
     pub name: String,
+
     /// The server version agents see.
     pub version: String,
+
     /// Tells agents how to use the tools.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub instructions: Option<String>,
+
     /// Browser origins that may call the endpoint, besides the listed CORS
     /// origins (`*` does not count). MCP clients that are programs send no
     /// origin and need none.
     pub allowed_origins: Vec<String>,
+
     /// Sign-in with OAuth 2.1: the endpoint becomes a protected resource
     /// (RFC 9728), so MCP clients find your authorization server and send
     /// its access tokens. Checking a token stays in your context function:
@@ -95,10 +105,13 @@ pub struct McpConfig {
 pub struct McpCall {
     /// The tool, i.e. the root field.
     pub tool: String,
+
     /// The arguments as the agent sent them.
     pub arguments: Json,
+
     /// `done` or `failed`.
     pub outcome: &'static str,
+
     /// What failed, for `failed`.
     pub error: Option<String>,
 }
@@ -114,10 +127,13 @@ pub struct McpOAuth {
     /// The endpoint's public URL, which tokens must be issued for, e.g.
     /// `https://app.example.org/mcp`.
     pub resource: String,
+
     /// Issuer URLs of the authorization servers that sign callers in.
     pub authorization_servers: Vec<String>,
+
     /// Scopes clients may ask for.
     pub scopes_supported: Vec<String>,
+
     /// A name for the resource that sign-in screens show.
     #[cfg_attr(feature = "ts", tsify(optional))]
     pub resource_name: Option<String>,
@@ -138,6 +154,7 @@ impl McpOAuth {
             },
             None => "",
         };
+
         format!("{origin}{}", self.metadata_path())
     }
 
@@ -153,12 +170,15 @@ impl McpOAuth {
             "authorization_servers": self.authorization_servers,
             "bearer_methods_supported": ["header"],
         });
+
         if !self.scopes_supported.is_empty() {
             doc["scopes_supported"] = json!(self.scopes_supported);
         }
+
         if let Some(name) = &self.resource_name {
             doc["resource_name"] = json!(name);
         }
+
         let mut res = HttpResponse::new(200, "application/json", doc.to_string());
         res.headers.push(("cache-control".into(), "max-age=3600".into()));
         res
@@ -254,6 +274,7 @@ impl Fail {
 struct Call<'a> {
     method: &'a str,
     params: Map<String, Json>,
+
     /// Protocol 2026-07-28 or later: every result names the server.
     modern: bool,
 }
@@ -277,43 +298,52 @@ impl Engine {
         if !self.origin_allowed(config, request) {
             return rpc_error(None, Fail::new(403, ErrorCode::INVALID_REQUEST, "origin not allowed"));
         }
+
         if !request.method.eq_ignore_ascii_case("POST") {
             let mut res = HttpResponse::new(405, "text/plain; charset=utf-8", "use POST");
             res.headers.push(("allow".into(), "POST".into()));
             return res;
         }
+
         let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
             return rpc_error(
                 None,
                 Fail::new(400, ErrorCode::PARSE_ERROR, "send one JSON-RPC message as a JSON object"),
             );
         };
+
         let Some(id) = body.get("id") else {
             // a notification: nothing to answer
             return HttpResponse::new(202, "text/plain; charset=utf-8", "");
         };
+
         let Ok(id) = <RequestId as serde::Deserialize>::deserialize(id) else {
             return rpc_error(None, Fail::new(400, ErrorCode::INVALID_REQUEST, "`id` is a string or an integer"));
         };
+
         let method = body.get("method").and_then(Json::as_str).unwrap_or("");
         let params = match body.get("params") {
             // null counts as left out
             Some(Json::Object(p)) => p.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect(),
             _ => Map::new(),
         };
+
         let call = match check(request, method, params) {
             Ok(call) => call,
             Err(fail) => return rpc_error(Some(id), fail),
         };
+
         let span = self.mcp_span(&call, &id);
         if call.method == SubscriptionsListenRequestMethod::VALUE && call.modern {
             let listened =
                 tracing::Instrument::instrument(self.listen(config, &id, &call, ctx), span.clone()).await;
+
             return match listened {
                 Ok(res) => res,
                 Err(fail) => failed(&span, id, fail),
             };
         }
+
         match tracing::Instrument::instrument(self.dispatch(config, &call, ctx), span.clone()).await {
             Ok(mut result) => {
                 if call.modern {
@@ -321,6 +351,7 @@ impl Engine {
                 } else {
                     result.strip_result_type_for_legacy_peer();
                 }
+
                 json_rpc(200, &ServerJsonRpcMessage::response(result, id))
             }
             Err(fail) => failed(&span, id, fail),
@@ -331,6 +362,7 @@ impl Engine {
     /// after the method and its target, e.g. `tools/call users`.
     fn mcp_span(&self, call: &Call<'_>, id: &RequestId) -> tracing::Span {
         use tracing::field::Empty;
+
         let span = crate::telemetry::span!(
             "mcp.request",
             otel.name = Empty,
@@ -342,6 +374,7 @@ impl Engine {
             mcp.resource.uri = Empty,
             rpc.response.status_code = Empty,
         );
+
         let target = match call.method {
             CallToolRequestMethod::VALUE => call.params.get("name").and_then(Json::as_str).inspect(|n| {
                 span.record("gen_ai.tool.name", n);
@@ -351,10 +384,12 @@ impl Engine {
             }),
             _ => None,
         };
+
         match target {
             Some(t) => span.record("otel.name", format!("{} {t}", call.method)),
             None => span.record("otel.name", call.method),
         };
+
         span
     }
 
@@ -368,11 +403,14 @@ impl Engine {
         let mut resources = ResourcesCapability::default();
         resources.subscribe = Some(call.modern);
         resources.list_changed = Some(false);
+
         let mut tools = ToolsCapability::default();
         tools.list_changed = Some(false);
+
         let mut capabilities = ServerCapabilities::default();
         capabilities.resources = Some(resources);
         capabilities.tools = Some(tools);
+
         Ok(match call.method {
             // 2026-07-28 has no handshake and no ping
             InitializeResultMethod::VALUE if !call.modern => {
@@ -381,6 +419,7 @@ impl Engine {
                 let mut result = InitializeResult::new(capabilities)
                     .with_protocol_version(version)
                     .with_server_info(implementation(config));
+
                 result.instructions = config.instructions.clone();
                 result.into()
             }
@@ -389,6 +428,7 @@ impl Engine {
                 let mut result = DiscoverResult::new(supported_versions(), capabilities)
                     .with_ttl_ms(LIST_TTL_MS)
                     .with_cache_scope(CacheScope::Public);
+
                 result.instructions = config.instructions.clone();
                 result.into()
             }
@@ -426,6 +466,7 @@ impl Engine {
 
     fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {
         let registry = self.schema.registry();
+
         self.tool_routes(config)
             .map(|r| {
                 let mut used = Vec::new();
@@ -433,10 +474,12 @@ impl Engine {
                 let mut required = Vec::new();
                 for (name, ty) in &r.args {
                     props.insert(name.clone(), type_schema(registry, ty, &mut used));
+
                     if ty.ends_with('!') {
                         required.push(name.clone());
                     }
                 }
+
                 let mut defs = Map::new();
                 let mut i = 0;
                 while i < used.len() {
@@ -444,22 +487,28 @@ impl Engine {
                     if let Some(s) = named_schema(registry, &name, &mut used) {
                         defs.insert(name, s);
                     }
+
                     i += 1;
                 }
+
                 let mut input = json!({ "type": "object", "properties": props, "required": required });
                 if !defs.is_empty() {
                     input["$defs"] = Json::Object(defs);
                 }
+
                 // the OpenAPI helpers point at components; tools carry $defs
                 let input: Map<String, Json> = serde_json::from_str(&input.to_string().replace("#/components/schemas/", "#/$defs/"))
                     .unwrap_or_default();
+
                 let query = r.kind == Kind::Query;
                 let description = r.description.clone().unwrap_or_else(|| {
                     format!("{} `{}`, returning {}.", if query { "Reads" } else { "Runs the mutation" }, r.field, r.ty)
                 });
+
                 // clients may ask the user before they run a destructive one
                 let annotations =
                     ToolAnnotations::new().read_only(query).idempotent(query).destructive(!query).open_world(false);
+
                 Tool::new(r.field.clone(), description, input).with_annotations(annotations)
             })
             .collect()
@@ -475,6 +524,7 @@ impl Engine {
         let Some(route) = self.tool_routes(config).find(|r| r.field == *name) else {
             return Err(Fail::new(200, ErrorCode::INVALID_PARAMS, format!("unknown tool `{name}`")));
         };
+
         let ctx = self.mcp_context(ctx).await?;
         let sent = params.arguments.clone().map_or(Json::Null, Json::Object);
         let args = params.arguments.unwrap_or_default();
@@ -482,6 +532,7 @@ impl Engine {
         if let Some(hook) = &self.mcp_call_hook {
             hook(McpCall { tool: route.field.clone(), arguments: sent, outcome, error }, &ctx);
         }
+
         Ok(result)
     }
 
@@ -497,10 +548,13 @@ impl Engine {
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
             return failed(format!("unknown argument `{k}`"));
         }
+
         let query =
             route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+
         let request =
             async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
         let data = response.data.into_json().unwrap_or(Json::Null);
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
@@ -508,10 +562,12 @@ impl Engine {
         if !errors.is_empty() && value.is_null() {
             return failed(errors.join("\n"));
         }
+
         let mut text = serde_json::to_string(&value).unwrap_or_default();
         if !errors.is_empty() {
             text.push_str(&format!("\n\nSome fields could not be read: {}", errors.join("; ")));
         }
+
         let mut result = CallToolResult::structured(json!({ "result": value }));
         result.content = vec![ContentBlock::text(text)];
         (result, "done", None)
@@ -534,28 +590,34 @@ fn check<'a>(request: &HttpRequest, method: &'a str, params: Map<String, Json>) 
     let Some(version) = meta.and_then(|m| m.protocol_version()) else {
         return Ok(Call { method, params, modern: false });
     };
+
     let mismatch = |what: &str| Fail::new(400, ErrorCode::HEADER_MISMATCH, format!("Header mismatch: {what}"));
     if request.header("mcp-protocol-version") != Some(version.as_str()) {
         return Err(mismatch("MCP-Protocol-Version does not match the request's protocol version"));
     }
+
     if !MODERN.contains(&version) {
         let mut fail = Fail::new(400, ErrorCode::UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version");
         fail.error.data = Some(json!({ "supported": supported_versions(), "requested": version }));
         return Err(fail);
     }
+
     if request.header("mcp-method") != Some(method) {
         return Err(mismatch("Mcp-Method does not match the method"));
     }
+
     let named = match method {
         CallToolRequestMethod::VALUE => params.get("name"),
         ReadResourceRequestMethod::VALUE => params.get("uri"),
         _ => None,
     };
+
     if let Some(name) = named.map(|n| n.as_str())
         && request.header("mcp-name").map(decode_header).as_deref() != name
     {
         return Err(mismatch("Mcp-Name does not match the request"));
     }
+
     Ok(Call { method, params, modern: true })
 }
 
@@ -564,6 +626,7 @@ fn decode_header(value: &str) -> String {
     let Some(encoded) = value.strip_prefix("=?base64?").and_then(|v| v.strip_suffix("?=")) else {
         return value.to_owned();
     };
+
     base64_decode(encoded).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
 }
 
@@ -579,13 +642,16 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
             b'/' | b'_' => 63,
             _ => return None,
         } as u32;
+
         buf = (buf << 6) | v;
         bits += 6;
+
         if bits >= 8 {
             bits -= 8;
             out.push((buf >> bits) as u8);
         }
     }
+
     Some(out)
 }
 
@@ -611,6 +677,7 @@ fn name_server(result: &mut ServerResult, config: &McpConfig) {
         ServerResult::ReadResourceResult(r) => &mut r.meta,
         _ => return,
     };
+
     *slot = meta(server);
 }
 
@@ -652,6 +719,7 @@ impl Engine {
             .map(|r| {
                 let keys: Vec<String> = r.path_args.iter().map(|a| format!("{{{a}}}")).collect();
                 let description = r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty)));
+
                 ResourceTemplate::new(format!("{SCHEME}{}/{}", r.field, keys.join("/")), &r.field)
                     .with_description(description)
                     .with_mime_type("application/json")
@@ -668,6 +736,7 @@ impl Engine {
         if values.len() != route.path_args.len() {
             return None;
         }
+
         let args = route.path_args.iter().cloned().zip(values.into_iter().map(Json::String)).collect();
         Some((route, args))
     }
@@ -684,14 +753,17 @@ impl Engine {
         let ctx = self.mcp_context(ctx).await?;
         let query =
             route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+
         let request =
             async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
         let data = response.data.into_json().unwrap_or(Json::Null);
         let value = data.get(&route.field).cloned().unwrap_or(Json::Null);
         if value.is_null() {
             return Err(not_found());
         }
+
         let contents = ResourceContents::text(value.to_string(), uri).with_mime_type("application/json");
         Ok(ReadResourceResult::new(vec![contents]).with_ttl_ms(0).with_cache_scope(CacheScope::Private))
     }
@@ -715,6 +787,7 @@ impl Engine {
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
     ) -> Result<HttpResponse, Fail> {
         use futures_util::StreamExt;
+
         let asked = call.params::<SubscriptionsListenRequestParams>()?.notifications.resource_subscriptions;
         let asked = asked.unwrap_or_default();
         if asked.len() > MAX_LISTENED {
@@ -724,22 +797,28 @@ impl Engine {
                 format!("listen to at most {MAX_LISTENED} resources per request (each is a query subscription)"),
             ));
         }
+
         let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();
         let ctx = self.mcp_context(ctx).await?;
         let mut tag = NotificationMetaObject::new();
         tag.set_subscription_id(id.clone());
+
         let mut accepted = SubscriptionFilter::new();
         accepted.resource_subscriptions = Some(followed.clone());
+
         let ack = SubscriptionsAcknowledgedNotificationParams::new(accepted).with_meta(tag.clone());
         let ack = ServerJsonRpcMessage::notification(SubscriptionsAcknowledgedNotification::new(ack).into());
         let updates = followed.into_iter().map(|uri| {
             let (route, args) = self.resource(&uri).expect("checked above");
             let query =
                 route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, &args, &self.ai_hide);
+
             let query = query.replacen("query", "subscription", 1);
             let request =
                 async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(Json::Object(args)));
+
             let tag = tag.clone();
+
             // the first result is the row as it is now: only later ones are updates
             self.execute_stream(self.session_via(ctx.clone(), "mcp"), request).skip(1).map(move |_| {
                 let mut updated = ResourceUpdatedNotificationParam::new(&uri);
@@ -747,11 +826,13 @@ impl Engine {
                 ServerJsonRpcMessage::notification(ResourceUpdatedNotification::new(updated).into())
             })
         });
+
         let closed = ServerJsonRpcMessage::response(SubscriptionsListenResult::complete(id.clone()).into(), id.clone());
         let events = futures_util::stream::once(async move { ack })
             .chain(futures_util::stream::select_all(updates))
             .chain(futures_util::stream::once(async move { closed }))
             .map(|message| format!("data: {}\n\n", to_json(&message)).into_bytes());
+
         Ok(HttpResponse {
             status: 200,
             headers: vec![
@@ -774,9 +855,11 @@ mod tests {
     fn speaks_every_version_of_the_sdk() {
         let mut spoken = supported_versions();
         spoken.reverse();
+
         // 2024-11-05 has another transport (HTTP with SSE)
         let known: Vec<_> =
             ProtocolVersion::KNOWN_VERSIONS.iter().filter(|v| **v != ProtocolVersion::V_2024_11_05).cloned().collect();
+
         assert_eq!(spoken, known);
         assert_eq!(MODERN[0], ProtocolVersion::LATEST);
         assert_eq!(LEGACY[0], ProtocolVersion::LATEST_WITH_INITIALIZE);

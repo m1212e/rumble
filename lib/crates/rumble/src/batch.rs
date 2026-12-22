@@ -30,8 +30,10 @@ use crate::error::Error;
 
 /// Scheduler turns the first read of a statement waits for others.
 const TURNS: usize = 4;
+
 /// How long query subscription runs wait for others of the same statement.
 pub(crate) const SUBSCRIPTION_WINDOW: Duration = Duration::from_millis(5);
+
 /// At most this many parameter sets in one statement (Postgres takes up to
 /// 65535 parameters).
 const MAX_PARAMS: usize = 30_000;
@@ -57,8 +59,10 @@ impl Batcher {
         window: Option<(&crate::webhook::Sleep, Duration)>,
     ) -> Result<String, Error> {
         use futures_util::future::{Either, select};
+
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().entry(sql.clone()).or_default().push((params.clone(), tx));
+
         // every caller waits, then runs whatever is queued for the statement
         // by then; the first to get there answers the others. No caller
         // depends on another one staying alive: a cancelled request (a
@@ -67,18 +71,22 @@ impl Batcher {
             for _ in 0..TURNS {
                 YieldNow(false).await;
             }
+
             if let Some((sleep, duration)) = window {
                 sleep(duration).await;
             }
         });
+
         let rx = match select(rx, wait).await {
             Either::Left((answer, _)) => return self.answer(db, &sql, params, answer).await,
             Either::Right(((), rx)) => rx,
         };
+
         let batch = self.pending.lock().unwrap().remove(&sql).unwrap_or_default();
         if !batch.is_empty() {
             run(db, &sql, batch).await;
         }
+
         let answer = rx.await;
         self.answer(db, &sql, params, answer).await
     }
@@ -113,6 +121,7 @@ async fn run(db: &toasty::Db, sql: &str, batch: Vec<(Vec<TypedValue>, Reply)>) {
             }
         }
     }
+
     // one statement per parameter types: a VALUES column takes one type
     // (a null typed as text next to integers would fail the statement)
     let mut by_types: Vec<(String, Vec<(Vec<TypedValue>, Vec<Reply>)>)> = Vec::new();
@@ -123,6 +132,7 @@ async fn run(db: &toasty::Db, sql: &str, batch: Vec<(Vec<TypedValue>, Reply)>) {
             None => by_types.push((types, vec![set])),
         }
     }
+
     for (_, sets) in by_types {
         let per_set = sets.first().map(|(p, _)| p.len().max(1)).unwrap_or(1);
         let mut sets = sets.into_iter().peekable();
@@ -132,6 +142,7 @@ async fn run(db: &toasty::Db, sql: &str, batch: Vec<(Vec<TypedValue>, Reply)>) {
                 1 => None,
                 _ => many(db, sql, chunk.iter().map(|(p, _)| p.clone()).collect()).await.ok(),
             };
+
             match results {
                 Some(texts) => {
                     for ((_, replies), text) in chunk.into_iter().zip(texts) {
@@ -160,6 +171,7 @@ async fn one(db: &toasty::Db, sql: &str, params: Vec<TypedValue>) -> Result<Stri
     for p in params {
         query = query.bind_typed(p.value, p.ty);
     }
+
     let rows = query.exec(&mut db.clone()).await.map_err(Error::from)?;
     rows.into_iter().next().and_then(text).ok_or_else(|| Error::new("unexpected plan result"))
 }
@@ -175,8 +187,10 @@ async fn many(db: &toasty::Db, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
             next += 1;
             row.push(format!("${next}"));
         }
+
         values.push(format!("({})", row.join(", ")));
     }
+
     let columns: Vec<String> = std::iter::once("i".to_string()).chain((1..=width).map(|j| format!("p{j}"))).collect();
     let inner = renumber(sql, "rumble_batch.p");
     let batched = format!(
@@ -184,17 +198,20 @@ async fn many(db: &toasty::Db, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
         values.join(", "),
         columns.join(", ")
     );
+
     let mut query = toasty::sql::query(batched).column_types([Type::String]);
     for set in sets {
         for p in set {
             query = query.bind_typed(p.value, p.ty);
         }
     }
+
     let rows = query.exec(&mut db.clone()).await.map_err(Error::from)?;
     let texts: Vec<String> = rows.into_iter().filter_map(text).collect();
     if texts.len() != n {
         return Err(Error::new("a batched read returned another number of rows"));
     }
+
     Ok(texts)
 }
 
@@ -216,6 +233,7 @@ fn renumber(sql: &str, prefix: &str) -> String {
     while let Some((_, c)) = chars.next() {
         if c == '$' && chars.peek().is_some_and(|(_, d)| d.is_ascii_digit()) {
             out.push_str(prefix);
+
             while let Some((_, d)) = chars.peek().copied().filter(|(_, d)| d.is_ascii_digit()) {
                 out.push(d);
                 chars.next();
@@ -224,6 +242,7 @@ fn renumber(sql: &str, prefix: &str) -> String {
             out.push(c);
         }
     }
+
     out
 }
 
@@ -232,10 +251,12 @@ struct YieldNow(bool);
 
 impl Future for YieldNow {
     type Output = ();
+
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if self.0 {
             return Poll::Ready(());
         }
+
         self.0 = true;
         cx.waker().wake_by_ref();
         Poll::Pending

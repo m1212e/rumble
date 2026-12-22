@@ -32,6 +32,7 @@ pub fn trigram_distance(columns: Vec<Path>, term: &str) -> Option<Expr> {
         // not a LIKE: Toasty 0.12 panics on LIKE in ORDER BY
         .map(|c| Expr::starts_with(c.into_stmt(), Value::String(format!("{DISTANCE}{term}"))))
         .collect();
+
     match markers.len() {
         0 => None,
         1 => markers.pop(),
@@ -56,6 +57,7 @@ pub fn rewrite(sql: &str, params: &mut [TypedValue]) -> String {
         } else {
             continue;
         };
+
         let term = term.to_string();
         let param = format!("${}", i + 1);
         let needle = format!(" {op} {param}");
@@ -67,14 +69,17 @@ pub fn rewrite(sql: &str, params: &mut [TypedValue]) -> String {
                 from = end;
                 continue;
             }
+
             let start = operand_start(&sql, found);
             let column = sql[start..found].to_string();
             let replacement = template.replace("{c}", &column).replace("{p}", &param);
             sql.replace_range(start..end, &replacement);
             from = start + replacement.len();
         }
+
         p.value = Value::String(term);
     }
+
     // the OR between distance markers is a sum
     sql.replace("\u{2} OR ", " + ").replace('\u{2}', "")
 }
@@ -91,8 +96,10 @@ fn operand_start(sql: &str, end: usize) -> usize {
         } else if !quoted && matches!(c, b' ' | b'(' | b',') {
             break;
         }
+
         i -= 1;
     }
+
     i
 }
 
@@ -145,6 +152,7 @@ impl<D: Driver> Driver for Bridge<D> {
 /// conventions), named after its operation, e.g. `SELECT`.
 fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
     use tracing::field::Empty;
+
     let span = crate::telemetry::span!(
         "db.query",
         otel.name = Empty,
@@ -153,9 +161,11 @@ fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
         db.operation.name = Empty,
         db.query.text = Empty,
     );
+
     if span.is_disabled() {
         return span;
     }
+
     let text = match op {
         Operation::QuerySql(q) => {
             let statement = toasty_sql::Statement::from(q.stmt.clone());
@@ -168,6 +178,7 @@ fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
             return span;
         }
     };
+
     let operation = text.split_whitespace().next().unwrap_or("").to_uppercase();
     span.record("otel.name", operation.as_str());
     span.record("db.operation.name", operation.as_str());
@@ -191,15 +202,18 @@ impl Connection for BridgeConnection {
                     Some(types) => RawSqlRet::Types(types),
                     None => RawSqlRet::None,
                 };
+
                 Operation::RawSql(RawSql { sql, params, ret })
             }
             op => op,
         };
+
         let span = query_span(schema, &op);
         let result = tracing::Instrument::instrument(self.0.exec(schema, op), span.clone()).await;
         if let Err(e) = &result {
             crate::telemetry::fail(&span, &e.to_string());
         }
+
         result
     }
 
@@ -247,6 +261,7 @@ mod tests {
             out,
             r#"SELECT 1 FROM t WHERE (tbl_0_1."title" % $2 AND "a"."b" = $1) ORDER BY (COALESCE(tbl_0_1."title"::text <-> $3, 1) + COALESCE(tbl_0_1."blurb"::text <-> $3, 1)) ASC"#
         );
+
         assert!(matches!(&params[1].value, Value::String(s) if s == "gods"));
     }
 }

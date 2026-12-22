@@ -14,26 +14,36 @@ pub(crate) struct Inner {
     pub abilities: Arc<Compiled>,
     pub default_limit: Option<i64>,
     pub read_action: String,
+
     /// Searchable columns per model.
     pub search: std::collections::HashMap<ModelId, Vec<usize>>,
+
     pub search_threshold: Option<f64>,
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
     pub telemetry: crate::telemetry::TelemetryConfig,
     pub limits: crate::graphql::Limits,
+
     /// This instance's id (see [`crate::Builder::instance`]).
     pub instance: String,
+
     /// Tells AI callers apart, besides requests over MCP.
     pub ai_detect: Option<crate::AiDetect>,
+
     pub sleep: Option<crate::webhook::Sleep>,
+
     /// The window collecting changes into one query subscription run.
     pub debounce: Option<std::time::Duration>,
+
     /// Idle connections for transactions rumble opens.
     pub tx_connections: crate::tx::Idle,
+
     /// Transactions rumble may have open at once.
     pub tx_slots: Arc<tokio::sync::Semaphore>,
+
     /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
     pub atomic_writes: bool,
+
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
 }
@@ -50,10 +60,13 @@ pub struct Session {
     abilities: std::sync::RwLock<Arc<RequestAbilities>>,
     refresh: Option<Refresh>,
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
+
     /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
     pub(crate) transport: &'static str,
+
     /// What the request's results depend on, to share query subscription reads.
     touched: std::sync::Mutex<Touched>,
+
     /// The transaction this session runs in.
     pub(crate) tx: Option<Arc<crate::tx::TxState>>,
 }
@@ -63,6 +76,7 @@ pub struct Session {
 pub(crate) struct Touched {
     /// The abilities it resolved: `(model, action)`.
     pub abilities: std::collections::BTreeSet<(usize, String)>,
+
     /// Ran host code that sees the context (custom fields, app filters):
     /// its results may differ between callers with equal abilities.
     pub context_dependent: bool,
@@ -71,6 +85,7 @@ pub(crate) struct Touched {
 impl Session {
     pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str, refresh: Option<Refresh>) -> Self {
         let abilities = Self::abilities_for(&inner, &ctx, transport);
+
         Self {
             inner,
             ctx: std::sync::RwLock::new(ctx),
@@ -145,6 +160,7 @@ impl Session {
         } else {
             self.refresh_abilities();
         }
+
         Ok(())
     }
 
@@ -161,6 +177,7 @@ impl Session {
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
         self.touched.lock().unwrap().abilities.insert((model.0, action.to_owned()));
+
         let ctx = self.ctx();
         self.current_abilities().get(&self.inner.meta, model, action, &ctx).await
     }
@@ -182,6 +199,7 @@ impl Session {
         if touched.context_dependent {
             return None;
         }
+
         self.fingerprint_of(&touched.abilities).await
     }
 
@@ -192,15 +210,18 @@ impl Session {
         abilities: &std::collections::BTreeSet<(usize, String)>,
     ) -> Option<String> {
         use std::fmt::Write;
+
         let mut key = format!("ai={};", self.is_ai());
         for (model, action) in abilities {
             let id = ModelId(*model);
             if self.inner.abilities.app_filters.contains_key(&(id, action.clone())) {
                 return None;
             }
+
             let resolved = self.ability(id, action).await.ok()?;
             let _ = write!(key, "{model}:{action}={:?};", resolved);
         }
+
         Some(key)
     }
 

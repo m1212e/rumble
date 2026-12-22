@@ -28,6 +28,7 @@ struct RegionRules {
 struct CountryRules {
     /// One-letter codes of the required fields.
     require: String,
+
     zip: Option<String>,
     zipex: Option<String>,
     regions: Option<HashMap<String, RegionRules>>,
@@ -35,15 +36,18 @@ struct CountryRules {
 
 struct Country {
     rules: CountryRules,
+
     /// Region codes by upper-cased code and name.
     lookup: HashMap<String, String>,
 }
 
 fn data() -> &'static HashMap<String, Country> {
     static DATA: OnceLock<HashMap<String, Country>> = OnceLock::new();
+
     DATA.get_or_init(|| {
         let raw: HashMap<String, CountryRules> =
             serde_json::from_str(include_str!("address_data.json")).expect("valid address data");
+
         raw.into_iter()
             .map(|(code, rules)| {
                 let mut lookup = HashMap::new();
@@ -52,6 +56,7 @@ fn data() -> &'static HashMap<String, Country> {
                         lookup.insert(name.to_uppercase(), region.clone());
                     }
                 }
+
                 (code, Country { rules, lookup })
             })
             .collect()
@@ -83,6 +88,7 @@ fn normalize(input: &Json) -> NormalizedAddress {
     let region = field(input, "region").map(|r| r.trim().to_string()).and_then(non_empty);
     let region =
         region.map(|r| data().get(&country_code).and_then(|c| c.lookup.get(&r.to_uppercase()).cloned()).unwrap_or(r));
+
     NormalizedAddress {
         street_address: field(input, "streetAddress").and_then(|s| {
             non_empty(s.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
@@ -111,9 +117,11 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
     if a.country_code.is_empty() {
         return vec![("countryCode", "countryCode is required.".into())];
     }
+
     let Some(country) = data().get(&a.country_code) else {
         return vec![("countryCode", format!("Unknown country code: {}", a.country_code))];
     };
+
     let rules = &country.rules;
     let cc = &a.country_code;
     let mut issues = Vec::new();
@@ -125,15 +133,18 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
             'Z' => ("postalCode", &a.postal_code),
             _ => continue,
         };
+
         if value.is_none() {
             issues.push((path, format!("{path} is required for country {cc}.")));
         }
     }
+
     if let (Some(region), Some(regions)) = (&a.region, &rules.regions)
         && !regions.contains_key(region)
     {
         issues.push(("region", format!("Invalid region for country {cc}.")));
     }
+
     if let (Some(postal), Some(zip)) = (&a.postal_code, &rules.zip) {
         if !matches(zip, postal, true) {
             issues.push(("postalCode", with_example(format!("Invalid postal code for country {cc}."), &rules.zipex)));
@@ -147,6 +158,7 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
             }
         }
     }
+
     issues
 }
 
@@ -159,6 +171,7 @@ pub fn parse_address_input(value: &Json) -> Result<NormalizedAddress, Error> {
     if issues.is_empty() {
         return Ok(address);
     }
+
     Err(Error::new(issues.iter().map(|(p, m)| format!("{p}: {m}")).collect::<Vec<_>>().join(" ")))
 }
 
@@ -174,14 +187,18 @@ mod tests {
             "region": "california", "postalCode": "94043", "countryCode": "us"
         }))
         .unwrap();
+
         assert_eq!(ok.region.as_deref(), Some("CA"));
         assert_eq!(ok.country_code, "US");
+
         let err = parse_address_input(&json!({ "streetAddress": "x", "countryCode": "DE" })).unwrap_err();
         assert!(err.message().contains("postalCode: postalCode is required for country DE."), "{}", err.message());
+
         let err = parse_address_input(&json!({
             "streetAddress": "x", "locality": "y", "region": "CA", "postalCode": "98101", "countryCode": "US"
         }))
         .unwrap_err();
+
         assert!(err.message().contains("Invalid postal code for region CA"), "{}", err.message());
     }
 }

@@ -16,6 +16,7 @@ describe("filter arguments respect column masks", async () => {
     const s = await makeSeededDBInstanceForTest();
     db = s.db;
     data = s.data;
+
     const r = await makeRumbleSeedInstance(db, data.users.at(0)?.id);
     rumble = r.rumble;
     build = r.build;
@@ -24,6 +25,7 @@ describe("filter arguments respect column masks", async () => {
     rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
+
     rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
     });
@@ -43,6 +45,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(r.errors).toBeUndefined();
     expect(r.data.users).toEqual([]);
 
@@ -54,6 +57,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(own.data.users).toEqual([{ id: self!.id, email: self!.email }]);
   });
 
@@ -75,11 +79,14 @@ describe("filter arguments respect column masks", async () => {
             }
           }
         `);
+
         expect(r.errors).toBeUndefined();
         ids.push(r.data.users.map((u: any) => u.id).sort());
       }
+
       return ids;
     };
+
     expect(await idsFor(other.email)).toEqual(
       await idsFor("nobody@example.org"),
     );
@@ -94,6 +101,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(r.errors).toBeUndefined();
     expect(r.data.users.map((u: any) => u.id)).toContain(other.id);
   });
@@ -105,6 +113,7 @@ describe("filter arguments respect column masks", async () => {
         usersCount(where: { email: { eq: "${other.email}" } })
       }
     `);
+
     expect(r.errors).toBeUndefined();
     expect(r.data.usersCount).toBe(0);
   });
@@ -112,6 +121,7 @@ describe("filter arguments respect column masks", async () => {
   test("a relation filter cannot reach masked columns of the related rows", async () => {
     const other = data.users[1]!;
     rumble.abilityBuilder.posts.allow("read");
+
     const r = await run(/* GraphQL */ `
       query {
         posts(where: { author: { email: { eq: "${other.email}" } } }) {
@@ -119,6 +129,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(r.errors).toBeUndefined();
     expect(r.data.posts).toEqual([]);
   });
@@ -134,6 +145,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     const desc = await run(/* GraphQL */ `
       query {
         users(orderBy: { email: desc }) {
@@ -141,12 +153,15 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(asc.errors).toBeUndefined();
     expect(desc.errors).toBeUndefined();
+
     const self = data.users[0]!.id;
     // only the own row has a value to sort by, the rest tie
     const position = (r: any) =>
       r.data.users.findIndex((u: any) => u.id === self);
+
     expect([position(asc), position(desc)].sort((a, b) => a - b)).toEqual([
       0,
       asc.data.users.length - 1,
@@ -161,6 +176,7 @@ describe("filter arguments respect column masks", async () => {
         }
       }
     `);
+
     expect(r.errors[0].message).toMatch(/readable on some rows only/);
   });
 
@@ -169,6 +185,7 @@ describe("filter arguments respect column masks", async () => {
     fresh.rumble.abilityBuilder.users.allow("read").when({
       columns: { id: true, firstName: true },
     });
+
     const { executor } = fresh.build();
     const statements = spyOn(db.$client, "query");
     const r: any = await executor({
@@ -180,12 +197,16 @@ describe("filter arguments respect column masks", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
+
     // SQLite takes it, but Postgres refuses a bare `order by null`
     expect(statements.mock.calls.flat().join("\n")).not.toMatch(
       /order by null/i,
     );
+
     statements.mockRestore();
+
     const names = r.data.users.map((u: any) => u.firstName);
     expect(names).toEqual(
       names.toSorted((a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0)),
@@ -196,6 +217,7 @@ describe("filter arguments respect column masks", async () => {
     const other = data.users[1]!;
     const fresh = await makeRumbleSeedInstance(db, data.users[0]!.id);
     fresh.rumble.abilityBuilder.users.allow("read");
+
     const { executor } = fresh.build();
     const r: any = await executor({
       document: parse(/* GraphQL */ `
@@ -206,6 +228,7 @@ describe("filter arguments respect column masks", async () => {
         }
       `),
     });
+
     expect(r.errors).toBeUndefined();
     expect(r.data.users.map((u: any) => u.id)).toEqual([other.id]);
   });
@@ -216,6 +239,7 @@ describe("filter arguments respect column masks", async () => {
       rumble.abilityBuilder.posts.allow("read").when(({ userId }, p) => ({
         where: p.ownerId.eq(userId),
       }));
+
       rumble.abilityBuilder.posts.allow("read").when({
         columns: { id: true, title: true },
       });
@@ -233,9 +257,12 @@ describe("filter arguments respect column masks", async () => {
           }
         }
       `);
+
       expect(r.errors).toBeUndefined();
+
       const own = data.posts.filter((p: any) => p.ownerId === self.id);
       expect(own.length).toBeGreaterThan(0);
+
       for (const user of r.data.users) {
         const expected = user.id === self.id ? own.map((p: any) => p.id) : [];
         expect(user.posts.map((p: any) => p.id).sort()).toEqual(
@@ -256,8 +283,10 @@ describe("filter arguments respect column masks", async () => {
           }
         }
       `);
+
       expect(r.errors).toBeUndefined();
       expect(r.data.posts.length).toBeGreaterThan(0);
+
       for (const post of r.data.posts) {
         const owner = data.posts.find((p: any) => p.id === post.id)!.ownerId;
         // only the own posts may tell who wrote them

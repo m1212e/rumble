@@ -40,9 +40,11 @@ pub struct TelemetryConfig {
     /// Attaches the operation source as `graphql.document`. It may hold
     /// inline argument values, i.e. user data. Default on.
     pub include_document: bool,
+
     /// Attaches the variables as `graphql.variables` (JSON); `redact` may
     /// change or drop them first. Default on.
     pub include_variables: bool,
+
     pub redact: Option<Arc<dyn Fn(Json) -> Option<Json> + Send + Sync>>,
 }
 
@@ -80,6 +82,7 @@ macro_rules! span {
         )
     };
 }
+
 pub(crate) use span;
 
 /// Marks a span failed, the way OpenTelemetry reads it.
@@ -100,6 +103,7 @@ pub(crate) fn operation_span(
     root: bool,
 ) -> tracing::Span {
     use tracing::field::Empty;
+
     macro_rules! op {
         ($name:literal) => {
             tracing::info_span!(
@@ -116,13 +120,16 @@ pub(crate) fn operation_span(
             )
         };
     }
+
     let span = if subscribe { op!("graphql.subscribe") } else { op!("graphql.execute") };
     if root {
         span.follows_from(tracing::Span::current());
     }
+
     if !span.is_disabled() {
         record_operation(&span, config, request);
     }
+
     span
 }
 
@@ -134,26 +141,32 @@ fn record_operation(span: &tracing::Span, config: &TelemetryConfig, request: &as
             _ => true,
         })
     });
+
     if let Some((name, op)) = op {
         if let Some(n) = name.map(|n| n.to_string()).or_else(|| request.operation_name.clone()) {
             span.record("graphql.operation.name", n);
         }
+
         let ty = match op.node.ty {
             async_graphql::parser::types::OperationType::Query => "query",
             async_graphql::parser::types::OperationType::Mutation => "mutation",
             async_graphql::parser::types::OperationType::Subscription => "subscription",
         };
+
         span.record("graphql.operation.type", ty);
     }
+
     if config.include_document {
         span.record("graphql.document", request.query.as_str());
     }
+
     if config.include_variables {
         let vars = serde_json::to_value(&request.variables).unwrap_or(Json::Null);
         let vars = match &config.redact {
             Some(redact) => redact(vars),
             None => Some(vars),
         };
+
         if let Some(vars @ Json::Object(_)) = vars {
             span.record("graphql.variables", vars.to_string());
         }
@@ -169,6 +182,7 @@ where
 {
     use futures_util::StreamExt;
     use tracing::Instrument;
+
     futures_util::stream::unfold(stream, move |mut stream| {
         async move { stream.next().await.map(|item| (item, stream)) }.instrument(span.clone())
     })

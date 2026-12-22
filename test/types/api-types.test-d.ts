@@ -85,6 +85,7 @@ export async function apiTypes() {
   expectTypeOf<keyof typeof r.abilityBuilder>().toEqualTypeOf<
     "users" | "posts" | "comments"
   >();
+
   // @ts-expect-error tables that don't exist
   r.abilityBuilder.notATable;
 
@@ -107,13 +108,17 @@ export async function apiTypes() {
     columns: ["id", "email"],
     limit: 3,
   });
+
   r.abilityBuilder.users.allow("read").when({ columns: { email: false } });
+
   r.abilityBuilder.users
     .allow("read")
     .when({ where: (u) => u.posts.some((p) => p.title.eq("t")) });
+
   r.abilityBuilder.comments
     .allow("read")
     .when({ where: (c) => c.post.author.email.ilike("%@x") });
+
   // @ts-expect-error unknown column in where
   r.abilityBuilder.users.allow("read").when({ where: (u) => u.notAColumn });
   // @ts-expect-error wrong value type in where
@@ -131,12 +136,15 @@ export async function apiTypes() {
     expectTypeOf(u.id.eq).parameter(0).toEqualTypeOf<string>();
     return u.id.eq(ctx.userId);
   });
+
   r.abilityBuilder.users.allow("read").when(() => "allow");
   r.abilityBuilder.users.allow("read").when(() => undefined);
   r.abilityBuilder.users.allow("read").when(() => null);
+
   r.abilityBuilder.users
     .allow("read")
     .when(async (ctx) => ({ where: (u) => u.id.eq(ctx.userId), limit: 1 }));
+
   // @ts-expect-error only "allow" is a valid string answer
   r.abilityBuilder.users.allow("read").when(() => "deny");
   // @ts-expect-error the context has no such field
@@ -151,6 +159,7 @@ export async function apiTypes() {
       expectTypeOf(prefetched).toBeUndefined();
       return entities;
     });
+
   r.abilityBuilder.users
     .filter(["read", "update"])
     .prefetch(async ({ context }) => new Set([context.userId]))
@@ -158,6 +167,7 @@ export async function apiTypes() {
       expectTypeOf(prefetched).toEqualTypeOf<Set<string>>();
       return entities.filter((e) => prefetched.has(e.id));
     });
+
   r.abilityBuilder.users
     .filter("read")
     // @ts-expect-error filters return rows of the table
@@ -171,12 +181,15 @@ export async function apiTypes() {
   // ─── fields: typed filter builders ────────────────────────────────────────
 
   expectTypeOf(r.fields.users.email.eq("a")).toEqualTypeOf<Filter>();
+
   expectTypeOf(r.fields.comments.someNumber.gt)
     .parameter(0)
     .toEqualTypeOf<number>();
+
   expectTypeOf(r.fields.comments.published.eq)
     .parameter(0)
     .toEqualTypeOf<boolean>();
+
   r.fields.users.posts.none((p) => p.title.isNull());
   r.fields.posts.author.email.in(["a", "b"]);
   // @ts-expect-error wrong value type
@@ -190,6 +203,7 @@ export async function apiTypes() {
 
   const User = r.implementObject({ table: "users", refName: "User" });
   expectTypeOf(User).toEqualTypeOf<ObjectRef<"users">>();
+
   r.implementObject({
     table: "users",
     search: { columns: ["email", "firstName"] },
@@ -205,6 +219,7 @@ export async function apiTypes() {
       }),
     }),
   });
+
   r.implementQuery({ table: "posts", listAction: "read" });
   r.implementCount({ table: "posts", isAllowed: (ctx) => !!ctx.userId });
   // @ts-expect-error nonexistent table
@@ -235,35 +250,45 @@ export async function apiTypes() {
           at?: string | null | undefined;
         }>
       >();
+
       expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
+
       expectTypeOf(
         guarded.users.findMany({ where: (u) => u.email.ilike(args.q) }),
       ).toEqualTypeOf<Promise<UserRow[]>>();
+
       expectTypeOf(guarded.users.findFirst()).toEqualTypeOf<
         Promise<UserRow | undefined>
       >();
+
       expectTypeOf(guarded.users.count()).toEqualTypeOf<Promise<number>>();
+
       // one row in, one row out; a list in, a list out
       expectTypeOf(guarded.users.insert({ id: "u", email: "e" })).toEqualTypeOf<
         Promise<UserRow | undefined>
       >();
+
       expectTypeOf(
         guarded.users.insert([{ id: "u", email: "e" }]),
       ).toEqualTypeOf<Promise<UserRow[]>>();
+
       // @ts-expect-error email is required
       guarded.users.insert({ id: "u" });
       // @ts-expect-error update sets columns of the table
       guarded.users.update({ where: (u) => u.id.eq("u"), set: { title: "x" } });
       // @ts-expect-error an action that doesn't exist
       guarded.users.findMany({ action: "publish" });
+
       expectTypeOf(guarded.users.filter("read")).toEqualTypeOf<
         Promise<Filter>
       >();
+
       const canRead = await guarded.users.sql("read");
       expectTypeOf(canRead()).toEqualTypeOf<SQL>();
       return guarded.users.findMany();
     },
   });
+
   r.mutationField("rename", {
     type: "Int",
     args: { id: "ID", name: "String" },
@@ -272,9 +297,11 @@ export async function apiTypes() {
       expectTypeOf(args).toEqualTypeOf<
         Readonly<{ id: string; name: string }>
       >();
+
       return 1;
     },
   });
+
   r.subscriptionField("ticks", {
     type: "Int",
     args: { every: "Int" },
@@ -284,6 +311,7 @@ export async function apiTypes() {
       yield 1;
     },
   });
+
   // the events are typed from type and nullable, like a resolver's result
   r.subscriptionField("textTicks", {
     type: "Int",
@@ -292,12 +320,14 @@ export async function apiTypes() {
       yield "1";
     },
   });
+
   // resolvers take one named parameter, the positional (parent, args) is gone
   r.queryField("positional", {
     type: "Int",
     // @ts-expect-error two parameters where one is passed
     resolve: (_parent: null, _args: Record<string, never>) => 1,
   });
+
   r.queryField("bad", {
     type: "Int",
     nullable: true,
@@ -321,10 +351,12 @@ export async function apiTypes() {
       return { doubled: value.n * 2 };
     },
   });
+
   const Money = r.scalar("Money", {
     parse: (v) => BigInt(v as string),
     serialize: (v) => v.toString(),
   });
+
   // @ts-expect-error a bigint is no JSON value: serialize is required
   r.scalar("BadMoney", { parse: (v) => BigInt(v as string) });
   // @ts-expect-error nor is a Date
@@ -336,6 +368,7 @@ export async function apiTypes() {
   r.scalar("Untyped", {});
   // @ts-expect-error nor without a config
   r.scalar("Untyped");
+
   r.queryField("custom", {
     type: "String",
     nullable: true,
@@ -348,12 +381,15 @@ export async function apiTypes() {
     },
     resolve: ({ args }) => {
       expectTypeOf(args.mood).toEqualTypeOf<"sad" | "ok" | "happy">();
+
       expectTypeOf(args.moods).toEqualTypeOf<
         ("sad" | "ok" | "happy")[] | null | undefined
       >();
+
       expectTypeOf(args.at).toEqualTypeOf<
         Readonly<{ x: number; y: number }> | null | undefined
       >();
+
       expectTypeOf(args.checked).toEqualTypeOf<{ doubled: number }>();
       expectTypeOf(args.price).toEqualTypeOf<bigint | null | undefined>();
       // @ts-expect-error not a value of the enum
@@ -361,6 +397,7 @@ export async function apiTypes() {
       return null;
     },
   });
+
   // a typo in an option is an error, not an extra key
   r.queryField("typo", {
     type: "Int",
@@ -368,60 +405,73 @@ export async function apiTypes() {
     args: { n: { type: "Int", nullabe: true } },
     resolve: () => 1,
   });
+
   r.queryField("typoInList", {
     type: "Int",
     // @ts-expect-error nor in a list item
     args: { n: [{ type: "Int", nulable: true }] },
     resolve: () => 1,
   });
+
   // @ts-expect-error nor in an input type's fields
   r.inputType("Typo", { fields: { a: { type: "Int", nullabe: true } } });
+
   // results are typed from type and nullable
   r.queryField("count", {
     type: "Int",
     // @ts-expect-error a required Int can't be null
     resolve: () => null,
   });
+
   r.queryField("maybeCount", {
     type: "Int",
     nullable: true,
     resolve: () => null,
   });
+
   r.queryField("asText", {
     type: "Int",
     // @ts-expect-error not an Int
     resolve: () => "1",
   });
+
   r.queryField("me", {
     type: User,
     // rows or their keys
     resolve: ({ context }) => context.userId,
   });
+
   r.queryField("notMe", {
     type: User,
     // @ts-expect-error neither a row nor a key
     resolve: () => ({ notAUser: true }),
   });
+
   r.queryField("users", {
     type: [User],
     // @ts-expect-error a list field answers a list
     resolve: ({ guarded }) => guarded.users.findFirst(),
   });
+
   // enum results take the enum's values
   r.queryField("mood", { type: Mood, resolve: () => "ok" });
+
   r.queryField("badMood", {
     type: Mood,
     // @ts-expect-error not a value of the enum
     resolve: () => "angry",
   });
+
   // enum values stay literal in lists and async resolvers
   r.queryField("moods", { type: [Mood], resolve: () => ["ok", "sad"] });
   r.queryField("asyncMood", { type: Mood, resolve: async () => "ok" });
+
   r.queryField("badMoods", {
     type: [Mood],
     // @ts-expect-error not a value of the enum, in a list
     resolve: () => ["ok", "angry"],
   });
+
   // known limit: a subscription's yields widen to string (TypeScript does
   // not keep literals in generator yields), so enum events need `as const`
   r.subscriptionField("moodTicks", {
@@ -430,16 +480,20 @@ export async function apiTypes() {
       yield "ok" as const;
     },
   });
+
   // object types: results are typed from their fields
   const Summary = r.objectType("Summary", {
     fields: { total: "Int", label: { type: "String", nullable: true } },
   });
+
   r.queryField("summary", { type: Summary, resolve: () => ({ total: 1 }) });
+
   r.queryField("badSummary", {
     type: Summary,
     // @ts-expect-error total is an Int
     resolve: () => ({ total: "1" }),
   });
+
   // an object type is an output type: GraphQL refuses it as an argument
   r.queryField("byObject", {
     type: "Int",
@@ -447,6 +501,7 @@ export async function apiTypes() {
     args: { s: Summary },
     resolve: () => 1,
   });
+
   r.implementObject({
     table: "posts",
     fields: (t) => ({
@@ -457,6 +512,7 @@ export async function apiTypes() {
           expectTypeOf(args).toEqualTypeOf<
             Readonly<{ max: number; suffix?: string | null | undefined }>
           >();
+
           return (parent.title ?? "").slice(0, args.max) + (args.suffix ?? "");
         },
       }),
@@ -469,18 +525,23 @@ export async function apiTypes() {
       }),
     }),
   });
+
   expectTypeOf<ValueOfDef<["Int"]>>().toEqualTypeOf<number[]>();
+
   expectTypeOf<ValueOfDef<{ type: "Boolean"; nullable: true }>>().toEqualTypeOf<
     boolean | null | undefined
   >();
+
   expectTypeOf<ValueOfDef<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
     (number | null | undefined)[]
   >();
+
   r.queryField("typed", {
     // @ts-expect-error a type rumble does not know is refused
     type: "Strin",
     resolve: () => null,
   });
+
   r.queryField("typedArg", {
     type: "Int",
     // @ts-expect-error GraphQL's `!` is gone: required is the default
@@ -491,17 +552,22 @@ export async function apiTypes() {
   // ─── transports ───────────────────────────────────────────────────────────
 
   expectTypeOf(r.execute).parameter(1).toEqualTypeOf<{ userId: string }>();
+
   expectTypeOf(r.execute({ query: "{ a }" }, { userId: "u" })).toEqualTypeOf<
     Promise<GraphQLResponse>
   >();
+
   // @ts-expect-error the context of the request is the app's context
   r.execute({ query: "{ a }" }, { orgId: "o" });
+
   expectTypeOf(
     r.subscribe({ query: "subscription { a }" }, { userId: "u" }),
   ).toEqualTypeOf<AsyncIterableIterator<GraphQLResponse>>();
+
   expectTypeOf(r.handle(new Request("http://x"))).toEqualTypeOf<
     Promise<Response>
   >();
+
   r.changed("users");
   r.updated("users", ["u1"]);
   // @ts-expect-error unknown table
@@ -519,6 +585,7 @@ export async function customActions() {
   r.implementQuery({ table: "posts", listAction: "publish" });
   // @ts-expect-error "delete" is not one of the actions
   r.abilityBuilder.posts.allow("delete");
+
   // without context the context is empty
   r.abilityBuilder.posts.allow("read").when((ctx) => {
     expectTypeOf(ctx).toEqualTypeOf<Record<string, never>>();
@@ -536,6 +603,7 @@ expectTypeOf<IncludeVariables>().toEqualTypeOf<
       variables: Record<string, unknown>,
     ) => Record<string, unknown> | undefined)
 >();
+
 const logger = { info: () => {}, error: () => {} };
 ({
   db,
@@ -555,6 +623,7 @@ const logger = { info: () => {}, error: () => {} };
   isAI: (ctx) => ctx.userId === "agent",
   rest: { webhooks: { maxSubscriptionWebhookLifetimeSeconds: 60 } },
 }) satisfies Options;
+
 // @ts-expect-error a logger needs info and error
 ({ db, logger: { logger: { info: () => {} } } }) satisfies Options;
 // @ts-expect-error a redactor answers variables

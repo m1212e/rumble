@@ -41,6 +41,7 @@ pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, E
         (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String && *ty != Type::Uuid => {
             let n: Json =
                 s.parse::<i64>().map(Json::from).map_err(|_| Error::new(format!("`{s}` is not a valid id")))?;
+
             from_json(ty, &n)
         }
         _ => from_json(ty, json),
@@ -105,6 +106,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
     if json.is_null() {
         return Ok(Value::Null);
     }
+
     Ok(match ty {
         Type::String | Type::Uuid => match json {
             Json::String(s) => Value::String(s.clone()),

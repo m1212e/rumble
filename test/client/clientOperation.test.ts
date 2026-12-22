@@ -58,6 +58,7 @@ function recordingClient(answer?: () => any) {
     sent.push({ operationString, variables });
     return answer ? answer() : never;
   };
+
   return {
     sent,
     client: { query: record, mutation: record, subscription: record } as any,
@@ -85,12 +86,14 @@ describe("the operation sent", () => {
         children: { __args: { limit: 3 }, id: true },
       },
     });
+
     // the innermost are named first
     expect(squash(operationString)).toBe(
       squash(
         "query ItemsQuery($limit: Int, $limit1: Int, $limit2: Int) { items(limit: $limit2) { id children(limit: $limit) { name children(limit: $limit1) { id } } } }",
       ),
     );
+
     expect(variables).toEqual({ limit: 2, limit1: 3, limit2: 1 });
   });
 
@@ -99,9 +102,11 @@ describe("the operation sent", () => {
       tags: { __args: { limit: 5 } },
       name: false,
     });
+
     expect(squash(operationString)).toBe(
       squash("query ItemsQuery($limit: Int) { items { tags(limit: $limit) } }"),
     );
+
     expect(variables).toEqual({ limit: 5 });
   });
 
@@ -121,6 +126,7 @@ describe("the operation sent", () => {
       schema,
       operationVerb: "subscription",
     });
+
     expect(squash(sent[0]!.operationString)).toBe(
       squash("subscription ItemsSubscription { items { id } }"),
     );
@@ -137,6 +143,7 @@ describe("the operation sent", () => {
     const { variables } = sentQuery("since", {
       __args: { day, at: day, days: [day] },
     });
+
     expect(variables).toEqual({
       day: "2024-03-01",
       at: "2024-03-01T12:30:00.000Z",
@@ -154,6 +161,7 @@ describe("the operation sent", () => {
     expect(() =>
       sentQuery("since", { __args: { limit: Symbol("x") } }),
     ).toThrow("Cannot stringify a symbol to send as gql arg");
+
     expect(() => sentQuery("since", { __args: { limit: () => 1 } })).toThrow(
       "Cannot stringify a function to send as gql arg",
     );
@@ -169,6 +177,7 @@ describe("results", () => {
       client,
       schema,
     });
+
     const seen: unknown[] = [];
     result.subscribe((v: unknown) => seen.push(v));
     subject.next({ data: { count: 3 } });
@@ -182,6 +191,7 @@ describe("results", () => {
     const { client } = recordingClient(() =>
       fromValue({ data: { items: null } }),
     );
+
     expect(
       await makeGraphQLQueryRequest({
         queryName: "items",
@@ -203,10 +213,13 @@ describe("results", () => {
       operationVerb: "subscription",
       forceReactivity: true,
     });
+
     subject.next({ data: { items: [{ id: "1" }] } });
+
     const result = await promise;
     expect(Array.isArray(result)).toBe(false);
     expect(typeof result.subscribe).toBe("function");
+
     const seen: unknown[] = [];
     const stop = result.subscribe((v: any) => seen.push(v?.[0]?.id));
     subject.next({ data: { items: [{ id: "2" }] } });
@@ -229,12 +242,15 @@ describe("mutations", () => {
     const { client, sent } = recordingClient(() =>
       fromValue({ data: { rename: { id: "1", name: "b" } } }),
     );
+
     expect(await rename(client)).toEqual({ id: "1", name: "b" });
+
     expect(squash(sent[0]!.operationString)).toBe(
       squash(
         "mutation RenameMutation($id: ID!, $name: String!) { rename(id: $id, name: $name) { id name } }",
       ),
     );
+
     expect(sent[0]!.variables).toEqual({ id: "1", name: "b" });
   });
 
@@ -248,6 +264,7 @@ describe("mutations", () => {
     const { client } = recordingClient(() =>
       fromValue({ data: { rename: { id: "1", name: "c" } } }),
     );
+
     const result = rename(client);
     const seen: unknown[] = [];
     result.subscribe((v: unknown) => seen.push(v));
@@ -269,13 +286,16 @@ describe("mutations run once", () => {
           return fromValue({ data: { rename: { id: "1", name: "b" } } });
         }),
     } as any;
+
     const result: any = makeGraphQLMutationRequest({
       mutationName: "rename",
       input: { __args: { id: "1", name: "b" }, id: true },
       client,
       schema,
     });
+
     await result;
+
     const stop = result.subscribe(() => {});
     await tick();
     stop();
@@ -306,9 +326,11 @@ describe("nativeDateExchange", () => {
         },
       },
     ]);
+
     expect(result.data.day).toEqual(new Date("2024-03-01"));
     expect(result.data.at).toEqual(new Date("2024-03-01T12:30:00.000Z"));
     expect(result.data.offset).toEqual(new Date("2024-03-01T10:30:00.000Z"));
+
     expect(result.data.list[0].when).toEqual(
       new Date("2024-03-01T12:30:00.000Z"),
     );
@@ -326,6 +348,7 @@ describe("nativeDateExchange", () => {
         },
       },
     ]);
+
     expect(result.data).toEqual({
       name: "2024",
       number: 20240301,

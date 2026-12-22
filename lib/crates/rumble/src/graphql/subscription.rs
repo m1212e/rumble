@@ -9,13 +9,16 @@ use crate::pubsub::{Change, ChangeKind};
 struct Watch {
     /// Every model the selection reads.
     models: HashSet<String>,
+
     /// Models read through a relation whose key is on the related rows
     /// (has many, has one), or limited to some rows: a new or updated row
     /// there may join.
     joinable: HashSet<String>,
+
     /// The model of a root list: whether a row enters is asked of the
     /// database (see `queries::may_enter`).
     list: Option<String>,
+
     /// The row a single query asks for, even while it does not exist.
     single: Option<(String, String)>,
 }
@@ -30,12 +33,14 @@ impl Watch {
     fn read(&mut self, meta: &Meta, model: ModelId, field: SelectionField<'_>) {
         let m = meta.model(model);
         self.models.insert(m.name.clone());
+
         for child in field.selection_set() {
             if let Some(relation) = m.relation(child.name()) {
                 let by_key = relation.target_fields == meta.model(relation.target).primary_key;
                 if !by_key || relation.filter.is_some() {
                     self.joinable.insert(meta.model(relation.target).name.clone());
                 }
+
                 self.read(meta, relation.target, child);
             }
         }
@@ -47,6 +52,7 @@ fn held(meta: &Meta, rows: &[Arc<Row>], into: &mut HashSet<(String, String)>) {
     for row in rows {
         let m = meta.model(row.model);
         into.insert((m.name.clone(), crate::loader::key_text(&row.key(&m.primary_key))));
+
         for related in row.related.values() {
             match related {
                 crate::loader::Related::One(Some(r)) => held(meta, std::slice::from_ref(r), into),
@@ -60,8 +66,10 @@ fn held(meta: &Meta, rows: &[Arc<Row>], into: &mut HashSet<(String, String)>) {
 /// What to do about a change.
 enum Verdict {
     Skip,
+
     /// Run, for this reason.
     Run(&'static str),
+
     /// Run if one of these rows now passes the list's filter.
     Ask(Vec<String>),
 }
@@ -70,23 +78,29 @@ fn verdict(watch: &Watch, held: &HashSet<(String, String)>, change: &Change) -> 
     if !watch.models.contains(&change.model) {
         return Verdict::Skip;
     }
+
     let Some((kind, keys)) = &change.rows else { return Verdict::Run("rows unknown") };
     let holds = |k: &String| held.contains(&(change.model.clone(), k.clone()));
     if keys.iter().any(holds) {
         return Verdict::Run("holds a changed row");
     }
+
     if *kind == ChangeKind::Delete {
         return Verdict::Skip;
     }
+
     if watch.joinable.contains(&change.model) {
         return Verdict::Run("reaches the model through a relation");
     }
+
     if watch.single.as_ref().is_some_and(|(m, k)| *m == change.model && keys.contains(k)) {
         return Verdict::Run("concerns the row it reads");
     }
+
     if watch.list.as_deref() == Some(change.model.as_str()) {
         return Verdict::Ask(keys.clone());
     }
+
     Verdict::Skip
 }
 
@@ -127,6 +141,7 @@ impl<'a> LiveState<'a> {
     /// go to Postgres as one query.
     async fn next_change(&mut self) -> bool {
         use tokio::sync::broadcast::error::RecvError;
+
         let mut asks = Vec::new();
         loop {
             let first = match self.rx.recv().await {
@@ -134,17 +149,21 @@ impl<'a> LiveState<'a> {
                 Err(RecvError::Lagged(_)) => return true,
                 Err(RecvError::Closed) => return false,
             };
+
             if first == Some(false) {
                 continue;
             }
+
             let gathered = self.gather(&mut asks).await;
             let run = first == Some(true) || gathered;
             if run {
                 return true;
             }
+
             let ask = self.ask.clone().expect("lists ask");
             let entered = ask(self.session.clone(), self.field, std::mem::take(&mut asks)).await;
             tracing::debug!(entered, "query subscription probed whether changed rows enter its list");
+
             if entered {
                 return true;
             }
@@ -171,9 +190,11 @@ impl<'a> LiveState<'a> {
     /// `true` when one of those changes needs a run.
     async fn gather(&mut self, asks: &mut Vec<String>) -> bool {
         use tokio::sync::broadcast::error::TryRecvError;
+
         if let (Some(window), Some(sleep)) = (self.session.inner.debounce, &self.session.inner.sleep) {
             sleep(window).await;
         }
+
         let mut run = false;
         loop {
             match self.rx.try_recv() {
@@ -203,6 +224,7 @@ pub(super) fn subscription<'a>(
             Some(key) => watch.single = Some((name, key)),
             None => watch.list = Some(name),
         }
+
         // subscribe before the first run so no change slips through
         let state = LiveState {
             rx: session.inner.pubsub.subscribe(),
@@ -214,20 +236,24 @@ pub(super) fn subscription<'a>(
             ask,
             field,
         };
+
         Ok(futures_util::stream::unfold(state, |mut s| async move {
             if s.index == usize::MAX {
                 return None;
             }
+
             if s.index > 0 {
                 if !s.next_change().await {
                     return None;
                 }
+
                 if let Err(e) = s.session.renew().await {
                     // the caller lost its context: end with the reason
                     s.index = usize::MAX;
                     return Some((Err(gql_err(e)), s));
                 }
             }
+
             let event = crate::telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = s.index);
             let item = tracing::Instrument::instrument((s.run)(s.session.clone(), s.field), event.clone()).await;
             let item = match item {
@@ -241,6 +267,7 @@ pub(super) fn subscription<'a>(
                     Err(e)
                 }
             };
+
             s.index += 1;
             Some((item, s))
         }))
@@ -272,8 +299,10 @@ mod tests {
             list: Some("users".into()),
             single: None,
         };
+
         let held: HashSet<(String, String)> =
             [("users", "u1"), ("posts", "p1"), ("orgs", "o1")].map(|(m, k)| (m.into(), k.into())).into();
+
         let v = |c: Change| run(verdict(&watch, &held, &c));
         assert_eq!(v(Change::any("users")), "run");
         assert_eq!(v(Change::any("comments")), "skip");
@@ -293,6 +322,7 @@ mod tests {
             single: Some(("users".into(), "u5".into())),
             ..Default::default()
         };
+
         // not found yet, then created
         assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u5"]))), "run");
         assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u6"]))), "skip");

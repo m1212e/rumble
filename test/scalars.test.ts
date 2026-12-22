@@ -29,16 +29,19 @@ describe("built-in scalars in GraphQL", async () => {
     },
     resolve: ({ args }) => JSON.stringify(args),
   });
+
   r.queryField("contact", {
     type: "EmailAddress",
     nullable: true,
     args: { raw: "String" },
     resolve: ({ args }) => args.raw,
   });
+
   r.queryField("phones", {
     type: ["PhoneNumber"],
     resolve: () => ["+49 (151) 234-56789", "+4915123456789"],
   });
+
   const run = (query: string, variables?: Record<string, unknown>) =>
     r.execute({ query, variables }, {}) as Promise<any>;
 
@@ -46,7 +49,9 @@ describe("built-in scalars in GraphQL", async () => {
     const res = await run(
       `{ echo(email: "Jane@Example.COM", phone: "+49 (151) 234-56789", name: "  Marie – Claire ") }`,
     );
+
     expect(res.errors).toBeUndefined();
+
     expect(JSON.parse(res.data.echo)).toEqual({
       email: "jane@example.com",
       phone: "+4915123456789",
@@ -58,6 +63,7 @@ describe("built-in scalars in GraphQL", async () => {
     const res = await run(`query ($e: EmailAddress) { echo(email: $e) }`, {
       e: "A@B.DE",
     });
+
     expect(JSON.parse(res.data.echo)).toEqual({ email: "a@b.de" });
   });
 
@@ -68,10 +74,12 @@ describe("built-in scalars in GraphQL", async () => {
 
   test("outputs are normalized and checked", async () => {
     expect((await run(`{ contact(raw: "X@Y.Z") }`)).data.contact).toBe("x@y.z");
+
     expect((await run(`{ phones }`)).data.phones).toEqual([
       "+4915123456789",
       "+4915123456789",
     ]);
+
     const bad = await run(`{ contact(raw: "nope") }`);
     expect(bad.errors[0].message).toMatch(/Invalid email address/);
   });
@@ -81,6 +89,7 @@ describe("built-in scalars in GraphQL", async () => {
     for (const name of ["EmailAddress", "PhoneNumber", "PersonName"]) {
       expect(sdl).toContain(`scalar ${name}`);
     }
+
     expect(sdl).toContain("input AddressInput");
     expect(sdl).toContain("type Address");
   });

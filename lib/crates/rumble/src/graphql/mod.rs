@@ -33,6 +33,7 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
     if config.search.is_none() {
         return Ok(out);
     }
+
     for object in &config.objects {
         let m = meta.model(object.model);
         let searchable = |c: &crate::meta::ColumnMeta| c.text && !c.list;
@@ -43,27 +44,32 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
                 if names.is_empty() {
                     return Err(Error::new(format!("search on `{}` names no columns; turn it off instead", m.name)));
                 }
+
                 names
                     .iter()
                     .map(|n| {
                         let c = m.column(n).ok_or_else(|| {
                             Error::new(format!("search on `{}` names `{n}`, which it does not have", m.name))
                         })?;
+
                         if !searchable(c) {
                             return Err(Error::new(format!(
                                 "search on `{}` names `{n}`, which is not a text column",
                                 m.name
                             )));
                         }
+
                         Ok(c.index)
                     })
                     .collect::<Result<_, _>>()?
             }
         };
+
         if !columns.is_empty() {
             out.insert(object.model, columns);
         }
     }
+
     Ok(out)
 }
 
@@ -77,6 +83,7 @@ fn search_types(m: &ModelMeta, type_name: &str, columns: &[usize]) -> (Enum, Inp
     for c in columns {
         e = e.item(m.columns[*c].name.clone());
     }
+
     let input = InputObject::new(search_name(type_name))
         .description("Finds rows similar to `term`, closest first")
         .field(InputValue::new("term", TypeRef::named_nn(TypeRef::STRING)))
@@ -84,8 +91,10 @@ fn search_types(m: &ModelMeta, type_name: &str, columns: &[usize]) -> (Enum, Inp
             InputValue::new("fields", TypeRef::named_nn_list(fields))
                 .description("Only these columns; all searchable columns without"),
         );
+
     (e, input)
 }
+
 pub fn plural(name: &str) -> String {
     pluralizer::pluralize(name, 2, false)
 }
@@ -108,9 +117,11 @@ pub fn type_ref(ty: &str) -> TypeRef {
     if let Some(inner) = ty.strip_suffix('!') {
         return TypeRef::NonNull(Box::new(type_ref(inner)));
     }
+
     if let Some(inner) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         return TypeRef::List(Box::new(type_ref(inner)));
     }
+
     TypeRef::Named(ty.to_string().into())
 }
 
@@ -119,6 +130,7 @@ pub(crate) const INTERNAL: &str = "rumbleInternal";
 
 fn gql_err(e: Error) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
+
     let mut err = async_graphql::Error::new(e.message().to_string());
     if e.is_internal() {
         err = err.extend_with(|_, ext| {
@@ -126,9 +138,11 @@ fn gql_err(e: Error) -> async_graphql::Error {
             ext.set("code", "INTERNAL_SERVER_ERROR");
         });
     }
+
     if let Some(code) = e.code() {
         err = err.extend_with(|_, ext| ext.set("code", code));
     }
+
     err
 }
 
@@ -178,6 +192,7 @@ fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
     } else {
         (TypeRef::named(t), TypeRef::named_nn_list(t))
     };
+
     let mut o = InputObject::new(&name)
         .field(InputValue::new("eq", value.clone()))
         .field(InputValue::new("ne", value.clone()))
@@ -185,6 +200,7 @@ fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
         .field(InputValue::new("notIn", values))
         .field(InputValue::new("isNull", TypeRef::named(TypeRef::BOOLEAN)))
         .field(InputValue::new("isNotNull", TypeRef::named(TypeRef::BOOLEAN)));
+
     if list {
         for op in ["arrayContains", "arrayContained", "arrayOverlaps"] {
             o = o.field(InputValue::new(op, value.clone()));
@@ -195,12 +211,14 @@ fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
                 o = o.field(InputValue::new(op, value.clone()));
             }
         }
+
         if kind == ScalarKind::String {
             for op in ["like", "ilike", "notLike", "notIlike"] {
                 o = o.field(InputValue::new(op, TypeRef::named(TypeRef::STRING)));
             }
         }
     }
+
     o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("NOT", TypeRef::named(&name)))
@@ -220,6 +238,7 @@ fn relation_args(mut field: Field, target: &str, many: bool, search: bool) -> Fi
     for input in list_inputs(target, many, search) {
         field = field.argument(input);
     }
+
     field
 }
 
@@ -228,13 +247,16 @@ fn list_inputs(target: &str, many: bool, search: bool) -> Vec<InputValue> {
         InputValue::new("where", TypeRef::named(where_name(target))),
         InputValue::new("orderBy", TypeRef::named(order_name(target))),
     ];
+
     if many {
         inputs.push(InputValue::new("limit", TypeRef::named(TypeRef::INT)));
         inputs.push(InputValue::new("offset", TypeRef::named(TypeRef::INT)));
+
         if search {
             inputs.push(InputValue::new("search", TypeRef::named(search_name(target))));
         }
     }
+
     inputs
 }
 
@@ -254,6 +276,7 @@ fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {
         Output::Model { model, list, nullable } => {
             let name =
                 names.ty(*model).ok_or_else(|| Error::new("a custom field returns a model that has no object type"))?;
+
             match (list, nullable) {
                 (true, false) => TypeRef::named_nn_list_nn(name),
                 (true, true) => TypeRef::named_nn_list(name),
@@ -274,11 +297,13 @@ fn custom_args(
         serde_json::Value::Object(map) => map,
         _ => Default::default(),
     };
+
     for (name, ty) in arg_types {
         if let Some(v) = map.remove(name) {
             map.insert(name.clone(), types.parse(ty, v).map_err(gql_err)?);
         }
     }
+
     Ok(serde_json::Value::Object(map))
 }
 
@@ -295,11 +320,13 @@ async fn custom_output(
         Output::Type(ty) => return types.output(ty, result).map_err(gql_err),
         Output::Model { model, list, .. } => (*model, *list),
     };
+
     let items: Vec<serde_json::Value> = match result {
         serde_json::Value::Null => vec![],
         serde_json::Value::Array(items) if list => items,
         other => vec![other],
     };
+
     let keys = items.iter().map(|i| session.key_of_json(model, i)).collect::<Result<Vec<_>, _>>().map_err(gql_err)?;
     let rows = session.read_by_keys(model, keys, Some(&field)).await.map_err(gql_err)?;
     if list {
@@ -320,8 +347,10 @@ fn with_args<F: FieldLike>(
         if let Some((_, text)) = arg_descriptions.iter().find(|(n, _)| n == name) {
             input = input.description(text.clone());
         }
+
         field = field.arg(input);
     }
+
     match description {
         Some(d) => field.describe(d.clone()),
         None => field,
@@ -338,6 +367,7 @@ impl FieldLike for Field {
     fn arg(self, input: InputValue) -> Self {
         self.argument(input)
     }
+
     fn describe(self, text: String) -> Self {
         self.description(text)
     }
@@ -347,6 +377,7 @@ impl FieldLike for SubscriptionField {
     fn arg(self, input: InputValue) -> Self {
         self.argument(input)
     }
+
     fn describe(self, text: String) -> Self {
         self.description(text)
     }
@@ -361,17 +392,21 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
     let arg_types = def.args.clone();
     let field = Field::new(def.name.clone(), ty, move |ctx| {
         let (resolve, output, types, arg_types) = (resolve.clone(), output.clone(), types.clone(), arg_types.clone());
+
         FieldFuture::new(async move {
             let session = session(&ctx)?.clone();
             let row = if on_object { Some(row(&ctx)?.0.clone()) } else { None };
             let parent = row.as_ref().map(|r| r.to_json(session.meta()));
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
+
             let result =
                 resolve(ResolveParams { session: session.clone(), parent, row, args }).await.map_err(gql_err)?;
+
             custom_output(&session, &output, &types, result, ctx.field()).await
         })
     });
+
     Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
 }
 
@@ -385,21 +420,27 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
     let field = SubscriptionField::new(def.name.clone(), ty, move |ctx| {
         let (subscribe, output, types, arg_types) =
             (subscribe.clone(), output.clone(), types.clone(), arg_types.clone());
+
         SubscriptionFieldFuture::new(async move {
             use futures_util::StreamExt;
+
             let session = session(&ctx)?.clone();
             let field = ctx.ctx.field();
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
+
             let events = subscribe(ResolveParams { session: session.clone(), parent: None, row: None, args });
+
             Ok(events
                 .enumerate()
                 .then(move |(index, event)| {
                     let (session, output, types) = (session.clone(), output.clone(), types.clone());
+
                     async move {
                         if index > 0 {
                             session.renew().await.map_err(gql_err)?;
                         }
+
                         let value = event.map_err(gql_err)?;
                         Ok(custom_output(&session, &output, &types, value, field).await?.unwrap_or(FieldValue::NULL))
                     }
@@ -410,10 +451,12 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
                     if let Some(Err(_)) = &out {
                         *failed = true;
                     }
+
                     futures_util::future::ready(out)
                 }))
         })
     });
+
     Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
 }
 
@@ -425,6 +468,7 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
         if custom.contains(column.name.as_str()) || column.name.starts_with("__") {
             continue;
         }
+
         let index = column.index;
         let kind = column.kind;
         let nullable = column.nullable;
@@ -435,12 +479,15 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                 Ok(r) => &r.0,
                 Err(e) => return FieldFuture::new(async move { Err::<Option<FieldValue>, _>(e) }),
             };
+
             if !row.is_hidden(index) {
                 return FieldFuture::Value(Some(FieldValue::value(crate::value::to_gql_as(&row.values[index], kind))));
             }
+
             if nullable {
                 return FieldFuture::Value(None);
             }
+
             let denied = denied.to_string();
             FieldFuture::new(async move { Err::<Option<FieldValue>, _>(gql_err(Error::forbidden(denied))) })
         }));
@@ -450,14 +497,17 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
         if custom.contains(relation.name.as_str()) || relation.name.starts_with("__") {
             continue;
         }
+
         let Some(target) = names.ty(relation.target) else {
             continue;
         };
+
         let rel = relation.clone();
         let meta = meta.clone();
         let field = Field::new(relation.name.clone(), relation_type(target, relation), move |ctx| {
             let rel = rel.clone();
             let meta = meta.clone();
+
             FieldFuture::new(async move {
                 let parent = &row(&ctx)?.0;
                 let key = ctx.field().alias().unwrap_or(ctx.field().name()).to_string();
@@ -475,20 +525,24 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
                         rows.remove(0).related.remove(&key).unwrap()
                     }
                 };
+
                 Ok(match related {
                     Related::Many(rows) => Some(rows_value(rows)),
                     Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
                 })
             })
         });
+
         let field = relation_args(field, target, relation.many, names.search.contains_key(&relation.target))
             .description(format!("Get the {} related to this {}", relation.name, singular(&m.name)));
+
         object = object.field(field);
     }
 
     for def in &config.fields {
         object = object.field(custom_field(def, names, true)?);
     }
+
     Ok(object)
 }
 
@@ -498,11 +552,13 @@ fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> In
     for c in &m.columns {
         o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(meta, c.kind, c.list))));
     }
+
     for r in m.relations.iter().filter(|r| !r.name.starts_with("__")) {
         if let Some(t) = names.ty(r.target) {
             o = o.field(InputValue::new(r.name.clone(), TypeRef::named(where_name(t))));
         }
     }
+
     o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("NOT", TypeRef::named(&name)))
@@ -513,6 +569,7 @@ fn order_input(m: &ModelMeta, type_name: &str) -> InputObject {
     for c in &m.columns {
         o = o.field(InputValue::new(c.name.clone(), TypeRef::named("SortingParameter")));
     }
+
     o
 }
 
@@ -522,10 +579,12 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         search: search_columns(&meta, config)?,
         types_host: Arc::new(config.types.clone()),
     };
+
     let has_mutation = !config.mutation_fields.is_empty();
     let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
     let mut builder =
         Schema::build("Query", has_mutation.then_some("Mutation"), has_subscription.then_some("Subscription"));
+
     builder = register_shared_types(builder, &meta, config, &names);
     builder = register_model_types(builder, &meta, config, &names)?;
 
@@ -536,30 +595,37 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         query = query.field(fields.list).field(fields.single);
         subscription = subscription.field(fields.list_subscription).field(fields.single_subscription);
     }
+
     for c in &config.counts {
         query = query.field(queries::count_query(&meta, c, &names));
     }
+
     for def in &config.query_fields {
         query = query.field(custom_field(def, &names, false)?);
     }
+
     if config.queries.is_empty() && config.counts.is_empty() && config.query_fields.is_empty() {
         return Err(Error::new(
             "the schema has no queries; GraphQL needs at least one (add one with query() or queryField())",
         ));
     }
+
     builder = builder.register(query);
 
     if has_subscription {
         for def in &config.subscription_fields {
             subscription = subscription.field(subscription_field(def, &names)?);
         }
+
         builder = builder.register(subscription);
     }
+
     if has_mutation {
         let mut mutation = Object::new("Mutation");
         for def in &config.mutation_fields {
             mutation = mutation.field(custom_field(def, &names, false)?);
         }
+
         builder = builder.register(mutation);
     }
 
@@ -583,15 +649,18 @@ fn register_shared_types(
         .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text"))
         .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"))
         .register(Scalar::new("BigInt").description("A 64 bit integer"));
+
     let (scalars, inputs, objects, enums) = names.types_host.schema_types();
     builder = scalars.into_iter().fold(builder, SchemaBuilder::register);
     builder = inputs.into_iter().fold(builder, SchemaBuilder::register);
     builder = objects.into_iter().fold(builder, SchemaBuilder::register);
     builder = enums.into_iter().fold(builder, SchemaBuilder::register);
+
     for e in &meta.enums {
         let gql = e.values.iter().fold(Enum::new(&e.name), |gql, v| gql.item(v.clone()));
         builder = builder.register(gql);
     }
+
     // built-in scalars always get a filter, other column types when used
     let mut filters: Vec<(ScalarKind, bool)> = ScalarKind::BUILT_IN.iter().map(|k| (*k, false)).collect();
     for object in &config.objects {
@@ -601,6 +670,7 @@ fn register_shared_types(
             }
         }
     }
+
     filters.into_iter().fold(builder, |b, (kind, list)| b.register(scalar_filter(meta, kind, list)))
 }
 
@@ -617,11 +687,13 @@ fn register_model_types(
             .register(object_type(meta, m, object, names)?)
             .register(where_input(meta, m, names, &object.type_name))
             .register(order_input(m, &object.type_name));
+
         if let Some(columns) = names.search.get(&object.model) {
             let (e, input) = search_types(m, &object.type_name, columns);
             builder = builder.register(e).register(input);
         }
     }
+
     Ok(builder)
 }
 
@@ -629,14 +701,18 @@ fn apply_limits(mut builder: SchemaBuilder, limits: &Limits) -> SchemaBuilder {
     if let Some(n) = limits.max_depth {
         builder = builder.limit_depth(n);
     }
+
     if let Some(n) = limits.max_complexity {
         builder = builder.limit_complexity(n);
     }
+
     if let Some(n) = limits.max_directives {
         builder = builder.limit_directives(n);
     }
+
     if !limits.introspection {
         builder = builder.disable_introspection().disable_suggestions();
     }
+
     builder.extension(crate::guard::Guard { max_tokens: limits.max_tokens, max_aliases: limits.max_aliases })
 }

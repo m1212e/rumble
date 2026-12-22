@@ -14,6 +14,7 @@ pub enum Output {
     /// A GraphQL type by name, e.g. `String!` or `[Int!]!`. Resolvers return
     /// its value as JSON.
     Type(String),
+
     /// Rows of a model. Resolvers return the rows (or their primary keys);
     /// rumble reads them again through the caller's read abilities, so
     /// nested selections and column masks work as for generated fields.
@@ -22,10 +23,13 @@ pub enum Output {
 
 pub struct ResolveParams {
     pub session: Arc<Session>,
+
     /// The parent row as JSON, for fields on object types.
     pub parent: Option<serde_json::Value>,
+
     /// The parent row as loaded, with its column mask.
     pub row: Option<Arc<crate::loader::Row>>,
+
     pub args: serde_json::Value,
 }
 
@@ -44,8 +48,10 @@ pub struct SubscriptionDef {
     pub name: String,
     pub output: Output,
     pub args: Vec<(String, String)>,
+
     /// Argument name and description.
     pub arg_descriptions: Vec<(String, String)>,
+
     pub description: Option<String>,
     pub subscribe: Subscriber,
 }
@@ -54,12 +60,16 @@ pub struct SubscriptionDef {
 pub struct CustomField {
     pub name: String,
     pub output: Output,
+
     /// Argument name and GraphQL type, e.g. `("id", "ID!")`.
     pub args: Vec<(String, String)>,
+
     /// Argument name and description.
     pub arg_descriptions: Vec<(String, String)>,
+
     pub description: Option<String>,
     pub resolve: Resolver,
+
     /// Offers a mutation to AI agents as an MCP tool, without turning on
     /// every mutation (`mcp.mutations`).
     pub mcp: bool,
@@ -72,6 +82,7 @@ pub struct ObjectConfig {
     pub model: ModelId,
     pub type_name: String,
     pub fields: Vec<CustomField>,
+
     /// The columns the `search` argument looks at.
     pub search: SearchColumns,
 }
@@ -106,8 +117,10 @@ pub enum SearchColumns {
     /// Every text column.
     #[default]
     Text,
+
     /// No search argument for this model.
     Off,
+
     /// Only these columns.
     Only(Vec<String>),
 }
@@ -127,8 +140,10 @@ pub struct QueryConfig {
     pub model: ModelId,
     pub list_name: Option<String>,
     pub single_name: Option<String>,
+
     /// The action the list query checks; `read` by default.
     pub list_action: Option<String>,
+
     /// The action the single query checks; `read` by default.
     pub read_action: Option<String>,
 }
@@ -186,6 +201,7 @@ impl CountConfig {
             let allowed = allowed.clone();
             Box::pin(async move { Ok(crate::typed::context::<C>(&ctx).map(|c| allowed(c)).unwrap_or(false)) })
         }));
+
         self
     }
 }
@@ -207,9 +223,12 @@ pub struct SchemaConfig {
     pub mutation_fields: Vec<CustomField>,
     pub subscription_fields: Vec<SubscriptionDef>,
     pub errors: ErrorConfig,
+
     /// Scalars, input and object types for custom fields.
     pub types: crate::types::Types,
+
     pub limits: Limits,
+
     /// `None` turns search off.
     pub search: Option<Search>,
 }
@@ -219,6 +238,7 @@ pub struct SchemaConfig {
 pub struct ErrorConfig {
     /// Replaces the message of internal errors with "Unexpected error.".
     pub mask: bool,
+
     /// Sees every internal error, e.g. to log it.
     pub report: Option<Arc<dyn Fn(&Error) + Send + Sync>>,
 }
@@ -236,31 +256,39 @@ pub struct Limits {
     /// Deepest allowed selection, counting every field (leaves included).
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_depth: Option<usize>,
+
     /// Highest allowed complexity (one point per field).
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_complexity: Option<usize>,
+
     /// Most directives allowed on one field.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_directives: Option<usize>,
+
     /// Most aliases in one document, so a request can't ask for the same
     /// expensive field many times over.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_aliases: Option<usize>,
+
     /// Most tokens in one document, checked before it is parsed.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_tokens: Option<usize>,
+
     /// Largest request body (and WebSocket message) in bytes; larger ones
     /// get 413. Default 1 MiB.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub max_body_bytes: Option<usize>,
+
     /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
     /// over REST). Mutations and subscriptions are not cut. Default 30 s.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub query_timeout_ms: Option<u64>,
+
     /// WebSocket clients must send `connection_init` within this time, or
     /// the socket closes with 4408. Default 3 s.
     #[cfg_attr(feature = "ts", tsify(optional, type = "number | null"))]
     pub connection_init_timeout_ms: Option<u64>,
+
     /// Answers introspection queries (the schema, for tools and explorers)
     /// and suggests field names in errors.
     #[serde(skip)]
