@@ -169,6 +169,18 @@ impl JsOptions {
     }
 }
 
+/// The options that are data. Read as JSON, which leaves out nested fields
+/// that are `undefined` (they mean the default) or functions.
+pub fn data(options: &JsValue) -> Result<rumble::Options, JsValue> {
+    let mut data = serde_json::to_value(rumble::Options::default()).map_err(err)?;
+
+    for (name, value) in data.as_object_mut().into_iter().flatten() {
+        *value = js_to_json(&Reflect::get(options, &JsValue::from_str(name))?)?;
+    }
+
+    serde_json::from_value(data).map_err(err)
+}
+
 /// Whether `NODE_ENV` is `development`, where the runtime has it.
 fn in_development() -> bool {
     ["process", "env", "NODE_ENV"]

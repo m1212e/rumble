@@ -137,7 +137,13 @@ export function pgDriver(client: PgLike): Driver {
 
 /** Picks a driver for a drizzle instance, a pg client or a driver. */
 export function toDriver(db: any): Driver {
-  if (db && typeof db.query === "function" && db.query.length >= 3) {
+  // pg's `query` takes three parameters too, but its clients emit events
+  if (
+    db &&
+    typeof db.query === "function" &&
+    db.query.length >= 3 &&
+    typeof db.on !== "function"
+  ) {
     return db as Driver;
   }
 

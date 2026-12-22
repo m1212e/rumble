@@ -170,12 +170,7 @@ describe("toDriver", () => {
     ]);
   });
 
-  // BUG: lib/ts/driver.ts:115 tells a driver by `query.length >= 3`, but
-  // pg's Pool and Client `query(text, values, callback)` have three
-  // parameters too: a bare pool is taken for a driver and the engine's
-  // `returning` flag reaches pg as its callback. Unreachable through
-  // `rumble()` today (it needs a drizzle instance), latent for `toDriver`.
-  test.failing("a pg pool is wrapped", async () => {
+  test("a pg pool is wrapped", async () => {
     const driver = toDriver(pool);
     expect(driver).not.toBe(pool as any);
     expect(await driver.query("select 2", [], true)).toEqual([[2]]);

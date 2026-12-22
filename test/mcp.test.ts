@@ -348,6 +348,17 @@ describe("mcp", () => {
   });
 });
 
+test("options set to undefined mean the default", async () => {
+  const db = await makeDBForTest(DDL, relations);
+  await rumble({
+    db,
+    mcp: { allowedOrigins: undefined, path: undefined },
+    rest: { basePath: undefined, webhooks: { send: undefined } },
+    limits: { maxDepth: undefined },
+    cors: undefined,
+  });
+});
+
 describe("mcp safety at the door", () => {
   const tools = (
     r: { handle(req: Request): Promise<Response> },

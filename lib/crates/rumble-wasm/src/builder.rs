@@ -229,7 +229,7 @@ pub fn create_builder(
     runtime::spawn(async move {
         let catalog = Catalog::from_json(&catalog).map_err(err)?;
         // one object, read as its data and as its callbacks
-        let data: rumble::Options = serde_wasm_bindgen::from_value(options.clone())?;
+        let data = options::data(&options)?;
         let options: JsOptions = serde_wasm_bindgen::from_value(options)?;
         // writes run in transactions when the driver can hold a
         // connection for one (`begin`); a single shared connection can't
