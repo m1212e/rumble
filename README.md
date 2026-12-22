@@ -39,7 +39,7 @@ to one query per relation level and records a `rumble.plan.fallback` span.
 
 ```ts
 import { drizzle } from "drizzle-orm/node-postgres";
-import { serve } from "srvx";
+import { serve } from "crossws/server";
 import { rumble } from "@m1212e/rumble";
 
 const db = drizzle({ client: pool, relations });
@@ -85,8 +85,8 @@ r.mutationField("rename", {
   },
 });
 
-// GraphQL (GET/POST), SSE subscriptions, GraphiQL, REST
-serve({ port: 3000, fetch: r.handle });
+// GraphQL (GET/POST), SSE and WebSocket subscriptions, GraphiQL, REST
+serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 ```
 
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
@@ -157,8 +157,11 @@ serve({ port: 3000, fetch: r.handle });
   [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
   `serve({ fetch: r.handle })`. In Express, mount it before body parsers:
   `app.use(toNodeHandler(r.handle))`, from `srvx/node`.
-- **WebSockets** (`graphql-transport-ws`): `r.handleWebSocket(socket, request)`
-  for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
+- **WebSockets** (`graphql-transport-ws`): `r.websocketHooks` are hooks for
+  [crossws](https://crossws.h3.dev), which serves them next to HTTP:
+  `serve({ fetch: r.handle, websocket: r.websocketHooks })` from
+  `crossws/server` (install `crossws` and `srvx`). To wire sockets yourself
+  use `r.handleWebSocket(socket, request)` for standard sockets (Deno, Cloudflare, `ws`), or `r.websocket({ send, close }, request)`
   for servers with socket handlers. The context gets the client's
   `connectionParams`.
 - **REST** (`rest: true` or `rest: { basePath, relationDepth, webhooks }`):

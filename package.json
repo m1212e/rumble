@@ -89,6 +89,7 @@
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
+    "crossws": "^0.4.17",
     "drizzle-kit": "1.0.0-rc.6",
     "drizzle-orm": "1.0.0-rc.6",
     "drizzle-seed": "1.0.0-rc.5",

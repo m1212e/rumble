@@ -36,6 +36,13 @@ type WebSocketLike = {
   addEventListener(type: "close", listener: () => void): void;
 };
 
+/** What we use of a crossws `Peer`, so crossws stays optional. */
+type WebSocketPeer = {
+  request?: Request;
+  send(data: string): unknown;
+  close(code?: number, reason?: string): void;
+};
+
 type ContextExtra<Event> = {
   event?: Event;
   connectionParams?: Record<string, unknown>;
@@ -213,5 +220,35 @@ export function createTransport<Ctx, Event>(
     socket.addEventListener("close", () => conn.close());
   }
 
-  return { execute, handle, subscribe, websocket, handleWebSocket };
+  const connections = new WeakMap<
+    WebSocketPeer,
+    ReturnType<typeof websocket>
+  >();
+  const websocketHooks = {
+    upgrade(request: Request) {
+      const offered = request.headers.get("sec-websocket-protocol") ?? "";
+      // browsers drop the connection when the server picks none of their offers
+      return offered.split(",").some((p) => p.trim() === WEBSOCKET_PROTOCOL)
+        ? { protocol: WEBSOCKET_PROTOCOL }
+        : undefined;
+    },
+    open(peer: WebSocketPeer) {
+      connections.set(peer, websocket(peer, peer.request));
+    },
+    message(peer: WebSocketPeer, message: { text(): string }) {
+      connections.get(peer)?.message(message.text());
+    },
+    close(peer: WebSocketPeer) {
+      connections.get(peer)?.close();
+    },
+  };
+
+  return {
+    execute,
+    handle,
+    subscribe,
+    websocket,
+    handleWebSocket,
+    websocketHooks,
+  };
 }

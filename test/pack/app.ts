@@ -1,5 +1,6 @@
 // Type-checks against the published .d.ts files.
 import { RumbleError, rumble } from "@m1212e/rumble";
+import { serve } from "crossws/server";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
@@ -24,6 +25,7 @@ export async function setup() {
     .when(({ userId }) => r.fields.person.id.eq(userId));
   r.implementObject({ table: "person" });
   const handler: (req: Request) => Promise<Response> = r.handle;
+  serve({ manual: true, fetch: r.handle, websocket: r.websocketHooks });
   return { handler, error: new RumbleError("no", { code: "FORBIDDEN" }) };
 }
 

@@ -346,8 +346,14 @@ export async function rumble<
     return e;
   };
 
-  const { execute, handle, subscribe, websocket, handleWebSocket } =
-    createTransport<Ctx, Event>(build, options.context);
+  const {
+    execute,
+    handle,
+    subscribe,
+    websocket,
+    handleWebSocket,
+    websocketHooks,
+  } = createTransport<Ctx, Event>(build, options.context);
 
   async function clientCreator(
     config: Omit<ClientOptions, "schema" | "rumbleImportPath"> & {
@@ -535,6 +541,18 @@ export async function rumble<
      * ```
      */
     handleWebSocket,
+    /**
+     * Serves the API over WebSockets with [crossws](https://crossws.h3.dev),
+     * on every runtime it supports.
+     *
+     * @example
+     * ```ts
+     * import { serve } from "crossws/server";
+     *
+     * serve({ fetch: r.handle, websocket: r.websocketHooks });
+     * ```
+     */
+    websocketHooks,
     /**
      * Tells subscriptions that a table changed outside rumble, e.g. after raw
      * SQL. Prefer `updated`, `inserted` or `deleted` when you know the rows.

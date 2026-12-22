@@ -1,10 +1,10 @@
 // A plain Node consumer of the packed package.
-import { rumble } from "@m1212e/rumble";
+import { rumble, WEBSOCKET_PROTOCOL } from "@m1212e/rumble";
+import { serve } from "crossws/server";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import pgClient from "pg";
-import { serve } from "srvx";
 
 const url =
   process.env.DATABASE_URL ??
@@ -36,8 +36,14 @@ const res = await r.handle(
 const body = await res.json();
 if (body.data?.person?.name !== "Ada")
   throw new Error(`unexpected answer ${JSON.stringify(body)}`);
-// served by srvx; a subscription stops with its client
-const server = serve({ port: 0, silent: true, fetch: r.handle });
+// served by crossws; a subscription stops with its client, over SSE and
+// over a WebSocket
+const server = serve({
+  port: 0,
+  silent: true,
+  fetch: r.handle,
+  websocket: r.websocketHooks,
+});
 await server.ready();
 const post = (query, init) =>
   fetch(new URL("/graphql", server.url), {
@@ -58,10 +64,39 @@ const events = await post('subscription { person(id: "p1") { name } }', {
 await events.body.getReader().read();
 if (r.activeSubscriptions() !== 1) throw new Error("no subscription");
 abort.abort();
-for (let i = 0; r.activeSubscriptions() > 0; i++) {
-  if (i > 100) throw new Error("the subscription outlived its client");
-  await new Promise((done) => setTimeout(done, 20));
-}
+const stopped = async () => {
+  for (let i = 0; r.activeSubscriptions() > 0; i++) {
+    if (i > 100) throw new Error("the subscription outlived its client");
+    await new Promise((done) => setTimeout(done, 20));
+  }
+};
+await stopped();
+const socket = new WebSocket(
+  new URL("/graphql", server.url.replace("http", "ws")),
+  WEBSOCKET_PROTOCOL,
+);
+const row = await new Promise((resolve, reject) => {
+  setTimeout(() => reject(new Error("no answer over the WebSocket")), 5000);
+  socket.onerror = () => reject(new Error("the WebSocket failed"));
+  socket.onopen = () => socket.send('{"type":"connection_init"}');
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.type === "connection_ack")
+      socket.send(
+        JSON.stringify({
+          id: "1",
+          type: "subscribe",
+          payload: { query: 'subscription { person(id: "p1") { name } }' },
+        }),
+      );
+    else resolve(message);
+  };
+});
+if (row.payload?.data?.person?.name !== "Ada")
+  throw new Error(`unexpected message ${JSON.stringify(row)}`);
+if (r.activeSubscriptions() !== 1) throw new Error("no subscription");
+socket.close();
+await stopped();
 await server.close(true);
 // the docs pages' files ship in the package
 const page = await r.handle(
