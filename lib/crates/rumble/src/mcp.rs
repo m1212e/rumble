@@ -21,7 +21,23 @@
 //! Speaks protocol 2026-07-28 (stateless, `server/discover`) and the
 //! `initialize` based versions before it. Answers with JSON; only
 //! `subscriptions/listen` (2026-07-28) streams, as server-sent events.
+//!
+//! The messages are the types of the official SDK ([`rmcp::model`]), so a
+//! changed protocol shows up as a compile error or a failing test. The
+//! transport is our own: the SDK's needs a tokio runtime, which wasm lacks.
 
+use rmcp::model::{
+    CacheScope, CallToolRequestMethod, CallToolRequestParams, CallToolResult, ConstString, ContentBlock,
+    DiscoverRequestMethod, DiscoverResult, ErrorCode, ErrorData, Implementation, InitializeRequestParams,
+    InitializeResult, InitializeResultMethod, ListResourceTemplatesRequestMethod, ListResourceTemplatesResult,
+    ListResourcesRequestMethod, ListResourcesResult, ListToolsRequestMethod, ListToolsResult, MetaObject,
+    NotificationMetaObject, PingRequestMethod, ProtocolVersion, ReadResourceRequestMethod, ReadResourceRequestParams,
+    ReadResourceResult, RequestId, RequestMetaObject, ResourceContents, ResourceTemplate, ResourceUpdatedNotification,
+    ResourceUpdatedNotificationParam, ResourcesCapability, ServerCapabilities, ServerJsonRpcMessage, ServerResult,
+    SubscriptionFilter, SubscriptionsAcknowledgedNotification, SubscriptionsAcknowledgedNotificationParams,
+    SubscriptionsListenRequestMethod, SubscriptionsListenRequestParams, SubscriptionsListenResult, Tool,
+    ToolAnnotations, ToolsCapability,
+};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{HttpRequest, HttpResponse};
@@ -29,10 +45,14 @@ use crate::rest::{Kind, Route, named, named_schema, type_schema};
 use crate::{Ctx, Engine, Error};
 
 /// Protocol versions without the `initialize` handshake.
-const MODERN: &[&str] = &["2026-07-28"];
+const MODERN: &[ProtocolVersion] = &[ProtocolVersion::V_2026_07_28];
 /// Versions with the handshake, newest first.
-const LEGACY: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
-const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const LEGACY: &[ProtocolVersion] =
+    &[ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_03_26];
+/// How long clients may keep the lists of tools and resources.
+const LIST_TTL_MS: u64 = 60_000;
+/// A request without a valid caller.
+const CONTEXT_FAILED: ErrorCode = ErrorCode(-32000);
 
 /// The MCP endpoint.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -221,14 +241,12 @@ pub fn is_metadata_path(config: &McpConfig, url: &str) -> bool {
 /// A JSON-RPC error answer.
 struct Fail {
     status: u16,
-    code: i64,
-    message: String,
-    data: Option<Json>,
+    error: ErrorData,
 }
 
 impl Fail {
-    fn new(status: u16, code: i64, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into(), data: None }
+    fn new(status: u16, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { status, error: ErrorData::new(code, message.into(), None) }
     }
 }
 
@@ -240,6 +258,14 @@ struct Call<'a> {
     modern: bool,
 }
 
+impl Call<'_> {
+    /// The parameters as the method's type.
+    fn params<T: serde::de::DeserializeOwned>(&self) -> Result<T, Fail> {
+        serde_json::from_value(Json::Object(self.params.clone()))
+            .map_err(|e| Fail::new(200, ErrorCode::INVALID_PARAMS, format!("invalid params: {e}")))
+    }
+}
+
 impl Engine {
     /// Answers a request to the MCP endpoint.
     pub(crate) async fn mcp(
@@ -249,7 +275,7 @@ impl Engine {
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
     ) -> HttpResponse {
         if !self.origin_allowed(config, request) {
-            return rpc_error(&Json::Null, Fail::new(403, -32600, "origin not allowed"));
+            return rpc_error(None, Fail::new(403, ErrorCode::INVALID_REQUEST, "origin not allowed"));
         }
         if !request.method.eq_ignore_ascii_case("POST") {
             let mut res = HttpResponse::new(405, "text/plain; charset=utf-8", "use POST");
@@ -257,47 +283,53 @@ impl Engine {
             return res;
         }
         let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
-            return rpc_error(&Json::Null, Fail::new(400, -32700, "send one JSON-RPC message as a JSON object"));
+            return rpc_error(
+                None,
+                Fail::new(400, ErrorCode::PARSE_ERROR, "send one JSON-RPC message as a JSON object"),
+            );
         };
-        let Some(id) = body.get("id").cloned() else {
+        let Some(id) = body.get("id") else {
             // a notification: nothing to answer
             return HttpResponse::new(202, "text/plain; charset=utf-8", "");
         };
+        let Ok(id) = <RequestId as serde::Deserialize>::deserialize(id) else {
+            return rpc_error(None, Fail::new(400, ErrorCode::INVALID_REQUEST, "`id` is a string or an integer"));
+        };
         let method = body.get("method").and_then(Json::as_str).unwrap_or("");
         let params = match body.get("params") {
-            Some(Json::Object(p)) => p.clone(),
+            // null counts as left out
+            Some(Json::Object(p)) => p.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect(),
             _ => Map::new(),
         };
         let call = match check(request, method, params) {
             Ok(call) => call,
-            Err(fail) => return rpc_error(&id, fail),
+            Err(fail) => return rpc_error(Some(id), fail),
         };
         let span = self.mcp_span(&call, &id);
-        if call.method == "subscriptions/listen" && call.modern {
+        if call.method == SubscriptionsListenRequestMethod::VALUE && call.modern {
             let listened =
-                tracing::Instrument::instrument(self.listen(config, &id, &call.params, ctx), span.clone()).await;
+                tracing::Instrument::instrument(self.listen(config, &id, &call, ctx), span.clone()).await;
             return match listened {
                 Ok(res) => res,
-                Err(fail) => failed(&span, &id, fail),
+                Err(fail) => failed(&span, id, fail),
             };
         }
         match tracing::Instrument::instrument(self.dispatch(config, &call, ctx), span.clone()).await {
             Ok(mut result) => {
-                result.insert("resultType".into(), "complete".into());
                 if call.modern {
-                    let meta = result.entry("_meta").or_insert_with(|| json!({}));
-                    meta["io.modelcontextprotocol/serverInfo"] =
-                        json!({ "name": config.name, "version": config.version });
+                    name_server(&mut result, config);
+                } else {
+                    result.strip_result_type_for_legacy_peer();
                 }
-                json_rpc(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                json_rpc(200, &ServerJsonRpcMessage::response(result, id))
             }
-            Err(fail) => failed(&span, &id, fail),
+            Err(fail) => failed(&span, id, fail),
         }
     }
 
     /// The span of one MCP request (OpenTelemetry's MCP conventions), named
     /// after the method and its target, e.g. `tools/call users`.
-    fn mcp_span(&self, call: &Call<'_>, id: &Json) -> tracing::Span {
+    fn mcp_span(&self, call: &Call<'_>, id: &RequestId) -> tracing::Span {
         use tracing::field::Empty;
         let span = crate::telemetry::span!(
             "mcp.request",
@@ -311,10 +343,10 @@ impl Engine {
             rpc.response.status_code = Empty,
         );
         let target = match call.method {
-            "tools/call" => call.params.get("name").and_then(Json::as_str).inspect(|n| {
+            CallToolRequestMethod::VALUE => call.params.get("name").and_then(Json::as_str).inspect(|n| {
                 span.record("gen_ai.tool.name", n);
             }),
-            "resources/read" => call.params.get("uri").and_then(Json::as_str).inspect(|u| {
+            ReadResourceRequestMethod::VALUE => call.params.get("uri").and_then(Json::as_str).inspect(|u| {
                 span.record("mcp.resource.uri", u);
             }),
             _ => None,
@@ -331,46 +363,56 @@ impl Engine {
         config: &McpConfig,
         call: &Call<'_>,
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
-    ) -> Result<Map<String, Json>, Fail> {
+    ) -> Result<ServerResult, Fail> {
         // updates of resources stream over `subscriptions/listen`, new in 2026-07-28
-        let capabilities = json!({
-            "tools": { "listChanged": false },
-            "resources": { "subscribe": call.modern, "listChanged": false },
-        });
-        let result = match call.method {
-            "initialize" => {
-                let asked = call.params.get("protocolVersion").and_then(Json::as_str).unwrap_or("");
-                let version = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
-                json!({
-                    "protocolVersion": version,
-                    "capabilities": capabilities,
-                    "serverInfo": { "name": config.name, "version": config.version },
-                    "instructions": config.instructions,
-                })
+        let mut resources = ResourcesCapability::default();
+        resources.subscribe = Some(call.modern);
+        resources.list_changed = Some(false);
+        let mut tools = ToolsCapability::default();
+        tools.list_changed = Some(false);
+        let mut capabilities = ServerCapabilities::default();
+        capabilities.resources = Some(resources);
+        capabilities.tools = Some(tools);
+        Ok(match call.method {
+            // 2026-07-28 has no handshake and no ping
+            InitializeResultMethod::VALUE if !call.modern => {
+                let asked = call.params::<InitializeRequestParams>()?.protocol_version;
+                let version = if LEGACY.contains(&asked) { asked } else { LEGACY[0].clone() };
+                let mut result = InitializeResult::new(capabilities)
+                    .with_protocol_version(version)
+                    .with_server_info(implementation(config));
+                result.instructions = config.instructions.clone();
+                result.into()
             }
-            "ping" => json!({}),
-            "server/discover" => json!({
-                "supportedVersions": MODERN.iter().chain(LEGACY).collect::<Vec<_>>(),
-                "capabilities": capabilities,
-                "instructions": config.instructions,
-                "ttlMs": 60_000,
-                "cacheScope": "public",
-            }),
-            "tools/list" => json!({ "tools": self.mcp_tools(config), "ttlMs": 60_000, "cacheScope": "public" }),
-            "tools/call" => self.call_tool(config, &call.params, ctx).await?,
-            "resources/list" => json!({ "resources": [], "ttlMs": 60_000, "cacheScope": "public" }),
-            "resources/templates/list" => {
-                json!({ "resourceTemplates": self.resource_templates(), "ttlMs": 60_000, "cacheScope": "public" })
+            PingRequestMethod::VALUE if !call.modern => ServerResult::empty(()),
+            DiscoverRequestMethod::VALUE => {
+                let mut result = DiscoverResult::new(supported_versions(), capabilities)
+                    .with_ttl_ms(LIST_TTL_MS)
+                    .with_cache_scope(CacheScope::Public);
+                result.instructions = config.instructions.clone();
+                result.into()
             }
-            "resources/read" => self.read_resource(config, &call.params, ctx).await?,
+            ListToolsRequestMethod::VALUE => ListToolsResult::with_all_items(self.mcp_tools(config))
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public)
+                .into(),
+            CallToolRequestMethod::VALUE => self.call_tool(config, call.params()?, ctx).await?.into(),
+            ListResourcesRequestMethod::VALUE => ListResourcesResult::default()
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public)
+                .into(),
+            ListResourceTemplatesRequestMethod::VALUE => {
+                ListResourceTemplatesResult::with_all_items(self.resource_templates())
+                    .with_ttl_ms(LIST_TTL_MS)
+                    .with_cache_scope(CacheScope::Public)
+                    .into()
+            }
+            ReadResourceRequestMethod::VALUE => self.read_resource(config, call.params()?, ctx).await?.into(),
             other => {
                 let status = if call.modern { 404 } else { 200 };
-                return Err(Fail::new(status, -32601, format!("unknown method `{other}`")));
+                return Err(Fail::new(status, ErrorCode::METHOD_NOT_FOUND, format!("unknown method `{other}`")));
             }
-        };
-        let Json::Object(mut result) = result else { unreachable!() };
-        result.retain(|_, v| !v.is_null());
-        Ok(result)
+        })
     }
 
     /// The routes offered as tools.
@@ -382,7 +424,7 @@ impl Engine {
         } && !self.ai_hide.types.contains(named(&r.ty)))
     }
 
-    fn mcp_tools(&self, config: &McpConfig) -> Vec<Json> {
+    fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {
         let registry = self.schema.registry();
         self.tool_routes(config)
             .map(|r| {
@@ -409,24 +451,16 @@ impl Engine {
                     input["$defs"] = Json::Object(defs);
                 }
                 // the OpenAPI helpers point at components; tools carry $defs
-                let input: Json = serde_json::from_str(&input.to_string().replace("#/components/schemas/", "#/$defs/"))
+                let input: Map<String, Json> = serde_json::from_str(&input.to_string().replace("#/components/schemas/", "#/$defs/"))
                     .unwrap_or_default();
                 let query = r.kind == Kind::Query;
                 let description = r.description.clone().unwrap_or_else(|| {
                     format!("{} `{}`, returning {}.", if query { "Reads" } else { "Runs the mutation" }, r.field, r.ty)
                 });
-                json!({
-                    "name": r.field,
-                    "description": description,
-                    "inputSchema": input,
-                    "annotations": {
-                        "readOnlyHint": query,
-                        "idempotentHint": query,
-                        // clients may ask the user before they run one of these
-                        "destructiveHint": !query,
-                        "openWorldHint": false,
-                    },
-                })
+                // clients may ask the user before they run a destructive one
+                let annotations =
+                    ToolAnnotations::new().read_only(query).idempotent(query).destructive(!query).open_world(false);
+                Tool::new(r.field.clone(), description, input).with_annotations(annotations)
             })
             .collect()
     }
@@ -434,16 +468,17 @@ impl Engine {
     async fn call_tool(
         &self,
         config: &McpConfig,
-        params: &Map<String, Json>,
+        params: CallToolRequestParams,
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
-    ) -> Result<Json, Fail> {
-        let name = params.get("name").and_then(Json::as_str).unwrap_or("");
-        let Some(route) = self.tool_routes(config).find(|r| r.field == name) else {
-            return Err(Fail::new(200, -32602, format!("unknown tool `{name}`")));
+    ) -> Result<CallToolResult, Fail> {
+        let name = &params.name;
+        let Some(route) = self.tool_routes(config).find(|r| r.field == *name) else {
+            return Err(Fail::new(200, ErrorCode::INVALID_PARAMS, format!("unknown tool `{name}`")));
         };
         let ctx = self.mcp_context(ctx).await?;
-        let sent = params.get("arguments").cloned().unwrap_or(Json::Null);
-        let (result, outcome, error) = self.run_tool(config, route, &sent, ctx.clone()).await;
+        let sent = params.arguments.clone().map_or(Json::Null, Json::Object);
+        let args = params.arguments.unwrap_or_default();
+        let (result, outcome, error) = self.run_tool(config, route, args, ctx.clone()).await;
         if let Some(hook) = &self.mcp_call_hook {
             hook(McpCall { tool: route.field.clone(), arguments: sent, outcome, error }, &ctx);
         }
@@ -455,15 +490,10 @@ impl Engine {
         &self,
         config: &McpConfig,
         route: &Route,
-        sent: &Json,
+        args: Map<String, Json>,
         ctx: Ctx,
-    ) -> (Json, &'static str, Option<String>) {
-        let failed = |message: String| (tool_error(&message), "failed", Some(message));
-        let args = match sent {
-            Json::Object(a) => a.clone(),
-            Json::Null => Map::new(),
-            _ => return failed("send the arguments as an object".into()),
-        };
+    ) -> (CallToolResult, &'static str, Option<String>) {
+        let failed = |message: String| (CallToolResult::error(vec![ContentBlock::text(message.clone())]), "failed", Some(message));
         if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
             return failed(format!("unknown argument `{k}`"));
         }
@@ -482,11 +512,8 @@ impl Engine {
         if !errors.is_empty() {
             text.push_str(&format!("\n\nSome fields could not be read: {}", errors.join("; ")));
         }
-        let result = json!({
-            "content": [{ "type": "text", "text": text }],
-            "structuredContent": { "result": value },
-            "isError": false,
-        });
+        let mut result = CallToolResult::structured(json!({ "result": value }));
+        result.content = vec![ContentBlock::text(text)];
         (result, "done", None)
     }
 
@@ -503,25 +530,25 @@ impl Engine {
 
 /// Reads the protocol version and checks the request headers against the body.
 fn check<'a>(request: &HttpRequest, method: &'a str, params: Map<String, Json>) -> Result<Call<'a>, Fail> {
-    let version = params.get("_meta").and_then(|m| m.get(VERSION_KEY)).and_then(Json::as_str).map(str::to_owned);
-    let Some(version) = version else {
+    let meta = params.get("_meta").and_then(|m| <RequestMetaObject as serde::Deserialize>::deserialize(m).ok());
+    let Some(version) = meta.and_then(|m| m.protocol_version()) else {
         return Ok(Call { method, params, modern: false });
     };
-    let mismatch = |what: &str| Fail::new(400, -32020, format!("Header mismatch: {what}"));
+    let mismatch = |what: &str| Fail::new(400, ErrorCode::HEADER_MISMATCH, format!("Header mismatch: {what}"));
     if request.header("mcp-protocol-version") != Some(version.as_str()) {
         return Err(mismatch("MCP-Protocol-Version does not match the request's protocol version"));
     }
-    if !MODERN.contains(&version.as_str()) {
-        let mut fail = Fail::new(400, -32022, "Unsupported protocol version");
-        fail.data = Some(json!({ "supported": MODERN.iter().chain(LEGACY).collect::<Vec<_>>(), "requested": version }));
+    if !MODERN.contains(&version) {
+        let mut fail = Fail::new(400, ErrorCode::UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version");
+        fail.error.data = Some(json!({ "supported": supported_versions(), "requested": version }));
         return Err(fail);
     }
     if request.header("mcp-method") != Some(method) {
         return Err(mismatch("Mcp-Method does not match the method"));
     }
     let named = match method {
-        "tools/call" => params.get("name"),
-        "resources/read" => params.get("uri"),
+        CallToolRequestMethod::VALUE => params.get("name"),
+        ReadResourceRequestMethod::VALUE => params.get("uri"),
         _ => None,
     };
     if let Some(name) = named.map(|n| n.as_str())
@@ -562,27 +589,48 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn tool_error(message: &str) -> Json {
-    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+fn supported_versions() -> Vec<ProtocolVersion> {
+    MODERN.iter().chain(LEGACY).cloned().collect()
+}
+
+fn implementation(config: &McpConfig) -> Implementation {
+    Implementation::new(&config.name, &config.version)
+}
+
+/// Names the server in the result's `_meta`, as every 2026-07-28 result does.
+fn name_server(result: &mut ServerResult, config: &McpConfig) {
+    let server = implementation(config);
+    // the SDK writes the key only through its discovery result
+    let meta = |server| DiscoverResult::new(Vec::new(), ServerCapabilities::default()).with_server_info(server).meta;
+    let slot: &mut Option<MetaObject> = match result {
+        ServerResult::DiscoverResult(r) => &mut r.meta,
+        ServerResult::ListToolsResult(r) => &mut r.meta,
+        ServerResult::CallToolResult(r) => &mut r.meta,
+        ServerResult::ListResourcesResult(r) => &mut r.meta,
+        ServerResult::ListResourceTemplatesResult(r) => &mut r.meta,
+        ServerResult::ReadResourceResult(r) => &mut r.meta,
+        _ => return,
+    };
+    *slot = meta(server);
 }
 
 /// Marks the request's span failed and answers the error.
-fn failed(span: &tracing::Span, id: &Json, fail: Fail) -> HttpResponse {
-    span.record("rpc.response.status_code", fail.code);
-    crate::telemetry::fail(span, &fail.message);
-    rpc_error(id, fail)
+fn failed(span: &tracing::Span, id: RequestId, fail: Fail) -> HttpResponse {
+    span.record("rpc.response.status_code", fail.error.code.0);
+    crate::telemetry::fail(span, &fail.error.message);
+    rpc_error(Some(id), fail)
 }
 
-fn rpc_error(id: &Json, fail: Fail) -> HttpResponse {
-    let mut error = json!({ "code": fail.code, "message": fail.message });
-    if let Some(data) = fail.data {
-        error["data"] = data;
-    }
-    json_rpc(fail.status, json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+fn rpc_error(id: Option<RequestId>, fail: Fail) -> HttpResponse {
+    json_rpc(fail.status, &ServerJsonRpcMessage::error(fail.error, id))
 }
 
-fn json_rpc(status: u16, body: Json) -> HttpResponse {
-    HttpResponse::new(status, "application/json", body.to_string())
+fn json_rpc(status: u16, message: &ServerJsonRpcMessage) -> HttpResponse {
+    HttpResponse::new(status, "application/json", to_json(message))
+}
+
+fn to_json(message: &ServerJsonRpcMessage) -> String {
+    serde_json::to_string(message).expect("messages are plain JSON")
 }
 
 /// Resources one `subscriptions/listen` request may follow.
@@ -599,16 +647,14 @@ impl Engine {
             .filter(|r| r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty)))
     }
 
-    fn resource_templates(&self) -> Vec<Json> {
+    fn resource_templates(&self) -> Vec<ResourceTemplate> {
         self.resource_routes()
             .map(|r| {
                 let keys: Vec<String> = r.path_args.iter().map(|a| format!("{{{a}}}")).collect();
-                json!({
-                    "uriTemplate": format!("{SCHEME}{}/{}", r.field, keys.join("/")),
-                    "name": r.field,
-                    "description": r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty))),
-                    "mimeType": "application/json",
-                })
+                let description = r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty)));
+                ResourceTemplate::new(format!("{SCHEME}{}/{}", r.field, keys.join("/")), &r.field)
+                    .with_description(description)
+                    .with_mime_type("application/json")
             })
             .collect()
     }
@@ -629,11 +675,11 @@ impl Engine {
     async fn read_resource(
         &self,
         config: &McpConfig,
-        params: &Map<String, Json>,
+        params: ReadResourceRequestParams,
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
-    ) -> Result<Json, Fail> {
-        let uri = params.get("uri").and_then(Json::as_str).unwrap_or("");
-        let not_found = || Fail::new(200, -32602, format!("Resource not found: {uri}"));
+    ) -> Result<ReadResourceResult, Fail> {
+        let uri = params.uri.as_str();
+        let not_found = || Fail::new(200, ErrorCode::INVALID_PARAMS, format!("Resource not found: {uri}"));
         let (route, args) = self.resource(uri).ok_or_else(not_found)?;
         let ctx = self.mcp_context(ctx).await?;
         let query =
@@ -646,17 +692,14 @@ impl Engine {
         if value.is_null() {
             return Err(not_found());
         }
-        Ok(json!({
-            "contents": [{ "uri": uri, "mimeType": "application/json", "text": value.to_string() }],
-            "ttlMs": 0,
-            "cacheScope": "private",
-        }))
+        let contents = ResourceContents::text(value.to_string(), uri).with_mime_type("application/json");
+        Ok(ReadResourceResult::new(vec![contents]).with_ttl_ms(0).with_cache_scope(CacheScope::Private))
     }
 
     async fn mcp_context(&self, ctx: impl std::future::Future<Output = Result<Ctx, Error>>) -> Result<Ctx, Fail> {
         ctx.await.map_err(|e| {
             let (status, message) = self.context_failure(&e);
-            Fail::new(status, -32000, message)
+            Fail::new(status, CONTEXT_FAILED, message)
         })
     }
 
@@ -667,29 +710,28 @@ impl Engine {
     async fn listen(
         &self,
         config: &McpConfig,
-        id: &Json,
-        params: &Map<String, Json>,
+        id: &RequestId,
+        call: &Call<'_>,
         ctx: impl std::future::Future<Output = Result<Ctx, Error>>,
     ) -> Result<HttpResponse, Fail> {
         use futures_util::StreamExt;
-        let asked: Vec<String> = params
-            .get("notifications")
-            .and_then(|n| n.get("resourceSubscriptions"))
-            .and_then(Json::as_array)
-            .map(|uris| uris.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+        let asked = call.params::<SubscriptionsListenRequestParams>()?.notifications.resource_subscriptions;
+        let asked = asked.unwrap_or_default();
         if asked.len() > MAX_LISTENED {
             return Err(Fail::new(
                 400,
-                -32602,
+                ErrorCode::INVALID_PARAMS,
                 format!("listen to at most {MAX_LISTENED} resources per request (each is a query subscription)"),
             ));
         }
         let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();
         let ctx = self.mcp_context(ctx).await?;
-        let tag = json!({ "io.modelcontextprotocol/subscriptionId": id });
-        let ack = json!({ "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
-            "params": { "notifications": { "resourceSubscriptions": followed }, "_meta": tag } });
+        let mut tag = NotificationMetaObject::new();
+        tag.set_subscription_id(id.clone());
+        let mut accepted = SubscriptionFilter::new();
+        accepted.resource_subscriptions = Some(followed.clone());
+        let ack = SubscriptionsAcknowledgedNotificationParams::new(accepted).with_meta(tag.clone());
+        let ack = ServerJsonRpcMessage::notification(SubscriptionsAcknowledgedNotification::new(ack).into());
         let updates = followed.into_iter().map(|uri| {
             let (route, args) = self.resource(&uri).expect("checked above");
             let query =
@@ -700,15 +742,16 @@ impl Engine {
             let tag = tag.clone();
             // the first result is the row as it is now: only later ones are updates
             self.execute_stream(self.session_via(ctx.clone(), "mcp"), request).skip(1).map(move |_| {
-                json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated",
-                    "params": { "uri": uri, "_meta": tag } })
+                let mut updated = ResourceUpdatedNotificationParam::new(&uri);
+                updated.meta = Some(tag.clone());
+                ServerJsonRpcMessage::notification(ResourceUpdatedNotification::new(updated).into())
             })
         });
-        let closed = json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "_meta": tag } });
+        let closed = ServerJsonRpcMessage::response(SubscriptionsListenResult::complete(id.clone()).into(), id.clone());
         let events = futures_util::stream::once(async move { ack })
             .chain(futures_util::stream::select_all(updates))
             .chain(futures_util::stream::once(async move { closed }))
-            .map(|message| format!("data: {message}\n\n").into_bytes());
+            .map(|message| format!("data: {}\n\n", to_json(&message)).into_bytes());
         Ok(HttpResponse {
             status: 200,
             headers: vec![
@@ -718,5 +761,24 @@ impl Engine {
             ],
             body: crate::http::Body::Stream(events.boxed()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails when a new `rmcp` knows a protocol version this endpoint does
+    /// not: support it, then add it to `MODERN`.
+    #[test]
+    fn speaks_every_version_of_the_sdk() {
+        let mut spoken = supported_versions();
+        spoken.reverse();
+        // 2024-11-05 has another transport (HTTP with SSE)
+        let known: Vec<_> =
+            ProtocolVersion::KNOWN_VERSIONS.iter().filter(|v| **v != ProtocolVersion::V_2024_11_05).cloned().collect();
+        assert_eq!(spoken, known);
+        assert_eq!(MODERN[0], ProtocolVersion::LATEST);
+        assert_eq!(LEGACY[0], ProtocolVersion::LATEST_WITH_INITIALIZE);
     }
 }

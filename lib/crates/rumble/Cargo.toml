@@ -36,6 +36,8 @@ phonenumber = { version = "0.3.10", default-features = false }
 unicode-general-category = "1.1"
 unicode-normalization = "0.1"
 regex-lite = "0.1"
+# only the protocol's types (`rmcp::model`); its server needs a tokio runtime
+rmcp = { version = "3.17", default-features = false }
 tokio-postgres = { version = "0.7", optional = true }
 redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
 tsify = { version = "0.5", default-features = false, features = ["js"], optional = true }

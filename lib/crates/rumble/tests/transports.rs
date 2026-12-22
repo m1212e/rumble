@@ -1286,6 +1286,11 @@ fn modern(id: Json, method: &str, mut params: Json) -> Json {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
+/// The parameters of `initialize`.
+fn client(version: &str) -> Json {
+    json!({ "protocolVersion": version, "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } })
+}
+
 fn tool_call(id: i64, name: &str, arguments: Json) -> Json {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } })
 }
@@ -1299,12 +1304,9 @@ async fn mcp_handshake_and_json_rpc() {
     let r = b.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
 
-    let (status, init) = rpc(
-        &r,
-        &[],
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } }),
-    )
-    .await;
+    let (status, init) =
+        rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": client("1999-01-01") }))
+            .await;
     assert_eq!(status, 200);
     assert_eq!(
         init,
@@ -1313,20 +1315,15 @@ async fn mcp_handshake_and_json_rpc() {
             "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
             "serverInfo": { "name": "shop", "version": "2.0" },
             "instructions": "Read posts.",
-            "resultType": "complete",
         } })
     );
     for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
-        let (_, init) = rpc(
-            &r,
-            &[],
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": version } }),
-        )
-        .await;
+        let (_, init) =
+            rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": client(version) })).await;
         assert_eq!(init["result"]["protocolVersion"], version);
     }
     let (_, pong) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": "a", "method": "ping" })).await;
-    assert_eq!(pong, json!({ "jsonrpc": "2.0", "id": "a", "result": { "resultType": "complete" } }));
+    assert_eq!(pong, json!({ "jsonrpc": "2.0", "id": "a", "result": {} }));
     let (status, unknown) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/list" })).await;
     assert_eq!(status, 200, "older protocols answer errors with 200");
     assert_eq!(unknown["error"], json!({ "code": -32601, "message": "unknown method `prompts/list`" }));
@@ -1350,8 +1347,14 @@ async fn mcp_handshake_and_json_rpc() {
         assert_eq!(res.status, 400, "{broken}");
         assert_eq!(
             body(&res),
-            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "send one JSON-RPC message as a JSON object" } })
+            json!({ "jsonrpc": "2.0", "error": { "code": -32700, "message": "send one JSON-RPC message as a JSON object" } })
         );
+    }
+    // an id is a string or an integer
+    for id in [json!(null), json!(1.5), json!({})] {
+        let (status, res) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).await;
+        assert_eq!((status, res["error"]["code"].as_i64()), (400, Some(-32600)), "{res}");
+        assert!(res.get("id").is_none(), "{res}");
     }
     for method in ["GET", "DELETE", "PUT"] {
         let res = send(&r, request(method, "/mcp", &[], "")).await;
@@ -1382,7 +1385,9 @@ async fn mcp_handshake_and_json_rpc() {
     read_all(&mut b);
     b.http.mcp = Some(McpConfig::default());
     let r = b.finish().unwrap();
-    let (_, init) = rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+    let (_, init) =
+        rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": client("2025-11-25") }))
+            .await;
     assert!(init["result"].get("instructions").is_none(), "{init}");
     assert_eq!(init["result"]["serverInfo"], json!({ "name": "rumble", "version": "1.0.0" }));
 }
@@ -1473,8 +1478,18 @@ async fn mcp_stateless_protocol_headers() {
         let (status, body) = rpc(&r, &h, modern(json!(10), "tools/call", json!({ "name": name }))).await;
         assert_eq!((status, body["error"]["code"].as_i64()), (200, Some(-32602)), "{header}: past the header check");
     }
-    let (status, body) = rpc(&r, &ok("prompts/list"), modern(json!(8), "prompts/list", json!({}))).await;
-    assert_eq!((status, body["error"]["code"].as_i64()), (404, Some(-32601)));
+    // `ping` and `initialize` are gone from this version
+    for method in ["prompts/list", "ping", "initialize"] {
+        let (status, body) = rpc(&r, &ok(method), modern(json!(8), method, json!({}))).await;
+        assert_eq!((status, body["error"]["code"].as_i64()), (404, Some(-32601)), "{method}");
+    }
+    // every result names the server
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let (_, body) = rpc(&r, &ok(method), modern(json!(8), method, json!({}))).await;
+        let result = &body["result"];
+        assert_eq!(result["resultType"], "complete", "{method}");
+        assert_eq!(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "rumble", "{method}");
+    }
     let mut h = ok("tools/call");
     h.push(("mcp-name", "nope"));
     let (status, body) = rpc(&r, &h, modern(json!(9), "tools/call", json!({ "name": "nope" }))).await;
@@ -1580,13 +1595,15 @@ async fn mcp_tools_list_and_call() {
     let count = call(Json::Null, "postsCount").await;
     assert_eq!(
         count,
-        json!({ "content": [{ "type": "text", "text": "3" }], "structuredContent": { "result": 3 }, "isError": false, "resultType": "complete" })
+        json!({ "content": [{ "type": "text", "text": "3" }], "structuredContent": { "result": 3 }, "isError": false })
     );
-    let wrong = call(json!([1]), "posts").await;
-    assert_eq!(
-        (wrong["isError"].as_bool(), &wrong["content"][0]["text"]),
-        (Some(true), &json!("send the arguments as an object"))
-    );
+    // a request of the wrong shape is no call
+    for params in [json!({ "name": "posts", "arguments": [1] }), json!({ "arguments": {} })] {
+        let (status, wrong) =
+            rpc(&r, &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params })).await;
+        assert_eq!((status, wrong["error"]["code"].as_i64()), (200, Some(-32602)), "{wrong}");
+        assert!(wrong["error"]["message"].as_str().unwrap().starts_with("invalid params: "), "{wrong}");
+    }
     let unknown = call(json!({ "nope": 1 }), "posts").await;
     assert_eq!(unknown["content"][0]["text"], "unknown argument `nope`");
     let missing = call(json!({}), "post").await;
@@ -1623,18 +1640,17 @@ async fn mcp_tools_list_and_call() {
         outcomes,
         vec![
             ("postsCount", "done", None),
-            ("posts", "failed", Some("send the arguments as an object")),
             ("posts", "failed", Some("unknown argument `nope`")),
-            ("post", "failed", outcomes[3].2),
+            ("post", "failed", outcomes[2].2),
             ("users", "done", None),
             ("deletePost", "failed", Some("not yours")),
             ("deletePost", "done", None),
             ("post", "done", None),
         ],
-        "unknown tools are not calls"
+        "unknown tools and malformed requests are not calls"
     );
-    assert!(outcomes[3].2.is_some());
-    assert_eq!(log[2].1, json!({ "nope": 1 }), "the arguments as sent");
+    assert!(outcomes[2].2.is_some());
+    assert_eq!(log[1].1, json!({ "nope": 1 }), "the arguments as sent");
 
     // queries only by default; keys only at depth 0
     let r = engine(McpConfig::default().relation_depth(0)).await;
@@ -1718,7 +1734,7 @@ async fn mcp_origins_and_paths() {
         assert_eq!(res.status, 403, "{origin}");
         assert_eq!(
             body(&res),
-            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "origin not allowed" } })
+            json!({ "jsonrpc": "2.0", "error": { "code": -32600, "message": "origin not allowed" } })
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -1937,7 +1953,7 @@ async fn mcp_listens_to_resources() {
 
     let res = send(
         &r,
-        rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1", "rumble://nope/1", 5, "rumble://user/u2"]))),
+        rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1", "rumble://nope/1", "rumble://user/u2"]))),
     )
     .await;
     assert_eq!((res.status, header(&res, "content-type")), (200, Some("text/event-stream; charset=utf-8")));
@@ -1977,6 +1993,9 @@ async fn mcp_listens_to_resources() {
     );
     assert!(chunk(&mut events).await.is_none());
 
+    // every subscription is a URI
+    let res = send(&r, rpc_request("/mcp", &headers, &listen(json!(["rumble://post/p1", 5])))).await;
+    assert_eq!(body(&res)["error"]["code"], -32602);
     let many: Vec<String> = (0..101).map(|i| format!("rumble://post/p{i}")).collect();
     let res = send(&r, rpc_request("/mcp", &headers, &listen(json!(many)))).await;
     assert_eq!(res.status, 400);
