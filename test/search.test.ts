@@ -55,9 +55,11 @@ async function makeInstance({
 }: Options = {}) {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, search: {} });
-  if (authorColumns)
+  if (authorColumns) {
     r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
-  else r.abilityBuilder.author.allow("read");
+  } else {
+    r.abilityBuilder.author.allow("read");
+  }
   r.abilityBuilder.book.allow("read");
   r.implementObject({ table: "author", search: authorSearch });
   r.implementObject({ table: "book", search: bookSearch });
@@ -136,7 +138,9 @@ describe("search", () => {
       );
       expect(result.errors).toBeUndefined();
       expect(result.data.authors).toHaveLength(2);
-      for (const a of result.data.authors) expect(a.books).toEqual([]);
+      for (const a of result.data.authors) {
+        expect(a.books).toEqual([]);
+      }
     });
 
     test("leave out a column the caller may not read", async () => {

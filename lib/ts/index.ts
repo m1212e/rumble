@@ -112,10 +112,11 @@ export async function rumble<
   applyRelationFilters(builder, relations, fields);
 
   const ensureNotBuilt = (what: string) => {
-    if (engine)
+    if (engine) {
       throw new RumbleError(
         `rumble: ${what} must be called before the first request`,
       );
+    }
   };
 
   const abilityBuilder = createAbilityBuilder<DB, Ctx, Action>(
@@ -329,7 +330,9 @@ export async function rumble<
 
   let unsubscribe: Promise<unknown> | undefined;
   const build = () => {
-    if (engine) return engine;
+    if (engine) {
+      return engine;
+    }
     const e = builder.build();
     engine = e;
     if (pubsub) {
@@ -337,8 +340,9 @@ export async function rumble<
         pubsub.subscribe((message) => {
           const i = message.indexOf(":");
           // this instance's own changes were delivered already
-          if (i > 0 && message.slice(0, i) !== instance)
+          if (i > 0 && message.slice(0, i) !== instance) {
             e.notify(message.slice(i + 1));
+          }
         }),
       ).catch((err) => {
         onError(`pubsub subscribe failed: ${err}`);
@@ -564,7 +568,9 @@ export async function rumble<
     /** Stops listening to `pubsub`. Call it before closing its connections. */
     close: async () => {
       const stop = await unsubscribe;
-      if (typeof stop === "function") stop();
+      if (typeof stop === "function") {
+        stop();
+      }
     },
   };
 }

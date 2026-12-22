@@ -49,7 +49,9 @@ async function makeInstance(hideNotes = false) {
   r.abilityBuilder.person.allow("read");
   r.abilityBuilder.note.allow("read");
   r.abilityBuilder.person.hideFromAI(["iban"]);
-  if (hideNotes) r.abilityBuilder.note.hideFromAI();
+  if (hideNotes) {
+    r.abilityBuilder.note.hideFromAI();
+  }
   r.implementObject({ table: "person" });
   r.implementObject({ table: "note" });
   r.implementQuery({ table: "person" });
@@ -238,7 +240,9 @@ describe("mcp", () => {
     const next = async () => {
       while (!buffer.includes("\n\n")) {
         const { value, done } = await reader.read();
-        if (done) throw new Error("stream ended");
+        if (done) {
+          throw new Error("stream ended");
+        }
         buffer += new TextDecoder().decode(value);
       }
       const [event, ...rest] = buffer.split("\n\n");
@@ -272,8 +276,9 @@ describe("mcp", () => {
       },
     });
     await reader.cancel();
-    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++)
+    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++) {
       await new Promise((ok) => setTimeout(ok, 10));
+    }
     expect(r.activeSubscriptions()).toBe(0);
   });
 
@@ -380,8 +385,9 @@ describe("mcp safety at the door", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-type")).toContain("text/event-stream");
     await ok.body!.cancel();
-    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++)
+    for (let i = 0; i < 50 && r.activeSubscriptions() > 0; i++) {
       await new Promise((done) => setTimeout(done, 20));
+    }
     expect(r.activeSubscriptions()).toBe(0);
   });
 });

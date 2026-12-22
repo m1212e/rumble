@@ -45,7 +45,9 @@ const gzipped = new Map<string, Promise<Uint8Array | undefined>>();
  */
 export function readUiAsset(name: string) {
   const path = (uiAssets as Record<string, string>)[name];
-  if (!path) return Promise.resolve(undefined);
+  if (!path) {
+    return Promise.resolve(undefined);
+  }
   let file = gzipped.get(name);
   if (!file) {
     file = readShipped(name, path).then(

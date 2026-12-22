@@ -6,15 +6,23 @@ export async function readBody(
   request: Request,
   max: number | undefined,
 ): Promise<string | undefined> {
-  if (max === undefined) return request.text();
+  if (max === undefined) {
+    return request.text();
+  }
   const declared = Number(request.headers.get("content-length") ?? 0);
-  if (declared > max) return undefined;
-  if (!request.body) return "";
+  if (declared > max) {
+    return undefined;
+  }
+  if (!request.body) {
+    return "";
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
     size += chunk.byteLength;
-    if (size > max) return undefined;
+    if (size > max) {
+      return undefined;
+    }
     chunks.push(chunk);
   }
   const all = new Uint8Array(size);

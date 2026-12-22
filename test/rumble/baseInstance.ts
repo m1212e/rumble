@@ -46,7 +46,9 @@ export async function makeRumbleSeedInstance(
         where: (u) => u.id.eq(args.userId),
         set: { firstName: args.firstName },
       });
-      if (!user) throw new Error("User not found");
+      if (!user) {
+        throw new Error("User not found");
+      }
       return user;
     },
   });

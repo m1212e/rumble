@@ -162,7 +162,7 @@ async function seed(
     }
     for (let k = 0; k < 5; k++) {
       committees.push([`com-${c}-${k}`, `Committee ${c}/${k}`, `conf-${c}`]);
-      for (let i = 0; i < 4; i++)
+      for (let i = 0; i < 4; i++) {
         notes.push([
           `note-${c}-${k}-${i}`,
           `com-${c}-${k}`,
@@ -170,6 +170,7 @@ async function seed(
           `note ${i}`,
           i % 2 === 0,
         ]);
+      }
     }
   }
   await pool.query(`
@@ -208,7 +209,9 @@ export async function conferenceApp(
     context: (request): Ctx => {
       contexts++;
       const auth = request.headers.get("authorization") ?? "";
-      if (auth === `Bearer ${MACHINE_TOKEN}`) return { machine: true };
+      if (auth === `Bearer ${MACHINE_TOKEN}`) {
+        return { machine: true };
+      }
       return { userId: auth.replace(/^Bearer /, "") || undefined };
     },
   });
@@ -223,8 +226,9 @@ export async function conferenceApp(
     "committees",
     "speakers",
     "notes",
-  ] as const)
+  ] as const) {
     ab[t].allow("read").when(machine);
+  }
 
   // a conference and what hangs off it: for its members only
   ab.conferences

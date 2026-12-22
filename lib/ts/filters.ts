@@ -117,17 +117,21 @@ export function createFields(catalog: Catalog, path: PathFn) {
   for (const m of catalog.models) {
     const model: Model = { columns: new Set(), relations: new Map() };
     for (const f of m.fields) {
-      if (f.name.startsWith("__")) continue;
-      if (f.type) model.columns.add(f.name);
-      else if (f.belongsTo)
+      if (f.name.startsWith("__")) {
+        continue;
+      }
+      if (f.type) {
+        model.columns.add(f.name);
+      } else if (f.belongsTo) {
         model.relations.set(f.name, {
           target: f.belongsTo.target,
           many: false,
         });
-      else if (f.hasMany)
+      } else if (f.hasMany) {
         model.relations.set(f.name, { target: f.hasMany.target, many: true });
-      else if (f.hasOne)
+      } else if (f.hasOne) {
         model.relations.set(f.name, { target: f.hasOne.target, many: false });
+      }
     }
     models.set(m.name, model);
   }
@@ -147,19 +151,27 @@ export function createFields(catalog: Catalog, path: PathFn) {
 
   const fieldsOf = (root: string, model: string, segments: string[]): any => {
     const m = models.get(model);
-    if (!m) throw new Error(`rumble: unknown table "${model}"`);
+    if (!m) {
+      throw new Error(`rumble: unknown table "${model}"`);
+    }
     return new Proxy(
       {},
       {
         get(_, key) {
-          if (typeof key !== "string") return undefined;
-          if (m.columns.has(key)) return columnFilter(root, [...segments, key]);
+          if (typeof key !== "string") {
+            return undefined;
+          }
+          if (m.columns.has(key)) {
+            return columnFilter(root, [...segments, key]);
+          }
           const rel = m.relations.get(key);
           if (!rel) {
             throw new Error(`rumble: "${model}" has no field "${key}"`);
           }
           const next = [...segments, key];
-          if (!rel.many) return fieldsOf(root, rel.target, next);
+          if (!rel.many) {
+            return fieldsOf(root, rel.target, next);
+          }
           const many =
             (method: "some" | "none" | "every") => (fn?: (f: any) => Filter) =>
               (path(root, next) as any)[method](
@@ -188,23 +200,28 @@ export function createFields(catalog: Catalog, path: PathFn) {
     where: unknown,
   ): Filter | undefined => {
     const m = models.get(model);
-    if (!m) throw new Error(`rumble: unknown table "${model}"`);
+    if (!m) {
+      throw new Error(`rumble: unknown table "${model}"`);
+    }
     const recurse = (sub: unknown) => fromObject(root, model, segments, sub);
     const parts = filterEntries(where, (key, value) => {
       const logic = logicFromObject(key, value, recurse);
-      if (logic) return logic.filter;
+      if (logic) {
+        return logic.filter;
+      }
       if (key === "RAW") {
         throw new RumbleError(
           `rumble: \`RAW\` filters are not supported on "${model}": use rumble's filter builder or a Drizzle query`,
           { code: "BAD_REQUEST" },
         );
       }
-      if (m.columns.has(key))
+      if (m.columns.has(key)) {
         return columnFromObject(
           columnFilter(root, [...segments, key]),
           value,
           `${model}.${key}`,
         );
+      }
       return relationFromObject(root, model, [...segments, key], value);
     });
     return combine("AND", parts);
@@ -256,36 +273,44 @@ function filterEntries(
   where: unknown,
   each: (key: string, value: unknown) => Filter | undefined,
 ): (Filter | undefined)[] {
-  if (where === EmptyFilter) return [];
-  if (where === undefined)
+  if (where === EmptyFilter) {
+    return [];
+  }
+  if (where === undefined) {
     throw new RumbleError(
       "rumble: unexpected `undefined` in a filter: use `EmptyFilter` to skip a field",
       { code: "BAD_REQUEST" },
     );
-  if (where === null || typeof where !== "object" || Array.isArray(where))
+  }
+  if (where === null || typeof where !== "object" || Array.isArray(where)) {
     throw new RumbleError(
       `rumble: expected a filter object, got ${JSON.stringify(where)}`,
       { code: "BAD_REQUEST" },
     );
+  }
   const out: (Filter | undefined)[] = [];
   for (const [key, value] of Object.entries(where)) {
-    if (value === EmptyFilter) continue;
-    if (value === undefined)
+    if (value === EmptyFilter) {
+      continue;
+    }
+    if (value === undefined) {
       throw new RumbleError(
         `rumble: unexpected \`undefined\` for "${key}" in a filter: use \`EmptyFilter\` to skip it`,
         { code: "BAD_REQUEST" },
       );
+    }
     out.push(each(key, value));
   }
   return out;
 }
 
 function nonEmptyList(key: string, value: unknown): unknown[] {
-  if (!Array.isArray(value) || value.length === 0)
+  if (!Array.isArray(value) || value.length === 0) {
     throw new RumbleError(
       `rumble: \`${key}\` in a filter needs a non-empty list (leave it out or use \`EmptyFilter\` to skip it)`,
       { code: "BAD_REQUEST" },
     );
+  }
   return value;
 }
 
@@ -295,8 +320,12 @@ function combine(
   parts: (Filter | undefined)[],
 ): Filter | undefined {
   const present = parts.filter((f): f is Filter => f !== undefined);
-  if (present.length === 0) return undefined;
-  if (present.length === 1) return present[0];
+  if (present.length === 0) {
+    return undefined;
+  }
+  if (present.length === 1) {
+    return present[0];
+  }
   return how === "AND" ? and(...present) : or(...present);
 }
 
@@ -306,9 +335,12 @@ function logicFromObject(
   value: unknown,
   recurse: (sub: unknown) => Filter | undefined,
 ): { filter: Filter | undefined } | undefined {
-  if (key === "OR" || key === "AND")
+  if (key === "OR" || key === "AND") {
     return { filter: combine(key, nonEmptyList(key, value).map(recurse)) };
-  if (key === "NOT") return { filter: recurse(value)?.not() };
+  }
+  if (key === "NOT") {
+    return { filter: recurse(value)?.not() };
+  }
   return undefined;
 }
 
@@ -352,14 +384,19 @@ function operatorFromObject(
   arg: unknown,
   name: string,
 ): Filter | undefined {
-  if (plainOperators.has(op)) return column[op]!(arg);
+  if (plainOperators.has(op)) {
+    return column[op]!(arg);
+  }
   const other = otherOperators[op];
-  if (other) return other(column, arg);
-  if (arrayOperators.has(op))
+  if (other) {
+    return other(column, arg);
+  }
+  if (arrayOperators.has(op)) {
     throw new RumbleError(
       `rumble: \`${op}\` is not supported in filters yet ("${name}")`,
       { code: "BAD_REQUEST" },
     );
+  }
   throw new RumbleError(
     `rumble: unknown filter operator "${op}" on "${name}"`,
     { code: "BAD_REQUEST" },
@@ -372,13 +409,15 @@ function columnFromObject(
   value: unknown,
   name: string,
 ): Filter | undefined {
-  if (value === null)
+  if (value === null) {
     throw new RumbleError(
       `rumble: \`null\` is no value to filter "${name}" by: use \`{ isNull: true }\``,
       { code: "BAD_REQUEST" },
     );
-  if (typeof value !== "object" || value instanceof Date)
+  }
+  if (typeof value !== "object" || value instanceof Date) {
     return column.eq!(value);
+  }
   const recurse = (sub: unknown) => columnFromObject(column, sub, name);
   const parts = filterEntries(value, (op, arg) => {
     const logic = logicFromObject(op, arg, recurse);

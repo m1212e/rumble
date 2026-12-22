@@ -8,7 +8,9 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 async function until(check: () => boolean, ms = 3000) {
   const deadline = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
+    if (Date.now() > deadline) {
+      throw new Error("condition not met in time");
+    }
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -74,7 +76,9 @@ describe("websocketHooks", async () => {
       "/graphql a",
       "/graphql b",
     ]);
-    for (const c of both) c.socket.close();
+    for (const c of both) {
+      c.socket.close();
+    }
   });
 
   test("reads binary frames too", async () => {

@@ -29,8 +29,9 @@ async function dropStaleSchemas() {
   };
   for (const { nspname } of rows) {
     const pid = Number(nspname.split("_")[2]);
-    if (pid !== process.pid && !alive(pid))
+    if (pid !== process.pid && !alive(pid)) {
       await admin.query(`drop schema if exists ${nspname} cascade`);
+    }
   }
 }
 const cleaned = dropStaleSchemas();

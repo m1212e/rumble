@@ -79,7 +79,9 @@ describe("generated client", async () => {
     const seen: string[] = [];
     let wake = () => {};
     const stop = live.subscribe((p: any) => {
-      if (p?.title) seen.push(p.title);
+      if (p?.title) {
+        seen.push(p.title);
+      }
       wake();
     });
     // subscribed right after the await: the promise's subscription is joined, not a second one
@@ -91,18 +93,20 @@ describe("generated client", async () => {
       title: true,
     });
     const deadline = Date.now() + 5000;
-    while (!seen.includes("live!") && Date.now() < deadline)
+    while (!seen.includes("live!") && Date.now() < deadline) {
       await new Promise<void>((done) => {
         wake = done;
         setTimeout(done, 100);
       });
+    }
     expect(seen).toContain("live!");
     expect(live.title).toBe("live!");
     expect(r.activeSubscriptions()).toBe(1);
     stop();
     const ended = Date.now() + 3000;
-    while (r.activeSubscriptions() > 0 && Date.now() < ended)
+    while (r.activeSubscriptions() > 0 && Date.now() < ended) {
       await new Promise((done) => setTimeout(done, 10));
+    }
     expect(r.activeSubscriptions()).toBe(0);
   });
 });

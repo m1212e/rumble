@@ -8,7 +8,9 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 async function until(check: () => boolean, ms = 3000) {
   const deadline = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
+    if (Date.now() > deadline) {
+      throw new Error("condition not met in time");
+    }
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -31,7 +33,9 @@ async function setup() {
     type: "Int",
     args: { from: "Int" },
     subscribe: async function* ({ args: { from } }) {
-      for (let i = from; i > 0; i--) yield i;
+      for (let i = from; i > 0; i--) {
+        yield i;
+      }
     },
   });
   r.queryField("whoami", {
@@ -121,7 +125,9 @@ describe("subscribe, in process", () => {
       { userId: me.id } as any,
     );
     const values: number[] = [];
-    for await (const result of sub) values.push((result.data as any).countdown);
+    for await (const result of sub) {
+      values.push((result.data as any).countdown);
+    }
     expect(values).toEqual([2, 1]);
     expect(await sub.return!()).toEqual({ value: undefined, done: true });
     expect(r.activeSubscriptions()).toBe(0);
@@ -133,8 +139,9 @@ describe("subscribe, in process", () => {
     for await (const result of r.subscribe({ query: "{ whoami }" }, {
       userId: me.id,
       token: "t",
-    } as any))
+    } as any)) {
       results.push(result);
+    }
     expect(results).toEqual([{ data: { whoami: "t" } }]);
   });
 });

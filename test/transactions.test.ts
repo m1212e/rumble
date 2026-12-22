@@ -82,7 +82,9 @@ describe("drizzle in custom resolvers", async () => {
           });
           expect(seen?.title).toBe("inside");
           expect(published).toEqual([]);
-          if (args.fail) throw new Error("undo");
+          if (args.fail) {
+            throw new Error("undo");
+          }
           return true;
         }),
     });
@@ -151,16 +153,18 @@ describe("drizzle in custom resolvers", async () => {
             log.push([client.tag, sql]);
             const result = query(q, ...rest);
             // right after BEGIN, other work wants a connection too
-            if (sql.startsWith("BEGIN"))
+            if (sql.startsWith("BEGIN")) {
               result.then(() => busy.push(pool.query("select pg_sleep(0.1)")));
+            }
             return result;
           };
         }
         return client;
       };
       const cb = args[0];
-      if (typeof cb === "function")
+      if (typeof cb === "function") {
         return connect((e: any, c: any, done: any) => cb(e, c && tag(c), done));
+      }
       return connect().then(tag);
     };
     r.abilityBuilder.posts.allow("delete");
@@ -225,7 +229,9 @@ describe("the transactions rumble opens for writes", async () => {
         key === "connect"
           ? async (...args: unknown[]) => {
               // pool.query connects with a callback; a transaction without
-              if (args.length) return target.connect(...args);
+              if (args.length) {
+                return target.connect(...args);
+              }
               const connection = await target.connect();
               held++;
               most = Math.max(most, held);
@@ -303,7 +309,9 @@ describe("the transactions rumble opens for writes", async () => {
       const query = connection.query.bind(connection);
       let dead = false;
       connection.query = (q: any, ...rest: unknown[]) => {
-        if (/^\s*insert/i.test(String(q?.text ?? q))) dead = true;
+        if (/^\s*insert/i.test(String(q?.text ?? q))) {
+          dead = true;
+        }
         return dead
           ? Promise.reject(new Error("Connection terminated unexpectedly"))
           : query(q, ...rest);

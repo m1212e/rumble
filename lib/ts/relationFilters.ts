@@ -13,11 +13,16 @@ export function applyRelationFilters(
   relations: Record<string, any>,
   fields: ReturnType<typeof createFields>,
 ) {
-  for (const [table, entry] of Object.entries(relations))
+  for (const [table, entry] of Object.entries(relations)) {
     for (const [name, relation] of Object.entries<any>(entry.relations ?? {})) {
       const { targetTableName, where } = relation;
-      if (where === undefined || where === EmptyFilter) continue;
+      if (where === undefined || where === EmptyFilter) {
+        continue;
+      }
       const filter = fields.fromObject(targetTableName, where);
-      if (filter) builder.filterRelation(table, name, filter);
+      if (filter) {
+        builder.filterRelation(table, name, filter);
+      }
     }
+  }
 }

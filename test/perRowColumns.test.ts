@@ -151,7 +151,9 @@ describe("per row column abilities", async () => {
     let sawSelf = false;
     let sawOther = false;
     for (const p of r.data.posts) {
-      if (!p.author) continue;
+      if (!p.author) {
+        continue;
+      }
       if (p.author.id === self.id) {
         sawSelf = true;
         expect(p.author.lastName).toEqual(self.lastName);
@@ -378,7 +380,9 @@ describe("per row column abilities", async () => {
 
     expect(r.errors).toBeUndefined();
     expect(seenEmails.length).toBeGreaterThan(5);
-    for (const email of seenEmails) expect(typeof email).toEqual("string");
+    for (const email of seenEmails) {
+      expect(typeof email).toEqual("string");
+    }
   });
 
   describe("rows pothos reloads on its own", () => {

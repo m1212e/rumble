@@ -70,9 +70,13 @@ function dedupeResults(queryName: string) {
         last = undefined;
       }),
       filter((v: any) => {
-        if (v.error) return true;
+        if (v.error) {
+          return true;
+        }
         const data = v.data?.[queryName];
-        if (hasLast && isEqual(last, data)) return false;
+        if (hasLast && isEqual(last, data)) {
+          return false;
+        }
         hasLast = true;
         last = data;
         return true;
@@ -116,8 +120,12 @@ function shareLatest<T>(source: Source<T>): Source<T> {
 // TODO: the client needs tests
 
 function typeToString(type: any): string {
-  if (type.kind === "NON_NULL") return `${typeToString(type.ofType)}!`;
-  if (type.kind === "LIST") return `[${typeToString(type.ofType)}]`;
+  if (type.kind === "NON_NULL") {
+    return `${typeToString(type.ofType)}!`;
+  }
+  if (type.kind === "LIST") {
+    return `[${typeToString(type.ofType)}]`;
+  }
   return type.name;
 }
 
@@ -126,7 +134,9 @@ function unwrapNamedType(
   types: readonly IntrospectionType[],
 ): IntrospectionType | undefined {
   let t = typeRef;
-  while (t && (t.kind === "NON_NULL" || t.kind === "LIST")) t = t.ofType;
+  while (t && (t.kind === "NON_NULL" || t.kind === "LIST")) {
+    t = t.ofType;
+  }
   return types.find((x) => x.name === t?.name);
 }
 
@@ -146,7 +156,9 @@ function allocateVarName(ctx: VarContext, baseName: string): string {
     return baseName;
   }
   let i = 1;
-  while (ctx.usedNames.has(`${baseName}${i}`)) i++;
+  while (ctx.usedNames.has(`${baseName}${i}`)) {
+    i++;
+  }
   const name = `${baseName}${i}`;
   ctx.usedNames.add(name);
   return name;
@@ -249,7 +261,9 @@ export function makeGraphQLQueryRequest({
     () =>
       new Proxy(currentData, {
         get(_target, prop, receiver) {
-          if (Object.hasOwn(ownMembers, prop)) return ownMembers[prop];
+          if (Object.hasOwn(ownMembers, prop)) {
+            return ownMembers[prop];
+          }
           svelteSubscriber();
           const val = Reflect.get(currentData, prop, receiver);
           if (typeof val === "function") {
@@ -303,7 +317,9 @@ export function makeGraphQLQueryRequest({
       // pushed it (a subscription transport, a network exchange) as an uncaught error, so it goes to
       // `onError` instead. The first result's error rejects the promise below.
       filter((v: any) => {
-        if (!v.error) return true;
+        if (!v.error) {
+          return true;
+        }
         onError?.(v.error);
         return false;
       }),
@@ -324,7 +340,9 @@ export function makeGraphQLQueryRequest({
     svelteSubscriber = createSubscriber((update) => {
       let seen = currentData;
       const unsub = observable.subscribe(() => {
-        if (seen === currentData || isEqual(seen, currentData)) return;
+        if (seen === currentData || isEqual(seen, currentData)) {
+          return;
+        }
         seen = currentData;
         setTimeout(update, 0);
       });
@@ -337,7 +355,9 @@ export function makeGraphQLQueryRequest({
     const first = pipe(
       firstRequest,
       subscribe((v: any) => {
-        if (settled) return;
+        if (settled) {
+          return;
+        }
         settled = true;
         firstResultArrived = true;
         // let go of the request a tick later, never from inside its push: a streamed response

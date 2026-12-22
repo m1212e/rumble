@@ -78,8 +78,9 @@ describe("built-in scalars in GraphQL", async () => {
 
   test("the scalars are in the schema", () => {
     const sdl = r.sdl();
-    for (const name of ["EmailAddress", "PhoneNumber", "PersonName"])
+    for (const name of ["EmailAddress", "PhoneNumber", "PersonName"]) {
       expect(sdl).toContain(`scalar ${name}`);
+    }
     expect(sdl).toContain("input AddressInput");
     expect(sdl).toContain("type Address");
   });

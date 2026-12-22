@@ -260,8 +260,9 @@ describe("secure defaults", () => {
     expect(big.status).toBe(413);
     const stream = new ReadableStream({
       start(c) {
-        for (let i = 0; i < 10; i++)
+        for (let i = 0; i < 10; i++) {
           c.enqueue(new TextEncoder().encode(" ".repeat(50)));
+        }
         c.close();
       },
     });

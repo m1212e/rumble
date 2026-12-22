@@ -63,8 +63,9 @@ for (const [table, rows] of [
   [posts, postRows],
   [comments, commentRows],
 ] as const) {
-  for (let i = 0; i < rows.length; i += 500)
+  for (let i = 0; i < rows.length; i += 500) {
     await db.insert(table as any).values(rows.slice(i, i + 500) as any);
+  }
 }
 await pool.query("analyze");
 
@@ -74,13 +75,17 @@ const open = await makeInstance(pool, "open");
 const variables = { id: userRows[3]!.id };
 // every document answers without errors before anything is measured
 for (const [label, query] of Object.entries(queries)) {
-  if (label === "guardedOrderBy") continue;
+  if (label === "guardedOrderBy") {
+    continue;
+  }
   assertOk(await open(query, variables, viewer), label);
 }
 
 summary(() => {
   for (const [label, query] of Object.entries(queries)) {
-    if (label === "guardedOrderBy") continue;
+    if (label === "guardedOrderBy") {
+      continue;
+    }
     bench(`request: ${label}`, async () => {
       do_not_optimize(await open(query, variables, viewer));
     });
@@ -112,6 +117,8 @@ group("concurrency", () => {
 });
 
 await run({ filter: values.filter ? new RegExp(values.filter) : undefined });
-if (!process.env.BENCH_KEEP) await pool.query(`drop schema ${SCHEMA} cascade`);
+if (!process.env.BENCH_KEEP) {
+  await pool.query(`drop schema ${SCHEMA} cascade`);
+}
 await pool.end();
 process.exit(0);

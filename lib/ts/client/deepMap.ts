@@ -18,7 +18,9 @@ export function mapValuesDeep(input: any, fn: (value: any) => any) {
       typeof value === "object" &&
       value.constructor === Object
     ) {
-      if (seen.has(value)) return value;
+      if (seen.has(value)) {
+        return value;
+      }
       seen.add(value);
       for (const key of Object.keys(value)) {
         value[key] = recurse(value[key]);

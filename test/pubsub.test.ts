@@ -17,13 +17,17 @@ const url =
 async function until(check: () => boolean, ms = 3000) {
   const deadline = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
+    if (Date.now() > deadline) {
+      throw new Error("condition not met in time");
+    }
     await new Promise((r) => setTimeout(r, 5));
   }
 }
 
 const microtasks = async () => {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+  for (let i = 0; i < 10; i++) {
+    await Promise.resolve();
+  }
 };
 
 function deferred() {
@@ -100,7 +104,9 @@ describe("batchedPublish", () => {
     const publish = batchedPublish(
       {
         publish: async (m) => {
-          if (fail) throw new Error("broker down");
+          if (fail) {
+            throw new Error("broker down");
+          }
           sent.push(m);
         },
         subscribe: () => {},
@@ -133,7 +139,9 @@ describe("batchedPublish", () => {
       const publish = batchedPublish(
         {
           publish: (m) => {
-            if (fail) throw new Error("not connected");
+            if (fail) {
+              throw new Error("not connected");
+            }
             sent.push(m);
           },
           subscribe: () => {},
@@ -288,7 +296,9 @@ describe("redisPubSub", () => {
         listener?: (message: string, channel: string) => void,
       ) => {
         calls.push(["subscribe", channel, typeof listener]);
-        if (listener) listeners.set(channel, listener);
+        if (listener) {
+          listeners.set(channel, listener);
+        }
       },
       unsubscribe: (channel: string) => {
         calls.push(["unsubscribe", channel]);
@@ -321,7 +331,9 @@ describe("redisPubSub", () => {
         handlers.push(handler);
       },
       deliver: (channel: string, message: string) => {
-        for (const h of handlers) h(channel, message);
+        for (const h of handlers) {
+          h(channel, message);
+        }
       },
     };
   }

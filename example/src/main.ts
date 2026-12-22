@@ -62,8 +62,12 @@ r.abilityBuilder.posts
 
 // a condition can decide more elaborately: a filter, "allow" for everything, or nothing
 r.abilityBuilder.comments.allow("read").when(({ userId }) => {
-  if (userId === 1) return "allow"; // everything is allowed
-  if (userId === 2) return { where: { post: { authorId: userId } } }; // something allowed under a certain condition
+  if (userId === 1) {
+    return "allow"; // everything is allowed
+  }
+  if (userId === 2) {
+    return { where: { post: { authorId: userId } } }; // something allowed under a certain condition
+  }
   return undefined; // nothing is allowed
 });
 

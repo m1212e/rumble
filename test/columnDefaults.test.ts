@@ -31,7 +31,9 @@ async function setup(broken = false) {
   const run = async (use: (things: any) => Promise<unknown>) => {
     next = use;
     const { data, errors } = await r.execute({ query: "{ use }" }, {});
-    if (errors) throw new Error(errors[0]!.message);
+    if (errors) {
+      throw new Error(errors[0]!.message);
+    }
     return data.use;
   };
   let next: (things: any) => Promise<unknown>;

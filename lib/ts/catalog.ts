@@ -163,10 +163,11 @@ function edges(
   const columnKey = (tableKey: string, column: any) => {
     const cols = getColumns(relations[tableKey]!.table) as Record<string, any>;
     const found = Object.entries(cols).find(([, c]) => c === columnOf(column));
-    if (!found)
+    if (!found) {
       throw new RumbleError(
         `column ${columnOf(column).name} not found on ${tableKey}`,
       );
+    }
     return found[0];
   };
   const isPk = (table: string, cols: string[]) => {
@@ -177,21 +178,24 @@ function edges(
     );
   };
   const edge = (from: string, name: string, rel: any): Edge => {
-    if (rel.through)
+    if (rel.through) {
       throw new RumbleError(
         `relation ${from}.${name}: \`through\` is not supported yet, relate both tables to the junction table instead`,
       );
-    if (rel.isFilterReversed && rel.where !== EmptyFilter)
+    }
+    if (rel.isFilterReversed && rel.where !== EmptyFilter) {
       throw new RumbleError(
         `relation ${from}.${name} takes over the \`where\` of its other side, which is not supported: give it its own \`from\` and \`to\``,
       );
+    }
     const target = rel.targetTableName as string;
     const src = rel.sourceColumns.map((c: any) => columnKey(from, c));
     const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
-    if (src.length !== 1)
+    if (src.length !== 1) {
       throw new RumbleError(
         `relation ${from}.${name}: composite keys are not supported yet`,
       );
+    }
     const e = { from, name, target, src, tgt };
     const kind = kindOf(rel, e);
     // a key shared by both tables: the other row may not exist
@@ -203,15 +207,17 @@ function edges(
     rel: any,
     e: Omit<Edge, "kind" | "optional">,
   ): Edge["kind"] => {
-    if (rel.relationType === "many" || rel.constructor?.name === "Many")
+    if (rel.relationType === "many" || rel.constructor?.name === "Many") {
       return "hasMany";
+    }
     const hasOne = isPk(e.from, e.src) && !isPk(e.target, e.tgt);
     return hasOne ? "hasOne" : "belongsTo";
   };
   const out: Edge[] = [];
   for (const [from, entry] of tables) {
-    for (const [name, rel] of Object.entries(entry.relations ?? {}))
+    for (const [name, rel] of Object.entries(entry.relations ?? {})) {
       out.push(edge(from, name, rel));
+    }
   }
   return out;
 }
@@ -237,10 +243,11 @@ function nameEnums(models: CatalogModel[]) {
     e.enum.name = pascal(schema) + e.enum.name;
   }
   const left = clashing()[0];
-  if (left)
+  if (left) {
     throw new RumbleError(
       `the enums ${[...new Set(left.map((e) => `"${e.type}"`))].join(" and ")} would share the GraphQL name ${left[0]!.enum.name}`,
     );
+  }
 }
 
 /** Builds the catalog from a drizzle instance created with `relations`. */

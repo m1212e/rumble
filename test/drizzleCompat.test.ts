@@ -279,7 +279,9 @@ async function rumbleOn(db: DB) {
   const tools = async <T>(fn: (tools: any) => Promise<T>): Promise<T> => {
     body = fn;
     const res: any = await all.execute({ query: "{ run }" }, {} as any);
-    if (res.errors) throw new Error(res.errors[0].message);
+    if (res.errors) {
+      throw new Error(res.errors[0].message);
+    }
     return res.data.run;
   };
 
@@ -298,7 +300,9 @@ async function rumbleOn(db: DB) {
       { query: `{ ${table} { id } }` },
       {} as any,
     );
-    if (res.errors) throw new Error(res.errors[0].message);
+    if (res.errors) {
+      throw new Error(res.errors[0].message);
+    }
     return sorted(res.data[table]);
   };
   return { tools, ability };
@@ -326,7 +330,9 @@ describe("drizzle itself", () => {
     let partial = 0;
     for (const [, table, where] of cases) {
       const n = (await drizzleIds(db, table, where(rows))).length;
-      if (n > 0 && n < rows[table].length) partial++;
+      if (n > 0 && n < rows[table].length) {
+        partial++;
+      }
     }
     expect(partial).toBeGreaterThan(cases.length * 0.7);
   });
@@ -416,8 +422,11 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
     const got: any = await r.tools(({ guarded }) =>
       guarded[table].findFirst({ where: w }),
     );
-    if (expected.length === 0) expect(got ?? null).toBeNull();
-    else expect(expected).toContain(got?.id);
+    if (expected.length === 0) {
+      expect(got ?? null).toBeNull();
+    } else {
+      expect(expected).toContain(got?.id);
+    }
   });
 });
 

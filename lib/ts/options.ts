@@ -159,10 +159,11 @@ async function postJson(url: string, body: unknown) {
     headers: { "content-type": "application/json" },
   });
   await res.body?.cancel();
-  if (!res.ok)
+  if (!res.ok) {
     throw new Error(
       `Failed to send data to ${url}: ${res.status} ${res.statusText}`,
     );
+  }
 }
 
 /** Resolves after `ms` without keeping the process alive (any length). */
@@ -176,14 +177,18 @@ function sleep(ms: number): Promise<void> {
 
 /** The engine's part of the `rest` option, and the webhooks TS delivers. */
 function splitRest(option: AnyOptions["rest"]) {
-  if (typeof option !== "object") return [option, undefined] as const;
+  if (typeof option !== "object") {
+    return [option, undefined] as const;
+  }
   const { webhooks, ...rest } = option;
   return [rest, webhooks] as const;
 }
 
 /** MCP confirmation tokens are signed with a random secret by default. */
 function withConfirmSecret(mcp: AnyOptions["mcp"]): AnyOptions["mcp"] {
-  if (!mcp) return mcp;
+  if (!mcp) {
+    return mcp;
+  }
   const config = mcp === true ? {} : mcp;
   return {
     ...config,
@@ -211,11 +216,17 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
     changeFeed: options.changeFeed,
   });
   builder.timers(sleep);
-  if (apiDocs && readUiAsset) builder.uiAssets(readUiAsset);
-  if (webhooks) configureWebhooks(builder, webhooks);
+  if (apiDocs && readUiAsset) {
+    builder.uiAssets(readUiAsset);
+  }
+  if (webhooks) {
+    configureWebhooks(builder, webhooks);
+  }
   const report = options.onError ?? logError;
   builder.onError(report);
-  if (options.onMcpCall) builder.onMcpCall(options.onMcpCall);
+  if (options.onMcpCall) {
+    builder.onMcpCall(options.onMcpCall);
+  }
   const onError = (message: string) => report(message, {});
   await configureTelemetry(builder, options);
   const instance = crypto.randomUUID();
@@ -223,7 +234,9 @@ export async function configure(builder: EngineBuilder, options: AnyOptions) {
   if (pubsub) {
     builder.onChange(batchedPublish(pubsub, instance, onError));
   }
-  if (options.isAI) builder.isAI(options.isAI);
+  if (options.isAI) {
+    builder.isAI(options.isAI);
+  }
   return { apiDocs, onError, instance };
 }
 
@@ -237,7 +250,9 @@ function logError(message: string, info: ErrorInfo) {
 
 async function configureTelemetry(builder: EngineBuilder, options: AnyOptions) {
   const hooks = await telemetryHooks(options.otel, options.logger);
-  if (!hooks) return;
+  if (!hooks) {
+    return;
+  }
   builder.telemetry(
     hooks.start,
     hooks.set,

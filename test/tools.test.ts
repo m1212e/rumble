@@ -34,7 +34,9 @@ async function setup() {
     const res: any = await r.execute({ query: "{ run }" }, {
       userId: me.id,
     } as any);
-    if (res.errors) throw new Error(res.errors[0].message);
+    if (res.errors) {
+      throw new Error(res.errors[0].message);
+    }
     return res.data.run;
   };
   const mine = data.posts

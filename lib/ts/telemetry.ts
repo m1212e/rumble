@@ -113,10 +113,15 @@ const filterVariables = (
   const variables: Variables = {};
   const rest: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(attributes)) {
-    if (k.startsWith(VARIABLE)) variables[k.slice(VARIABLE.length)] = v;
-    else rest[k] = v;
+    if (k.startsWith(VARIABLE)) {
+      variables[k.slice(VARIABLE.length)] = v;
+    } else {
+      rest[k] = v;
+    }
   }
-  if (include === false) return { rest, variables: undefined };
+  if (include === false) {
+    return { rest, variables: undefined };
+  }
   const kept = typeof include === "function" ? include(variables) : variables;
   return { rest, variables: kept };
 };
@@ -167,8 +172,9 @@ function logOperation(
     durationMs: performance.now() - entry.started,
   };
   delete fields["graphql.document"];
-  if (variables && Object.keys(variables).length > 0)
+  if (variables && Object.keys(variables).length > 0) {
     fields["graphql.variables"] = variables;
+  }
   if (entry.span && (logger.injectTraceId ?? true)) {
     const sc = entry.span.spanContext();
     Object.assign(fields, {
@@ -178,9 +184,11 @@ function logOperation(
     });
   }
   const what = entry.name === "graphql.subscribe" ? "subscription" : "execute";
-  if (error !== null)
+  if (error !== null) {
     logger.logger.error({ ...fields, error }, `graphql ${what} failed`);
-  else logger.logger.info(fields, `graphql ${what} completed`);
+  } else {
+    logger.logger.info(fields, `graphql ${what} completed`);
+  }
 }
 
 /** Builds the engine hooks, or nothing when neither tracing nor logging is on. */
@@ -190,7 +198,9 @@ export async function telemetryHooks(
 ): Promise<Hooks | undefined> {
   const tracing = !!otel && (otel.enabled ?? true);
   const logging = !!logger && (logger.enabled ?? true);
-  if (!tracing && !logging) return undefined;
+  if (!tracing && !logging) {
+    return undefined;
+  }
   const api = tracing ? await import("@opentelemetry/api") : undefined;
   const tracer = tracing
     ? (otel?.tracer ?? api!.trace.getTracer("rumble"))
@@ -203,7 +213,9 @@ export async function telemetryHooks(
     name: string,
     attributes: Record<string, unknown>,
   ) => {
-    if (!tracer || !api) return undefined;
+    if (!tracer || !api) {
+      return undefined;
+    }
     const parentSpan = parent === null ? undefined : spans.get(parent)?.span;
     const ctx = parentSpan
       ? api.trace.setSpan(api.context.active(), parentSpan)
@@ -225,7 +237,9 @@ export async function telemetryHooks(
     },
     set(id, attributes) {
       const entry = spans.get(id);
-      if (!entry) return;
+      if (!entry) {
+        return;
+      }
       Object.assign(entry.attributes, attributes);
       entry.span?.setAttributes(attributes as Record<string, any>);
     },
@@ -234,11 +248,16 @@ export async function telemetryHooks(
     },
     end(id, error) {
       const entry = spans.get(id);
-      if (!entry) return;
+      if (!entry) {
+        return;
+      }
       spans.delete(id);
-      if (entry.span && api) endSpan(api, entry.span, error);
-      if (logging && OPERATION_SPANS.has(entry.name))
+      if (entry.span && api) {
+        endSpan(api, entry.span, error);
+      }
+      if (logging && OPERATION_SPANS.has(entry.name)) {
         logOperation(logger!, entry, error);
+      }
     },
   };
 }

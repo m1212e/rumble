@@ -108,8 +108,9 @@ describe("relational rules", async () => {
     for (const u of r.data.users) {
       const got = u.posts.map((p: any) => p.id).sort();
       expect(got).toEqual(u.id === owner().id ? own : []);
-      for (const p of u.posts)
+      for (const p of u.posts) {
         expect(p.author.posts.map((x: any) => x.id).sort()).toEqual(own);
+      }
     }
   });
 

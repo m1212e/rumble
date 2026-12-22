@@ -64,7 +64,9 @@ async function take<T>(
   );
   while (out.length < n) {
     const next = await Promise.race([it.next(), timeout]);
-    if (next.done) break;
+    if (next.done) {
+      break;
+    }
     out.push(next.value);
   }
   return out;
@@ -210,7 +212,9 @@ describe("query subscriptions", async () => {
       r.subscribe(query, { userId: me.id }),
       r.subscribe(query, { userId: other.id }),
     ];
-    for (const s of subs) await take(s, 1);
+    for (const s of subs) {
+      await take(s, 1);
+    }
     expect(r.sharedSubscriptionGroups()).toBe(2);
     // the groups make their own first run after the members joined; let
     // them finish, or a change below lands before it and that run is new
@@ -240,7 +244,9 @@ describe("query subscriptions", async () => {
       .slice(before)
       .filter((s) => s.includes("json_agg") && s.includes('"posts_table"'));
     expect(runs.length).toBe(1);
-    for (const s of subs) await s.return!();
+    for (const s of subs) {
+      await s.return!();
+    }
     expect(r.sharedSubscriptionGroups()).toBe(0);
   });
 
@@ -265,7 +271,9 @@ describe("query subscriptions", async () => {
         "select 1 from pg_replication_slots where slot_name = $1 and confirmed_flush_lsn is not null",
         [slot],
       );
-      if (found.rowCount) break;
+      if (found.rowCount) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 50));
     }
     // written past rumble and not announced
@@ -282,7 +290,9 @@ describe("query subscriptions", async () => {
         .query("select pg_drop_replication_slot($1)", [slot])
         .then(() => true)
         .catch(() => false);
-      if (dropped) break;
+      if (dropped) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 25));
     }
     await pool.end();
@@ -294,7 +304,9 @@ describe("query subscriptions", async () => {
       type: "Int",
       args: { from: "Int" },
       subscribe: async function* ({ args: { from } }) {
-        for (let i = from; i > 0; i--) yield i;
+        for (let i = from; i > 0; i--) {
+          yield i;
+        }
       },
     });
     const Comment = { table: "comments" as const, name: "Comment" };
@@ -395,8 +407,9 @@ describe("query subscriptions", async () => {
     const r = await rumble({
       db: seeded.db,
       context: (_request, { connectionParams }) => {
-        if (connectionParams?.token !== "secret" || revoked)
+        if (connectionParams?.token !== "secret" || revoked) {
           throw new Error("who are you?");
+        }
         return { userId: me.id };
       },
     });
@@ -487,7 +500,9 @@ describe("query subscriptions", async () => {
     const listeners = new Set<(m: string) => void>();
     const memory: PubSub = {
       publish: (m) => {
-        for (const l of listeners) l(m);
+        for (const l of listeners) {
+          l(m);
+        }
       },
       subscribe: (l) => {
         listeners.add(l);

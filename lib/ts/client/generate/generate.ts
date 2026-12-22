@@ -12,7 +12,9 @@ import { makeTSRepresentation } from "./tsRepresentation";
 // counts as a change to a file watcher, and Vite reloads every open page for it.
 async function writeFileIfChanged(path: string, content: string) {
   try {
-    if ((await readFile(path, "utf8")) === content) return;
+    if ((await readFile(path, "utf8")) === content) {
+      return;
+    }
   } catch {}
   await writeFile(path, content);
 }
@@ -101,7 +103,9 @@ export async function generateFromSchema({
 
   const typeMap = new Map<string, any>();
   for (const [key, object] of Object.entries(schema.getTypeMap())) {
-    if (key.startsWith("__")) continue;
+    if (key.startsWith("__")) {
+      continue;
+    }
     typeMap.set(key, object);
   }
 
@@ -119,7 +123,9 @@ export type ${key} = ${rep};
 
   // the client names all three root types, also the ones a schema lacks
   for (const root of ["Query", "Mutation", "Subscription"]) {
-    if (!typeMap.has(root)) code += `\nexport type ${root} = {};\n`;
+    if (!typeMap.has(root)) {
+      code += `\nexport type ${root} = {};\n`;
+    }
   }
 
   const schemaFileName = "schema";

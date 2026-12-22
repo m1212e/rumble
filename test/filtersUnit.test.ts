@@ -31,7 +31,9 @@ async function setup() {
     table = t;
     where = make;
     const res: any = await r.execute({ query: "{ ids }" }, {});
-    if (res.errors) throw new Error(res.errors[0].message);
+    if (res.errors) {
+      throw new Error(res.errors[0].message);
+    }
     return res.data.ids as string[];
   };
   return { r, ids, ...seeded.data };

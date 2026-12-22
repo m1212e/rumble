@@ -34,8 +34,9 @@ const res = await r.handle(
   }),
 );
 const body = await res.json();
-if (body.data?.person?.name !== "Ada")
+if (body.data?.person?.name !== "Ada") {
   throw new Error(`unexpected answer ${JSON.stringify(body)}`);
+}
 // served by crossws; a subscription stops with its client, over SSE and
 // over a WebSocket
 const server = serve({
@@ -56,17 +57,23 @@ const post = (query, init) =>
     ...init,
   });
 const served = await (await post('{ person(id: "p1") { name } }')).text();
-if (!served.includes("Ada")) throw new Error(`unexpected answer ${served}`);
+if (!served.includes("Ada")) {
+  throw new Error(`unexpected answer ${served}`);
+}
 const abort = new AbortController();
 const events = await post('subscription { person(id: "p1") { name } }', {
   signal: abort.signal,
 });
 await events.body.getReader().read();
-if (r.activeSubscriptions() !== 1) throw new Error("no subscription");
+if (r.activeSubscriptions() !== 1) {
+  throw new Error("no subscription");
+}
 abort.abort();
 const stopped = async () => {
   for (let i = 0; r.activeSubscriptions() > 0; i++) {
-    if (i > 100) throw new Error("the subscription outlived its client");
+    if (i > 100) {
+      throw new Error("the subscription outlived its client");
+    }
     await new Promise((done) => setTimeout(done, 20));
   }
 };
@@ -81,7 +88,7 @@ const row = await new Promise((resolve, reject) => {
   socket.onopen = () => socket.send('{"type":"connection_init"}');
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
-    if (message.type === "connection_ack")
+    if (message.type === "connection_ack") {
       socket.send(
         JSON.stringify({
           id: "1",
@@ -89,12 +96,17 @@ const row = await new Promise((resolve, reject) => {
           payload: { query: 'subscription { person(id: "p1") { name } }' },
         }),
       );
-    else resolve(message);
+    } else {
+      resolve(message);
+    }
   };
 });
-if (row.payload?.data?.person?.name !== "Ada")
+if (row.payload?.data?.person?.name !== "Ada") {
   throw new Error(`unexpected message ${JSON.stringify(row)}`);
-if (r.activeSubscriptions() !== 1) throw new Error("no subscription");
+}
+if (r.activeSubscriptions() !== 1) {
+  throw new Error("no subscription");
+}
 socket.close();
 await stopped();
 await server.close(true);
@@ -102,15 +114,18 @@ await server.close(true);
 const page = await r.handle(
   new Request("http://localhost/graphql/_assets/graphiql.js"),
 );
-if (page.status !== 200) throw new Error(`graphiql.js: ${page.status}`);
+if (page.status !== 200) {
+  throw new Error(`graphiql.js: ${page.status}`);
+}
 // a typed client, importing its runtime from the package (checked by app.ts)
 await r.clientCreator({
   outputPath: "./generated",
   apiUrl: "http://localhost/graphql",
 });
 const runtime = await import("@m1212e/rumble/client");
-if (typeof runtime.makeSubscription !== "function")
+if (typeof runtime.makeSubscription !== "function") {
   throw new Error("client runtime");
+}
 console.log("node ok", JSON.stringify(body));
 await pool.query("drop schema rumble_pack cascade");
 await pool.end();

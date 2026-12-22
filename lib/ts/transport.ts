@@ -61,8 +61,9 @@ function responseInbox() {
     },
     ended: () => done,
     next: async (): Promise<IteratorResult<GraphQLResponse>> => {
-      while (queue.length === 0 && !done)
+      while (queue.length === 0 && !done) {
         await new Promise<void>((r) => (wake = r));
+      }
       wake = undefined;
       const value = queue.shift();
       return value ? { value, done: false } : { value: undefined, done: true };
@@ -101,7 +102,9 @@ export function createTransport<Ctx, Event>(
       request.method === "GET" || request.method === "HEAD"
         ? ""
         : await readBody(request, e.maxBodyBytes());
-    if (body === undefined) return tooLarge(e.maxBodyBytes()!);
+    if (body === undefined) {
+      return tooLarge(e.maxBodyBytes()!);
+    }
     const mcp = e.isMcpUrl(request.url);
     const context = () =>
       makeContext(request, mcp ? { mcp, event } : { event });
@@ -155,7 +158,9 @@ export function createTransport<Ctx, Event>(
       },
       next: inbox.next,
       async return() {
-        if (!inbox.ended()) listener.close();
+        if (!inbox.ended()) {
+          listener.close();
+        }
         inbox.end();
         return { value: undefined, done: true };
       },

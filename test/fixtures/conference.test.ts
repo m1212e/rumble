@@ -9,7 +9,9 @@ import { conferenceApp, MACHINE_TOKEN } from "./conference";
 
 const apps: { close(): Promise<void> }[] = [];
 afterAll(async () => {
-  for (const a of apps) await a.close();
+  for (const a of apps) {
+    await a.close();
+  }
 });
 
 async function app(options?: Parameters<typeof conferenceApp>[0]) {
@@ -43,7 +45,9 @@ async function take<T>(it: AsyncIterator<T>, n: number, ms = 5000) {
   );
   while (out.length < n) {
     const next = await Promise.race([it.next(), timeout]);
-    if (next.done) break;
+    if (next.done) {
+      break;
+    }
     out.push(next.value);
   }
   return out;
@@ -144,8 +148,9 @@ describe("a conference following one query subscription", async () => {
     const subs = Array.from({ length: delegates }, (_, i) =>
       a.r.subscribe({ query }, { userId: `user-0-${i + 6}` }),
     );
-    for (const s of await Promise.all(subs.map((s) => take(s, 1))))
+    for (const s of await Promise.all(subs.map((s) => take(s, 1)))) {
       expect((s[0] as any).data.committees[0].speakers).toEqual([]);
+    }
 
     const before = a.statements.length;
     const started = performance.now();
@@ -159,10 +164,11 @@ describe("a conference following one query subscription", async () => {
     expect(res.errors).toBeUndefined();
     const updates = await Promise.all(subs.map((s) => take(s, 1)));
     const ms = performance.now() - started;
-    for (const [u] of updates)
+    for (const [u] of updates) {
       expect((u as any).data.committees[0].speakers).toEqual([
         { userId: "user-0-7" },
       ]);
+    }
     const reads = a.statements
       .slice(before)
       .filter((s) => s.includes("json_agg"));
@@ -173,7 +179,9 @@ describe("a conference following one query subscription", async () => {
     // batched: without batching this is one read per delegate
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.length).toBeLessThan(delegates / 4);
-    for (const s of subs) await s.return!();
+    for (const s of subs) {
+      await s.return!();
+    }
   }, 30_000);
 });
 
@@ -184,7 +192,9 @@ describe("query subscriptions of several conferences at once", async () => {
     const query = "subscription { speakers { committeeId } }";
     const people = ["user-0-10", "user-0-11", "user-1-10", "user-2-10"];
     const subs = people.map((userId) => a.r.subscribe({ query }, { userId }));
-    for (const s of subs) await take(s, 1);
+    for (const s of subs) {
+      await take(s, 1);
+    }
 
     const before = a.statements.length;
     // one speaker in each of the first two conferences, at once
@@ -207,7 +217,9 @@ describe("query subscriptions of several conferences at once", async () => {
     expect(
       a.statements.slice(before).some((s) => s.includes("rumble_batch")),
     ).toBe(true);
-    for (const s of subs) await s.return!();
+    for (const s of subs) {
+      await s.return!();
+    }
   });
 });
 
@@ -242,7 +254,9 @@ describe("servers linked by query subscriptions", async () => {
     const link = (async () => {
       while (!stopped) {
         const { value, done } = await reader.read();
-        if (done) return;
+        if (done) {
+          return;
+        }
         buffer += decoder.decode(value);
         let end = buffer.indexOf("\n\n");
         while (end >= 0) {
@@ -250,12 +264,15 @@ describe("servers linked by query subscriptions", async () => {
           buffer = buffer.slice(end + 2);
           end = buffer.indexOf("\n\n");
           const data = event.split("\n").find((l) => l.startsWith("data: "));
-          if (!event.startsWith("event: next") || !data) continue;
+          if (!event.startsWith("event: next") || !data) {
+            continue;
+          }
           const rows = JSON.parse(data.slice(6)).data.speakers;
           await mirror.db.transaction(async (tx) => {
             await tx.delete(mirror.schema.speakers);
-            if (rows.length)
+            if (rows.length) {
               await tx.insert(mirror.schema.speakers).values(rows);
+            }
           });
           mirror.r.changed("speakers");
         }
@@ -326,7 +343,9 @@ describe("server-side rendering with many operations", async () => {
     const started = performance.now();
     const results = await load();
     const ms = performance.now() - started;
-    for (const res of results) expect(res.errors).toBeUndefined();
+    for (const res of results) {
+      expect(res.errors).toBeUndefined();
+    }
     expect(a.contexts() - contextsBefore).toBe(results.length);
     // each operation is one statement: no per-level or per-row queries
     expect(a.statements.length - before).toBe(results.length);

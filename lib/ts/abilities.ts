@@ -92,13 +92,19 @@ export function toFilter(
   table: string,
   where: unknown,
 ): Filter | undefined {
-  if (where === undefined || where === null) return undefined;
-  if (where instanceof Filter) return where;
-  if (typeof where === "function")
+  if (where === undefined || where === null) {
+    return undefined;
+  }
+  if (where instanceof Filter) {
+    return where;
+  }
+  if (typeof where === "function") {
     return toFilter(fields, table, where(fields.of(table)));
+  }
   // Drizzle's relational query filter object
-  if (typeof where === "object" || where === EmptyFilter)
+  if (typeof where === "object" || where === EmptyFilter) {
     return fields.fromObject(table, where);
+  }
   throw new RumbleError(
     `rumble: expected a filter for "${table}", got ${JSON.stringify(where)}`,
   );
@@ -109,12 +115,19 @@ function grantedColumns(
   all: string[],
   columns: Columns<any> | undefined,
 ): string[] | undefined {
-  if (!columns) return undefined;
-  if (Array.isArray(columns)) return columns as string[];
+  if (!columns) {
+    return undefined;
+  }
+  if (Array.isArray(columns)) {
+    return columns as string[];
+  }
   const entries = Object.entries(columns).filter(([, v]) => v !== undefined);
-  if (entries.some(([, v]) => v))
+  if (entries.some(([, v]) => v)) {
     return entries.filter(([, v]) => v).map(([k]) => k);
-  if (entries.length === 0) return [];
+  }
+  if (entries.length === 0) {
+    return [];
+  }
   return all.filter((c) => (columns as Record<string, boolean>)[c] !== false);
 }
 export function createAbilityBuilder<DB, Ctx, Action extends string>(
@@ -127,10 +140,15 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
     table: string,
     result: AbilityAnswer<any, any, unknown>,
   ): GrantAnswer => {
-    if (result === "allow") return GrantAnswer.allow();
-    if (result === undefined || result === null) return GrantAnswer.deny();
-    if (result instanceof Filter)
+    if (result === "allow") {
+      return GrantAnswer.allow();
+    }
+    if (result === undefined || result === null) {
+      return GrantAnswer.deny();
+    }
+    if (result instanceof Filter) {
       return GrantAnswer.grant(result.clone(), undefined, undefined);
+    }
     const r = result as Exclude<typeof result, Filter | "allow">;
     return GrantAnswer.grant(
       toFilter(fields, table, r.where)?.clone(),
@@ -196,8 +214,9 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
     Object.fromEntries(Object.keys(columns).map((t) => [t, tableBuilder(t)])),
     {
       get(builders, table) {
-        if (typeof table !== "string" || table in builders)
+        if (typeof table !== "string" || table in builders) {
           return builders[table as string];
+        }
         throw new RumbleError(`rumble: unknown table "${table}"`);
       },
     },
@@ -216,8 +235,9 @@ function appFilter<Ctx>(
   return async (context: Ctx, entities: any[]) => {
     if (entities.length === 0) {
       // nothing to filter: a failing prefetch does not matter
-      if (prefetch)
+      if (prefetch) {
         await Promise.resolve(prefetch({ context })).catch(() => {});
+      }
       return [];
     }
     const prefetched = prefetch ? await prefetch({ context }) : undefined;

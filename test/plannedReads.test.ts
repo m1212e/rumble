@@ -42,8 +42,9 @@ describe("planned reads", () => {
     expect(reads.length).toBe(1);
     const sql = reads[0]!;
     expect(sql).toMatch(/json_build_array\(r1\."id"\) AS r/);
-    for (const col of ["title", "text", "ownerId"])
+    for (const col of ["title", "text", "ownerId"]) {
       expect(sql).not.toContain(`"${col}"`);
+    }
     const first = [...data.posts].sort((a, b) => (a.id < b.id ? -1 : 1))[0]!;
     expect(out.posts).toEqual([{ id: first.id }]);
   });

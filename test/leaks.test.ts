@@ -61,7 +61,9 @@ describe("subscriptions leave nothing behind", () => {
     ws.message(
       JSON.stringify({ type: "subscribe", id: "1", payload: { query } }),
     );
-    while (sent.length < 2) await tick(10);
+    while (sent.length < 2) {
+      await tick(10);
+    }
 
     expect(r.activeSubscriptions()).toBe(22);
     await Promise.all(direct.map((s) => s.return!()));

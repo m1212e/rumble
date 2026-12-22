@@ -501,7 +501,9 @@ describe("telemetry hooks", () => {
     const op = h.start(null, "graphql.execute", {});
     const child = h.start(op, "rumble.abilities.prepare", {});
     const orphan = h.start(12345, "orphan", {});
-    for (const id of [child, orphan, op]) h.end(id, null);
+    for (const id of [child, orphan, op]) {
+      h.end(id, null);
+    }
     const [c, o, p] = spans();
     expect(c!.parentSpanContext?.spanId).toBe(p!.spanContext().spanId);
     expect(c!.spanContext().traceId).toBe(p!.spanContext().traceId);
@@ -550,8 +552,9 @@ describe("telemetry hooks", () => {
       "rumble.abilities.prepare",
       "graphql.subscribe.event",
       "SELECT",
-    ])
+    ]) {
       h.end(h.start(null, name, {}), null);
+    }
     expect(logged().length).toBe(0);
     h.end(h.start(null, "graphql.subscribe", {}), null);
     h.end(h.start(null, "graphql.subscribe", {}), "gone");
@@ -763,8 +766,12 @@ async function overEveryTransport() {
         }),
       );
       const deadline = Date.now() + 3000;
-      while (!sent.some((m) => m.type === "complete") && Date.now() < deadline)
+      while (
+        !sent.some((m) => m.type === "complete") &&
+        Date.now() < deadline
+      ) {
         await new Promise((r) => setTimeout(r, 10));
+      }
       expect(sent.map((m) => m.type)).toEqual([
         "connection_ack",
         "next",
@@ -807,13 +814,14 @@ describe("telemetry is uniform across transports", async () => {
         .filter((k) => k !== "graphql.operation.name")
         .sort(),
     );
-    for (const k of keys)
+    for (const k of keys) {
       expect(k).toEqual([
         "graphql.document",
         "graphql.operation.type",
         "graphql.variables.limit",
         "rumble.transport",
       ]);
+    }
   });
 
   // BUG: the REST and MCP transports run anonymous operations (the
@@ -822,8 +830,9 @@ describe("telemetry is uniform across transports", async () => {
   // promises the same attributes for every transport (the old suite asserted
   // identical keys for GraphQL, REST and WebSocket).
   test.failing("REST and MCP operations carry an operation name", () => {
-    for (const [, run] of runs)
+    for (const [, run] of runs) {
       expect(run.ops()[0]!.attributes["graphql.operation.name"]).toBeString();
+    }
   });
 
   test("the ability and statement spans are reported for every transport", () => {
@@ -1086,8 +1095,9 @@ describe("telemetry through the engine", () => {
         "SELECT",
         "rumble.abilities.prepare",
       ]);
-      for (const c of children)
+      for (const c of children) {
         expect(c.spanContext().traceId).toBe(op.spanContext().traceId);
+      }
     }
   });
 
@@ -1119,8 +1129,9 @@ describe("telemetry through the engine", () => {
     for await (const ev of r.subscribe(
       { query: "subscription T { ticks }" },
       {},
-    ))
+    )) {
       events.push(ev);
+    }
     expect(events[0]).toEqual({ data: { ticks: 1 } });
     expect((events[1] as any).errors[0].message).toBe("Unexpected error.");
     const sub = spans().find((s) => s.name === "graphql.subscribe")!;
@@ -1142,7 +1153,9 @@ describe("telemetry through the engine", () => {
     const r = await rumble({ db, otel: { tracer }, logger: { logger } });
     let allowed = true;
     r.abilityBuilder.users.allow("read").when(() => {
-      if (!allowed) throw new RumbleError("rules changed");
+      if (!allowed) {
+        throw new RumbleError("rules changed");
+      }
       return "allow";
     });
     r.implementObject({ table: "users", refName: "User" });
@@ -1190,7 +1203,9 @@ describe("telemetry through the engine", () => {
     const r = await rumble({ db, otel: { tracer } });
     let allowed = true;
     r.abilityBuilder.users.allow("read").when(() => {
-      if (!allowed) throw new RumbleError("rules changed");
+      if (!allowed) {
+        throw new RumbleError("rules changed");
+      }
       return "allow";
     });
     r.implementObject({ table: "users", refName: "User" });

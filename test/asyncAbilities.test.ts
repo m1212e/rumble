@@ -150,7 +150,9 @@ describe("async abilities", async () => {
 
       // a post-fetch filter would load 3 arbitrary rows and keep ~0 of them
       expect(r.data.users).toHaveLength(3);
-      for (const u of r.data.users) expect(allowed).toContain(u.id);
+      for (const u of r.data.users) {
+        expect(allowed).toContain(u.id);
+      }
     });
 
     test("offset pages through the allowed rows only", async () => {

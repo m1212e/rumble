@@ -11,7 +11,9 @@ mock.module("svelte/reactivity", () => ({
   createSubscriber: (start: (update: () => void) => () => void) => {
     let started = false;
     return () => {
-      if (started || !inEffect) return;
+      if (started || !inEffect) {
+        return;
+      }
       started = true;
       start(() => updates++);
     };

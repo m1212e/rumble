@@ -18,7 +18,9 @@ async function setup(defaultLimit?: number) {
   });
   const ids = async (query = "{ users { id } }") => {
     const res: any = await r.execute({ query }, { userId: data.users[0]!.id });
-    if (res.errors) throw new Error(res.errors[0].message);
+    if (res.errors) {
+      throw new Error(res.errors[0].message);
+    }
     return (res.data.users as { id: string }[]).map((u) => u.id).sort();
   };
   /** How many users the caller may `action`, through the request tools. */

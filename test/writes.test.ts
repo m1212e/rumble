@@ -25,7 +25,9 @@ describe.each([
             key === "connect"
               ? (...args: unknown[]) => {
                   // pool.query connects with a callback; a transaction without
-                  if (args.length === 0) begins.push(Date.now());
+                  if (args.length === 0) {
+                    begins.push(Date.now());
+                  }
                   return target.connect(...args);
                 }
               : Reflect.get(target, key),
@@ -68,7 +70,9 @@ describe.each([
           title: "new",
           ownerId: args.owner,
         };
-        if (args.text) values.text = args.text;
+        if (args.text) {
+          values.text = args.text;
+        }
         const post = await tools.posts.insert(values as any);
         return JSON.stringify(post);
       },
@@ -91,9 +95,15 @@ describe.each([
       },
       resolve: async ({ args, guarded: tools }) => {
         const set: Record<string, unknown> = {};
-        if (args.title) set.title = args.title;
-        if (args.text) set.text = args.text;
-        if (args.owner) set.ownerId = args.owner;
+        if (args.title) {
+          set.title = args.title;
+        }
+        if (args.text) {
+          set.text = args.text;
+        }
+        if (args.owner) {
+          set.ownerId = args.owner;
+        }
         const rows = await tools.posts.update({
           where: (p) => p.id.eq(args.id),
           set: set as any,
@@ -193,13 +203,14 @@ describe.each([
     const { run, db } = await setup();
     const { posts } = await import("./db/schema");
     const before = await db.select().from(posts).orderBy(posts.id);
-    for (const write of ["update", "delete"])
+    for (const write of ["update", "delete"]) {
       for (const how of ["missing", "null", "nothing"]) {
         const res = await run(
           `mutation { touchEverything(write: "${write}", how: "${how}") }`,
         );
         expect(res.errors?.[0]?.message).toMatch(/needs `where`/);
       }
+    }
     // and nothing was touched
     expect(await db.select().from(posts).orderBy(posts.id)).toEqual(before);
   });

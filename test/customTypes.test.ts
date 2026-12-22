@@ -12,8 +12,9 @@ describe("own types", async () => {
   });
   const Cents = r.scalar("Cents", {
     parse: (v) => {
-      if (typeof v !== "number" || !Number.isInteger(v))
+      if (typeof v !== "number" || !Number.isInteger(v)) {
         throw new RumbleError(`Cents must be an integer: ${v}`);
+      }
       return v;
     },
   });
@@ -23,7 +24,9 @@ describe("own types", async () => {
   const PointInput = r.inputType("PointInput", {
     fields: { x: "Float", y: "Float" },
     validate: (p) => {
-      if (p.x < 0) throw new RumbleError("x must not be negative");
+      if (p.x < 0) {
+        throw new RumbleError("x must not be negative");
+      }
       return { ...p, length: Math.hypot(p.x, p.y) };
     },
   });

@@ -111,7 +111,9 @@ export function pgDriver(client: PgLike): Driver {
         }
       : undefined,
     async query(sql, params, returning) {
-      if (logSql) console.error(sql, params);
+      if (logSql) {
+        console.error(sql, params);
+      }
       const result = await client.query({
         text: sql,
         values: params,
@@ -125,10 +127,13 @@ export function pgDriver(client: PgLike): Driver {
 
 /** Picks a driver for a drizzle instance, a pg client or a driver. */
 export function toDriver(db: any): Driver {
-  if (db && typeof db.query === "function" && db.query.length >= 3)
+  if (db && typeof db.query === "function" && db.query.length >= 3) {
     return db as Driver;
+  }
   const client = db?.$client ?? db;
-  if (client && typeof client.query === "function") return pgDriver(client);
+  if (client && typeof client.query === "function") {
+    return pgDriver(client);
+  }
   throw new Error(
     "rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`",
   );

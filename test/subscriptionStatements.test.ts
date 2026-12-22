@@ -28,7 +28,9 @@ async function next<T>(it: AsyncIterator<T>, ms = 3000): Promise<T> {
       setTimeout(() => reject(new Error("no event")), ms),
     ),
   ]);
-  if (r.done) throw new Error("subscription ended");
+  if (r.done) {
+    throw new Error("subscription ended");
+  }
   return r.value;
 }
 
@@ -41,8 +43,12 @@ function sameStatement(runs: string[][]) {
   const statement = runs[0]![0]!;
   expect(statement).toContain('FROM "comments_table" r1');
   expect(runs[0]!.length).toBeLessThanOrEqual(2);
-  for (const s of runs[0]!) expect(s).toBe(statement);
-  for (const run of runs.slice(1)) expect(run).toEqual([statement]);
+  for (const s of runs[0]!) {
+    expect(s).toBe(statement);
+  }
+  for (const run of runs.slice(1)) {
+    expect(run).toEqual([statement]);
+  }
   expect(runs.length).toBeGreaterThan(3);
   return statement;
 }

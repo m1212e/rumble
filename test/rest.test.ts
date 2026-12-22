@@ -50,8 +50,9 @@ async function makeInstance(
     search: true,
     apiDocs,
     context: (req) => {
-      if (req.headers.get("x-token") === "bad")
+      if (req.headers.get("x-token") === "bad") {
         throw new RumbleError("Unknown token.");
+      }
       return { admin: req.headers.get("x-admin") === "1" };
     },
   });
@@ -386,7 +387,9 @@ describe("webhooks", () => {
     const next = async (): Promise<Hit> => {
       const deadline = Date.now() + 3000;
       while (hits.length === 0) {
-        if (Date.now() > deadline) throw new Error("no webhook call");
+        if (Date.now() > deadline) {
+          throw new Error("no webhook call");
+        }
         await new Promise<void>((r) => {
           wake = r;
           setTimeout(r, 50);

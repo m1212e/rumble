@@ -62,7 +62,9 @@ export function postgresPubSub(
     async subscribe(onMessage) {
       const client = await pool.connect();
       client.on("notification", (n) => {
-        if (n.channel === channel && n.payload) onMessage(n.payload);
+        if (n.channel === channel && n.payload) {
+          onMessage(n.payload);
+        }
       });
       await client.query(`listen ${ident}`);
       return () => {
@@ -155,6 +157,8 @@ export function batchedPublish(
   };
   return (change: string) => {
     queue.push(change);
-    if (!sending) void flush();
+    if (!sending) {
+      void flush();
+    }
   };
 }

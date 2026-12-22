@@ -13,7 +13,9 @@ type Fields = ReturnType<typeof createFields>;
 
 /** The function drizzle fills a missing `column` with on this write. */
 function defaultFnOf(column: any, write: "insert" | "update") {
-  if (write === "update") return column.onUpdateFn;
+  if (write === "update") {
+    return column.onUpdateFn;
+  }
   // like drizzle: `$onUpdate` also fills inserts that have no other default
   return column.defaultFn ?? (column.default ? undefined : column.onUpdateFn);
 }
@@ -23,12 +25,15 @@ function defaultsOf(table: any, write: "insert" | "update", row: any) {
   const out: Record<string, unknown> = {};
   for (const [name, column] of Object.entries<any>(getColumns(table))) {
     const make = defaultFnOf(column, write);
-    if (!make || row?.[name] !== undefined) continue;
+    if (!make || row?.[name] !== undefined) {
+      continue;
+    }
     out[name] = make();
-    if (is(out[name], SQL))
+    if (is(out[name], SQL)) {
       throw new RumbleError(
         `rumble: the default of "${name}" is SQL, which \`guarded\` can't write: return a value`,
       );
+    }
   }
   return out;
 }
@@ -52,11 +57,12 @@ export function createRequestTools<DB, Action extends string>(
   const whereOf = (table: string, write: string, opts: any) => {
     // null, or a function answering nothing, counts as missing too
     const filter = toFilter(fields, table, opts?.where);
-    if (filter === undefined)
+    if (filter === undefined) {
       throw new RumbleError(
         `${write} on \`${table}\` needs \`where\` (\`where: Filter.always()\` for every row the caller may ${write})`,
         { code: "BAD_REQUEST" },
       );
+    }
     return filter;
   };
 
@@ -163,10 +169,11 @@ export function createRequestTools<DB, Action extends string>(
       let tx: Transaction | undefined;
       const result = await drizzle.transaction(async (d: any) => {
         const client = d.session?.client;
-        if (!client?.query)
+        if (!client?.query) {
           throw new RumbleError(
             "rumble: transactions need drizzle's node-postgres driver",
           );
+        }
         const joined: Transaction = await session.join(pgDriver(client));
         tx = joined;
         return fn(requestTools(joined.session(), d));
@@ -181,7 +188,9 @@ export function createRequestTools<DB, Action extends string>(
       })),
       transaction,
     };
-    if (drizzleTx) tools.tx = drizzleTx;
+    if (drizzleTx) {
+      tools.tx = drizzleTx;
+    }
     return tools;
   };
   return requestTools;
