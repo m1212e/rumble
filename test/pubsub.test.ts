@@ -242,12 +242,7 @@ describe("postgresPubSub", () => {
     expect(await channels()).toEqual([]);
   });
 
-  // BUG: lib/ts/pubsub.ts:50-56: stopping unlistens and releases the
-  // connection but keeps its "notification" listener. The pool hands that
-  // connection to the next subscriber of the channel (another instance on the
-  // same pool, or this one after close), and the stopped listener hears its
-  // messages again.
-  test.failing("a stopped subscriber hears nothing once its connection is reused", async () => {
+  test("a stopped subscriber hears nothing once its connection is reused", async () => {
     // one connection, so the second subscriber surely gets the first one's
     const single = new Pool({ connectionString: url, max: 1 });
     const channel = freshChannel();

@@ -17,13 +17,13 @@ export type PubSub = {
 
 const DEFAULT_CHANNEL = "rumble_changes";
 
+type PgNotification = { channel: string; payload?: string };
+
 /** Minimal node-postgres shapes, so `pg` stays optional. */
 type PgClient = {
   query(text: string, values?: unknown[]): Promise<unknown>;
-  on(
-    event: "notification",
-    listener: (msg: { channel: string; payload?: string }) => void,
-  ): unknown;
+  on(event: "notification", listener: (msg: PgNotification) => void): unknown;
+  off(event: "notification", listener: (msg: PgNotification) => void): unknown;
   release?: () => void;
 };
 
@@ -61,15 +61,18 @@ export function postgresPubSub(
     },
     async subscribe(onMessage) {
       const client = await pool.connect();
-      client.on("notification", (n) => {
+      const listener = (n: PgNotification) => {
         if (n.channel === channel && n.payload) {
           onMessage(n.payload);
         }
-      });
+      };
 
+      client.on("notification", listener);
       await client.query(`listen ${ident}`);
 
       return () => {
+        // the pool hands this connection to others
+        client.off("notification", listener);
         client.query(`unlisten ${ident}`).finally(() => client.release?.());
       };
     },
