@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { defineRelations } from "drizzle-orm";
+import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
-import { makeSeededDBInstanceForTest } from "./db/db";
+import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 
 // A pool driver opens a transaction per write (`begin`); a driver without
 // `begin` can't hold a connection, so a refused insert is deleted again and
@@ -223,4 +225,36 @@ describe.each([
     const [row] = await db.select().from(posts).where(eq(posts.id, post.id));
     expect(row).toEqual(post);
   });
+});
+
+test("several rows that set every column go in at once", async () => {
+  const mood = pg.pgEnum("mood", ["good", "bad"]);
+  const notes = pg.pgTable("notes", {
+    id: pg.uuid().primaryKey(),
+    text: pg.text().notNull(),
+    mood: mood().notNull(),
+    stars: pg.integer().notNull(),
+    tags: pg.text().array().notNull(),
+  });
+  const db = await makeDBForTest(
+    `create type mood as enum ('good', 'bad');
+     create table notes (id uuid primary key, text text not null, mood mood not null, stars integer not null, tags text[] not null)`,
+    defineRelations({ notes }, () => ({})),
+  );
+  const r = await rumble({ db });
+  r.abilityBuilder.notes.allow(["read", "create"]);
+  const rows = (["good", "bad"] as const).map((mood, i) => ({
+    id: `00000000-0000-4000-8000-00000000000${i}`,
+    text: `note ${i}`,
+    mood,
+    stars: i,
+    tags: ["a", `b${i}`],
+  }));
+  r.queryField("insert", {
+    type: "JSON",
+    resolve: ({ guarded }) => guarded.notes.insert(rows) as any,
+  });
+  const { data, errors } = await r.execute({ query: "{ insert }" }, {});
+  expect(errors).toBeUndefined();
+  expect(data.insert).toEqual(rows);
 });

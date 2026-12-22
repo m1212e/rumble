@@ -227,6 +227,15 @@ impl EngineBuilder {
         })
     }
 
+    /// Limits a relation to the related rows `filter` matches.
+    #[wasm_bindgen(js_name = filterRelation)]
+    pub fn filter_relation(&self, model: &str, relation: &str, filter: Filter) -> Result<(), JsValue> {
+        with(self, |b| {
+            let id = b.model(model)?;
+            b.filter_relation(id, relation, filter.expr)
+        })
+    }
+
     /// Registers a bare `allow`; returns the rule id to refine it.
     pub fn allow(&self, model: &str, actions: Vec<String>) -> Result<usize, JsValue> {
         with(self, |b| {

@@ -38,6 +38,11 @@ pub enum Related {
     Many(Vec<Arc<Row>>),
 }
 
+/// A row or its changes, from the host.
+type JsonRow = serde_json::Map<String, serde_json::Value>;
+/// New values by field index.
+type Assignments = Vec<(usize, Expr)>;
+
 impl Row {
     pub fn is_hidden(&self, index: usize) -> bool {
         self.hidden.as_ref().is_some_and(|h| h[index])
@@ -561,6 +566,7 @@ impl Session {
                 args.filter.clone().unwrap_or_else(filter::always),
                 ability.filter.clone(),
                 joined,
+                relation.rows(),
             ]);
             self.select(relation.target, filter, &args.order, None, None).await?
         };
@@ -646,21 +652,35 @@ impl Session {
     pub async fn insert(
         &self,
         model: ModelId,
-        rows: &[serde_json::Map<String, serde_json::Value>],
+        rows: &[JsonRow],
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        let m = self.meta().model(model).clone();
-        let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut fields = Vec::with_capacity(row.len());
-            for (name, value) in row {
-                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
-                fields.push((c.index, Expr::Value(c.from_json(value)?)));
-            }
-            records.push(fields);
-        }
-        let rows = self.insert_rows(model, records, action).await?;
+        self.insert_with_defaults(model, rows, &[], action).await
+    }
+
+    /// [`insert`](Self::insert) with what the host fills in per row. The
+    /// caller needs no right to set those columns.
+    pub async fn insert_with_defaults(
+        &self,
+        model: ModelId,
+        rows: &[JsonRow],
+        defaults: &[JsonRow],
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let read = |rows: &[JsonRow]| rows.iter().map(|r| self.assignments(model, r)).collect::<Result<Vec<_>, _>>();
+        let rows = self.insert_records(model, read(rows)?, read(defaults)?, action).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+    }
+
+    /// A JSON row as the fields it sets, by field index.
+    fn assignments(&self, model: ModelId, row: &JsonRow) -> Result<Assignments, Error> {
+        let m = self.meta().model(model);
+        row.iter()
+            .map(|(name, value)| {
+                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
+                Ok((c.index, Expr::Value(c.from_json(value)?)))
+            })
+            .collect()
     }
 
     /// [`insert`](Self::insert) of rows given as the fields they set (by
@@ -668,7 +688,17 @@ impl Session {
     pub async fn insert_rows(
         &self,
         model: ModelId,
-        rows: Vec<Vec<(usize, Expr)>>,
+        rows: Vec<Assignments>,
+        action: &str,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        self.insert_records(model, rows, vec![], action).await
+    }
+
+    async fn insert_records(
+        &self,
+        model: ModelId,
+        rows: Vec<Assignments>,
+        defaults: Vec<Assignments>,
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
@@ -677,8 +707,12 @@ impl Session {
         }
         let m = self.meta().model(model).clone();
         let mut records = Vec::with_capacity(rows.len());
+        let mut defaults = defaults.into_iter();
         for row in rows {
             let mut fields = vec![Expr::Default; m.field_count];
+            for (index, value) in defaults.next().unwrap_or_default() {
+                fields[index] = value;
+            }
             for (index, value) in row {
                 let c = m
                     .column_by_index(index)
@@ -770,16 +804,24 @@ impl Session {
         &self,
         model: ModelId,
         filter: Expr,
-        set: &serde_json::Map<String, serde_json::Value>,
+        set: &JsonRow,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        let m = self.meta().model(model).clone();
-        let mut assignments = Vec::with_capacity(set.len());
-        for (name, value) in set {
-            let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
-            assignments.push((c.index, Expr::Value(c.from_json(value)?)));
-        }
-        let rows = self.update_rows(model, filter, assignments, action).await?;
+        self.update_with_defaults(model, filter, set, &JsonRow::new(), action).await
+    }
+
+    /// [`update`](Self::update) with what the host fills in. The caller
+    /// needs no right to set those columns.
+    pub async fn update_with_defaults(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        set: &JsonRow,
+        defaults: &JsonRow,
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let (set, defaults) = (self.assignments(model, set)?, self.assignments(model, defaults)?);
+        let rows = self.update_records(model, filter, set, defaults, action).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
@@ -789,12 +831,23 @@ impl Session {
         &self,
         model: ModelId,
         filter: Expr,
-        set: Vec<(usize, Expr)>,
+        set: Assignments,
+        action: &str,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        self.update_records(model, filter, set, vec![], action).await
+    }
+
+    async fn update_records(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        set: Assignments,
+        defaults: Assignments,
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         let m = self.meta().model(model).clone();
-        let mut assignments = Vec::with_capacity(set.len());
+        let mut assignments = defaults;
         let mut settable = Vec::with_capacity(set.len());
         for (index, value) in set {
             let c = m

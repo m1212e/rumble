@@ -22,6 +22,10 @@ describe("columns", () => {
     displayName: pg.varchar("display_name", { length: 40 }).notNull(),
     flag: pg.boolean(),
     small: pg.smallint(),
+    smallAuto: pg.smallserial(),
+    legacy: pg.customType<{ data: string }>({
+      dataType: () => "Character Varying(20)",
+    })(),
     ratio: pg.real(),
     precise: pg.doublePrecision(),
     code: pg.char({ length: 3 }),
@@ -55,6 +59,8 @@ describe("columns", () => {
       displayName: "string",
       flag: "bool",
       small: "i16",
+      smallAuto: "i16",
+      legacy: "string",
       ratio: "f32",
       precise: "f64",
       code: "string",
@@ -97,6 +103,42 @@ describe("columns", () => {
       name: "LevelEnum",
       values: ["low", "high"],
     });
+  });
+
+  test("enums of the same name in different schemas get names of their own", () => {
+    const other = pg.pgEnum("level", ["on", "off"]);
+    const both = pg.pgTable("both", {
+      id: pg.text().primaryKey(),
+      plain: other(),
+      scoped: level(),
+      list: level().array(),
+      mood: mood(),
+    });
+    const { catalog } = catalogFromDrizzle(
+      defineRelations({ both }, () => ({})),
+    );
+    const names = ["plain", "scoped", "list", "mood"].map(
+      (f) => field(catalog, "both", f).enum.name,
+    );
+    expect(names).toEqual([
+      "LevelEnum",
+      "AppLevelEnum",
+      "AppLevelEnum",
+      "MoodEnum",
+    ]);
+  });
+
+  test("enums that can't get names of their own are refused", () => {
+    const one = pg.pgEnum("same_name", ["a"]);
+    const two = pg.pgEnum("sameName", ["b"]);
+    const t = pg.pgTable("t", {
+      id: pg.text().primaryKey(),
+      a: one(),
+      b: two(),
+    });
+    expect(() =>
+      catalogFromDrizzle(defineRelations({ t }, () => ({}))),
+    ).toThrow('"same_name" and "sameName" would share the GraphQL name');
   });
 
   test("a table in a pgSchema names its schema", () => {
@@ -214,6 +256,114 @@ describe("relations", () => {
     });
   });
 
+  test("a relation pairs with the one over the same columns, not a similar one", () => {
+    const orgs = pg.pgTable("orgs", { id: pg.text().primaryKey() });
+    const people = pg.pgTable("people", {
+      id: pg.text().primaryKey(),
+      slug: pg.text().notNull(),
+      bossId: pg.text(),
+    });
+    const docs = pg.pgTable("docs", {
+      id: pg.text().primaryKey(),
+      authorId: pg.text(),
+      editorId: pg.text(),
+      ownerRef: pg.text(),
+    });
+    const { catalog } = catalogFromDrizzle(
+      defineRelations({ orgs, people, docs }, (r) => ({
+        docs: {
+          author: r.one.people({ from: r.docs.authorId, to: r.people.id }),
+          editor: r.one.people({ from: r.docs.editorId, to: r.people.id }),
+          // the same column, to another table and to another column
+          org: r.one.orgs({ from: r.docs.ownerRef, to: r.orgs.id }),
+          bySlug: r.one.people({ from: r.docs.ownerRef, to: r.people.slug }),
+        },
+        people: {
+          boss: r.one.people({ from: r.people.bossId, to: r.people.id }),
+          team: r.many.people({ from: r.people.id, to: r.people.bossId }),
+          edited: r.many.docs({ from: r.people.id, to: r.docs.editorId }),
+          written: r.many.docs({ from: r.people.id, to: r.docs.authorId }),
+          owned: r.many.docs({ from: r.people.id, to: r.docs.ownerRef }),
+        },
+      })),
+    );
+    const pair = (name: string) => field(catalog, "people", name).hasMany.pair;
+    expect(pair("team")).toBe("boss");
+    expect(pair("edited")).toBe("editor");
+    expect(pair("written")).toBe("author");
+    expect(pair("owned")).toBe("__people_owned");
+  });
+
+  test("a `one` between two primary keys may find no row", () => {
+    const { catalog } = catalogFromDrizzle(
+      defineRelations({ users, notes }, (r) => ({
+        users: { note: r.one.notes({ from: r.users.id, to: r.notes.id }) },
+      })),
+    );
+    expect(field(catalog, "users", "note")).toEqual({
+      name: "note",
+      nullable: true,
+      belongsTo: { target: "notes", key: "id", references: "id" },
+    });
+  });
+
+  test("part of a composite key is no key of its own", () => {
+    const members = pg.pgTable(
+      "members",
+      { userId: pg.text().notNull(), team: pg.text().notNull() },
+      (t) => [pg.primaryKey({ columns: [t.userId, t.team] })],
+    );
+    const { catalog } = catalogFromDrizzle(
+      defineRelations({ users, members }, (r) => ({
+        users: {
+          member: r.one.members({ from: r.users.id, to: r.members.userId }),
+        },
+        members: {
+          user: r.one.users({ from: r.members.userId, to: r.users.id }),
+        },
+      })),
+    );
+    expect(field(catalog, "users", "member").hasOne.pair).toBe("user");
+    expect(field(catalog, "members", "user").nullable).toBeUndefined();
+  });
+
+  test("`through` is refused", () => {
+    const links = pg.pgTable("links", {
+      id: pg.text().primaryKey(),
+      userId: pg.text(),
+      noteId: pg.text(),
+    });
+    expect(() =>
+      catalogFromDrizzle(
+        defineRelations({ users, notes, links }, (r) => ({
+          users: {
+            linked: r.many.notes({
+              from: r.users.id.through(r.links.userId),
+              to: r.notes.id.through(r.links.noteId),
+            }),
+          },
+        })),
+      ),
+    ).toThrow("relation users.linked: `through` is not supported yet");
+  });
+
+  test("a `where` taken over from the other side is refused", () => {
+    expect(() =>
+      catalogFromDrizzle(
+        defineRelations({ users, posts }, (r) => ({
+          users: { posts: r.many.posts() },
+          posts: {
+            author: r.one.users({
+              from: r.posts.authorId,
+              to: r.users.id,
+              where: { id: { eq: "ada" } },
+            }),
+          },
+        })),
+      ),
+    ).toThrow("relation users.posts takes over the `where` of its other side");
+  });
+
   test("relations over composite keys are refused", () => {
     const parents = pg.pgTable(
       "parents",
@@ -241,11 +391,7 @@ describe("relations", () => {
 });
 
 describe("hidden back relations", () => {
-  // BUG: lib/crates/rumble/src/graphql/mod.rs:437 (object_type) skips
-  // hidden `__` columns but not hidden `__` relations: the `one` that
-  // catalog.ts:247 adds for a `many` or has-one without a way back becomes a
-  // GraphQL field `__…` on the target's type, an invalid schema.
-  test.failing("a relation without a `one` back keeps its target's type valid", async () => {
+  test("a relation without a `one` back keeps its target's type valid", async () => {
     const people = pg.pgTable("people", { id: pg.text().primaryKey() });
     const notes = pg.pgTable("notes", {
       id: pg.text().primaryKey(),

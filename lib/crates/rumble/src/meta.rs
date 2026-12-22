@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use toasty_core::schema::app::{FieldTy, ModelId, ModelRoot, Schema};
-use toasty_core::stmt::Type;
+use toasty_core::stmt::{Expr, Type};
 
 use crate::Error;
 
@@ -114,6 +114,15 @@ pub struct RelationMeta {
     pub source_fields: Vec<usize>,
     /// The matching fields on the target model.
     pub target_fields: Vec<usize>,
+    /// Which of those rows count as related, e.g. only published posts.
+    pub filter: Option<Expr>,
+}
+
+impl RelationMeta {
+    /// [`RelationMeta::filter`], matching every row without one.
+    pub(crate) fn rows(&self) -> Expr {
+        self.filter.clone().unwrap_or_else(crate::filter::always)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +200,7 @@ impl ModelMeta {
                         nullable: field.nullable || keys.iter().any(|f| fields[f.source.index].nullable),
                         source_fields: keys.iter().map(|f| f.source.index).collect(),
                         target_fields: keys.iter().map(|f| f.target.index).collect(),
+                        filter: None,
                     })
                 }
                 FieldTy::Has(has) => {
@@ -208,6 +218,7 @@ impl ModelMeta {
                         nullable: !has.is_many(),
                         source_fields: keys.iter().map(|f| f.target.index).collect(),
                         target_fields: keys.iter().map(|f| f.source.index).collect(),
+                        filter: None,
                     })
                 }
                 #[allow(unreachable_patterns)]
@@ -267,6 +278,20 @@ impl Meta {
 
     pub fn by_name(&self, name: &str) -> Result<&ModelMeta, Error> {
         self.by_name.get(name).map(|id| self.model(*id)).ok_or_else(|| Error::new(format!("unknown model `{name}`")))
+    }
+
+    /// Limits a relation to the related rows `filter` matches.
+    pub(crate) fn filter_relation(&mut self, model: ModelId, name: &str, filter: Expr) -> Result<(), Error> {
+        let m = &mut self.models[model.0];
+        let relation = m
+            .relations
+            .iter_mut()
+            .find(|r| r.name == name)
+            .ok_or_else(|| Error::new(format!("unknown relation `{name}` on `{}`", m.name)))?;
+        // the row a key points at may not match
+        relation.nullable = !relation.many;
+        relation.filter = Some(filter);
+        Ok(())
     }
 
     pub fn models(&self) -> impl Iterator<Item = &ModelMeta> {

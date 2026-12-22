@@ -40,34 +40,69 @@ pub struct Target {
     pub column: Option<stmt::Type>,
     /// The path ends on a has-many relation.
     pub many: bool,
+    /// The path's last field, seen from the model that has it.
+    pub leaf: Path,
+    /// The relations the path leads through.
+    hops: Vec<Hop>,
+}
+
+/// A step over a relation, and which rows count as related.
+#[derive(Debug, Clone)]
+struct Hop {
+    path: Path,
+    target: ModelId,
+    rows: Expr,
+}
+
+impl Target {
+    /// Whether a relation on the way has a filter of its own.
+    pub fn filtered(&self) -> bool {
+        self.hops.iter().any(|h| h.rows != always())
+    }
+
+    /// A related row at the end of the path matches `filter`, which reads
+    /// that row's model (for a column: the model that has it).
+    pub fn reaches(&self, filter: Expr) -> Expr {
+        self.hops
+            .iter()
+            .rev()
+            .fold(filter, |filter, hop| any(hop.path.clone(), hop.target, and(vec![hop.rows.clone(), filter])))
+    }
+
+    /// The column is not null; false where no related row is found. Toasty
+    /// folds null checks over a relation's path to a constant, so this asks
+    /// for the row.
+    pub fn is_not_null(&self) -> Expr {
+        self.reaches(if self.column.is_some() { is_not_null(self.leaf.clone()) } else { always() })
+    }
 }
 
 /// Resolves `["author", "name"]` on `post` to a Toasty path.
 pub fn path(meta: &Meta, model: ModelId, segments: &[&str]) -> Result<(Path, Target), Error> {
-    let mut current = model;
     let mut out: Option<Path> = None;
-    let mut target = Target { model, column: None, many: false };
+    let mut target = Target { model, column: None, many: false, leaf: Path::model(model), hops: vec![] };
     for (i, segment) in segments.iter().enumerate() {
-        let m = meta.model(current);
-        let (index, next) = if let Some(c) = m.column(segment) {
+        let m = meta.model(target.model);
+        let step = if let Some(c) = m.column(segment) {
             if i + 1 != segments.len() {
                 return Err(Error::new(format!("`{segment}` on `{}` is a column, it has no fields", m.name)));
             }
             target.column = Some(c.ty.clone());
-            (c.index, current)
+            Path::field(target.model, c.index)
         } else if let Some(r) = m.relation(segment) {
+            let step = Path::field(target.model, r.index);
             target.many = r.many;
-            (r.index, r.target)
+            target.model = r.target;
+            target.hops.push(Hop { path: step.clone(), target: r.target, rows: r.rows() });
+            step
         } else {
             return Err(Error::new(format!("unknown field `{segment}` on `{}`", m.name)));
         };
-        let step = Path::field(current, index);
         match &mut out {
-            None => out = Some(step),
+            None => out = Some(step.clone()),
             Some(p) => p.chain(&step),
         }
-        current = next;
-        target.model = next;
+        target.leaf = step;
     }
     let path = out.ok_or_else(|| Error::new("empty path"))?;
     Ok((path, target))

@@ -315,24 +315,28 @@ impl Session {
 
     /// Updates the rows matching `filter` the caller may `action`; resolves
     /// to the updated rows as a JSON string.
-    pub fn update(&self, model: String, filter: &Filter, set: String, action: String) -> Promise {
+    /// `defaults` are values the app fills in, which the caller needs no right to set.
+    pub fn update(&self, model: String, filter: &Filter, set: String, defaults: String, action: String) -> Promise {
         let s = self.inner.clone();
         let filter = filter.expr.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let set: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&set).map_err(err)?;
-            let rows = s.update(id, filter, &set, &action).await.map_err(rumble_err)?;
+            let defaults = serde_json::from_str(&defaults).map_err(err)?;
+            let rows = s.update_with_defaults(id, filter, &set, &defaults, &action).await.map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }
 
     /// Inserts rows (a JSON array of objects); resolves to them as the caller may read them.
-    pub fn insert(&self, model: String, rows: String, action: String) -> Promise {
+    /// `defaults` are values the app fills in per row, which the caller needs no right to set.
+    pub fn insert(&self, model: String, rows: String, defaults: String, action: String) -> Promise {
         let s = self.inner.clone();
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let rows: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(&rows).map_err(err)?;
-            let rows = s.insert(id, &rows, &action).await.map_err(rumble_err)?;
+            let defaults: Vec<_> = serde_json::from_str(&defaults).map_err(err)?;
+            let rows = s.insert_with_defaults(id, &rows, &defaults, &action).await.map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }

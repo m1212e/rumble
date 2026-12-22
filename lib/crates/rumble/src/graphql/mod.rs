@@ -447,7 +447,7 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
     }
 
     for relation in &m.relations {
-        if custom.contains(relation.name.as_str()) {
+        if custom.contains(relation.name.as_str()) || relation.name.starts_with("__") {
             continue;
         }
         let Some(target) = names.ty(relation.target) else {
@@ -498,7 +498,7 @@ fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> In
     for c in &m.columns {
         o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(meta, c.kind, c.list))));
     }
-    for r in &m.relations {
+    for r in m.relations.iter().filter(|r| !r.name.starts_with("__")) {
         if let Some(t) = names.ty(r.target) {
             o = o.field(InputValue::new(r.name.clone(), TypeRef::named(where_name(t))));
         }

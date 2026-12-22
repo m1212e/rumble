@@ -130,6 +130,7 @@ pub fn to_guarded_expr(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) 
                         to_guarded_expr(meta, r.target, value, guard)?,
                         guard.read_filter(r.target),
                         guard.visible_all(r.target, &r.target_fields),
+                        r.rows(),
                     ]);
                     let path = Path::field(model, r.index);
                     let related = if r.many {

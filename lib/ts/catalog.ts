@@ -2,6 +2,7 @@
 // builds its Toasty models from.
 
 import {
+  EmptyFilter,
   getColumns,
   getTableName,
   getTableSchema,
@@ -106,6 +107,8 @@ type Edge = {
   src: string[];
   tgt: string[];
   kind: "belongsTo" | "hasOne" | "hasMany";
+  /** A `belongsTo` whose target may be missing though its key is set. */
+  optional: boolean;
 };
 
 type BelongsTo = {
@@ -114,6 +117,7 @@ type BelongsTo = {
   key: string[];
   target: string;
   references: string[];
+  optional?: boolean;
 };
 
 /** The model of one table, and its column info. */
@@ -165,9 +169,22 @@ function edges(
       );
     return found[0];
   };
-  const isPk = (table: string, cols: string[]) =>
-    cols.every((c) => columns[table].primaryKey.includes(c));
+  const isPk = (table: string, cols: string[]) => {
+    const { primaryKey } = columns[table]!;
+    return (
+      cols.length === primaryKey.length &&
+      cols.every((c) => primaryKey.includes(c))
+    );
+  };
   const edge = (from: string, name: string, rel: any): Edge => {
+    if (rel.through)
+      throw new RumbleError(
+        `relation ${from}.${name}: \`through\` is not supported yet, relate both tables to the junction table instead`,
+      );
+    if (rel.isFilterReversed && rel.where !== EmptyFilter)
+      throw new RumbleError(
+        `relation ${from}.${name} takes over the \`where\` of its other side, which is not supported: give it its own \`from\` and \`to\``,
+      );
     const target = rel.targetTableName as string;
     const src = rel.sourceColumns.map((c: any) => columnKey(from, c));
     const tgt = rel.targetColumns.map((c: any) => columnKey(target, c));
@@ -176,10 +193,16 @@ function edges(
         `relation ${from}.${name}: composite keys are not supported yet`,
       );
     const e = { from, name, target, src, tgt };
-    return { ...e, kind: kindOf(rel, e) };
+    const kind = kindOf(rel, e);
+    // a key shared by both tables: the other row may not exist
+    const optional = kind === "belongsTo" && isPk(from, src);
+    return { ...e, kind, optional };
   };
   // a `one` from a primary key to a non key is a has-one
-  const kindOf = (rel: any, e: Omit<Edge, "kind">): Edge["kind"] => {
+  const kindOf = (
+    rel: any,
+    e: Omit<Edge, "kind" | "optional">,
+  ): Edge["kind"] => {
     if (rel.relationType === "many" || rel.constructor?.name === "Many")
       return "hasMany";
     const hasOne = isPk(e.from, e.src) && !isPk(e.target, e.tgt);
@@ -191,6 +214,33 @@ function edges(
       out.push(edge(from, name, rel));
   }
   return out;
+}
+
+/**
+ * Gives every database enum its own GraphQL name: those that share one, in
+ * different Postgres schemas, get their schema's name in front.
+ */
+function nameEnums(models: CatalogModel[]) {
+  const enums = models
+    .flatMap((m) => m.fields)
+    .flatMap((f) =>
+      f.enum ? [{ type: f.type!.replace("[]", ""), enum: f.enum }] : [],
+    );
+  const clashing = () => {
+    const types = Map.groupBy(enums, (e) => e.enum.name);
+    return [...types.values()].filter(
+      (same) => new Set(same.map((e) => e.type)).size > 1,
+    );
+  };
+  for (const e of clashing().flat()) {
+    const schema = e.type.includes(".") ? e.type.split(".")[0]! : "";
+    e.enum.name = pascal(schema) + e.enum.name;
+  }
+  const left = clashing()[0];
+  if (left)
+    throw new RumbleError(
+      `the enums ${[...new Set(left.map((e) => `"${e.type}"`))].join(" and ")} would share the GraphQL name ${left[0]!.enum.name}`,
+    );
 }
 
 /** Builds the catalog from a drizzle instance created with `relations`. */
@@ -209,6 +259,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
     columns[key] = info;
     models.set(key, model);
   }
+  nameEnums([...models.values()]);
   const all = edges(relations, tables, columns);
 
   // belongs-to first, so has-many and has-one can name their pair
@@ -217,6 +268,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
     belongsTo.push(b);
     models.get(b.from)!.fields.push({
       name: b.field,
+      nullable: b.optional || undefined,
       belongsTo: {
         target: b.target,
         key: b.key[0],
@@ -231,27 +283,36 @@ export function catalogFromDrizzle(relations: Record<string, any>): {
       key: e.src,
       target: e.target,
       references: e.tgt,
+      optional: e.optional,
     });
   }
 
+  // the engine pairs a belongs-to with one relation only
+  const paired = new Set<BelongsTo>();
   const pairFor = (e: Edge) => {
     const existing = belongsTo.find(
       (b) =>
+        !paired.has(b) &&
         b.from === e.target &&
         b.target === e.from &&
         b.key.join() === e.tgt.join() &&
         b.references.join() === e.src.join(),
     );
-    if (existing) return existing.field;
-    // the other side has no `one` relation back: add a hidden one
+    if (existing) {
+      paired.add(existing);
+      return existing.field;
+    }
+    // the other side has no `one` relation left for it: add a hidden one
     const field = `__${e.from}_${e.name}`;
-    addBelongsTo({
+    const hidden: BelongsTo = {
       from: e.target,
       field,
       key: e.tgt,
       target: e.from,
       references: e.src,
-    });
+    };
+    addBelongsTo(hidden);
+    paired.add(hidden);
     return field;
   };
 

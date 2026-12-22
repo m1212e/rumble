@@ -724,8 +724,12 @@ impl Session {
         // related rows only belong to a row if they expose the columns the
         // relation joins on
         let joined = filter::and(relation.target_fields.iter().map(|f| where_input::visible(&ability, *f)).collect());
-        let filter =
-            filter::and(vec![args.filter.clone().unwrap_or_else(filter::always), ability.filter.clone(), joined]);
+        let filter = filter::and(vec![
+            args.filter.clone().unwrap_or_else(filter::always),
+            ability.filter.clone(),
+            joined,
+            relation.rows(),
+        ]);
         let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
             (false, _) => (Some(1), None, None),
             (true, false) => (limit, offset, None),

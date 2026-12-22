@@ -39,7 +39,10 @@ impl Driver for JsDriver {
     }
 
     fn capability(&self) -> &'static Capability {
-        &Capability::POSTGRESQL
+        // `unnest($1)` needs a typed parameter, but texts and enums are sent
+        // untyped (see `pg_cast`): several rows go as `VALUES` instead
+        static CAPABILITY: Capability = Capability { insert_values_unnest: false, ..Capability::POSTGRESQL };
+        &CAPABILITY
     }
 
     async fn connect(&self, _cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {

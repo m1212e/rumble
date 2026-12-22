@@ -1,5 +1,6 @@
 // The tools resolvers get: reads and writes through the caller's abilities.
 
+import { getColumns, is, SQL } from "drizzle-orm";
 import type { Session, Transaction } from "#wasm";
 import { toFilter } from "./abilities";
 import { pgDriver } from "./driver";
@@ -9,6 +10,28 @@ import type { createFields } from "./filters";
 import type { RequestTools } from "./types";
 
 type Fields = ReturnType<typeof createFields>;
+
+/** The function drizzle fills a missing `column` with on this write. */
+function defaultFnOf(column: any, write: "insert" | "update") {
+  if (write === "update") return column.onUpdateFn;
+  // like drizzle: `$onUpdate` also fills inserts that have no other default
+  return column.defaultFn ?? (column.default ? undefined : column.onUpdateFn);
+}
+
+/** What drizzle's `$defaultFn` and `$onUpdate` add to a write of `row`. */
+function defaultsOf(table: any, write: "insert" | "update", row: any) {
+  const out: Record<string, unknown> = {};
+  for (const [name, column] of Object.entries<any>(getColumns(table))) {
+    const make = defaultFnOf(column, write);
+    if (!make || row?.[name] !== undefined) continue;
+    out[name] = make();
+    if (is(out[name], SQL))
+      throw new RumbleError(
+        `rumble: the default of "${name}" is SQL, which \`guarded\` can't write: return a value`,
+      );
+  }
+  return out;
+}
 
 /**
  * Builds `requestTools(session)`: `guarded.<table>` reads, writes and ability
@@ -60,15 +83,21 @@ export function createRequestTools<DB, Action extends string>(
             table,
             whereOf(table, "update", opts),
             JSON.stringify(opts.set),
+            JSON.stringify(
+              defaultsOf(relations[table].table, "update", opts.set),
+            ),
             opts.action ?? "update",
           ),
         ),
       insert: async (values: any, opts: any = {}) => {
         const many = Array.isArray(values);
+        const list: any[] = many ? values : [values];
+        const { table: columns } = relations[table];
         const rows = JSON.parse(
           await session.insert(
             table,
-            JSON.stringify(many ? values : [values]),
+            JSON.stringify(list),
+            JSON.stringify(list.map((v) => defaultsOf(columns, "insert", v))),
             opts.action ?? "create",
           ),
         );

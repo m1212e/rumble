@@ -152,6 +152,17 @@ impl Builder {
         Ok(self.meta.by_name(name)?.id)
     }
 
+    /// Limits a relation to the related rows `filter` matches, wherever it is
+    /// read or filtered by.
+    pub fn filter_relation(
+        &mut self,
+        model: ModelId,
+        relation: &str,
+        filter: toasty_core::stmt::Expr,
+    ) -> Result<(), Error> {
+        Arc::make_mut(&mut self.meta).filter_relation(model, relation, filter)
+    }
+
     /// Builds the schema: the engine is ready to serve.
     pub fn finish(self) -> Result<Engine, Error> {
         let schema = graphql::build(self.meta.clone(), &self.schema)?;

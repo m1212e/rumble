@@ -10,7 +10,8 @@ struct Watch {
     /// Every model the selection reads.
     models: HashSet<String>,
     /// Models read through a relation whose key is on the related rows
-    /// (has many, has one): a new or updated row there may join.
+    /// (has many, has one), or limited to some rows: a new or updated row
+    /// there may join.
     joinable: HashSet<String>,
     /// The model of a root list: whether a row enters is asked of the
     /// database (see `queries::may_enter`).
@@ -31,7 +32,8 @@ impl Watch {
         self.models.insert(m.name.clone());
         for child in field.selection_set() {
             if let Some(relation) = m.relation(child.name()) {
-                if relation.target_fields != meta.model(relation.target).primary_key {
+                let by_key = relation.target_fields == meta.model(relation.target).primary_key;
+                if !by_key || relation.filter.is_some() {
                     self.joinable.insert(meta.model(relation.target).name.clone());
                 }
                 self.read(meta, relation.target, child);

@@ -67,9 +67,19 @@ impl FieldPath {
         v.iter().map(|v| self.value(&v)).collect()
     }
 
+    /// The condition `on` puts on the column, reached over related rows only.
+    fn column(&self, on: impl FnOnce(Path) -> Expr) -> Filter {
+        let expr = if self.target.filtered() {
+            self.target.reaches(on(self.target.leaf.clone()))
+        } else {
+            on(self.path.clone())
+        };
+        Filter { expr }
+    }
+
     fn cmp(&self, op: Op, value: JsValue) -> Result<Filter, JsValue> {
         let value = self.value(&value)?;
-        Ok(Filter { expr: filter::compare(self.path.clone(), op, value) })
+        Ok(self.column(|path| filter::compare(path, op, value)))
     }
 
     pub fn eq(&self, value: JsValue) -> Result<Filter, JsValue> {
@@ -92,37 +102,40 @@ impl FieldPath {
     }
     #[wasm_bindgen(js_name = in)]
     pub fn in_list(&self, values: Array) -> Result<Filter, JsValue> {
-        Ok(Filter { expr: filter::in_list(self.path.clone(), self.values(&values)?) })
+        let values = self.values(&values)?;
+        Ok(self.column(|path| filter::in_list(path, values)))
     }
     #[wasm_bindgen(js_name = notIn)]
     pub fn not_in(&self, values: Array) -> Result<Filter, JsValue> {
-        Ok(Filter { expr: filter::not_in_list(self.path.clone(), self.values(&values)?) })
+        let values = self.values(&values)?;
+        Ok(self.column(|path| filter::not_in_list(path, values)))
     }
     #[wasm_bindgen(js_name = isNull)]
     pub fn is_null(&self) -> Filter {
-        Filter { expr: filter::is_null(self.path.clone()) }
+        // no related row reads as null, as in a left join
+        self.is_not_null().not()
     }
     #[wasm_bindgen(js_name = isNotNull)]
     pub fn is_not_null(&self) -> Filter {
-        Filter { expr: filter::is_not_null(self.path.clone()) }
+        Filter { expr: self.target.is_not_null() }
     }
     pub fn like(&self, pattern: String) -> Filter {
-        Filter { expr: filter::like(self.path.clone(), pattern) }
+        self.column(|path| filter::like(path, pattern))
     }
     pub fn ilike(&self, pattern: String) -> Filter {
-        Filter { expr: filter::ilike(self.path.clone(), pattern) }
+        self.column(|path| filter::ilike(path, pattern))
     }
     /// Some related row matches (has-many relations).
     pub fn some(&self, f: &Filter) -> Filter {
-        Filter { expr: filter::any(self.path.clone(), self.target.model, f.expr.clone()) }
+        Filter { expr: self.target.reaches(f.expr.clone()) }
     }
     /// No related row matches (has-many relations).
     pub fn none(&self, f: &Filter) -> Filter {
-        Filter { expr: filter::none(self.path.clone(), self.target.model, f.expr.clone()) }
+        self.some(f).not()
     }
     /// Every related row matches (has-many relations).
     pub fn every(&self, f: &Filter) -> Filter {
-        Filter { expr: filter::all(self.path.clone(), self.target.model, f.expr.clone()) }
+        self.none(&f.not())
     }
     #[wasm_bindgen(getter, js_name = isMany)]
     pub fn is_many(&self) -> bool {

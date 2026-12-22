@@ -10,6 +10,7 @@ import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields } from "./filters";
 import { configure, type RumbleOptions } from "./options";
+import { applyRelationFilters } from "./relationFilters";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
 import type {
@@ -108,6 +109,7 @@ export async function rumble<
   const pathFn = (model: string, segments: string[]) =>
     engine ? engine.path(model, segments) : builder.path(model, segments);
   const fields = createFields(catalog, pathFn);
+  applyRelationFilters(builder, relations, fields);
 
   const ensureNotBuilt = (what: string) => {
     if (engine)

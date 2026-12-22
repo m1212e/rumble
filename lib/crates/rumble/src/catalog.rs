@@ -294,7 +294,7 @@ fn has_relation(has: &CatalogHasMany, many: bool, names: &Names) -> Result<Field
 /// The primary key index, then one per foreign key: Toasty only queries a
 /// has-many through an index on the foreign key. The index is app-level
 /// metadata here (rumble never pushes the schema), so every belongs-to key
-/// gets one.
+/// gets one, unless the primary key is that column.
 fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<Index> {
     let index = |index: usize, fields: Vec<FieldId>, primary_key: bool| Index {
         id: IndexId { model, index },
@@ -306,10 +306,14 @@ fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<
         unique: primary_key,
         primary_key,
     };
-    let mut indices = vec![index(0, pk, true)];
-    for (i, field) in foreign_keys.into_iter().enumerate() {
-        indices.push(index(i + 1, vec![field], false));
+    let mut indexed = vec![pk];
+    for field in foreign_keys {
+        let fields = vec![field];
+        if !indexed.contains(&fields) {
+            indexed.push(fields);
+        }
     }
+    let indices = indexed.into_iter().enumerate().map(|(i, fields)| index(i, fields, i == 0)).collect();
     indices
 }
 
