@@ -1,0 +1,69 @@
+//! What the engine uses of the JS runtime around it: globals every host has.
+
+use std::time::Duration;
+
+use wasm_bindgen::JsCast;
+use web_sys::{Headers, RequestInit, Response};
+
+use super::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error, variadic)]
+    pub fn console_error(args: &Array);
+
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(f: &Function, ms: f64) -> Timer;
+
+    /// A number in browsers and workers, an object in Node.
+    type Timer;
+
+    #[wasm_bindgen(method, catch)]
+    fn unref(this: &Timer) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(catch)]
+    fn fetch(url: &str, init: &RequestInit) -> Result<Promise, JsValue>;
+}
+
+/// The timer for subscription lifetimes, debouncing and keep-alives. It
+/// doesn't keep the process alive.
+pub fn sleep(d: Duration) -> BoxFuture<()> {
+    boxed(async move {
+        // longer than setTimeout's limit would fire at once
+        let ms = d.as_millis().min(i32::MAX as u128) as f64;
+        let promise = Promise::new(&mut |resolve, _| {
+            // only Node, Bun and Deno have `unref`
+            let _ = set_timeout(&resolve, ms).unref();
+        });
+
+        let _ = runtime::await_js_idle(promise).await;
+    })
+}
+
+/// POSTs `body` as JSON; fails unless the answer is a 2xx.
+pub async fn post_json(url: String, body: serde_json::Value) -> Result<(), rumble::Error> {
+    let response = post(&url, &body.to_string()).await.map_err(js_error)?;
+    if !response.ok() {
+        let (status, text) = (response.status(), response.status_text());
+        return Err(rumble::Error::new(format!("Failed to send data to {url}: {status} {text}")));
+    }
+
+    Ok(())
+}
+
+async fn post(url: &str, body: &str) -> Result<Response, JsValue> {
+    let headers = Headers::new()?;
+    headers.set("content-type", "application/json")?;
+
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_headers(&headers);
+    init.set_body(&JsValue::from_str(body));
+
+    let response: Response = runtime::await_js(fetch(url, &init)?).await?.dyn_into()?;
+    if let Some(body) = response.body() {
+        runtime::await_js(body.cancel()).await?;
+    }
+
+    Ok(response)
+}

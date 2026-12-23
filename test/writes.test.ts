@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
-import { nanoid } from "../lib/ts/helpers";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
+import { nanoid } from "./nanoid";
 
 // A pool driver opens a transaction per write (`begin`); a driver without
 // `begin` can't hold a connection, so a refused insert is deleted again and

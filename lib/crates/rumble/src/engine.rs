@@ -106,7 +106,7 @@ impl Builder {
             read_action: "read".into(),
             on_change: None,
             telemetry: TelemetryConfig::default(),
-            instance: pubsub::instance_id(),
+            instance: random_id(),
             http: HttpConfig::default(),
             pubsub: None,
             ai_detect: None,

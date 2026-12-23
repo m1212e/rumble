@@ -9,6 +9,7 @@ mod builder;
 mod driver;
 mod engine;
 mod filters;
+mod host;
 mod options;
 mod pubsub;
 mod runtime;

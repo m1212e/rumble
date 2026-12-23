@@ -45,6 +45,7 @@ internal! { mod filter; }
 internal! { mod graphql; }
 mod guard;
 internal! { mod http; }
+mod id;
 mod instance;
 internal! { mod loader; }
 internal! { mod mcp; }
@@ -93,6 +94,7 @@ internal! { use self::http::{Body, HttpConfig, HttpRequest, HttpResponse}; }
 pub use instance::{RequestHead, Rumble};
 pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
 
+internal! { use id::random_id; }
 internal! { use meta::Meta; }
 internal! { use options::{Options, Toggle}; }
 pub use pubsub::PubSubBackend;

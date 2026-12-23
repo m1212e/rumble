@@ -64,7 +64,6 @@
     "@urql/introspection": "^1.2.1",
     "graphql-scalars": "^2.0.1",
     "es-toolkit": "^1.54.0",
-    "nanoid": "^6.0.2",
     "pg-types": "^2.2.0",
     "wonka": "^6.3.6"
   },
@@ -101,6 +100,7 @@
     "lefthook": "^2.3.3",
     "mitata": "^1.0.34",
     "oxlint": "^1.99.0",
+    "nanoid": "^6.0.2",
     "pg": "^8.23.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",

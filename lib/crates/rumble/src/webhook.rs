@@ -42,17 +42,6 @@ pub enum Termination {
     Custom(Arc<dyn Fn(&str) -> Json + std::marker::Send + Sync>),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const ID_LENGTH: usize = 30;
-
-/// No lookalike characters or accidental words, as in the TS package.
-/// https://github.com/CyberAP/nanoid-dictionary?tab=readme-ov-file#nolookalikessafe
-#[cfg(not(target_arch = "wasm32"))]
-const ID_ALPHABET: [char; 34] = [
-    '6', '7', '8', '9', 'B', 'C', 'D', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'T', 'W', 'b', 'c', 'd', 'g',
-    'h', 'j', 'k', 'm', 'n', 'p', 'q', 'r', 't', 'w', 'z',
-];
-
 /// Webhook delivery for subscriptions (see the module docs).
 #[derive(Clone)]
 pub struct WebhookConfig {
@@ -106,7 +95,7 @@ impl WebhookConfig {
                 tokio::spawn(f);
             }),
             sleep: Arc::new(|d| tokio::time::sleep(d).boxed()),
-            new_id: Arc::new(|| nanoid::nanoid!(ID_LENGTH, &ID_ALPHABET)),
+            new_id: Arc::new(crate::random_id),
             max_lifetime: None,
             termination: None,
         }

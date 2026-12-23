@@ -10,7 +10,6 @@ import { customTypes, graphqlType, typePairs } from "./customTypes";
 import { toDriver } from "./driver";
 import { RumbleError } from "./error";
 import { createFields } from "./filters";
-import { nanoid, postJson, sleep } from "./helpers";
 import type { RumbleOptions } from "./options";
 import { applyRelationFilters } from "./relationFilters";
 import { telemetryHooks } from "./telemetry";
@@ -110,9 +109,6 @@ export async function rumble<
     toDriver(options.db),
     {
       ...options,
-      sleep,
-      newId: () => nanoid(),
-      postJson,
       readUiAsset,
       telemetry: await telemetryHooks(options.otel, options.logger),
     },

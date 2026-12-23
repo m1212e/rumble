@@ -6,8 +6,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 import { rumble } from "../../lib/ts";
-import { nanoid } from "../../lib/ts/helpers";
 import { recordStatements } from "../db/statements";
+import { nanoid } from "../nanoid";
 
 const url =
   process.env.DATABASE_URL ??

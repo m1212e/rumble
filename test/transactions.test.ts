@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { rumble } from "../lib/ts";
-import { nanoid } from "../lib/ts/helpers";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
+import { nanoid } from "./nanoid";
 
 describe("drizzle in custom resolvers", async () => {
   const setup = async (published: string[] = []) => {

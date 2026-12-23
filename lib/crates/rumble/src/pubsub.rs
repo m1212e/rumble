@@ -221,15 +221,6 @@ pub trait PubSubBackend: Send + Sync + 'static {
 /// The channel the built-in backends use unless told otherwise.
 pub const DEFAULT_CHANNEL: &str = "rumble_changes";
 
-/// A random id for this instance's messages.
-pub(crate) fn instance_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
-
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_usize(&h as *const _ as usize);
-    format!("{:016x}", h.finish())
-}
-
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresPubSub;
 #[cfg(feature = "redis")]

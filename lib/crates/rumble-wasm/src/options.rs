@@ -9,8 +9,6 @@ use wasm_bindgen::JsCast;
 
 use super::*;
 
-type Sleep = Arc<dyn Fn(Duration) -> BoxFuture<()> + Send + Sync>;
-
 /// A JS value kept as it is, e.g. a callback. Doesn't work inside
 /// `#[serde(flatten)]` or `#[serde(untagged)]`, which copy the value first.
 #[derive(Clone)]
@@ -58,20 +56,6 @@ pub struct JsOptions {
 
     #[tsify(optional, type = "boolean | { webhooks?: Toggle<WebhookOptions> }")]
     pub rest: Option<Toggle<RestCallbacks>>,
-
-    /// Resolves after `ms`: the timer for subscription lifetimes, debouncing
-    /// and keep-alives.
-    #[tsify(type = "(ms: number) => Promise<void>")]
-    pub sleep: Js<Function>,
-
-    /// Makes a random id, for this instance and for webhook subscriptions.
-    /// Rust has no source of randomness here.
-    #[tsify(type = "() => string")]
-    pub new_id: Js<Function>,
-
-    /// How webhooks are sent by default: POSTs `body` as JSON, rejects on failure.
-    #[tsify(type = "(url: string, body: unknown) => Promise<void>")]
-    pub post_json: Js<Function>,
 
     /// Resolves to a UI file (gzipped bytes) or `undefined`: GraphiQL and the
     /// API reference, served with the API docs.
@@ -137,19 +121,16 @@ pub struct Telemetry {
 impl JsOptions {
     /// Returns the pubsub, for closing it.
     pub fn apply(self, mut data: rumble::Options, b: &mut Builder) -> Option<Arc<pubsub::JsPubSub>> {
-        let sleep = sleep(self.sleep);
         let api_docs = *data.api_docs.get_or_insert_with(in_development);
         b.configure(data);
 
         if let Some(webhooks) = self.rest.and_then(Toggle::options).and_then(|r| r.webhooks).and_then(Toggle::options)
             && let Some(rest) = &mut b.http.rest
         {
-            rest.webhooks = Some(webhooks.config(sleep.clone(), self.new_id.clone(), self.post_json));
+            rest.webhooks = Some(webhooks.config());
         }
 
-        // before the telemetry, which tells engines apart by it
-        b.instance = new_id(&self.new_id);
-        b.sleep = Some(sleep);
+        b.sleep = Some(Arc::new(host::sleep));
         // shared query subscriptions run as background tasks of the runtime
         b.spawn = Some(Arc::new(runtime::spawn_detached));
         b.schema.errors.report = Some(report(self.on_error));
@@ -189,30 +170,16 @@ fn in_development() -> bool {
         .is_ok_and(|env| env == "development")
 }
 
-fn new_id(f: &Function) -> String {
-    f.call0(&JsValue::NULL).ok().and_then(|v| v.as_string()).unwrap_or_default()
-}
-
 impl WebhookOptions {
-    fn config(self, sleep: Sleep, id: Js<Function>, post_json: Js<Function>) -> rumble::WebhookConfig {
-        let send = self.send.unwrap_or(post_json);
-
+    fn config(self) -> rumble::WebhookConfig {
         rumble::WebhookConfig {
-            send: Arc::new(move |url: String, body: serde_json::Value| {
-                let send = send.clone();
-
-                boxed(async move {
-                    let body = json_to_js(&body).map_err(|e| rumble::Error::new(format!("{e:?}")))?;
-
-                    call_js(&send, &Array::of2(&JsValue::from_str(&url), &body))
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| rumble::Error::new(format!("{e:?}")))
-                })
-            }),
+            send: match self.send {
+                Some(send) => custom_send(send),
+                None => Arc::new(|url, body| boxed(host::post_json(url, body))),
+            },
             spawn: Arc::new(runtime::spawn_detached),
-            sleep,
-            new_id: Arc::new(move || new_id(&id)),
+            sleep: Arc::new(host::sleep),
+            new_id: Arc::new(rumble::random_id),
             max_lifetime: self
                 .max_subscription_webhook_lifetime_seconds
                 .map(|s| Duration::from_millis((s * 1000.0) as u64)),
@@ -240,24 +207,21 @@ fn termination_message(value: Js<JsValue>) -> Option<rumble::Termination> {
     value.is_truthy().then_some(rumble::Termination::Reason)
 }
 
-fn sleep(f: Js<Function>) -> Sleep {
-    Arc::new(move |d: Duration| {
+type Deliver = Arc<dyn Fn(String, serde_json::Value) -> BoxFuture<Result<(), rumble::Error>> + Send + Sync>;
+
+fn custom_send(f: Js<Function>) -> Deliver {
+    Arc::new(move |url, body| {
         let f = f.clone();
 
         boxed(async move {
-            if let Ok(p) = f.call1(&JsValue::NULL, &JsValue::from_f64(d.as_millis() as f64))
-                && let Ok(p) = p.dyn_into::<Promise>()
-            {
-                let _ = runtime::await_js_idle(p).await;
-            }
+            let body = json_to_js(&body).map_err(|e| rumble::Error::new(format!("{e:?}")))?;
+
+            call_js(&f, &Array::of2(&JsValue::from_str(&url), &body))
+                .await
+                .map(|_| ())
+                .map_err(|e| rumble::Error::new(format!("{e:?}")))
         })
     })
-}
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = console, js_name = error, variadic)]
-    fn console_error(args: &Array);
 }
 
 /// Reports errors to `on_error`, or logs them.
@@ -272,7 +236,7 @@ fn report(on_error: Option<Js<Function>>) -> Arc<dyn Fn(&rumble::Error) + Send +
                 args.push(&format!("(trace {id})").into());
             }
 
-            return console_error(&args);
+            return host::console_error(&args);
         };
 
         let info = js_sys::Object::new();
