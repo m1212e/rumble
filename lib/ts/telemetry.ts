@@ -1,5 +1,5 @@
-// Maps the engine's spans to OpenTelemetry and log lines. The engine reports
-// spans by id; this keeps the OpenTelemetry span (and start time) per id.
+// Maps the engine's spans to OpenTelemetry and log lines. The engine keeps
+// what `start` returns for a span and passes it back.
 
 import type { Span, Tracer } from "@opentelemetry/api";
 import type { Telemetry } from "#wasm";
@@ -97,39 +97,29 @@ export type LoggerOptions = {
   includeVariables?: IncludeVariables;
 };
 
-const VARIABLE = "graphql.variables.";
 const OPERATION_SPANS = new Set(["graphql.execute", "graphql.subscribe"]);
 
-const filterVariables = (
-  attributes: Record<string, unknown>,
-  include: IncludeVariables | undefined,
-) => {
-  const variables: Variables = {};
-  const rest: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(attributes)) {
-    if (k.startsWith(VARIABLE)) {
-      variables[k.slice(VARIABLE.length)] = v;
-    } else {
-      rest[k] = v;
-    }
-  }
+type Api = typeof import("@opentelemetry/api");
 
-  if (include === false) {
-    return { rest, variables: undefined };
-  }
-
-  const kept = typeof include === "function" ? include(variables) : variables;
-  return { rest, variables: kept };
-};
-
-type Entry = {
+/** A running span of the engine. */
+type Running = {
   span?: Span;
   name: string;
-  attributes: Record<string, unknown>;
+  attributes: Record<string, any>;
+  variables?: Variables;
   started: number;
 };
 
-type Api = typeof import("@opentelemetry/api");
+/** The variables a sink may see: a copy, as a redactor may change them. */
+function redact(variables: Variables | undefined, include?: IncludeVariables) {
+  if (!variables || include === false) {
+    return undefined;
+  }
+
+  return typeof include === "function"
+    ? include(structuredClone(variables))
+    : variables;
+}
 
 /** A variable as a span attribute, which can't be an object or a bigint. */
 function spanValue(value: unknown): any {
@@ -157,66 +147,33 @@ function validContext(api: Api | undefined, span: Span | undefined) {
   return context && api?.isSpanContextValid(context) ? context : undefined;
 }
 
-/** Span attributes with the variables flattened as `graphql.variables.*`. */
-function spanAttributes(
-  attributes: Record<string, unknown>,
-  include: IncludeVariables | undefined,
-) {
-  const { rest, variables } = filterVariables(attributes, include);
-  const attrs: Record<string, any> = { ...rest };
-  for (const [k, v] of Object.entries(variables ?? {})) {
-    attrs[`${VARIABLE}${k}`] = spanValue(v);
-  }
-
-  return attrs;
-}
-
-function endSpan(api: Api, span: Span, error: string | null) {
-  if (error !== null) {
-    span.recordException({ name: "GraphQLError", message: error });
-    span.setStatus({ code: api.SpanStatusCode.ERROR, message: error });
-  }
-
-  span.end();
-}
-
 /** Logs a finished operation. */
 function logOperation(
   api: Api | undefined,
-  logger: LoggerOptions,
-  entry: Entry,
+  options: LoggerOptions,
+  { span, name, attributes, variables, started }: Running,
   error: string | null,
 ) {
-  const { rest, variables } = filterVariables(
-    entry.attributes,
-    logger.includeVariables,
-  );
+  const { "graphql.document": _, ...fields } = attributes;
+  fields.durationMs = performance.now() - started;
 
-  const fields: Record<string, unknown> = {
-    ...rest,
-    durationMs: performance.now() - entry.started,
-  };
-
-  delete fields["graphql.document"];
-
-  if (variables && Object.keys(variables).length > 0) {
-    fields["graphql.variables"] = variables;
+  const logged = redact(variables, options.includeVariables);
+  if (logged && Object.keys(logged).length > 0) {
+    fields["graphql.variables"] = logged;
   }
 
-  const sc = validContext(api, entry.span);
-  if (sc && (logger.injectTraceId ?? true)) {
-    Object.assign(fields, {
-      trace_id: sc.traceId,
-      span_id: sc.spanId,
-      trace_flags: sc.traceFlags,
-    });
+  const context = validContext(api, span);
+  if (context && (options.injectTraceId ?? true)) {
+    fields.trace_id = context.traceId;
+    fields.span_id = context.spanId;
+    fields.trace_flags = context.traceFlags;
   }
 
-  const what = entry.name === "graphql.subscribe" ? "subscription" : "execute";
+  const what = name === "graphql.subscribe" ? "subscription" : "execute";
   if (error !== null) {
-    logger.logger.error({ ...fields, error }, `graphql ${what} failed`);
+    options.logger.error({ ...fields, error }, `graphql ${what} failed`);
   } else {
-    logger.logger.info(fields, `graphql ${what} completed`);
+    options.logger.info(fields, `graphql ${what} completed`);
   }
 }
 
@@ -232,67 +189,65 @@ export async function telemetryHooks(
   }
 
   const api = tracing ? await import("@opentelemetry/api") : undefined;
-  const tracer = tracing
-    ? (otel?.tracer ?? api!.trace.getTracer("rumble"))
-    : undefined;
+  const tracer = otel?.tracer ?? api?.trace.getTracer("rumble");
 
-  const spans = new Map<number, Entry>();
-  let next = 1;
   const startSpan = (
-    parent: number | null,
+    parent: Running | null,
     name: string,
-    attributes: Record<string, unknown>,
+    attributes: Record<string, any>,
+    variables: Variables | undefined,
   ) => {
-    if (!tracer || !api) {
+    if (!api || !tracer) {
       return undefined;
     }
 
-    const parentSpan = parent === null ? undefined : spans.get(parent)?.span;
-    const ctx = parentSpan
-      ? api.trace.setSpan(api.context.active(), parentSpan)
-      : api.context.active();
+    const attrs = { ...attributes };
+    const included = redact(variables, otel?.includeVariables);
+    // one attribute per variable, as OpenTelemetry's GraphQL spans have them
+    for (const [k, v] of Object.entries(included ?? {})) {
+      attrs[`graphql.variables.${k}`] = spanValue(v);
+    }
 
-    const attrs = spanAttributes(attributes, otel?.includeVariables);
-    return tracer.startSpan(name, { attributes: attrs }, ctx);
+    const active = api.context.active();
+    const context = parent?.span
+      ? api.trace.setSpan(active, parent.span)
+      : active;
+
+    return tracer.startSpan(name, { attributes: attrs }, context);
   };
 
   return {
-    includeDocument: tracing && (otel?.includeDocument ?? true),
+    includeDocument: tracing && (otel.includeDocument ?? true),
     includeVariables:
-      (tracing && otel?.includeVariables !== false) ||
-      (logging && logger?.includeVariables !== false),
-    start(parent, name, attributes) {
-      const id = next++;
-      const span = startSpan(parent, name, attributes);
-      spans.set(id, { span, name, attributes, started: performance.now() });
-      return id;
+      (tracing && otel.includeVariables !== false) ||
+      (logging && logger.includeVariables !== false),
+    start(parent: Running | null, name, attributes): Running {
+      const { "graphql.variables": variables, ...rest } = attributes;
+
+      return {
+        span: startSpan(parent, name, rest, variables),
+        name,
+        attributes: rest,
+        variables,
+        started: performance.now(),
+      };
     },
-    set(id, attributes) {
-      const entry = spans.get(id);
-      if (!entry) {
-        return;
+    set(running: Running, attributes) {
+      Object.assign(running.attributes, attributes);
+      running.span?.setAttributes(attributes);
+    },
+    traceId: (running: Running) => validContext(api, running.span)?.traceId,
+    end(running: Running, error) {
+      const { span, name } = running;
+      if (span && api && error !== null) {
+        span.recordException({ name: "GraphQLError", message: error });
+        span.setStatus({ code: api.SpanStatusCode.ERROR, message: error });
       }
 
-      Object.assign(entry.attributes, attributes);
-      entry.span?.setAttributes(attributes as Record<string, any>);
-    },
-    traceId(id) {
-      return validContext(api, spans.get(id)?.span)?.traceId;
-    },
-    end(id, error) {
-      const entry = spans.get(id);
-      if (!entry) {
-        return;
-      }
+      span?.end();
 
-      spans.delete(id);
-
-      if (entry.span && api) {
-        endSpan(api, entry.span, error);
-      }
-
-      if (logging && OPERATION_SPANS.has(entry.name)) {
-        logOperation(api, logger!, entry, error);
+      if (logging && OPERATION_SPANS.has(name)) {
+        logOperation(api, logger, running, error);
       }
     },
   };

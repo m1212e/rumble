@@ -95,18 +95,19 @@ pub struct WebhookOptions {
 #[derive(Deserialize, tsify::Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct Telemetry {
-    /// Starts a span and returns its id.
-    #[tsify(type = "(parent: number | null, name: string, attributes: Record<string, unknown>) => number")]
+    /// Starts a span and returns it. The other callbacks, and the start of a
+    /// child, get back what it returned.
+    #[tsify(type = "(parent: any, name: string, attributes: Record<string, any>) => any")]
     pub start: Js<Function>,
 
-    #[tsify(type = "(id: number, attributes: Record<string, unknown>) => void")]
+    #[tsify(type = "(span: any, attributes: Record<string, any>) => void")]
     pub set: Js<Function>,
 
-    #[tsify(type = "(id: number, error: string | null) => void")]
+    #[tsify(type = "(span: any, error: string | null) => void")]
     pub end: Js<Function>,
 
     /// The trace of a running span, for error reports.
-    #[tsify(type = "(id: number) => string | undefined")]
+    #[tsify(type = "(span: any) => string | undefined")]
     pub trace_id: Js<Function>,
 
     pub include_document: bool,
