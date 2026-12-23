@@ -113,7 +113,7 @@ export async function rumble<
     },
   );
 
-  const fields = createFields(catalog, builder);
+  const fields = createFields(builder);
   applyRelationFilters(builder, relations, fields);
 
   let engine: Engine | undefined;

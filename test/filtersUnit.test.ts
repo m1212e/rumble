@@ -172,6 +172,10 @@ describe("has-one paths", () => {
 
     const res: any = await r.execute({ query: `{ byBio(bio: "math") }` }, {});
     expect(res).toEqual({ data: { byBio: ["ada"] } });
+
+    // the other side, which the engine adds, is no field
+    const pair = "__people_profile";
+    expect(() => (r.fields.profiles as any)[pair]).toThrow("has no field");
   });
 });
 

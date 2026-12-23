@@ -14,6 +14,7 @@ mod options;
 mod pubsub;
 mod runtime;
 mod tracing_js;
+mod where_object;
 
 pub use builder::*;
 pub use engine::*;

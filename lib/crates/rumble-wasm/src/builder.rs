@@ -246,17 +246,27 @@ pub fn create_builder(
     })
 }
 
+impl EngineBuilder {
+    /// The tables, before and after the build.
+    fn meta(&self) -> Result<Arc<Meta>, JsValue> {
+        let inner = self.inner.borrow();
+        inner.as_ref().map(Builder::meta).or(self.built.get()).cloned().ok_or_else(|| err("the build failed"))
+    }
+}
+
 #[wasm_bindgen]
 impl EngineBuilder {
-    /// Resolves `["author", "name"]` on `posts`.
-    pub fn path(&self, model: &str, segments: Vec<String>) -> Result<FieldPath, JsValue> {
-        let inner = self.inner.borrow();
-        let meta = inner.as_ref().map(Builder::meta).or(self.built.get()).ok_or_else(|| err("the build failed"))?;
-        let id = meta.by_name(model).map_err(err)?.id;
-        let segments: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
-        let (path, target) = filter::path(meta, id, &segments).map_err(err)?;
+    /// Resolves `["author", "name"]` on `posts`; nothing when the last name
+    /// is no field.
+    pub fn path(&self, table: &str, names: Vec<String>) -> Result<Option<FieldPath>, JsValue> {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        FieldPath::resolve(&*self.meta()?, table, &names)
+    }
 
-        Ok(FieldPath { path, target })
+    /// Reads one of Drizzle's filter objects; nothing when it has no condition.
+    #[wasm_bindgen(js_name = filterFromObject)]
+    pub fn filter_from_object(&self, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+        where_object::filter(&*self.meta()?, table, value)
     }
 
     /// Limits a relation to the related rows `filter` matches.

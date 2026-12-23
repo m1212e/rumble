@@ -135,6 +135,8 @@ describe("reads", () => {
       "`arrayContains` is not supported",
     );
 
+    await reject({ id: { in: "x" } }, '`in` on "posts.id" needs a list');
+    await reject({ id: { like: 1 } }, "needs a string pattern, got 1");
     await reject({ RAW: () => undefined }, "`RAW` filters are not supported");
     await reject({ OR: {} }, "`OR` in a filter needs a non-empty list");
     await reject({ author: [] }, "expected a filter object, got []");
