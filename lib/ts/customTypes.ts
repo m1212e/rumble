@@ -83,7 +83,7 @@ export const typePairs = (defs: TypeDefs, where: string): [string, string][] =>
 
 export function customTypes(
   builder: EngineBuilder,
-  ensureNotBuilt: (what: string) => void,
+  ensureNotBuilt: (call: string) => void,
 ) {
   function scalar<const N extends string, T>(
     name: N,
@@ -109,7 +109,7 @@ export function customTypes(
       serialize?: (value: unknown) => unknown;
     },
   ) {
-    ensureNotBuilt("scalar()");
+    ensureNotBuilt(`scalar("${name}")`);
 
     if (typeof config?.parse !== "function") {
       throw new RumbleError(
@@ -145,7 +145,7 @@ export function customTypes(
       name: N,
       config: { values: readonly V[]; description?: string },
     ) {
-      ensureNotBuilt("enumType()");
+      ensureNotBuilt(`enumType("${name}")`);
       builder.enumType(name, config.description, [...config.values]);
       return ref<N, V>(name);
     },
@@ -169,7 +169,7 @@ export function customTypes(
         validate?: (value: ArgsOf<F>) => T;
       },
     ) {
-      ensureNotBuilt("inputType()");
+      ensureNotBuilt(`inputType("${name}")`);
 
       builder.inputType(
         name,
@@ -195,7 +195,7 @@ export function customTypes(
       name: N,
       config: { fields: F & ExactDefs<F>; description?: string },
     ) {
-      ensureNotBuilt("objectType()");
+      ensureNotBuilt(`objectType("${name}")`);
 
       builder.objectType(
         name,

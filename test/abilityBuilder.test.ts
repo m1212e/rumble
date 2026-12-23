@@ -60,6 +60,38 @@ describe("ability builder", () => {
     expect(() => r.abilityBuilder.users.allow("read")).toThrow(RumbleError);
   });
 
+  test("configuring after the first request names the call and its table or type", async () => {
+    const { r, finish, ids } = await setup();
+    finish();
+    await ids();
+
+    const late: any = r;
+    const users = late.abilityBuilder.users;
+    const table = { table: "users" };
+    const calls: [call: string, run: () => unknown][] = [
+      ["abilityBuilder.users.allow()", () => users.allow("read")],
+      ["abilityBuilder.users.filter()", () => users.filter("read")],
+      ["abilityBuilder.users.hideFromAI()", () => users.hideFromAI()],
+      [
+        `implementObject({ table: "users" })`,
+        () => late.implementObject(table),
+      ],
+      [`implementQuery({ table: "users" })`, () => late.implementQuery(table)],
+      [`implementCount({ table: "users" })`, () => late.implementCount(table)],
+      [`queryField("late")`, () => late.queryField("late", {})],
+      [`mutationField("late")`, () => late.mutationField("late", {})],
+      [`subscriptionField("late")`, () => late.subscriptionField("late", {})],
+      [`scalar("Late")`, () => late.scalar("Late", {})],
+      [`enumType("Late")`, () => late.enumType("Late", {})],
+      [`inputType("Late")`, () => late.inputType("Late", {})],
+      [`objectType("Late")`, () => late.objectType("Late", {})],
+    ];
+
+    for (const [call, run] of calls) {
+      expect(run).toThrow(`rumble: ${call} must be called before`);
+    }
+  });
+
   test("allow() with an array registers every action", async () => {
     const { r, finish, count, data } = await setup(1000);
     r.abilityBuilder.users.allow(["read", "update"]);

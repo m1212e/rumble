@@ -117,10 +117,12 @@ export async function rumble<
   applyRelationFilters(builder, relations, fields);
 
   let engine: Engine | undefined;
-  const ensureNotBuilt = (what: string) => {
+
+  /** `call` is what the user wrote, e.g. `queryField("me")`. */
+  const ensureNotBuilt = (call: string) => {
     if (engine) {
       throw new RumbleError(
-        `rumble: ${what} must be called before the first request - the api has already been built`,
+        `rumble: ${call} must be called before the first request, the api has already been built`,
       );
     }
   };
@@ -208,7 +210,7 @@ export async function rumble<
      */
     search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
   }): ObjectRef<T> {
-    ensureNotBuilt("implementObject()");
+    ensureNotBuilt(`implementObject({ table: "${config.table}" })`);
 
     const name = config.refName ?? defaultTypeName(config.table);
     builder.object(
@@ -253,7 +255,7 @@ export async function rumble<
      */
     readAction?: Action;
   }) {
-    ensureNotBuilt("implementQuery()");
+    ensureNotBuilt(`implementQuery({ table: "${config.table}" })`);
 
     builder.query(
       config.table,
@@ -280,7 +282,7 @@ export async function rumble<
      */
     listAction?: Action;
   }) {
-    ensureNotBuilt("implementCount()");
+    ensureNotBuilt(`implementCount({ table: "${config.table}" })`);
 
     builder.count(
       config.table,
@@ -300,7 +302,7 @@ export async function rumble<
       N
     >,
   >(name: string, config: FieldConfig<null, A, S, Ctx, DB, Action, N, R>) {
-    ensureNotBuilt("queryField()");
+    ensureNotBuilt(`queryField("${name}")`);
     builder.queryField(fieldDef(name, config));
   }
 
@@ -309,7 +311,7 @@ export async function rumble<
     const S extends FieldType = FieldType,
     N extends boolean = false,
   >(name: string, config: SubscriptionFieldConfig<A, S, Ctx, DB, Action, N>) {
-    ensureNotBuilt("subscriptionField()");
+    ensureNotBuilt(`subscriptionField("${name}")`);
 
     builder.subscriptionField({
       ...fieldDef(
@@ -349,7 +351,7 @@ export async function rumble<
       N
     >,
   >(name: string, config: MutationFieldConfig<A, S, Ctx, DB, Action, N, R>) {
-    ensureNotBuilt("mutationField()");
+    ensureNotBuilt(`mutationField("${name}")`);
     builder.mutationField(fieldDef(name, config));
   }
 

@@ -145,7 +145,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
   builder: EngineBuilder,
   columns: ColumnInfo,
   fields: Fields,
-  ensureNotBuilt: (what: string) => void,
+  ensureNotBuilt: (call: string) => void,
 ): AbilityBuilder<DB, Ctx, Action> {
   const grant = (
     table: string,
@@ -175,7 +175,7 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
   const tableBuilder = (table: string) => ({
     /** Registers an application filter (documented on `AbilityBuilder`). */
     filter(action: Action | readonly Action[]) {
-      ensureNotBuilt("filter()");
+      ensureNotBuilt(`abilityBuilder.${table}.filter()`);
 
       const actions = (Array.isArray(action) ? action : [action]) as string[];
       const register = (prefetch?: (p: { context: Ctx }) => unknown) => ({
@@ -199,11 +199,11 @@ export function createAbilityBuilder<DB, Ctx, Action extends string>(
 
     /** Hides columns or the table from AI callers (see `AbilityBuilder`). */
     hideFromAI(hidden?: readonly string[]) {
-      ensureNotBuilt("hideFromAI()");
+      ensureNotBuilt(`abilityBuilder.${table}.hideFromAI()`);
       builder.hideFromAI(table, hidden ? [...hidden] : undefined);
     },
     allow(action: Action | readonly Action[]) {
-      ensureNotBuilt("allow()");
+      ensureNotBuilt(`abilityBuilder.${table}.allow()`);
 
       const actions = (Array.isArray(action) ? action : [action]) as string[];
       const rule = builder.allow(table, actions);
