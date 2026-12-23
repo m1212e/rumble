@@ -79,7 +79,8 @@ const types = {
 };
 
 type PgLike = {
-  connect?(): Promise<PgLike & { release(destroy?: boolean): void }>;
+  // a pool's answers a connection, a single client's nothing of use
+  connect?(): Promise<unknown>;
   totalCount?: number;
   options?: { max?: number };
   query(q: {
@@ -108,9 +109,9 @@ export function pgDriver(client: PgLike): Driver {
     maxConnections: pool ? (client.options?.max ?? 10) : 1,
     begin: pool
       ? async () => {
-          const connection = await (
-            client.connect as NonNullable<PgLike["connect"]>
-          )();
+          const connection = (await client.connect!()) as PgLike & {
+            release(destroy?: boolean): void;
+          };
 
           return {
             ...pgDriver(connection),

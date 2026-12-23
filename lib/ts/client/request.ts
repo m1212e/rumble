@@ -19,13 +19,10 @@ const svelteReactivityReady: Promise<void> = import("svelte/reactivity")
 
 import {
   filter,
-  fromValue,
   lazy,
+  make,
   map,
-  merge,
   onEnd,
-  onPush,
-  onStart,
   pipe,
   type Source,
   share,
@@ -60,32 +57,30 @@ function asSubscribeable(observable: Observable) {
  * receive their initial value.
  */
 function dedupeResults(queryName: string) {
-  return (source: Source<any>): Source<any> => {
-    let hasLast = false;
-    let last: unknown;
+  return (source: Source<any>): Source<any> =>
+    // not `onStart`: that runs after a value the source pushes at once
+    lazy(() => {
+      let hasLast = false;
+      let last: unknown;
 
-    return pipe(
-      source,
-      onStart(() => {
-        hasLast = false;
-        last = undefined;
-      }),
-      filter((v: any) => {
-        if (v.error) {
+      return pipe(
+        source,
+        filter((v: any) => {
+          if (v.error) {
+            return true;
+          }
+
+          const data = v.data?.[queryName];
+          if (hasLast && isEqual(last, data)) {
+            return false;
+          }
+
+          hasLast = true;
+          last = data;
           return true;
-        }
-
-        const data = v.data?.[queryName];
-        if (hasLast && isEqual(last, data)) {
-          return false;
-        }
-
-        hasLast = true;
-        last = data;
-        return true;
-      }),
-    );
-  };
+        }),
+      );
+    });
 }
 
 /**
@@ -94,30 +89,49 @@ function dedupeResults(queryName: string) {
  * one that subscribes after Svelte's subscriber started the source) saw no data until it changed.
  */
 function shareLatest<T>(source: Source<T>): Source<T> {
-  let running = false;
-  let hasLatest = false;
-  let latest: T | undefined;
-  const shared = pipe(
-    source,
-    onStart(() => {
-      running = true;
-      hasLatest = false;
-    }),
-    onPush((v) => {
-      hasLatest = true;
-      latest = v;
-    }),
-    onEnd(() => {
-      running = false;
-      hasLatest = false;
-      latest = undefined;
-    }),
-    share,
-  );
+  const observers = new Set<Parameters<Parameters<typeof make<T>>[0]>[0]>();
+  let latest: { value: T } | undefined;
+  let running: { unsubscribe(): void } | undefined;
 
-  return lazy(() =>
-    running && hasLatest ? merge([fromValue(latest as T), shared]) : shared,
-  );
+  // not on wonka's `share`: started again after its last sink left, that one never pulls
+  const start = () =>
+    pipe(
+      source,
+      onEnd(() => {
+        const ended = [...observers];
+        observers.clear();
+
+        for (const observer of ended) {
+          observer.complete();
+        }
+      }),
+      subscribe((value) => {
+        latest = { value };
+
+        for (const observer of [...observers]) {
+          observer.next(value);
+        }
+      }),
+    );
+
+  return make((observer) => {
+    if (observers.size > 0 && latest) {
+      observer.next(latest.value);
+    }
+
+    observers.add(observer);
+
+    if (observers.size === 1) {
+      latest = undefined;
+      running = start();
+    }
+
+    return () => {
+      if (observers.delete(observer) && observers.size === 0) {
+        running?.unsubscribe();
+      }
+    };
+  });
 }
 
 // TODO: this could use some refactoring and less type check disable (remove uses of any)
@@ -323,13 +337,26 @@ export function makeGraphQLQueryRequest({
 
   // Otherwise a (re)started observable asks again: a query with the client's policy, its only way
   // to refresh, a subscription for the current result and what follows.
-  const observableSources: Source<any>[] = [
-    lazy(() => (joinFirst() ? firstRequest : run())),
-  ];
+  // The current data comes before that, as the answer may come at once. (`merge` would drop such an
+  // answer.)
+  let replaysCurrent = false;
+  const results = make<any>((observer) => {
+    if (replaysCurrent) {
+      observer.next({ data: { [queryName]: currentData } });
+    }
+
+    const running = pipe(
+      joinFirst() ? firstRequest : run(),
+      onEnd(() => observer.complete()),
+      subscribe((v) => observer.next(v)),
+    );
+
+    return () => running.unsubscribe();
+  });
 
   const observable = toObservable(
     pipe(
-      merge(observableSources),
+      results,
       dedupeResults(queryName),
       // A failed update keeps the last data. Thrown from here it would escape into whichever source
       // pushed it (a subscription transport, a network exchange) as an uncaught error, so it goes to
@@ -405,7 +432,7 @@ export function makeGraphQLQueryRequest({
         }
 
         currentData = data;
-        observableSources.push(fromValue({ data: { [queryName]: data } }));
+        replaysCurrent = true;
 
         subscriberReady.then(() => {
           try {
@@ -444,20 +471,6 @@ export function makeGraphQLMutationRequest({
     autoIncludeIdField,
   });
 
-  const observable = toObservable(
-    pipe(
-      pipe(client.mutation(operationString, variables) as any, share),
-      map((v: any) => {
-        if (v.error) {
-          throw v.error;
-        }
-
-        const data = v.data?.[mutationName];
-        return data;
-      }),
-    ),
-  );
-
   const promise = new Promise<any>((resolve, reject) => {
     pipe(
       client.mutation(operationString, variables) as any,
@@ -472,6 +485,22 @@ export function makeGraphQLMutationRequest({
       }),
     );
   });
+
+  // the promise's result: asking the client again would run the mutation again
+  const observable = toObservable(
+    make<any>((observer) => {
+      promise.then(
+        (data) => {
+          observer.next(data);
+          observer.complete();
+        },
+        // the promise rejects with it
+        () => observer.complete(),
+      );
+
+      return () => {};
+    }),
+  );
 
   Object.assign(promise, asSubscribeable(observable));
   return promise;

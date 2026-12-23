@@ -220,12 +220,7 @@ describe("the requests behind a result", () => {
     unsubscribe();
   });
 
-  // BUG: lib/ts/client/request.ts:89-113 (shareLatest) and :285-291 build on wonka's `share`,
-  // which keeps a downstream pull marked as pending when its last sink leaves. A later subscriber
-  // restarts the pipeline, but its pull is swallowed, so the merged sources never start: a result
-  // subscribed again after every subscriber left (a Svelte component mounted again, a store
-  // subscribed anew) asks nothing and receives nothing.
-  test.failing("a result subscribed again after everyone left asks again and gets data", async () => {
+  test("a result subscribed again after everyone left asks again and gets data", async () => {
     inEffect = false;
 
     const { client, calls } = recordingClient();
@@ -243,10 +238,7 @@ describe("the requests behind a result", () => {
     expect(seen).toEqual(["a", "a"]);
   });
 
-  // BUG: lib/ts/client/request.ts:364 pushes the first result into the observable's sources after
-  // the refreshing request. A client answering at once (a cache hit, e.g. graphcache updated by a
-  // mutation since) delivers the fresh data first, and the old first result then overwrites it.
-  test.failing("a refresh answered at once is not overwritten by the older first result", async () => {
+  test("a refresh answered at once is not overwritten by the older first result", async () => {
     inEffect = false;
 
     let answers = 0;

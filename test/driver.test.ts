@@ -12,14 +12,10 @@ const url =
   "postgresql://postgres:postgres@localhost:5432/postgres";
 
 const pool = new Pool({ connectionString: url, max: 3 });
-// BUG (types only): lib/ts/driver.ts:63-77 `PgLike` wants `connect()` of what
-// it connects to again, which pg's PoolClient lacks, so `pgDriver(pool)` does
-// not compile with pg's own types although it works.
-const asPg = (client: unknown) => client as Parameters<typeof pgDriver>[0];
 afterAll(() => pool.end());
 
 describe("pgDriver reads", () => {
-  const driver = pgDriver(asPg(pool));
+  const driver = pgDriver(pool);
   const one = async (sql: string, params: unknown[] = []) =>
     ((await driver.query(sql, params, true)) as unknown[][])[0];
 
@@ -97,12 +93,12 @@ describe("pgDriver reads", () => {
 
 describe("pgDriver connections", () => {
   test("a pool runs as many statements as it has connections, and transactions on one of them", async () => {
-    const driver = pgDriver(asPg(pool));
+    const driver = pgDriver(pool);
     expect(driver.maxConnections).toBe(3);
 
-    expect(
-      pgDriver(asPg(new Pool({ connectionString: url }))).maxConnections,
-    ).toBe(10);
+    expect(pgDriver(new Pool({ connectionString: url })).maxConnections).toBe(
+      10,
+    );
 
     const tx = await driver.begin!();
     expect(tx.maxConnections).toBe(1);
@@ -130,7 +126,7 @@ describe("pgDriver connections", () => {
   });
 
   test("a failed transaction's connection is dropped from the pool", async () => {
-    const tx = await pgDriver(asPg(pool)).begin!();
+    const tx = await pgDriver(pool).begin!();
     const total = pool.totalCount;
     tx.release(true);
     expect(pool.totalCount).toBe(total - 1);
@@ -141,7 +137,7 @@ describe("pgDriver connections", () => {
     await client.connect();
 
     try {
-      const driver = pgDriver(asPg(client));
+      const driver = pgDriver(client);
       expect(driver.maxConnections).toBe(1);
       expect(driver.begin).toBeUndefined();
       expect(await driver.query("select $1::int", [7], true)).toEqual([[7]]);

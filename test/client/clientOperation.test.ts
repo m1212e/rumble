@@ -274,10 +274,7 @@ describe("mutations", () => {
 });
 
 describe("mutations run once", () => {
-  // BUG: lib/ts/client/request.ts:403-430 gives the mutation's promise and its observable a request
-  // each. urql runs an operation when its source starts, so subscribing to a mutation's result
-  // (e.g. as a Svelte store) sends the mutation a second time.
-  test.failing("subscribing to a mutation's result does not send it again", async () => {
+  test("subscribing to a mutation's result does not send it again", async () => {
     let runs = 0;
     const client = {
       mutation: () =>
