@@ -57,11 +57,6 @@ pub struct JsOptions {
     #[tsify(optional, type = "boolean | { webhooks?: Toggle<WebhookOptions> }")]
     pub rest: Option<Toggle<RestCallbacks>>,
 
-    /// Resolves to a UI file (gzipped bytes) or `undefined`: GraphiQL and the
-    /// API reference, served with the API docs.
-    #[tsify(type = "((name: string) => Promise<Uint8Array | undefined>) | undefined")]
-    pub read_ui_asset: Option<Js<Function>>,
-
     #[tsify(type = "Telemetry | undefined")]
     pub telemetry: Option<Telemetry>,
 }
@@ -136,7 +131,7 @@ impl JsOptions {
         b.schema.errors.report = Some(report(self.on_error));
         b.on_mcp_call = self.on_mcp_call.map(on_mcp_call);
         b.ai_detect = self.is_ai.map(is_ai);
-        b.ui_assets = self.read_ui_asset.filter(|_| api_docs).map(read_ui_asset);
+        b.ui_assets = UI_ASSETS.with_borrow(Clone::clone).filter(|_| api_docs).map(read_ui_asset);
 
         if let Some(telemetry) = self.telemetry {
             b.telemetry.include_document = telemetry.include_document;
@@ -269,6 +264,20 @@ fn on_mcp_call(f: Js<Function>) -> rumble::McpCallHook {
 
 fn is_ai(f: Js<Function>) -> rumble::AiDetect {
     Arc::new(move |ctx: &rumble::Ctx| f.call1(&JsValue::NULL, &ctx_js(ctx)).map(|v| v.is_truthy()).unwrap_or(false))
+}
+
+thread_local! {
+    static UI_ASSETS: RefCell<Option<Js<Function>>> = const { RefCell::new(None) };
+}
+
+/// Sets where every engine gets the files of GraphiQL and the API reference
+/// from: `read(name)` resolves to one (gzipped) or `undefined`. Runtimes
+/// without package files leave it out and don't serve those pages.
+#[wasm_bindgen(js_name = provideUiAssets)]
+pub fn provide_ui_assets(
+    #[wasm_bindgen(unchecked_param_type = "(name: string) => Promise<Uint8Array | undefined>")] read: Function,
+) {
+    UI_ASSETS.set(Some(Js(SendWrapper::new(read))));
 }
 
 fn read_ui_asset(f: Js<Function>) -> Arc<dyn Fn(String) -> BoxFuture<Option<Vec<u8>>> + Send + Sync> {

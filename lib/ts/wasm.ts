@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { memoize } from "es-toolkit";
 import uiAssets from "../crates/rumble/ui-assets.json" with { type: "json" };
-import { initSync } from "../wasm/rumble_wasm.js";
+import { initSync, provideUiAssets } from "../wasm/rumble_wasm.js";
 
 initSync({
   module: readFileSync(new URL("../wasm/rumble_wasm_bg.wasm", import.meta.url)),
@@ -45,7 +45,7 @@ export {
  * (tsdown copies them from their npm packages into `assets/`); from source
  * they come straight from those packages, the repository's dev dependencies.
  */
-export const readUiAsset = memoize(async (name: string) => {
+const readUiAsset = memoize(async (name: string) => {
   const path = (uiAssets as Record<string, string>)[name];
 
   return path
@@ -55,6 +55,8 @@ export const readUiAsset = memoize(async (name: string) => {
       )
     : undefined;
 });
+
+provideUiAssets(readUiAsset);
 
 async function readShipped(name: string, path: string) {
   const { readFile } = await import("node:fs/promises");

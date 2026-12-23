@@ -2,7 +2,7 @@
 // the engine; queries, abilities and the GraphQL schema all live in Rust.
 
 import { upperFirst } from "es-toolkit";
-import { createBuilder, type Engine, readUiAsset, type Session } from "#wasm";
+import { createBuilder, type Engine, type Session } from "#wasm";
 import { createAbilityBuilder } from "./abilities";
 import { catalogFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
@@ -109,7 +109,6 @@ export async function rumble<
     toDriver(options.db),
     {
       ...options,
-      readUiAsset,
       telemetry: await telemetryHooks(options.otel, options.logger),
     },
   );
