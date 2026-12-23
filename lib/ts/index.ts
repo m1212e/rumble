@@ -123,7 +123,7 @@ export async function rumble<
   const ensureNotBuilt = (what: string) => {
     if (engine) {
       throw new RumbleError(
-        `rumble: ${what} must be called before the first request`,
+        `rumble: ${what} must be called before the first request - the api has already been built`,
       );
     }
   };
@@ -211,7 +211,7 @@ export async function rumble<
      */
     search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
   }): ObjectRef<T> {
-    ensureNotBuilt("object()");
+    ensureNotBuilt("implementObject()");
 
     const name = config.refName ?? defaultTypeName(config.table);
     builder.object(
@@ -256,7 +256,7 @@ export async function rumble<
      */
     readAction?: Action;
   }) {
-    ensureNotBuilt("query()");
+    ensureNotBuilt("implementQuery()");
 
     builder.query(
       config.table,
@@ -283,7 +283,7 @@ export async function rumble<
      */
     listAction?: Action;
   }) {
-    ensureNotBuilt("countQuery()");
+    ensureNotBuilt("implementCount()");
 
     builder.count(
       config.table,
