@@ -461,7 +461,8 @@ impl Engine {
             Kind::Query => true,
             Kind::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
             Kind::Subscription => false,
-        } && !self.ai_hide.types.contains(named(&r.ty)))
+        } && !self.ai_hide.types.contains(named(&r.ty))
+            && !(r.kind == Kind::Query && self.ai_hide.counts.contains(&r.field)))
     }
 
     fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {

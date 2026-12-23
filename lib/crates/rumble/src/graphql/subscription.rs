@@ -130,6 +130,11 @@ struct LiveState<'a> {
 
     /// Results the subscriber got from shared runs before this one.
     earlier: usize,
+
+    /// Goes on after an earlier execution: waits for a change first.
+    resumed: bool,
+
+    parked: crate::multiplex::Parked,
     held: HashSet<(String, String)>,
     watch: Arc<Watch>,
     run: Run<'a>,
@@ -228,12 +233,18 @@ pub(super) fn subscription<'a>(
             None => watch.list = Some(name),
         }
 
+        let resume = ctx.ctx.data_opt::<crate::multiplex::Resume>();
+        let parked = resume.map(|r| r.parked.clone()).unwrap_or_default();
+        let listening = parked.lock().unwrap().take();
+
         // subscribe before the first run so no change slips through
         let state = LiveState {
-            rx: session.inner.pubsub.subscribe(),
+            resumed: listening.is_some(),
+            rx: listening.unwrap_or_else(|| session.inner.pubsub.subscribe()),
             session,
             index: 0,
-            earlier: ctx.ctx.data_opt::<crate::multiplex::EarlierEvents>().map_or(0, |e| e.0),
+            earlier: resume.map_or(0, |r| r.earlier),
+            parked,
             held: HashSet::new(),
             watch: Arc::new(watch),
             run,
@@ -246,7 +257,7 @@ pub(super) fn subscription<'a>(
                 return None;
             }
 
-            if s.index > 0 {
+            if s.index > 0 || s.resumed {
                 if !s.next_change().await {
                     return None;
                 }
@@ -268,6 +279,12 @@ pub(super) fn subscription<'a>(
                 }
                 Err(e) => {
                     crate::telemetry::fail(&event, &e.message);
+
+                    if s.watch.single.is_some() && super::is_not_found(&e) {
+                        let unused = s.rx.resubscribe();
+                        *s.parked.lock().unwrap() = Some(std::mem::replace(&mut s.rx, unused));
+                    }
+
                     Err(e)
                 }
             };

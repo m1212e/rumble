@@ -2188,12 +2188,8 @@ async fn mcp_resources_read() {
     assert!(row.get("posts").is_none(), "hidden relations are left out: {row}");
 }
 
-// BUG: src/mcp.rs:385-391 (`tool_routes`) leaves out only tools whose return type is
-// hidden from AI, so the `postsCount` tool of a model hidden with `hide_from_ai` is still
-// offered to agents (it answers 0), though the module docs say tools of hidden models are left out.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "count tools of hidden models")]
-async fn bug_count_tool_of_a_model_hidden_from_ai_is_offered() {
+async fn count_tools_of_hidden_models_are_left_out() {
     let mut b = open("mcp_hidden_count").await;
     let posts = b.model("posts").unwrap();
     b.abilities.hide_from_ai(posts, None);
@@ -2204,9 +2200,8 @@ async fn bug_count_tool_of_a_model_hidden_from_ai_is_offered() {
     let names: Vec<&str> =
         list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
 
-    // no data leaks: agents count nothing
     let (_, count) = rpc(&r, &[], tool_call(2, "postsCount", json!({}))).await;
-    assert_eq!(count["result"]["structuredContent"]["result"], 0);
+    assert!(count["error"].is_object(), "nor can they be called: {count}");
     assert!(!names.contains(&"postsCount"), "count tools of hidden models are offered: {names:?}");
 }
 

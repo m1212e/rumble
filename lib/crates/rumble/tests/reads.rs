@@ -453,11 +453,7 @@ async fn null_plain_columns_read_as_null() {
     );
 }
 
-// BUG: plan.rs:161/164 reads converted columns as `format('%s', x)`, which
-// is '' for NULL: null uuid, json, date, time, inet, enum and numeric
-// columns read as "" instead of null (and a null enum fails the request).
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "null converted columns")]
 async fn null_converted_columns_read_as_null() {
     let r = things("types_null_converted").await;
     let res =
@@ -471,11 +467,7 @@ async fn null_converted_columns_read_as_null() {
     );
 }
 
-// BUG: a nullable array column holding NULL fails the field with
-// "internal: expects an array" (graphql/mod.rs object_type returns
-// `FieldValue::value(Gql::Null)` for a list type instead of no value).
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "null arrays")]
 async fn null_array_columns_read_as_null() {
     let r = things("types_null_arrays").await;
     let res = r.execute(r.session(Arc::new(())), r#"{ thing(id: "3") { tags nums } }"#).await;
@@ -483,11 +475,7 @@ async fn null_array_columns_read_as_null() {
     assert_eq!(serde_json::to_value(&res.data).unwrap()["thing"], json!({ "tags": null, "nums": null }));
 }
 
-// BUG: plan.rs:173 converts array elements with `array_agg` over `unnest`,
-// which is NULL for an empty array: empty uuid[], timestamp[] and enum[]
-// columns read as null (and fail non-null list fields) instead of [].
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "empty arrays")]
 async fn empty_converted_arrays_read_as_empty() {
     let r = things("types_empty_arrays").await;
     let res = r.execute(r.session(Arc::new(())), r#"{ thing(id: "3") { moods } }"#).await;
@@ -1192,18 +1180,12 @@ fn limits_resolve_between_ability_request_and_default() {
     assert_eq!(resolve_limit(None, Some(50), Some(20)), Some(50), "asking for more than the default is fine");
 }
 
-// BUG: loader.rs:259 lets an explicit limit win only when the ability
-// allows strictly more (`a > e`): asking for exactly the ability's limit
-// falls through to the default limit, so `limit: 2` under an ability limit
-// of 2 and a default of 1 returns one row.
 #[test]
-#[should_panic(expected = "asked for the ability's limit")]
 fn asking_for_exactly_the_ability_limit_gets_it() {
     assert_eq!(rumble::loader::resolve_limit(Some(2), Some(2), Some(1)), Some(2), "asked for the ability's limit");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "asked for the ability's limit")]
 async fn asking_for_exactly_the_ability_limit_reads_it() {
     let mut b = blog_builder("limit_equal").await;
     b.default_limit = Some(1);
@@ -2187,12 +2169,7 @@ async fn expressions_the_planner_writes_select_the_same_rows() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-// BUG: plan.rs:224 takes an OR whose operands are all search distances for
-// their sum, and an empty OR passes that test: `Expr::Or` without operands
-// (which a host's rule may build) is written as `()`, invalid SQL, instead
-// of FALSE.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "an empty OR")]
 async fn an_empty_or_is_false() {
     let r = rule_from_context("empty_or").await;
     let empty = rumble::Expr::Or(toasty_core::stmt::ExprOr { operands: vec![] });
@@ -2200,16 +2177,9 @@ async fn an_empty_or_is_false() {
     assert_eq!(sql, "FALSE", "an empty OR");
 }
 
-// BUG (Toasty 0.12, reached through the level by level fallback in
-// loader.rs:420): a rule `author.email IS NULL` on posts is lowered to a
-// constant true, so when the planner gives up (here because of another
-// rule it can't write) every post is readable, where the planned read
-// grants only p4, whose author is missing. The fallback is not "the same
-// result" the planner docs promise, and it grants more than the rule.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "grants more level by level")]
 async fn a_rule_on_a_related_null_grants_the_same_rows_level_by_level() {
-    use rumble::filter;
+    use rumble::{Expr, filter};
 
     let r = rule_from_context("related_null").await;
     let rule =
@@ -2221,6 +2191,13 @@ async fn a_rule_on_a_related_null_grants_the_same_rows_level_by_level() {
     let data = serde_json::to_value(&res.data).unwrap();
     // p1 by the rank rule, p4 by the missing author
     assert_eq!(column(&data, "posts", "id"), [json!("p1"), json!("p4")], "grants more level by level");
+
+    // statements besides reads take the rule through Toasty, too
+    let posts = r.meta().by_name("posts").unwrap().id;
+    let null = |segments: &[&str]| filter::is_null(path_in(&r, "posts", segments));
+    for (rule, count) in [(null(&["author", "email"]), 1), (Expr::not(null(&["author", "email"])), 3)] {
+        assert_eq!(r.session(Arc::new(rule)).count(posts, None, None).await.unwrap(), count);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3126,11 +3103,7 @@ async fn catalog_types_schemas_and_enums() {
     .await;
 }
 
-// BUG: same root cause as `null_converted_columns_read_as_null`: a null
-// column of a type read as text (here the geometric `lseg`, a JSON kind)
-// reads as "" instead of null.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a null lseg")]
 async fn a_null_text_typed_column_reads_as_null() {
     let ddl = "create table shapes (id int4 primary key, seg lseg); insert into shapes values (1, null);";
     let catalog = r#"{"models":[{"name":"shapes","table":"shapes","fields":[
@@ -3506,12 +3479,7 @@ async fn catalog_arrays_enums_and_masked_nullable_columns() {
     assert_eq!(res["data"], json!({ "a": [{ "id": "n1" }], "b": [{ "id": "n1" }, { "id": "n2" }] }), "{res}");
 }
 
-// BUG: a NULL in a nullable array column fails the field with "internal:
-// expects an array" instead of reading as null: the column resolver in
-// src/graphql/mod.rs (object_type, `FieldValue::value(to_gql_as(..))`) hands
-// async-graphql a null *value* where it needs `None` for list types.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a null array is null")]
 async fn null_in_a_nullable_array_column_reads_as_null() {
     let rumble = notes_engine("null_array", "null").await;
     let res = response(&rumble, r#"{ notes(where: {id: {eq: "n1"}}) { id labels } }"#).await;
@@ -3519,13 +3487,7 @@ async fn null_in_a_nullable_array_column_reads_as_null() {
     assert_eq!(res["data"]["notes"], json!([{ "id": "n1", "labels": null }]));
 }
 
-// BUG: filtering on a database enum column breaks the connection: the
-// value is bound with the enum's custom type, which toasty-driver-postgresql
-// 0.12 can't map (`todo!` in its type.rs:40, a panic in the connection
-// worker), so the read fails with "connection lost". rumble could bind enum
-// values as text and cast in SQL instead.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "an enum filter reads")]
 async fn enum_columns_can_be_filtered() {
     let rumble = notes_engine("enum_filter", "'{}'").await;
     let res = response(&rumble, "{ notes(where: {mood: {eq: sad}}) { id } }").await;

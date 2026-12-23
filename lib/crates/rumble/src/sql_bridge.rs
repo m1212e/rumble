@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use toasty_core::driver::operation::{RawSql, RawSqlRet, TypedValue};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse, Operation};
 use toasty_core::schema::Schema;
-use toasty_core::schema::db::AppliedMigration;
+use toasty_core::schema::db::{AppliedMigration, Type};
 use toasty_core::stmt::{Expr, Path, Value};
 
 const MARK: char = '\u{1}';
@@ -38,6 +38,63 @@ pub fn trigram_distance(columns: Vec<Path>, term: &str) -> Option<Expr> {
         1 => markers.pop(),
         _ => Some(Expr::or_from_vec(markers)),
     }
+}
+
+/// The Postgres enum (or enum array) a parameter is stored as. Catalogs quote
+/// the names of enums, and only those.
+fn enum_type(p: &TypedValue) -> Option<String> {
+    match &p.ty {
+        Type::Custom(name) if name.starts_with('"') => {
+            // Toasty types a list compared with an array column by its element
+            let list = if matches!(p.value, Value::List(_)) { "[]" } else { "" };
+            Some(format!("{name}{list}"))
+        }
+        Type::List(inner) => match inner.as_ref() {
+            Type::Custom(name) if name.starts_with('"') => Some(format!("{name}[]")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Sends enum values as text and casts them in SQL: drivers don't know the
+/// database's enum types, and Toasty's Postgres driver panics on them.
+fn cast_enums(sql: &str, params: &mut [TypedValue]) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut quote = None;
+    let mut chars = sql.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        out.push(c);
+
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            _ => {}
+        }
+
+        if c != '$' || quote.is_some() {
+            continue;
+        }
+
+        let digits = sql[i + 1..].chars().take_while(char::is_ascii_digit).count();
+        let number = &sql[i + 1..i + 1 + digits];
+        out.push_str(number);
+        chars.by_ref().take(digits).for_each(drop);
+
+        let param = number.parse::<usize>().ok().and_then(|n| params.get(n.checked_sub(1)?));
+        if let Some(name) = param.and_then(enum_type) {
+            let text = if name.ends_with("[]") { "text[]" } else { "text" };
+            out.push_str(&format!("::{text}::{name}"));
+        }
+    }
+
+    for p in params.iter_mut() {
+        if let Some(name) = enum_type(p) {
+            p.ty = if name.ends_with("[]") { Type::List(Box::new(Type::Text)) } else { Type::Text };
+        }
+    }
+
+    out
 }
 
 fn has_marker(params: &[TypedValue]) -> bool {
@@ -193,17 +250,21 @@ struct BridgeConnection(Box<dyn Connection>);
 impl Connection for BridgeConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
         let op = match op {
-            Operation::QuerySql(q) if has_marker(&q.params) => {
+            Operation::QuerySql(q) if has_marker(&q.params) || q.params.iter().any(|p| enum_type(p).is_some()) => {
                 let statement = toasty_sql::Statement::from(q.stmt);
                 let text = toasty_sql::Serializer::postgresql(&schema.db).serialize(&statement);
                 let mut params = q.params;
-                let sql = rewrite(&text, &mut params);
+                let sql = cast_enums(&rewrite(&text, &mut params), &mut params);
                 let ret = match q.ret {
                     Some(types) => RawSqlRet::Types(types),
                     None => RawSqlRet::None,
                 };
 
                 Operation::RawSql(RawSql { sql, params, ret })
+            }
+            Operation::RawSql(mut q) if q.params.iter().any(|p| enum_type(p).is_some()) => {
+                q.sql = cast_enums(&q.sql, &mut q.params);
+                Operation::RawSql(q)
             }
             op => op,
         };
@@ -246,7 +307,6 @@ impl Connection for BridgeConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toasty_core::schema::db::Type;
 
     fn text(s: &str) -> TypedValue {
         TypedValue { value: Value::String(s.into()), ty: Type::Text }

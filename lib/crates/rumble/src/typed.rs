@@ -1205,6 +1205,7 @@ impl Guarded {
         let action = action.name().to_string();
         let resolved = self.session.ability(M::id(), &action).await?;
         let filter = if resolved.blocked { crate::filter::never() } else { resolved.filter.clone() };
+        let filter = crate::filter::ask_for_null_rows_in(self.session.meta(), M::id(), filter);
         Ok(toasty::stmt::Expr::from_untyped(filter))
     }
 

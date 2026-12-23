@@ -5,7 +5,8 @@
 //! without Rust structs build the identical `stmt::Expr` through these calls.
 
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::{self, Expr, Path, Query, Value};
+use toasty_core::stmt::visit_mut::{self, VisitMut};
+use toasty_core::stmt::{self, Expr, ExprReference, Path, Query, Value};
 
 use crate::{Error, meta::Meta};
 
@@ -30,6 +31,94 @@ impl Op {
             "le" | "lte" => Op::Le,
             other => return Err(Error::new(format!("unknown operator `{other}`"))),
         })
+    }
+}
+
+/// Rewrites null checks over a relation's path (`author.email IS NULL`),
+/// which Toasty 0.12 folds to a constant, to ask for the related row: null
+/// means there is none with a value. Delete once Toasty reads them.
+pub(crate) fn ask_for_null_rows(meta: &Meta, statement: &mut stmt::Statement) {
+    NullChecks { meta, models: vec![] }.visit_stmt_mut(statement);
+}
+
+/// [`ask_for_null_rows`] for a filter of `model`, which the host puts into a
+/// statement of its own.
+pub(crate) fn ask_for_null_rows_in(meta: &Meta, model: ModelId, mut filter: Expr) -> Expr {
+    NullChecks { meta, models: vec![Some(model)] }.visit_expr_mut(&mut filter);
+    filter
+}
+
+struct NullChecks<'a> {
+    meta: &'a Meta,
+
+    /// The models of the queries around an expression, innermost last.
+    models: Vec<Option<ModelId>>,
+}
+
+impl NullChecks<'_> {
+    fn within(&mut self, model: Option<ModelId>, visit: impl FnOnce(&mut Self)) {
+        self.models.push(model);
+        visit(self);
+        self.models.pop();
+    }
+
+    /// The related row has a value at the end of the path; `None` when `e`
+    /// is not a path over single relations to a column.
+    fn has_value(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Project(p) = e else { return None };
+        let Expr::Reference(ExprReference::Field { nesting, index }) = p.base.as_ref() else { return None };
+        let depth = self.models.len().checked_sub(nesting + 1)?;
+        let mut model = self.models[depth]?;
+
+        let mut steps = vec![*index];
+        steps.extend_from_slice(p.projection.as_slice());
+        let (column, relations) = steps.split_last()?;
+
+        let mut hops = Vec::new();
+        for step in relations {
+            let r = self.meta.model(model).relations.iter().find(|r| r.index == *step && !r.many)?;
+            hops.push((Path::field(model, *step).into_stmt(), r.target));
+            model = r.target;
+        }
+
+        self.meta.model(model).columns.iter().find(|c| c.index == *column)?;
+
+        // the path starts at the query the check refers to
+        hops.first_mut()?.0 = p.base.as_ref().clone();
+
+        Some(hops.into_iter().rev().fold(is_not_null(Path::field(model, *column)), |filter, (relation, target)| {
+            let mut query = Query::new_select(target, filter);
+            query.single = false;
+            Expr::in_subquery(relation, query)
+        }))
+    }
+}
+
+impl VisitMut for NullChecks<'_> {
+    fn visit_stmt_query_mut(&mut self, query: &mut Query) {
+        let model = query.body.as_select().and_then(|s| s.source.model_id());
+        self.within(model, |v| visit_mut::visit_stmt_query_mut(v, query));
+    }
+
+    fn visit_stmt_delete_mut(&mut self, delete: &mut stmt::Delete) {
+        let model = delete.from.model_id();
+        self.within(model, |v| visit_mut::visit_stmt_delete_mut(v, delete));
+    }
+
+    fn visit_stmt_update_mut(&mut self, update: &mut stmt::Update) {
+        let model = update.target.model_id();
+        self.within(model, |v| visit_mut::visit_stmt_update_mut(v, update));
+    }
+
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Expr::IsNull(n) = e
+            && let Some(has_value) = self.has_value(&n.expr)
+        {
+            *e = if n.negated { has_value } else { Expr::not(has_value) };
+            return;
+        }
+
+        visit_mut::visit_expr_mut(self, e);
     }
 }
 

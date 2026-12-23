@@ -125,6 +125,9 @@ impl Route {
 pub(crate) struct Hide {
     pub(crate) types: std::collections::HashSet<String>,
     pub(crate) fields: std::collections::HashSet<(String, String)>,
+
+    /// Count queries of hidden models.
+    pub(crate) counts: std::collections::HashSet<String>,
 }
 
 impl Hide {

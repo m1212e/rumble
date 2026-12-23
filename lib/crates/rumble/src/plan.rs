@@ -148,6 +148,7 @@ impl<'a> Compiler<'a> {
             return unsupported(format!("column type {:?}", c.ty));
         }
 
+        let or_null = |f: String, x: &str| format!("CASE WHEN {x} IS NULL THEN NULL ELSE {f} END");
         let (storage, list) = match &column.storage_ty {
             db::Type::List(inner) => (inner.as_ref(), true),
             other => (other, false),
@@ -177,9 +178,11 @@ impl<'a> Compiler<'a> {
 
         Ok(match (one("x")?, list) {
             (None, _) => sql,
-            (Some(_), false) => one(&sql)?.unwrap(),
+            (Some(_), false) => or_null(one(&sql)?.unwrap(), &sql),
             (Some(f), true) => {
-                format!("(SELECT array_agg({f} ORDER BY o) FROM unnest({sql}) WITH ORDINALITY AS u(x, o))")
+                let items = or_null(f, "x");
+                let items = format!("ARRAY(SELECT {items} FROM unnest({sql}) WITH ORDINALITY AS u(x, o) ORDER BY o)");
+                or_null(items, &sql)
             }
         })
     }
@@ -231,7 +234,7 @@ impl<'a> Compiler<'a> {
 
     fn or(&mut self, operands: &[Expr], scopes: &[Scope]) -> Result<String> {
         // the summed search distance, in ORDER BY
-        if operands.iter().all(|o| distance(o).is_some()) {
+        if !operands.is_empty() && operands.iter().all(|o| distance(o).is_some()) {
             let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
             return Ok(format!("({})", parts.join(" + ")));
         }

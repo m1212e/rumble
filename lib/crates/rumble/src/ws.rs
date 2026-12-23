@@ -140,7 +140,13 @@ impl Engine {
                     }
                     Either::Left(Some(message)) => s.receive(&message).await,
                     Either::Right(Some(Event::Next(id, response))) => {
-                        if response.data == async_graphql::Value::Null && response.is_err() {
+                        // a subscription to a missing row goes on: it waits for the row
+                        let missing = response.errors.iter().any(|e| {
+                            let code = e.extensions.as_ref().and_then(|ext| ext.get("code"));
+                            code == Some(&async_graphql::Value::from("NOT_FOUND"))
+                        });
+
+                        if response.data == async_graphql::Value::Null && response.is_err() && !missing {
                             // never ran: an `error` message ends the operation
                             if let Some(h) = s.running.remove(&id) {
                                 h.abort()

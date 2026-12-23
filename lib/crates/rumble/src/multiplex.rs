@@ -61,9 +61,17 @@ impl Spec {
     }
 }
 
-/// Data of a request that goes on with a subscription: how many results the
-/// subscriber got before it.
-pub(crate) struct EarlierEvents(pub usize);
+/// Changes a subscription follows, handed on when its execution ends.
+pub(crate) type Parked = Arc<Mutex<Option<tokio::sync::broadcast::Receiver<Arc<crate::pubsub::Change>>>>>;
+
+/// Data of a request that may go on with a subscription. async-graphql ends
+/// an execution at its first error, but one that asks for a missing row waits
+/// for the row: it parks what it listens to, and the next execution takes it.
+pub(crate) struct Resume {
+    /// How many results the subscriber got before this execution.
+    pub earlier: usize,
+    pub parked: Parked,
+}
 
 /// The groups running on this instance.
 #[derive(Default)]
@@ -105,6 +113,7 @@ enum State {
     Alone {
         stream: BoxStream<'static, Response>,
         first: bool,
+        parked: Parked,
     },
 
     Member {
@@ -118,9 +127,9 @@ impl Engine {
     /// A subscription that shares its runs with equal ones where it can.
     pub(crate) fn shared(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
         let this = self.clone();
-        let alone = self.schema.execute_stream(spec.request().data(session.clone())).boxed();
+        let alone = self.alone(&session, &spec, 0, Parked::default());
 
-        stream::unfold((State::Alone { stream: alone, first: true }, 0), move |(state, events)| {
+        stream::unfold((alone, 0), move |(state, events)| {
             let (this, session, spec) = (this.clone(), session.clone(), spec.clone());
 
             async move {
@@ -129,6 +138,12 @@ impl Engine {
             }
         })
         .boxed()
+    }
+
+    fn alone(&self, session: &Arc<Session>, spec: &Spec, earlier: usize, parked: Parked) -> State {
+        let resume = Resume { earlier, parked: parked.clone() };
+        let stream = self.schema.execute_stream(spec.request().data(session.clone()).data(resume)).boxed();
+        State::Alone { stream, first: true, parked }
     }
 
     /// The next result, after `events` earlier ones.
@@ -141,10 +156,14 @@ impl Engine {
     ) -> Option<(Response, State)> {
         match state {
             State::Done => None,
-            State::Alone { mut stream, first } => {
+            State::Alone { mut stream, first, parked } => {
                 let response = stream.next().await?;
+                if parked.lock().unwrap().is_some() {
+                    return Some((response, self.alone(session, spec, events + 1, parked)));
+                }
+
                 if !first || response.is_err() {
-                    return Some((response, State::Alone { stream, first: false }));
+                    return Some((response, State::Alone { stream, first: false, parked }));
                 }
 
                 let next = match self.join(session, spec).await {
@@ -154,7 +173,7 @@ impl Engine {
                         let results = group.results.clone();
                         State::Member { group, results }
                     }
-                    None => State::Alone { stream, first: false },
+                    None => State::Alone { stream, first: false, parked },
                 };
 
                 Some((response, next))
@@ -176,12 +195,12 @@ impl Engine {
                     _ => None,
                 };
 
-                if current.is_none() || current != run.fingerprint {
-                    // its abilities changed: run alone again, and maybe join another group
+                // an error ended the group
+                if current.is_none() || current != run.fingerprint || run.response.is_err() {
+                    // run alone again, and maybe join another group
                     drop(group);
 
-                    let request = spec.request().data(session.clone()).data(EarlierEvents(events));
-                    let alone = State::Alone { stream: self.schema.execute_stream(request).boxed(), first: true };
+                    let alone = self.alone(session, spec, events, Parked::default());
                     return Box::pin(self.step(alone, events, session, spec)).await;
                 }
 
@@ -234,8 +253,8 @@ impl Engine {
 
                     let ran_under = checker.fingerprint().await;
                     let abilities = checker.touched().abilities;
-                    if ran_under.as_deref() != Some(fingerprint.as_str()) {
-                        // its abilities changed: no new member may join it,
+                    if ran_under.as_deref() != Some(fingerprint.as_str()) || response.is_err() {
+                        // its abilities changed, or the error ends it: no new member may join it,
                         // and members leave it with this result
                         this.subscriptions.groups.0.lock().unwrap().remove(&group_key);
                     }

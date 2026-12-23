@@ -137,13 +137,15 @@ fn single_subscription(
     })
 }
 
+pub(crate) fn count_name(meta: &Meta, c: &CountConfig) -> String {
+    c.name.clone().unwrap_or_else(|| format!("{}Count", plural(&meta.model(c.model).name)))
+}
+
 /// `postsCount(where)`: how many rows the caller may see.
 pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field {
     let model = c.model;
-    let m = meta.model(model);
-    let name = c.name.clone().unwrap_or_else(|| format!("{}Count", plural(&m.name)));
     let (guard, action) = (c.is_allowed.clone(), c.list_action.clone());
-    let field = Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
+    let field = Field::new(count_name(meta, c), TypeRef::named_nn(TypeRef::INT), move |ctx| {
         let (guard, action) = (guard.clone(), action.clone());
 
         FieldFuture::new(async move {

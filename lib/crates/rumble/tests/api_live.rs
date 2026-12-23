@@ -129,16 +129,7 @@ async fn a_subscription_follows_the_row_its_belongs_to_points_at() {
     assert_eq!(expect(&mut live, "new owner renamed").await["data"]["post"]["owner"]["name"], "Rob");
 }
 
-// BUG: a query subscription to a row that does not exist (yet) ends with its
-// NOT_FOUND error instead of waiting for the row, although the subscription
-// watches it for that (`Watch::single`, "the row a single query asks for,
-// even while it does not exist", and the `verdicts` unit test). The run's
-// error is yielded as an `Err` item (src/graphql/subscription.rs, the
-// `Err(e) => ... Err(e)` arm of `subscription`), and async-graphql ends a
-// subscription stream at its first `Err`. The same ends a subscription whose
-// row is deleted.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "keeps waiting for the row")]
 async fn a_subscription_to_a_missing_row_waits_for_it() {
     let url = database("live_missing");
     let rumble = engine(&url, true).await;
@@ -154,6 +145,24 @@ async fn a_subscription_to_a_missing_row_waits_for_it() {
 
     let found = expect(&mut live, "the row was created").await;
     assert_eq!(found, json!({ "data": { "post": { "title": "here now" } } }));
+
+    // the same once the row is gone and comes back, now that runs are shared
+    let mut other = subscribe(&rumble, r#"subscription { post(id: "n1") { title } }"#);
+    expect(&mut other, "another subscriber").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    psql(&url, "delete from posts where id = 'n1'");
+    rumble.deleted("posts", ["n1"]);
+
+    for s in [&mut live, &mut other] {
+        assert_eq!(expect(s, "deleted").await["errors"][0]["extensions"]["code"], "NOT_FOUND");
+    }
+
+    psql(&url, "insert into posts values ('n1', 'back', true, 'u1')");
+    rumble.inserted("posts", ["n1"]);
+
+    for s in [&mut live, &mut other] {
+        assert_eq!(expect(s, "back").await, json!({ "data": { "post": { "title": "back" } } }));
+    }
 }
 
 /// Events of a Server-Sent Events body, as JSON.

@@ -266,6 +266,10 @@ fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, Option<
         }
     }
 
+    for c in schema.counts.iter().filter(|c| matches!(hidden.get(&c.model), Some(None))) {
+        hide.counts.insert(graphql::count_name(meta, c));
+    }
+
     hide
 }
 

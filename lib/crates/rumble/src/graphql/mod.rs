@@ -22,6 +22,7 @@ mod queries;
 mod subscription;
 
 pub use config::*;
+pub(crate) use queries::count_name;
 
 /// A loaded row as a GraphQL parent value.
 #[derive(Clone)]
@@ -127,6 +128,11 @@ pub fn type_ref(ty: &str) -> TypeRef {
 
 /// Marks internal errors so [`crate::Engine::execute`] can mask them.
 pub(crate) const INTERNAL: &str = "rumbleInternal";
+
+/// The error of a read whose row does not exist, or not for the caller.
+fn is_not_found(e: &async_graphql::Error) -> bool {
+    e.extensions.as_ref().and_then(|ext| ext.get("code")) == Some(&Gql::from("NOT_FOUND"))
+}
 
 fn gql_err(e: Error) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
@@ -481,7 +487,11 @@ fn object_type(meta: &Arc<Meta>, m: &ModelMeta, config: &ObjectConfig, names: &N
             };
 
             if !row.is_hidden(index) {
-                return FieldFuture::Value(Some(FieldValue::value(crate::value::to_gql_as(&row.values[index], kind))));
+                // no value rather than a null one, which lists refuse
+                return FieldFuture::Value(match crate::value::to_gql_as(&row.values[index], kind) {
+                    Gql::Null => None,
+                    value => Some(FieldValue::value(value)),
+                });
             }
 
             if nullable {

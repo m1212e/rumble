@@ -269,6 +269,41 @@ async fn query_subscriptions_follow_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_keeps_a_subscription_to_a_missing_row() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let mut b = setup("ws_missing").await;
+    expose(&mut b);
+
+    let users = b.model("users").unwrap();
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(users, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["read".into()]);
+
+    let rumble = b.finish().unwrap();
+    let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
+    let mut out = rumble.websocket(rx, |_| async { Ok(Arc::new(()) as rumble::Ctx) });
+    let mut recv = async || match tokio::time::timeout(Duration::from_secs(3), out.next()).await {
+        Ok(Some(rumble::WsOutput::Text(t))) => serde_json::from_str::<serde_json::Value>(&t).unwrap(),
+        other => panic!("{other:?}"),
+    };
+
+    tx.unbounded_send(r#"{"type":"connection_init"}"#.into()).unwrap();
+    assert_eq!(recv().await["type"], "connection_ack");
+
+    let query = r#"subscription { user(id: \"u9\") { firstName } }"#;
+    tx.unbounded_send(format!(r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}"}}}}"#)).unwrap();
+
+    let missing = recv().await;
+    assert_eq!(missing["type"], "next", "{missing}");
+    assert_eq!(missing["payload"]["errors"][0]["extensions"]["code"], "NOT_FOUND");
+    rumble.raw("insert into users values ('u9', 'Eve', 'eve@x')").await.unwrap();
+    rumble.changed("users");
+    assert_eq!(recv().await["payload"]["data"]["user"]["firstName"], "Eve");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn subscriptions_over_sse_and_websocket() {
     use futures_util::StreamExt;
     use rumble::{Body, HttpRequest, WsOutput};

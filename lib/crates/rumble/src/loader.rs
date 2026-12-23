@@ -285,7 +285,7 @@ fn int(v: &Gql) -> Option<i64> {
 /// less; otherwise the default limit caps the ability limit.
 pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Option<i64>) -> Option<i64> {
     if let Some(e) = explicit
-        && ability.is_none_or(|a| a > e)
+        && ability.is_none_or(|a| a >= e)
     {
         return Some(e);
     }
@@ -373,7 +373,9 @@ impl Session {
             .collect()
     }
 
-    pub(crate) async fn exec(&self, statement: Statement) -> Result<Vec<Value>, Error> {
+    pub(crate) async fn exec(&self, mut statement: Statement) -> Result<Vec<Value>, Error> {
+        filter::ask_for_null_rows(self.meta(), &mut statement);
+
         let mut db = self.db();
         let response = db.exec_untyped(statement).await?;
 
