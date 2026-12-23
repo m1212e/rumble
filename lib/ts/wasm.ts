@@ -24,6 +24,7 @@ export type {
 } from "../wasm/rumble_wasm.js";
 
 export {
+  and,
   createBuilder,
   Engine,
   type EngineBuilder,
@@ -31,6 +32,8 @@ export {
   Filter,
   GrantAnswer,
   Listener,
+  not,
+  or,
   Session,
   scalarAddressInput,
   scalarEmailAddress,

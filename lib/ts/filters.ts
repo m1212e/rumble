@@ -4,7 +4,7 @@
 
 import { EmptyFilter } from "drizzle-orm";
 import { compact } from "es-toolkit";
-import { type EngineBuilder, type FieldPath, Filter } from "#wasm";
+import { and, type EngineBuilder, type FieldPath, Filter, or } from "#wasm";
 import type { Catalog } from "./catalog";
 import { RumbleError } from "./error";
 
@@ -51,42 +51,6 @@ export type ManyFilter<F> = {
   /** Every related row matches. */
   every(filter: (fields: F) => Filter): Filter;
 };
-
-/**
- * Matches when all filters match. `undefined` entries are skipped.
- *
- * @example
- * ```ts
- * where: (p) => and(p.published.eq(true), p.authorId.eq(userId)),
- * ```
- */
-export function and(...filters: (Filter | undefined)[]): Filter {
-  return Filter.andAll(compact(filters).map((f) => f.clone()));
-}
-
-/**
- * Matches when any filter matches. `undefined` entries are skipped.
- *
- * @example
- * ```ts
- * where: (p) => or(p.published.eq(true), p.authorId.eq(userId)),
- * ```
- */
-export function or(...filters: (Filter | undefined)[]): Filter {
-  return Filter.orAll(compact(filters).map((f) => f.clone()));
-}
-
-/**
- * Matches when the filter doesn't.
- *
- * @example
- * ```ts
- * where: (p) => not(p.published.eq(true)),
- * ```
- */
-export function not(filter: Filter): Filter {
-  return filter.not();
-}
 
 const COLUMN_METHODS = [
   "eq",

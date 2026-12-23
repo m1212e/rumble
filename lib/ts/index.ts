@@ -44,10 +44,10 @@ export type {
   WebhookOptions,
 } from "#wasm";
 
+export { and, Filter, not, or } from "#wasm";
 export type { AbilityBuilder } from "./abilities";
 export { type Driver, pgDriver } from "./driver";
 export { RumbleError, type RumbleErrorCode } from "./error";
-export { and, Filter, not, or } from "./filters";
 
 export type { ErrorInfo, McpCall, RumbleOptions } from "./options";
 

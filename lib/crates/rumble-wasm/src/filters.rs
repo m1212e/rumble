@@ -37,16 +37,53 @@ impl Filter {
     pub fn never() -> Filter {
         Filter { expr: filter::never() }
     }
+}
 
-    #[wasm_bindgen(js_name = andAll)]
-    pub fn and_all(filters: Vec<Filter>) -> Filter {
-        Filter { expr: filter::and(filters.into_iter().map(|f| f.expr).collect()) }
-    }
+#[wasm_bindgen]
+extern "C" {
+    /// A filter of a list. Taking a `Filter` would leave JS without it.
+    #[wasm_bindgen(typescript_type = "Filter | undefined")]
+    pub type ListedFilter;
 
-    #[wasm_bindgen(js_name = orAll)]
-    pub fn or_all(filters: Vec<Filter>) -> Filter {
-        Filter { expr: filter::or(filters.into_iter().map(|f| f.expr).collect()) }
-    }
+    #[wasm_bindgen(method, catch, js_name = clone)]
+    fn read(this: &ListedFilter) -> Result<Filter, JsValue>;
+}
+
+fn exprs(filters: &[ListedFilter]) -> Result<Vec<Expr>, JsValue> {
+    filters.iter().filter(|f| !f.is_falsy()).map(|f| Ok(f.read()?.expr)).collect()
+}
+
+/// Matches when all filters match. `undefined` entries are skipped.
+///
+/// @example
+/// ```ts
+/// where: (p) => and(p.published.eq(true), p.authorId.eq(userId)),
+/// ```
+#[wasm_bindgen(variadic)]
+pub fn and(filters: Vec<ListedFilter>) -> Result<Filter, JsValue> {
+    Ok(Filter { expr: filter::and(exprs(&filters)?) })
+}
+
+/// Matches when any filter matches. `undefined` entries are skipped.
+///
+/// @example
+/// ```ts
+/// where: (p) => or(p.published.eq(true), p.authorId.eq(userId)),
+/// ```
+#[wasm_bindgen(variadic)]
+pub fn or(filters: Vec<ListedFilter>) -> Result<Filter, JsValue> {
+    Ok(Filter { expr: filter::or(exprs(&filters)?) })
+}
+
+/// Matches when the filter doesn't.
+///
+/// @example
+/// ```ts
+/// where: (p) => not(p.published.eq(true)),
+/// ```
+#[wasm_bindgen]
+pub fn not(filter: &Filter) -> Filter {
+    filter.not()
 }
 
 /// A path to a field, e.g. `posts.author.firstName`.

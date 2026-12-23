@@ -7,6 +7,7 @@ import module from "../wasm/rumble_wasm_bg.wasm";
 initSync({ module });
 
 export {
+  and,
   createBuilder,
   Engine,
   type EngineBuilder,
@@ -14,6 +15,8 @@ export {
   Filter,
   GrantAnswer,
   Listener,
+  not,
+  or,
   Session,
   scalarAddressInput,
   scalarEmailAddress,
