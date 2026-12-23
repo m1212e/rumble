@@ -20,13 +20,14 @@ pub use engine::*;
 pub use filters::*;
 pub use options::*;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
 use js_sys::{Array, Function, Promise, Reflect};
 use rumble::filter::{self, Op, Target};
+use rumble::meta::Meta;
 use rumble::{
     BoxFuture, Builder, Catalog, CountConfig, CustomField, Grant, ObjectConfig, Outcome, Output, QueryConfig,
     ResolveParams, Rule,

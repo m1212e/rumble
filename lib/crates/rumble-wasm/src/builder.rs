@@ -5,6 +5,10 @@ use super::*;
 #[wasm_bindgen]
 pub struct EngineBuilder {
     inner: Rc<RefCell<Option<Builder>>>,
+
+    /// The tables of the built engine: `path` works after `build` too.
+    built: OnceCell<Arc<Meta>>,
+
     pubsub: Option<Arc<pubsub::JsPubSub>>,
 }
 
@@ -238,19 +242,21 @@ pub fn create_builder(
         let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(err)?;
         builder.atomic_writes = atomic;
         let pubsub = options.apply(data, &mut builder);
-        Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))), pubsub }.into())
+        Ok(EngineBuilder { inner: Rc::new(RefCell::new(Some(builder))), built: OnceCell::new(), pubsub }.into())
     })
 }
 
 #[wasm_bindgen]
 impl EngineBuilder {
+    /// Resolves `["author", "name"]` on `posts`.
     pub fn path(&self, model: &str, segments: Vec<String>) -> Result<FieldPath, JsValue> {
-        with(self, |b| {
-            let id = b.model(model)?;
-            let segments: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
-            let (path, target) = filter::path(b.meta(), id, &segments)?;
-            Ok(FieldPath { path, target })
-        })
+        let inner = self.inner.borrow();
+        let meta = inner.as_ref().map(Builder::meta).or(self.built.get()).ok_or_else(|| err("the build failed"))?;
+        let id = meta.by_name(model).map_err(err)?.id;
+        let segments: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
+        let (path, target) = filter::path(meta, id, &segments).map_err(err)?;
+
+        Ok(FieldPath { path, target })
     }
 
     /// Limits a relation to the related rows `filter` matches.
@@ -515,6 +521,8 @@ impl EngineBuilder {
 
     pub fn build(&self) -> Result<Engine, JsValue> {
         let builder = self.inner.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
+        let _ = self.built.set(builder.meta().clone());
+
         // the pubsub runs as tasks of the runtime
         let rumble = runtime::enter(|| builder.finish()).map_err(err)?;
         Ok(Engine { inner: rumble, pubsub: self.pubsub.clone() })

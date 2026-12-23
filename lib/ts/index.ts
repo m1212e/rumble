@@ -113,13 +113,10 @@ export async function rumble<
     },
   );
 
-  let engine: Engine | undefined;
-  const pathFn = (model: string, segments: string[]) =>
-    engine ? engine.path(model, segments) : builder.path(model, segments);
-
-  const fields = createFields(catalog, pathFn);
+  const fields = createFields(catalog, builder);
   applyRelationFilters(builder, relations, fields);
 
+  let engine: Engine | undefined;
   const ensureNotBuilt = (what: string) => {
     if (engine) {
       throw new RumbleError(

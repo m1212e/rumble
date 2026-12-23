@@ -4,7 +4,7 @@
 
 import { EmptyFilter } from "drizzle-orm";
 import { compact } from "es-toolkit";
-import { type FieldPath, Filter } from "#wasm";
+import { type EngineBuilder, type FieldPath, Filter } from "#wasm";
 import type { Catalog } from "./catalog";
 import { RumbleError } from "./error";
 
@@ -108,10 +108,8 @@ type Model = {
   relations: Map<string, { target: string; many: boolean }>;
 };
 
-type PathFn = (model: string, segments: string[]) => FieldPath;
-
 /** Builds the fields objects of every model, resolving paths lazily. */
-export function createFields(catalog: Catalog, path: PathFn) {
+export function createFields(catalog: Catalog, builder: EngineBuilder) {
   const models = new Map<string, Model>();
   for (const m of catalog.models) {
     const model: Model = { columns: new Set(), relations: new Map() };
@@ -140,7 +138,7 @@ export function createFields(catalog: Catalog, path: PathFn) {
   const columnFilter = (root: string, segments: string[]) => {
     let resolved: FieldPath | undefined;
     const get = () => {
-      resolved ??= path(root, segments);
+      resolved ??= builder.path(root, segments);
       return resolved;
     };
 
@@ -182,7 +180,7 @@ export function createFields(catalog: Catalog, path: PathFn) {
 
           const many =
             (method: "some" | "none" | "every") => (fn?: (f: any) => Filter) =>
-              (path(root, next) as any)[method](
+              (builder.path(root, next) as any)[method](
                 fn ? fn(fieldsOf(rel.target, rel.target, [])) : Filter.always(),
               );
 
@@ -257,7 +255,7 @@ export function createFields(catalog: Catalog, path: PathFn) {
       );
     }
 
-    const related = path(root, segments) as any;
+    const related = builder.path(root, segments) as any;
     if (typeof value === "boolean") {
       const exists = related.some(Filter.always());
       return value ? exists : exists.not();

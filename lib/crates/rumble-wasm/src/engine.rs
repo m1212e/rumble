@@ -16,14 +16,6 @@ impl Drop for Engine {
 
 #[wasm_bindgen]
 impl Engine {
-    pub fn path(&self, model: &str, segments: Vec<String>) -> Result<FieldPath, JsValue> {
-        let meta = self.inner.meta();
-        let id = meta.by_name(model).map_err(err)?.id;
-        let segments: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
-        let (path, target) = filter::path(meta, id, &segments).map_err(err)?;
-        Ok(FieldPath { path, target })
-    }
-
     pub fn sdl(&self) -> String {
         self.inner.sdl()
     }
