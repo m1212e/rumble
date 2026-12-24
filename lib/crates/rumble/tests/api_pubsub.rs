@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use rumble::pubsub::{Change, ChangeKind, Deliver, PubSubBackend, key_text, pack, unpack};
+use rumble::pubsub::{Change, ChangeKind, Deliver, Listening, PubSubBackend, key_text, pack, unpack};
 use serde_json::json;
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -237,7 +237,10 @@ struct Memory {
     gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 
     fail_publish: Arc<std::sync::atomic::AtomicBool>,
-    fail_subscribe: bool,
+    fail_subscribe: Arc<std::sync::atomic::AtomicBool>,
+
+    /// Ends the connection with an error.
+    lose: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -257,14 +260,52 @@ impl PubSubBackend for Memory {
         Ok(())
     }
 
-    async fn subscribe(&self, deliver: Deliver) -> Result<(), rumble::Error> {
-        if self.fail_subscribe {
+    async fn subscribe(&self, deliver: Deliver) -> Result<Listening, rumble::Error> {
+        if self.fail_subscribe.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(rumble::Error::new("the broker is unreachable"));
         }
 
         *self.deliver.lock().unwrap() = Some(deliver);
-        std::future::pending().await
+        let lose = self.lose.clone();
+        Ok(Box::pin(async move {
+            lose.notified().await;
+            Err(rumble::Error::new("the broker is gone"))
+        }))
     }
+}
+
+/// While the broker is away changes go missing, so what is subscribed runs
+/// again once it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_broker_is_subscribed_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let url = database("pubsub_lost");
+    let memory = Memory::default();
+    let reports: Log = Default::default();
+    let r = reports.clone();
+
+    let mut b = builder(&url).await;
+    b.pubsub = Some(Arc::new(memory.clone()));
+    b.schema.errors.report = Some(Arc::new(move |e: &rumble::Error| r.lock().unwrap().push(e.message().to_string())));
+
+    let rumble = b.finish().unwrap();
+    let mut live = rumble.execute_stream(rumble.session(Arc::new(())), r#"subscription { post(id: "p1") { title } }"#);
+    assert_eq!(next(&mut live, Duration::from_secs(2)).await.unwrap()["data"]["post"]["title"], "A1");
+    eventually("the backend is subscribed", || memory.deliver.lock().unwrap().is_some()).await;
+
+    memory.deliver.lock().unwrap().take();
+    memory.fail_subscribe.store(true, SeqCst);
+    memory.lose.notify_one();
+    eventually("it was tried again", || reports.lock().unwrap().len() == 2).await;
+    psql(&url, "update posts set title = 'missed' where id = 'p1'");
+    // more attempts fail the same way
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(*reports.lock().unwrap(), ["the broker is gone", "the broker is unreachable"]);
+
+    memory.fail_subscribe.store(false, SeqCst);
+    assert_eq!(next(&mut live, Duration::from_secs(5)).await.unwrap()["data"]["post"]["title"], "missed");
+    assert!(memory.deliver.lock().unwrap().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -337,7 +378,8 @@ async fn pubsub_failures_are_reported() {
     let url = database("pubsub_failures");
     let reports: Log = Default::default();
     let r = reports.clone();
-    let failing = Memory { fail_subscribe: true, ..Default::default() };
+    let failing = Memory::default();
+    failing.fail_subscribe.store(true, std::sync::atomic::Ordering::SeqCst);
     failing.fail_publish.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let b = rumble::rumble()
@@ -403,7 +445,7 @@ async fn postgres_pubsub_keeps_to_its_channel() {
     let listening = tokio::spawn({
         let listener = listener.clone();
         let deliver = deliver.clone();
-        async move { listener.subscribe(deliver).await }
+        async move { listener.subscribe(deliver).await?.await }
     });
 
     // LISTEN runs inside subscribe: publish until it is heard
@@ -425,8 +467,38 @@ async fn postgres_pubsub_keeps_to_its_channel() {
     assert!(got.lock().unwrap().iter().all(|m| m == "hello" || m == "own"), "{got:?}");
 
     // one subscription per connection
-    let again = listener.subscribe(deliver).await.unwrap_err();
+    let again = listener.subscribe(deliver).await.err().unwrap();
     assert_eq!(again.message(), "PostgresPubSub is already subscribed");
+    listening.abort();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_pubsub_connects_again() {
+    use rumble::pubsub::PostgresPubSub;
+
+    let url = database("pg_lost");
+    let pubsub = PostgresPubSub::connect(&url).await.unwrap().channel("rumble_rs_test_lost");
+    let got: Log = Default::default();
+    let deliver: Deliver = Arc::new(record(&got));
+
+    let kill = || {
+        psql(
+            &url,
+            "select pg_terminate_backend(pid) from pg_stat_activity where query ilike '%rumble_rs_test_lost%' and pid <> pg_backend_pid()",
+        )
+    };
+
+    let lost = pubsub.subscribe(deliver.clone()).await.unwrap();
+    kill();
+    let error = tokio::time::timeout(Duration::from_secs(3), lost).await.unwrap().unwrap_err();
+    assert_eq!(error.message(), "postgres pubsub: connection lost");
+
+    // publishing connects again, and subscribing uses the same connection
+    pubsub.publish("before".into()).await.unwrap();
+    let listening = tokio::spawn(pubsub.subscribe(deliver).await.unwrap());
+    pubsub.publish("after".into()).await.unwrap();
+    eventually("it hears again", || got.lock().unwrap().iter().any(|m| m == "after")).await;
     listening.abort();
 }
 

@@ -764,6 +764,37 @@ async fn redis_pubsub() {
     shares_changes(&url, a, b).await;
 }
 
+/// Lost connections, of the subscriber and the publisher.
+#[cfg(feature = "redis")]
+#[tokio::test(flavor = "multi_thread")]
+async fn redis_pubsub_connects_again() {
+    use rumble::PubSubBackend;
+    use rumble::pubsub::RedisPubSub;
+
+    let Ok(url) = std::env::var("REDIS_URL") else { return };
+    let pubsub = RedisPubSub::connect(&url).await.unwrap().channel("rumble_rs_test_lost");
+    let got: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let deliver: rumble::pubsub::Deliver = std::sync::Arc::new({
+        let got = got.clone();
+        move |m: &str| got.lock().unwrap().push(m.into())
+    });
+
+    let lost = pubsub.subscribe(deliver.clone()).await.unwrap();
+    let mut admin = redis::Client::open(url).unwrap().get_multiplexed_async_connection().await.unwrap();
+    for kind in ["pubsub", "normal"] {
+        let _: i64 = redis::cmd("CLIENT").arg(&["KILL", "TYPE", kind]).query_async(&mut admin).await.unwrap();
+    }
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(3), lost).await.unwrap().unwrap_err();
+    assert_eq!(error.message(), "redis pubsub: connection lost");
+
+    let listening = tokio::spawn(pubsub.subscribe(deliver).await.unwrap());
+    pubsub.publish("after".into()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(*got.lock().unwrap(), ["after"]);
+    listening.abort();
+}
+
 /// Agents over MCP: tools from the schema, through abilities, with what is
 /// hidden from AI left out.
 #[cfg(feature = "tower")]

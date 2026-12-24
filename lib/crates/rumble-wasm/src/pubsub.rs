@@ -1,7 +1,10 @@
 //! The `pubsub` option: a JS object that carries changes between instances.
 //! The engine batches, packs and filters the messages itself.
 
-use rumble::pubsub::{Deliver, PubSubBackend};
+use std::cell::Cell;
+
+use rumble::pubsub::{Deliver, Listening, PubSubBackend};
+use tokio::sync::oneshot;
 
 use super::*;
 
@@ -12,11 +15,16 @@ const PUBSUB: &str = r#"
  * on any instance. Use `postgresPubSub` or `redisPubSub`, or implement it
  * for another broker.
  *
- * `subscribe` returns a function that stops listening.
+ * `subscribe` returns a function that stops listening. Call `onLost` when the
+ * connection breaks and doesn't come back by itself: rumble then subscribes
+ * again and runs its subscriptions again, as they may have missed changes.
  */
 export type PubSub = {
     publish(message: string): void | Promise<void>;
-    subscribe(onMessage: (message: string) => void): (() => void) | Promise<() => void> | void;
+    subscribe(
+        onMessage: (message: string) => void,
+        onLost: (error: unknown) => void,
+    ): (() => void) | Promise<() => void> | void;
 };
 "#;
 
@@ -31,7 +39,7 @@ extern "C" {
     fn publish(this: &PubSub, message: &str) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch)]
-    fn subscribe(this: &PubSub, on_message: JsValue) -> Result<JsValue, JsValue>;
+    fn subscribe(this: &PubSub, on_message: JsValue, on_lost: JsValue) -> Result<JsValue, JsValue>;
 
     /// The text JS prints for a value, e.g. `Error: no broker`.
     #[wasm_bindgen(catch, js_name = String)]
@@ -43,15 +51,19 @@ pub struct JsPubSub {
 
     /// Resolves to the function that stops listening, once subscribed.
     stop: SendWrapper<RefCell<Option<Promise>>>,
+
+    /// Set by `close`: it must not listen again.
+    closed: SendWrapper<Cell<bool>>,
 }
 
 impl JsPubSub {
     pub fn new(pubsub: Js<PubSub>) -> Self {
-        Self { pubsub, stop: SendWrapper::new(RefCell::new(None)) }
+        Self { pubsub, stop: SendWrapper::new(RefCell::new(None)), closed: SendWrapper::new(Cell::new(false)) }
     }
 
     /// Stops listening.
     pub fn close(&self) -> Promise {
+        self.closed.set(true);
         let stop = self.stop.borrow().clone();
 
         wasm_bindgen_futures::future_to_promise(async move {
@@ -60,7 +72,8 @@ impl JsPubSub {
                 && let Ok(stop) = wasm_bindgen_futures::JsFuture::from(stop).await
                 && let Ok(stop) = stop.dyn_into::<Function>()
             {
-                stop.call0(&JsValue::UNDEFINED)?;
+                let stopped = Promise::resolve(&stop.call0(&JsValue::UNDEFINED)?);
+                wasm_bindgen_futures::JsFuture::from(stopped).await?;
             }
 
             Ok(JsValue::UNDEFINED)
@@ -91,8 +104,13 @@ impl PubSubBackend for JsPubSub {
         .await
     }
 
-    async fn subscribe(&self, deliver: Deliver) -> Result<(), rumble::Error> {
+    async fn subscribe(&self, deliver: Deliver) -> Result<Listening, rumble::Error> {
         SendWrapper::new(async {
+            if self.closed.get() {
+                let closed: Listening = Box::pin(async { Ok(()) });
+                return Ok(closed);
+            }
+
             let on_message = Closure::<dyn Fn(JsValue)>::new(move |message: JsValue| {
                 if let Some(message) = message.as_string() {
                     deliver(&message);
@@ -100,12 +118,28 @@ impl PubSubBackend for JsPubSub {
                 }
             });
 
-            // JS owns the callback from here on and frees it with the subscription
-            let stop = self.pubsub.subscribe(on_message.into_js_value()).map_err(|e| failed("subscribe", &e))?;
+            let (lost, listening) = oneshot::channel();
+            let lost = Cell::new(Some(lost));
+            let on_lost = Closure::<dyn Fn(JsValue)>::new(move |e: JsValue| {
+                if let Some(lost) = lost.take() {
+                    let _ = lost.send(failed("connection", &e));
+                    runtime::pump();
+                }
+            });
+
+            // JS owns the callbacks from here on and frees them with the subscription
+            let stop = self
+                .pubsub
+                .subscribe(on_message.into_js_value(), on_lost.into_js_value())
+                .map_err(|e| failed("subscribe", &e))?;
+
             let stop = Promise::resolve(&stop);
             *self.stop.borrow_mut() = Some(stop.clone());
+            runtime::await_js_idle(stop).await.map_err(|e| failed("subscribe", &e))?;
 
-            runtime::await_js_idle(stop).await.map(|_| ()).map_err(|e| failed("subscribe", &e))
+            // no error comes once JS dropped the callback
+            let listening: Listening = Box::pin(async { listening.await.map_or(Ok(()), Err) });
+            Ok(listening)
         })
         .await
     }

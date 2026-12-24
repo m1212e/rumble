@@ -126,7 +126,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `r.inserted(...)`, `r.deleted(...)`, or `r.changed("posts")` when you
   don't know the rows. Each instance decides for its own subscriptions, so
   with several instances pass `pubsub: postgresPubSub(pool)` or
-  `redisPubSub({ publisher, subscriber })`.
+  `redisPubSub({ publisher, subscriber })`. When Postgres drops the
+  connection, rumble listens again and re-runs the subscriptions once.
 - **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* ({ args, context, db, signal }) {...} })`
   streams your own events; object types are read through the caller's
   abilities at every event.
@@ -426,7 +427,7 @@ Where things live (every Rust module starts with a comment saying what it does):
 | --------------------- | -------------------------------------------------------------------- | ---------------------------------- |
 | Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts` |
 | Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)        |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types.ts`, `relationFilters.ts`   |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types.ts`                         |
 | GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types.ts`                         |
 | Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools)        |
 | Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                     |

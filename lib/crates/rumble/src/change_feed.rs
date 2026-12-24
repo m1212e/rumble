@@ -21,7 +21,7 @@ use crate::Error;
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::Inner;
 
-type Report = Arc<dyn Fn(&Error) + Send + Sync>;
+pub(crate) type Report = Arc<dyn Fn(&Error) + Send + Sync>;
 
 /// Where the feed reads from and how often.
 #[derive(Debug, Clone, Serialize, Deserialize)]

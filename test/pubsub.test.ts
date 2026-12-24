@@ -190,7 +190,10 @@ describe("postgresPubSub", () => {
 
     const pubsub = postgresPubSub(spy, { channel });
     const got: string[] = [];
-    const stop = (await pubsub.subscribe((m) => got.push(m))) as () => void;
+    const stop = (await pubsub.subscribe(
+      (m) => got.push(m),
+      () => {},
+    )) as () => void;
 
     // the same connection hears another channel: not ours
     const other = `other_${process.pid}_${n++}`;
@@ -208,7 +211,10 @@ describe("postgresPubSub", () => {
   test("the default channel is rumble_changes", async () => {
     const pubsub = postgresPubSub(pool);
     const got: string[] = [];
-    const stop = (await pubsub.subscribe((m) => got.push(m))) as () => void;
+    const stop = (await pubsub.subscribe(
+      (m) => got.push(m),
+      () => {},
+    )) as () => void;
     await pool.query("select pg_notify('rumble_changes', 'default')");
     await until(() => got.includes("default"));
     stop();
@@ -226,7 +232,10 @@ describe("postgresPubSub", () => {
     };
 
     const pubsub = postgresPubSub(spy, { channel });
-    const stop = (await pubsub.subscribe(() => {})) as () => void;
+    const stop = (await pubsub.subscribe(
+      () => {},
+      () => {},
+    )) as () => void;
     const total = pool.totalCount;
     // one connection is reserved for listening
     expect(pool.idleCount).toBe(total - 1);
@@ -260,12 +269,18 @@ describe("postgresPubSub", () => {
     );
 
     const first: string[] = [];
-    const stop = (await pubsub.subscribe((m) => first.push(m))) as () => void;
+    const stop = (await pubsub.subscribe(
+      (m) => first.push(m),
+      () => {},
+    )) as () => void;
     stop();
     await until(() => single.idleCount === 1);
 
     const second: string[] = [];
-    const stop2 = (await pubsub.subscribe((m) => second.push(m))) as () => void;
+    const stop2 = (await pubsub.subscribe(
+      (m) => second.push(m),
+      () => {},
+    )) as () => void;
     try {
       await pubsub.publish("after");
       await until(() => second.includes("after"));
@@ -275,6 +290,110 @@ describe("postgresPubSub", () => {
       await until(() => single.idleCount === 1);
       await single.end();
     }
+  });
+
+  describe("a lost Postgres connection", () => {
+    const drop = (channel: string) =>
+      pool.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where query = $1",
+        [`listen "${channel.replaceAll('"', '""')}"`],
+      );
+
+    test("is reported to rumble, which can subscribe again", async () => {
+      const channel = freshChannel();
+      const pubsub = postgresPubSub(pool, { channel });
+      const errors: unknown[] = [];
+      const stopLost = await pubsub.subscribe(
+        () => {},
+        (e) => errors.push(e),
+      );
+
+      await drop(channel);
+      await until(() => errors.length > 0);
+      expect(errors).toHaveLength(1);
+      // the pool closed the broken connection
+      await until(() => pool.idleCount === pool.totalCount);
+
+      const got: string[] = [];
+      const stop = await pubsub.subscribe(
+        (m) => got.push(m),
+        () => {},
+      );
+
+      // nothing left to stop: the new subscription stays
+      await (stopLost as () => void)();
+      await pubsub.publish("again");
+      await until(() => got.length > 0);
+      expect(got).toEqual(["again"]);
+      await (stop as () => void)();
+    });
+
+    test("subscriptions catch up on what they missed", async () => {
+      const channel = freshChannel();
+      const errors: string[] = [];
+      const { db, data } = await makeSeededDBInstanceForTest();
+      const r = await rumble({
+        db,
+        pubsub: postgresPubSub(pool, { channel }),
+        onError: (m) => errors.push(m),
+      });
+
+      r.abilities.comments.allow("read");
+      r.implementObject({ table: "comments", refName: "Comment" });
+      r.implementQuery({ table: "comments" });
+
+      const { id } = data.comments[0]!;
+      const sub = r.subscribe(
+        { query: `subscription { comment(id: "${id}") { text } }` },
+        {},
+      );
+
+      await sub.next();
+      await new Promise((r) => setTimeout(r, 100));
+
+      // nobody announces this write
+      const next = sub.next();
+      await db
+        .update(schema.comments)
+        .set({ text: "missed" })
+        .where(eq(schema.comments.id, id));
+      await drop(channel);
+
+      expect((await next).value).toEqual({
+        data: { comment: { text: "missed" } },
+      });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toStartWith("pubsub connection failed:");
+
+      await sub.return!();
+      await r.close();
+      await until(() => pool.idleCount === pool.totalCount);
+    });
+
+    test("a failed listen gives the connection back", async () => {
+      const released: unknown[] = [];
+      const client = {
+        query: () => Promise.reject(new Error("no listen")),
+        on: () => {},
+        off: () => {},
+        release: (error?: Error) => released.push(error?.message),
+      };
+
+      const pubsub = postgresPubSub({
+        query: client.query,
+        connect: async () => client,
+      });
+
+      expect(
+        (async () =>
+          pubsub.subscribe(
+            () => {},
+            () => {},
+          ))(),
+      ).rejects.toThrow("no listen");
+      await until(() => released.length > 0);
+      expect(released).toEqual(["no listen"]);
+    });
   });
 });
 
@@ -343,6 +462,9 @@ describe("redisPubSub", () => {
       on: (_event: "message", handler: (c: string, m: string) => void) => {
         handlers.push(handler);
       },
+      off: (_event: "message", handler: (c: string, m: string) => void) => {
+        handlers.splice(handlers.indexOf(handler), 1);
+      },
       deliver: (channel: string, message: string) => {
         for (const h of handlers) {
           h(channel, message);
@@ -356,7 +478,10 @@ describe("redisPubSub", () => {
     const subscriber = nodeRedis();
     const pubsub = redisPubSub({ publisher, subscriber, channel: "chan" });
     const got: string[] = [];
-    const stop = (await pubsub.subscribe((m) => got.push(m))) as () => void;
+    const stop = (await pubsub.subscribe(
+      (m) => got.push(m),
+      () => {},
+    )) as () => void;
     expect(subscriber.calls).toEqual([["subscribe", "chan", "function"]]);
 
     await pubsub.publish("m1");
@@ -375,7 +500,10 @@ describe("redisPubSub", () => {
     const subscriber = ioredis();
     const pubsub = redisPubSub({ publisher, subscriber });
     const got: string[] = [];
-    const stop = (await pubsub.subscribe((m) => got.push(m))) as () => void;
+    const stop = (await pubsub.subscribe(
+      (m) => got.push(m),
+      () => {},
+    )) as () => void;
     // no listener argument: ioredis would ignore it
     expect(subscriber.calls).toEqual([
       ["subscribe", "rumble_changes", "undefined"],
@@ -389,6 +517,8 @@ describe("redisPubSub", () => {
     expect(publisher.calls).toEqual([["publish", "rumble_changes", "out"]]);
     stop();
     expect(subscriber.calls.at(-1)).toEqual(["unsubscribe", "rumble_changes"]);
+    subscriber.deliver("rumble_changes", "too late");
+    expect(got).toEqual(["ours"]);
   });
 });
 
@@ -510,6 +640,26 @@ describe("an instance with a pubsub", () => {
     expect(broker.stopped()).toBe(0);
     await r.close();
     expect(broker.stopped()).toBe(1);
+  });
+
+  test("close ends the attempts to subscribe again", async () => {
+    let attempts = 0;
+    const { r } = await setup(
+      {
+        publish: () => {},
+        subscribe: () => {
+          attempts++;
+          throw new Error("no broker");
+        },
+      },
+      () => {},
+    );
+
+    r.build();
+    await until(() => attempts === 2);
+    await r.close();
+    await new Promise((r) => setTimeout(r, 700));
+    expect(attempts).toBe(2);
   });
 
   test.each([

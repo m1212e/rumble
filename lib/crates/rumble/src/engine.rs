@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
@@ -212,7 +213,7 @@ impl Builder {
         let routes = Arc::new(rest::routes(schema.registry()));
         let keys = Arc::new(rest::keys(schema.registry()));
         if let Some(backend) = self.pubsub {
-            listen(backend, Arc::downgrade(&inner), instance, errors.clone())?;
+            listen(backend, &inner, errors.report.clone())?;
         }
 
         if let (Some(feed), Some(spawn), Some(sleep)) = (self.change_feed, &self.spawn, &self.sleep) {
@@ -325,37 +326,82 @@ fn forward(
     }))
 }
 
-/// Delivers the changes other instances announce.
+/// Delivers the changes other instances announce, until the engine is gone.
 fn listen(
     backend: Arc<dyn PubSubBackend>,
-    inner: std::sync::Weak<Inner>,
-    instance: String,
-    errors: graphql::ErrorConfig,
+    inner: &Arc<Inner>,
+    report: Option<change_feed::Report>,
 ) -> Result<(), Error> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| Error::new("pubsub needs a tokio runtime: build the schema inside one"))?;
 
-    let deliver = Arc::new(move |message: &str| {
-        let Some(inner) = inner.upgrade() else { return };
-        match message.split_once(':') {
-            // this instance's own changes were delivered already
-            Some((from, changes)) if !from.is_empty() && from != instance => inner.pubsub.receive(&instance, changes),
-            _ => {}
+    let sleep = inner.sleep.clone();
+    let inner = Arc::downgrade(inner);
+    let deliver: pubsub::Deliver = Arc::new({
+        let inner = inner.clone();
+
+        move |message: &str| {
+            let Some(inner) = inner.upgrade() else { return };
+            match message.split_once(':') {
+                // this instance's own changes were delivered already
+                Some((from, changes)) if !from.is_empty() && from != inner.instance => {
+                    inner.pubsub.receive(&inner.instance, changes)
+                }
+                _ => {}
+            }
         }
     });
 
     handle.spawn(async move {
-        if let Err(e) = backend.subscribe(deliver).await {
+        let mut wait = FIRST_RETRY;
+        // what failed since the backend last listened
+        let mut failure: Option<String> = None;
+
+        loop {
+            let ended = match backend.subscribe(deliver.clone()).await {
+                Ok(listening) => {
+                    wait = FIRST_RETRY;
+
+                    if failure.take().is_some()
+                        && let Some(inner) = inner.upgrade()
+                    {
+                        // the changes made meanwhile are unknown
+                        inner.meta.models().for_each(|m| inner.pubsub.notify(pubsub::Change::any(&m.name)));
+                    }
+
+                    listening.await
+                }
+                Err(e) => Err(e),
+            };
+
+            let Err(e) = ended else { return };
             tracing::error!(error = %e, "pubsub subscription failed");
 
-            if let Some(report) = errors.report {
+            // the same error of every attempt is reported once
+            if failure.as_deref() != Some(e.message())
+                && let Some(report) = &report
+            {
                 report(&e);
+            }
+
+            failure = Some(e.message().to_owned());
+
+            let Some(sleep) = &sleep else { return };
+            sleep(wait).await;
+            wait = (wait * 2).min(LAST_RETRY);
+
+            if inner.strong_count() == 0 {
+                return;
             }
         }
     });
 
     Ok(())
 }
+
+/// The waits before listening to a pubsub again; each doubles the last.
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+const LAST_RETRY: Duration = Duration::from_secs(30);
 
 /// A built engine, ready to serve requests: what [`Rumble`] builds on the
 /// first request.
