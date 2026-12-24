@@ -198,6 +198,27 @@ describe("mcp", () => {
     expect((await query(true)).data.person.iban).toBeNull();
   });
 
+  test("a caller counts as AI when isAI throws", async () => {
+    const errors: string[] = [];
+    const r = await rumble({
+      db: await makeDBForTest(DDL, relations),
+      onError: (message) => errors.push(message),
+      isAI: () => {
+        throw new Error("no agent header");
+      },
+    });
+
+    r.abilities.person.allow("read");
+    r.abilities.person.hideFromAI(["iban"]);
+    r.implementObject({ table: "person" });
+    r.implementQuery({ table: "person" });
+
+    expect(
+      await r.execute({ query: `{ person(id: "p1") { name iban } }` }, {}),
+    ).toEqual({ data: { person: { name: "Ada", iban: null } } });
+    expect(errors).toEqual(["no agent header"]);
+  });
+
   test("a table hidden from AI has no tools and no fields", async () => {
     const r = await makeInstance(true);
     const list = await rpc(r, { jsonrpc: "2.0", id: 5, method: "tools/list" });

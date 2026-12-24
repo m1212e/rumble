@@ -53,7 +53,8 @@ export type RumbleOptions<
 
     /**
      * Marks requests as coming from an AI agent, so `hideFromAI()` applies to
-     * them. MCP requests always count as AI.
+     * them. MCP requests always count as AI, and so does a caller when this
+     * throws.
      *
      * @example
      * ```ts

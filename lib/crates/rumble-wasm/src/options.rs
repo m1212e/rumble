@@ -152,9 +152,10 @@ impl JsOptions {
         b.sleep = Some(Arc::new(host::sleep));
         // shared query subscriptions run as background tasks of the runtime
         b.spawn = Some(Arc::new(runtime::spawn_detached));
-        b.schema.errors.report = Some(report(self.on_error));
+        let report = report(self.on_error);
+        b.schema.errors.report = Some(report.clone());
         b.on_mcp_call = self.on_mcp_call.map(on_mcp_call);
-        b.ai_detect = self.is_ai.map(is_ai);
+        b.ai_detect = self.is_ai.map(|f| is_ai(f, report));
         b.ui_assets = UI_ASSETS.with_borrow(Clone::clone).filter(|_| api_docs).map(read_ui_asset);
 
         if let Some(telemetry) = self.telemetry {
@@ -243,8 +244,10 @@ fn custom_send(f: Js<Function>) -> Deliver {
     })
 }
 
+type Report = Arc<dyn Fn(&rumble::Error) + Send + Sync>;
+
 /// Reports errors to `on_error`, or logs them.
-fn report(on_error: Option<Js<Function>>) -> Arc<dyn Fn(&rumble::Error) + Send + Sync> {
+fn report(on_error: Option<Js<Function>>) -> Report {
     Arc::new(move |e| {
         // reports run inside the operation's span
         let trace_id = tracing_js::current_trace_id();
@@ -273,8 +276,16 @@ fn to_js(value: &impl Serialize) -> JsValue {
     serde_json::to_value(value).ok().and_then(|v| json_to_js(&v).ok()).unwrap_or(JsValue::NULL)
 }
 
-fn is_ai(f: Js<Function>) -> rumble::AiDetect {
-    Arc::new(move |ctx: &rumble::Ctx| f.call1(&JsValue::NULL, &ctx_js(ctx)).map(|v| v.is_truthy()).unwrap_or(false))
+/// A caller counts as an AI when `isAI` throws, so an error in it never shows
+/// what is hidden from AI.
+fn is_ai(f: Js<Function>, report: Report) -> rumble::AiDetect {
+    Arc::new(move |ctx: &rumble::Ctx| match f.call1(&JsValue::NULL, &ctx_js(ctx)) {
+        Ok(answer) => answer.is_truthy(),
+        Err(e) => {
+            report(&js_error(e));
+            true
+        }
+    })
 }
 
 thread_local! {
