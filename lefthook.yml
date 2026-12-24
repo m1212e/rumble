@@ -4,8 +4,7 @@ pre-commit:
   commands:
     biome:
       # no glob: let biome decide which files it handles (js/ts/json/css/md/...)
-      # oxlint first: it adds the blank lines between sections
-      run: bunx oxlint --fix --no-error-on-unmatched-pattern {staged_files} && bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true --colors=off {staged_files}
+      run: bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true --colors=off {staged_files}
       stage_fixed: true
     fallow:
       glob: "*.{js,ts,cjs,mjs,jsx,tsx,svelte}"
@@ -20,7 +19,7 @@ pre-push:
   commands:
     biome:
       # same as code_quality.yml
-      run: bunx oxlint && bunx biome ci . --colors=off
+      run: bunx biome ci . --colors=off
     typecheck:
       run: bun run typecheck
     test:
