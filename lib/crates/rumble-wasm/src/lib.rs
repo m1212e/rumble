@@ -126,10 +126,19 @@ fn ctx_js(ctx: &rumble::Ctx) -> JsValue {
     ctx.downcast_ref::<Ctx>().map(|c| (**c).clone()).unwrap_or(JsValue::UNDEFINED)
 }
 
-/// Calls a JS function and awaits its result if it is a promise.
+/// Calls a JS function and awaits its result if it is a promise, or an object
+/// to `await` like one (a Drizzle query).
 async fn call_js(f: &Function, args: &Array) -> Result<JsValue, JsValue> {
     let result = f.apply(&JsValue::UNDEFINED, args)?;
-    if result.is_instance_of::<Promise>() { runtime::await_js(result.unchecked_into()).await } else { Ok(result) }
+    if result.is_instance_of::<Promise>() {
+        return runtime::await_js(result.unchecked_into()).await;
+    }
+
+    if result.is_object() && Reflect::get(&result, &JsValue::from_str("then"))?.is_function() {
+        return runtime::await_js(Promise::resolve(&result)).await;
+    }
+
+    Ok(result)
 }
 
 fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFuture<T> {

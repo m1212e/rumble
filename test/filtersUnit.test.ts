@@ -199,6 +199,14 @@ test("columns may be named like the methods of every object", async () => {
   });
 });
 
+test("abilities and fields list the tables and can be returned from async functions", async () => {
+  const { r } = await setup();
+  for (const byTable of [r.abilities, r.fields]) {
+    expect(Object.keys(byTable)).toContain("posts");
+    expect(await (async () => byTable)()).toBe(byTable);
+  }
+});
+
 describe("has-one paths", () => {
   test("a filter goes through a has-one relation", async () => {
     const people = pg.pgTable("people", { id: pg.text().primaryKey() });
@@ -294,6 +302,10 @@ describe("abilities", () => {
 
   test("an unknown table is refused", async () => {
     const { r } = await setup();
+    expect(() => (r.fields as any).nothing).toThrow(
+      new RumbleError('rumble: unknown table "nothing"'),
+    );
+
     expect(() => (r.abilities as any).nothing).toThrow(
       new RumbleError('rumble: unknown table "nothing"'),
     );

@@ -11,13 +11,13 @@ import { catalogFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
 import { RumbleError } from "./error";
 import type { RumbleOptions } from "./options";
-import { applyRelationFilters } from "./relationFilters";
 import { telemetryHooks } from "./telemetry";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
 import type {
   Abilities,
   ArgsOf,
+  CountConfig,
   CustomTypes,
   FieldConfig,
   FieldsOf,
@@ -25,11 +25,10 @@ import type {
   InputDefs,
   MutationFieldConfig,
   NoArgs,
-  ObjectField,
-  ObjectFieldBuilder,
+  ObjectConfig,
   ObjectRef,
+  QueryConfig,
   ResolverResult,
-  RowOf,
   SubscriptionFieldConfig,
   TableKeys,
 } from "./types";
@@ -85,8 +84,6 @@ export type * from "./types";
 // the errors the engine throws are the ones apps catch
 provideErrorClass(RumbleError);
 
-const DEFAULT_ACTIONS = ["read", "create", "update", "delete"] as const;
-
 type ClientOptions = Parameters<typeof generateFromSchema>[0];
 
 /**
@@ -100,7 +97,7 @@ type ClientOptions = Parameters<typeof generateFromSchema>[0];
 export async function rumble<
   DB extends { _: { relations: any } },
   Ctx extends Record<string, any> = Record<string, never>,
-  Action extends string = (typeof DEFAULT_ACTIONS)[number],
+  Action extends string = "read" | "create" | "update" | "delete",
   Event = unknown,
 >(options: RumbleOptions<DB, Ctx, Action, Event>) {
   type Tables = TableKeys<DB>;
@@ -111,31 +108,12 @@ export async function rumble<
     );
   }
 
-  const catalog = catalogFromDrizzle(relations);
-  const setup = await createSetup(catalog, options.db, {
+  const setup = await createSetup(catalogFromDrizzle(relations), options.db, {
     ...options,
     telemetry: await telemetryHooks(options.otel, options.logger),
   });
 
-  applyRelationFilters(setup, relations);
-
-  let engine: Engine | undefined;
-
-  // Rust does not know the schema, so `Abilities` types what it returns
-  const abilities: Abilities<DB, Ctx, Action> = new Proxy(
-    Object.fromEntries(
-      catalog.models.map(({ name }) => [name, setup.abilities(name)]),
-    ),
-    {
-      get(rules, table) {
-        if (typeof table !== "string" || table in rules) {
-          return rules[table as string];
-        }
-
-        throw new RumbleError(`rumble: unknown table "${table}"`);
-      },
-    },
-  ) as any;
+  setup.filterRelations(relations);
 
   const requestTools = createRequestTools<DB, Action>(
     options.db,
@@ -145,165 +123,17 @@ export async function rumble<
 
   /**
    * `config` as the engine calls it; resolvers get their parameters by name.
+   *
+   * Runs for every row. It is no `async` function, so the engine only waits
+   * for resolvers that return a promise.
    */
   const field = (config: any) => ({
     ...config,
-    resolve: async (
-      parent: unknown,
-      args: unknown,
-      context: Ctx,
-      session: Session,
-    ) => config.resolve({ ...requestTools(session), parent, args, context }),
+    resolve: (parent: unknown, args: unknown, context: Ctx, session: Session) =>
+      config.resolve({ ...requestTools(session), parent, args, context }),
   });
 
-  function implementObject<T extends Tables>(config: {
-    table: T;
-
-    /**
-     * Names the GraphQL type, e.g. `"Author"`.
-     *
-     * @default the singular of the table name, e.g. `"Person"` for `people`
-     */
-    refName?: string;
-
-    /**
-     * Adds your own fields. `parent` in `resolve` is the row.
-     *
-     * @example
-     * ```ts
-     * fields: (t) => ({
-     *   name: t.field({ type: "String", resolve: ({ parent: u }) => u.name }),
-     * }),
-     * ```
-     */
-    fields?: (
-      t: ObjectFieldBuilder<RowOf<DB, T>, Ctx, DB, Action>,
-    ) => Record<string, ObjectField<RowOf<DB, T>>>;
-
-    /**
-     * Picks the columns fuzzy `search` looks at, or turns it off with `false`.
-     *
-     * @default all text columns
-     */
-    search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
-  }): ObjectRef<T> {
-    const name = setup.object({
-      ...config,
-      fields: config.fields?.({ field } as any),
-    });
-
-    return { table: config.table, name };
-  }
-
-  function implementQuery<T extends Tables>(config: {
-    table: T;
-
-    /**
-     * Renames the list query.
-     */
-    listName?: string;
-
-    /**
-     * Renames the by-id query.
-     */
-    singleName?: string;
-
-    /**
-     * The ability action the list query checks.
-     *
-     * @default "read"
-     */
-    listAction?: Action;
-
-    /**
-     * The ability action the by-id query checks.
-     *
-     * @default "read"
-     */
-    readAction?: Action;
-  }) {
-    setup.query(config);
-  }
-
-  function implementCount<T extends Tables>(config: {
-    table: T;
-
-    /**
-     * Renames the query.
-     */
-    name?: string;
-
-    /**
-     * Decides per request whether the caller may count at all.
-     */
-    isAllowed?: (ctx: Ctx) => boolean | Promise<boolean>;
-
-    /**
-     * The ability action whose rows are counted.
-     *
-     * @default "read"
-     */
-    listAction?: Action;
-  }) {
-    setup.count(config);
-  }
-
-  function queryField<
-    const A extends InputDefs = NoArgs,
-    const S extends FieldType = FieldType,
-    N extends boolean = false,
-    const R extends ResolverResult<DB, NoInfer<S>, NoInfer<N>> = ResolverResult<
-      DB,
-      S,
-      N
-    >,
-  >(name: string, config: FieldConfig<null, A, S, Ctx, DB, Action, N, R>) {
-    setup.queryField(name, field(config));
-  }
-
-  function subscriptionField<
-    const A extends InputDefs = NoArgs,
-    const S extends FieldType = FieldType,
-    N extends boolean = false,
-  >(name: string, config: SubscriptionFieldConfig<A, S, Ctx, DB, Action, N>) {
-    setup.subscriptionField(name, {
-      ...config,
-      subscribe: (
-        args: ArgsOf<A>,
-        ctx: Ctx,
-        session: Session,
-        signal: AbortSignal,
-      ) =>
-        config.subscribe({
-          ...requestTools(session),
-          args,
-          context: ctx,
-          signal,
-        }),
-    });
-  }
-
-  function mutationField<
-    const A extends InputDefs = NoArgs,
-    const S extends FieldType = FieldType,
-    N extends boolean = false,
-    const R extends ResolverResult<DB, NoInfer<S>, NoInfer<N>> = ResolverResult<
-      DB,
-      S,
-      N
-    >,
-  >(name: string, config: MutationFieldConfig<A, S, Ctx, DB, Action, N, R>) {
-    setup.mutationField(name, field(config));
-  }
-
-  const customTypes = {
-    scalar: (name: string, config: unknown) => setup.scalar(name, config),
-    enumType: (name: string, config: unknown) => setup.enumType(name, config),
-    inputType: (name: string, config: unknown) => setup.inputType(name, config),
-    objectType: (name: string, config: unknown) =>
-      setup.objectType(name, config),
-  } as CustomTypes;
-
+  let engine: Engine | undefined;
   const build = () => {
     engine ??= setup.build();
     return engine;
@@ -314,34 +144,6 @@ export async function rumble<
     Event
   >(build, options.context);
 
-  async function clientCreator(
-    config: Omit<ClientOptions, "schema" | "rumbleImportPath"> & {
-      /**
-       * Where the generated code imports the client runtime from.
-       *
-       * @default "@m1212e/rumble/client"
-       */
-      rumbleImportPath?: string;
-    },
-  ) {
-    if (globalThis.process?.env?.NODE_ENV !== "development") {
-      console.warn(
-        `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
-      );
-    }
-
-    const [{ buildSchema }, { generateFromSchema }] = await Promise.all([
-      import("graphql"),
-      import("./client/generate/generate"),
-    ]);
-
-    await generateFromSchema({
-      rumbleImportPath: "@m1212e/rumble/client",
-      ...config,
-      schema: buildSchema(build().sdl()),
-    });
-  }
-
   return {
     /**
      * Defines who may do what, per table. Nothing is allowed until you allow it.
@@ -351,7 +153,7 @@ export async function rumble<
      * r.abilities.users.allow("read");
      * ```
      */
-    abilities,
+    abilities: setup.abilities() as Abilities<DB, Ctx, Action>,
 
     /**
      * Builds filters outside a `where` callback.
@@ -361,11 +163,7 @@ export async function rumble<
      * const isAda = r.fields.users.name.eq("Ada");
      * ```
      */
-    fields: new Proxy({} as any, {
-      get: (_, t: string) => setup.fields(t),
-    }) as {
-      [T in Tables]: FieldsOf<DB, T>;
-    },
+    fields: setup.fields() as { [T in Tables]: FieldsOf<DB, T> },
 
     /**
      * Exposes a table as a GraphQL object type with its columns and relations.
@@ -376,7 +174,15 @@ export async function rumble<
      * const User = r.implementObject({ table: "users" });
      * ```
      */
-    implementObject,
+    implementObject: <T extends Tables>(
+      config: ObjectConfig<DB, T, Ctx, Action>,
+    ): ObjectRef<T> => {
+      const fields = config.fields?.({ field } as any);
+      return {
+        table: config.table,
+        name: setup.object({ ...config, fields }),
+      };
+    },
 
     /**
      * Adds a list query and a by-id query for a table, plus matching
@@ -387,7 +193,8 @@ export async function rumble<
      * r.implementQuery({ table: "posts" }); // posts(...) and post(id)
      * ```
      */
-    implementQuery,
+    implementQuery: <T extends Tables>(config: QueryConfig<T, Action>) =>
+      setup.query(config),
 
     /**
      * Adds a count query for a table, e.g. `postsCount(where)`.
@@ -397,7 +204,8 @@ export async function rumble<
      * r.implementCount({ table: "posts" });
      * ```
      */
-    implementCount,
+    implementCount: <T extends Tables>(config: CountConfig<T, Ctx, Action>) =>
+      setup.count(config),
 
     /**
      * Adds a query field with your own resolver.
@@ -407,7 +215,19 @@ export async function rumble<
      * r.queryField("hello", { type: "String", resolve: () => "hi" });
      * ```
      */
-    queryField,
+    queryField: <
+      const A extends InputDefs = NoArgs,
+      const S extends FieldType = FieldType,
+      N extends boolean = false,
+      const R extends ResolverResult<
+        DB,
+        NoInfer<S>,
+        NoInfer<N>
+      > = ResolverResult<DB, S, N>,
+    >(
+      name: string,
+      config: FieldConfig<null, A, S, Ctx, DB, Action, N, R>,
+    ) => setup.queryField(name, field(config)),
 
     /**
      * Adds a mutation field with your own resolver.
@@ -424,7 +244,19 @@ export async function rumble<
      * });
      * ```
      */
-    mutationField,
+    mutationField: <
+      const A extends InputDefs = NoArgs,
+      const S extends FieldType = FieldType,
+      N extends boolean = false,
+      const R extends ResolverResult<
+        DB,
+        NoInfer<S>,
+        NoInfer<N>
+      > = ResolverResult<DB, S, N>,
+    >(
+      name: string,
+      config: MutationFieldConfig<A, S, Ctx, DB, Action, N, R>,
+    ) => setup.mutationField(name, field(config)),
 
     /**
      * Adds a subscription field whose events you produce yourself.
@@ -439,8 +271,33 @@ export async function rumble<
      * });
      * ```
      */
-    subscriptionField,
-    ...customTypes,
+    subscriptionField: <
+      const A extends InputDefs = NoArgs,
+      const S extends FieldType = FieldType,
+      N extends boolean = false,
+    >(
+      name: string,
+      config: SubscriptionFieldConfig<A, S, Ctx, DB, Action, N>,
+    ) =>
+      setup.subscriptionField(name, {
+        ...config,
+        subscribe: (
+          args: ArgsOf<A>,
+          context: Ctx,
+          session: Session,
+          signal: AbortSignal,
+        ) =>
+          config.subscribe({ ...requestTools(session), args, context, signal }),
+      }),
+
+    ...({
+      scalar: (name: string, config: unknown) => setup.scalar(name, config),
+      enumType: (name: string, config: unknown) => setup.enumType(name, config),
+      inputType: (name: string, config: unknown) =>
+        setup.inputType(name, config),
+      objectType: (name: string, config: unknown) =>
+        setup.objectType(name, config),
+    } as CustomTypes),
 
     /**
      * Builds the schema now instead of on the first request, to fail early.
@@ -460,29 +317,6 @@ export async function rumble<
     execute,
 
     /**
-     * Serves the API over HTTP. Pass it to your server as the fetch handler.
-     *
-     * Pass the framework's event as second argument to read it in `context`.
-     *
-     * @example
-     * ```ts
-     * serve({ fetch: r.handle });
-     * ```
-     */
-    handle,
-
-    /**
-     * Generates a typed client for this API. Run it in development, e.g. on
-     * server start.
-     *
-     * @example
-     * ```ts
-     * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
-     * ```
-     */
-    clientCreator,
-
-    /**
      * Runs a subscription in process, as the caller `context` describes. Stop
      * it with `break`.
      *
@@ -493,6 +327,18 @@ export async function rumble<
      * ```
      */
     subscribe,
+
+    /**
+     * Serves the API over HTTP. Pass it to your server as the fetch handler.
+     *
+     * Pass the framework's event as second argument to read it in `context`.
+     *
+     * @example
+     * ```ts
+     * serve({ fetch: r.handle });
+     * ```
+     */
+    handle,
 
     /**
      * Serves the API over WebSockets with [crossws](https://crossws.h3.dev),
@@ -519,6 +365,12 @@ export async function rumble<
     changed: (table: Tables) => build().changed(table),
 
     /**
+     * Tells subscriptions that rows were inserted outside rumble.
+     */
+    inserted: (table: Tables, ids: readonly unknown[]) =>
+      build().changedRows(table, "insert", ids),
+
+    /**
      * Tells subscriptions that rows were updated outside rumble. Pass their
      * primary keys.
      *
@@ -531,6 +383,12 @@ export async function rumble<
       build().changedRows(table, "update", ids),
 
     /**
+     * Tells subscriptions that rows were deleted outside rumble.
+     */
+    deleted: (table: Tables, ids: readonly unknown[]) =>
+      build().changedRows(table, "delete", ids),
+
+    /**
      * Counts the running subscriptions, e.g. for a metrics gauge.
      */
     activeSubscriptions: () => build().activeSubscriptions(),
@@ -541,18 +399,6 @@ export async function rumble<
     sharedSubscriptionGroups: () => build().sharedSubscriptionGroups(),
 
     /**
-     * Tells subscriptions that rows were inserted outside rumble.
-     */
-    inserted: (table: Tables, ids: readonly unknown[]) =>
-      build().changedRows(table, "insert", ids),
-
-    /**
-     * Tells subscriptions that rows were deleted outside rumble.
-     */
-    deleted: (table: Tables, ids: readonly unknown[]) =>
-      build().changedRows(table, "delete", ids),
-
-    /**
      * Returns the GraphQL schema as SDL text.
      */
     sdl: () => build().sdl(),
@@ -561,6 +407,33 @@ export async function rumble<
      * Returns the OpenAPI document of the REST routes (`rest` option).
      */
     openapi: () => JSON.parse(build().openapi()),
+
+    /**
+     * Generates a typed client for this API. Run it in development, e.g. on
+     * server start.
+     *
+     * @example
+     * ```ts
+     * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
+     * ```
+     */
+    clientCreator: async (config: Omit<ClientOptions, "schema">) => {
+      if (globalThis.process?.env?.NODE_ENV !== "development") {
+        console.warn(
+          `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
+        );
+      }
+
+      const [{ buildSchema }, { generateFromSchema }] = await Promise.all([
+        import("graphql"),
+        import("./client/generate/generate"),
+      ]);
+
+      await generateFromSchema({
+        ...config,
+        schema: buildSchema(build().sdl()),
+      });
+    },
 
     /**
      * Stops listening to `pubsub`. Call it before closing its connections.

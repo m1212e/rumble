@@ -86,3 +86,15 @@ pub(crate) fn json_text(value: &JsValue) -> String {
 pub(crate) fn refused(message: impl std::fmt::Display) -> JsValue {
     rumble_err(rumble::Error::new(format!("rumble: {message}")))
 }
+
+/// An object that asks `get(target, name, object)` for the names it does not
+/// have: its prototype is a proxy, so names it has cost nothing extra.
+pub(crate) fn object_with_fallback(
+    get: impl Fn(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue> + 'static,
+) -> JsValue {
+    let get = Closure::<dyn Fn(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue>>::new(get);
+    let handler = js_sys::Object::new();
+    let _ = Reflect::set(&handler, &"get".into(), &get.into_js_value());
+    let prototype = js_sys::Proxy::new(&js_sys::Object::new(), &handler);
+    js_sys::Object::create(prototype.unchecked_ref::<js_sys::Object>()).into()
+}

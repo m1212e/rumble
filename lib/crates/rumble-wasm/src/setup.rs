@@ -266,10 +266,18 @@ pub fn create_setup(
 
 #[wasm_bindgen]
 impl Setup {
-    /// The fields of a table to write filters with.
-    #[wasm_bindgen(unchecked_return_type = "any")]
-    pub fn fields(&self, table: &str) -> JsValue {
-        filters::fields(&self.tables, &self.fields, table)
+    /// What `r.fields` is: the fields of every table to write filters with.
+    #[wasm_bindgen(unchecked_return_type = "unknown")]
+    pub fn fields(&self) -> Result<JsValue, JsValue> {
+        self.by_table(|table| self.fields_of(table))
+    }
+
+    /// What `r.abilities` is: the rules of every table.
+    #[wasm_bindgen(unchecked_return_type = "unknown")]
+    pub fn abilities(&self) -> Result<JsValue, JsValue> {
+        self.by_table(|table| {
+            TableAbilities { setup: self.clone(), table: table.into(), fields: self.fields_of(table) }.into()
+        })
     }
 
     /// Reads a `where`: a filter, one of Drizzle's filter objects, or a function
@@ -277,29 +285,34 @@ impl Setup {
     #[wasm_bindgen(js_name = readFilter)]
     pub fn read_filter(&self, table: &str, value: JsValue) -> Result<Option<Filter>, JsValue> {
         let value = match value.dyn_into::<Function>() {
-            Ok(function) => function.call1(&JsValue::UNDEFINED, &self.fields(table))?,
+            Ok(function) => function.call1(&JsValue::UNDEFINED, &self.fields_of(table))?,
             Err(value) => value,
         };
 
         where_object::read(&*self.meta()?, table, &value)
     }
 
-    /// Limits a relation to the related rows `filter` matches.
-    #[wasm_bindgen(js_name = filterRelation)]
-    pub fn filter_relation(&self, table: &str, relation: &str, filter: Filter) -> Result<(), JsValue> {
-        let mut b = self.open(|| "filterRelation()".into())?;
-        let id = b.model(table).map_err(err)?;
-        b.filter_relation(id, relation, filter.expr).map_err(err)?;
+    /// Hands the `where` of Drizzle's relations, e.g. of `publishedPosts`, to the
+    /// engine, which applies it wherever the relation is read or filtered by.
+    #[wasm_bindgen(js_name = filterRelations)]
+    pub fn filter_relations(&self, relations: &JsValue) -> Result<(), JsValue> {
+        for (table, entry) in config::entries(relations) {
+            // views are not exposed
+            let Ok(id) = self.meta()?.by_name(&table).map(|m| m.id) else { continue };
 
-        // fields looked up before lead over the relation without its filter
+            for (name, relation) in config::entries(&config::get(&entry, "relations")?) {
+                let target = config::text(&relation, "targetTableName")?.unwrap_or_default();
+                let filter = self.read_filter(&target, config::get(&relation, "where")?)?;
+
+                if let Some(filter) = filter {
+                    self.open(|| "filterRelations()".into())?.filter_relation(id, &name, filter.expr).map_err(err)?;
+                }
+            }
+        }
+
+        // fields looked up before lead over the relations without their filters
         self.fields.borrow_mut().clear();
         Ok(())
-    }
-
-    /// What `r.abilities.<table>` is.
-    pub fn abilities(&self, table: String) -> TableAbilities {
-        let fields = self.fields(&table);
-        TableAbilities { setup: self.clone(), table, fields }
     }
 
     /// A scalar; `parse` and `serialize` check and normalize values (throw to reject).
@@ -471,6 +484,32 @@ impl Setup {
 }
 
 impl Setup {
+    /// The fields of a table to write filters with.
+    fn fields_of(&self, table: &str) -> JsValue {
+        filters::fields(&self.tables, &self.fields, table)
+    }
+
+    /// An object with what `make` returns for each table, which throws for
+    /// names that are no table.
+    fn by_table(&self, make: impl Fn(&str) -> JsValue) -> Result<JsValue, JsValue> {
+        let unknown = |target: JsValue, name: JsValue, _object: JsValue| -> Result<JsValue, JsValue> {
+            match name.as_string() {
+                // `then` is what `await` looks for
+                Some(table) if table != "then" && !Reflect::has(&target, &name)? => {
+                    Err(config::refused(format!("unknown table \"{table}\"")))
+                }
+                _ => Reflect::get(&target, &name),
+            }
+        };
+
+        let object = config::object_with_fallback(unknown);
+        for model in self.meta()?.models() {
+            Reflect::set(&object, &JsValue::from_str(&model.name), &make(&model.name))?;
+        }
+
+        Ok(object)
+    }
+
     /// The builder and the `table` of a config, for `r.<call>({ table })`.
     fn table_call(&self, call: &str, config: &JsValue) -> Result<(RefMut<'_, Builder>, ModelId), JsValue> {
         let table = config::text(config, "table")?.unwrap_or_default();

@@ -794,6 +794,96 @@ export type ObjectFieldBuilder<Row, Ctx, DB, Action extends string> = {
 };
 
 /**
+ * How `implementObject` exposes a table.
+ */
+export type ObjectConfig<DB, T extends string, Ctx, Action extends string> = {
+  table: T;
+
+  /**
+   * Names the GraphQL type, e.g. `"Author"`.
+   *
+   * @default the singular of the table name, e.g. `"Person"` for `people`
+   */
+  refName?: string;
+
+  /**
+   * Adds your own fields. `parent` in `resolve` is the row.
+   *
+   * @example
+   * ```ts
+   * fields: (t) => ({
+   *   name: t.field({ type: "String", resolve: ({ parent: u }) => u.name }),
+   * }),
+   * ```
+   */
+  fields?: (
+    t: ObjectFieldBuilder<RowOf<DB, T>, Ctx, DB, Action>,
+  ) => Record<string, ObjectField<RowOf<DB, T>>>;
+
+  /**
+   * Picks the columns fuzzy `search` looks at, or turns it off with `false`.
+   *
+   * @default all text columns
+   */
+  search?: false | { columns: readonly (keyof RowOf<DB, T> & string)[] };
+};
+
+/**
+ * The queries `implementQuery` adds for a table.
+ */
+export type QueryConfig<T extends string, Action extends string> = {
+  table: T;
+
+  /**
+   * Renames the list query.
+   */
+  listName?: string;
+
+  /**
+   * Renames the by-id query.
+   */
+  singleName?: string;
+
+  /**
+   * The ability action the list query checks.
+   *
+   * @default "read"
+   */
+  listAction?: Action;
+
+  /**
+   * The ability action the by-id query checks.
+   *
+   * @default "read"
+   */
+  readAction?: Action;
+};
+
+/**
+ * The count query `implementCount` adds for a table.
+ */
+export type CountConfig<T extends string, Ctx, Action extends string> = {
+  table: T;
+
+  /**
+   * Renames the query.
+   */
+  name?: string;
+
+  /**
+   * Decides per request whether the caller may count at all.
+   */
+  isAllowed?: (ctx: Ctx) => boolean | Promise<boolean>;
+
+  /**
+   * The ability action whose rows are counted.
+   *
+   * @default "read"
+   */
+  listAction?: Action;
+};
+
+/**
  * What `subscribe` returns: the field's values, one per event.
  */
 export type SubscriptionEvents<DB, S, N> = AsyncIterable<

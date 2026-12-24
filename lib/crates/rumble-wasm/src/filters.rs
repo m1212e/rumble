@@ -295,12 +295,7 @@ impl FieldSource {
             Ok(field)
         };
 
-        // the prototype is only asked for names the object does not have yet
-        let look_up = Closure::<dyn Fn(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue>>::new(look_up);
-        let handler = js_sys::Object::new();
-        let _ = Reflect::set(&handler, &"get".into(), &look_up.into_js_value());
-        let prototype = js_sys::Proxy::new(&js_sys::Object::new(), &handler);
-        js_sys::Object::create(prototype.unchecked_ref::<js_sys::Object>()).into()
+        config::object_with_fallback(look_up)
     }
 }
 

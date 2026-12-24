@@ -310,3 +310,31 @@ test("a one-to-one over a shared primary key works both ways", async () => {
     profiles: [{ person: { id: "ada" } }],
   });
 });
+
+test("a view may have a relation with a `where`", async () => {
+  const author = pg.pgTable("author", {
+    id: pg.text().primaryKey(),
+    active: pg.boolean().notNull(),
+  });
+
+  const stats = pg
+    .pgView("stats", { authorId: pg.text().notNull() })
+    .existing();
+  const db = await makeDBForTest(
+    `create table author ("id" text primary key, "active" boolean not null);
+     create view stats as select id as "authorId" from author;`,
+    defineRelations({ author, stats }, (r) => ({
+      stats: {
+        author: r.one.author({
+          from: r.stats.authorId,
+          to: r.author.id,
+          where: { active: true },
+        }),
+      },
+    })),
+  );
+
+  // views are not exposed, the rest works
+  const r = await rumble({ db });
+  expect(Object.keys(r.abilities)).toEqual(["author"]);
+});

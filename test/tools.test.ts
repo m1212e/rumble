@@ -2,7 +2,7 @@
 // handling, ability filters, and nested transactions.
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { Filter, rumble } from "../lib/ts";
+import { Filter, RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
@@ -343,5 +343,42 @@ describe("transactions", () => {
     );
 
     expect(posts.data.posts).toHaveLength(data.posts.length);
+  });
+});
+
+describe("what resolvers return", () => {
+  test("a value, a promise or a Drizzle query", async () => {
+    const { r, db, me } = await setup();
+    r.queryField("value", { type: "String", resolve: () => "now" });
+    r.queryField("promise", { type: "String", resolve: async () => "later" });
+    r.queryField("query", {
+      type: "JSON",
+      resolve: () =>
+        db
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(eq(schema.users.id, me.id)),
+    });
+
+    expect(
+      await r.execute({ query: "{ value promise query }" }, {} as any),
+    ).toEqual({
+      data: { value: "now", promise: "later", query: [{ id: me.id }] },
+    });
+  });
+
+  test("an error thrown without a promise", async () => {
+    const { r } = await setup();
+    r.queryField("fails", {
+      type: "String",
+      resolve: () => {
+        throw new RumbleError("no", { code: "FORBIDDEN" });
+      },
+    });
+
+    const { errors } = await r.execute({ query: "{ fails }" }, {} as any);
+    expect(errors).toMatchObject([
+      { message: "no", extensions: { code: "FORBIDDEN" } },
+    ]);
   });
 });
