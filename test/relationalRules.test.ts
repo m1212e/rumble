@@ -28,7 +28,7 @@ describe("relational rules", async () => {
 
   test("a relational rule reads the rows it matches", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some((p) => p.id.eq(post().id)),
     });
 
@@ -42,7 +42,7 @@ describe("relational rules", async () => {
 
   test("a rule matching no row grants nothing", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some((p) => p.id.eq("no such post")),
     });
 
@@ -57,11 +57,11 @@ describe("relational rules", async () => {
   test("relational and plain rules combine", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
     const other = data.users.find((u) => u.id !== owner().id)!;
-    rumble.abilityBuilder.users
+    rumble.abilities.users
       .allow("read")
       .when(() => ({ where: (u) => u.id.eq(other.id) }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some((p) => p.id.eq(post().id)),
     });
 
@@ -77,7 +77,7 @@ describe("relational rules", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
     const commenter = data.comments[0]!.ownerId;
     // users with a post that has a comment by the commenter
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) =>
         u.posts.some((p) => p.comments.some((c) => c.author.id.eq(commenter))),
     });
@@ -104,9 +104,9 @@ describe("relational rules", async () => {
 
   test("nested selections apply relational rules on every level", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
-    rumble.abilityBuilder.users.allow("read");
+    rumble.abilities.users.allow("read");
 
-    rumble.abilityBuilder.posts.allow("read").when({
+    rumble.abilities.posts.allow("read").when({
       where: (p) => p.author.id.eq(owner().id),
     });
 
@@ -135,11 +135,11 @@ describe("relational rules", async () => {
     const { rumble, build } = await makeRumbleSeedInstance(db, owner().id);
     const marker = `marked-${Math.random()}`;
     // readable: the owners of posts titled with the marker
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some((p) => p.title.eq(marker)),
     });
 
-    rumble.abilityBuilder.posts.allow("read");
+    rumble.abilities.posts.allow("read");
 
     const UserRef = { table: "users", name: "User" } as const;
     const newOwner = data.users[5]!;

@@ -117,7 +117,9 @@ function request(
   }) as Promise<any>;
 }
 
-/** A client whose subscriptions answer only when told to, counting how many it was asked for. */
+/**
+ * A client whose subscriptions answer only when told to, counting how many it was asked for.
+ */
 function pendingClient() {
   const answers = makeSubject<any>();
   let subscriptions = 0;

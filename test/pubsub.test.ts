@@ -12,7 +12,9 @@ const url =
   process.env.DATABASE_URL ??
   "postgresql://postgres:postgres@localhost:5432/postgres";
 
-/** Resolves once `check` holds, failing after `ms`. */
+/**
+ * Resolves once `check` holds, failing after `ms`.
+ */
 async function until(check: () => boolean, ms = 3000) {
   const deadline = Date.now() + ms;
   while (!check()) {
@@ -34,7 +36,9 @@ function deferred() {
 }
 
 describe("publishing changes", () => {
-  /** An instance publishing with `publish`; messages without its id. */
+  /**
+   * An instance publishing with `publish`; messages without its id.
+   */
   async function publisher(publish: (message: string) => void | Promise<void>) {
     const errors: string[] = [];
     const { db } = await makeSeededDBInstanceForTest();
@@ -47,7 +51,7 @@ describe("publishing changes", () => {
       onError: (m) => errors.push(m),
     });
 
-    r.abilityBuilder.users.allow("read");
+    r.abilities.users.allow("read");
     r.implementObject({ table: "users" });
     r.implementQuery({ table: "users" });
     return { r, errors };
@@ -153,7 +157,7 @@ describe("publishing changes", () => {
     const { db } = await makeSeededDBInstanceForTest();
     const pubsub = new Broker();
     const r = await rumble({ db, pubsub });
-    r.abilityBuilder.users.allow("read");
+    r.abilities.users.allow("read");
     r.implementObject({ table: "users" });
     r.implementQuery({ table: "users" });
     r.changed("users");
@@ -278,7 +282,9 @@ describe("redisPubSub", () => {
   // Redis is not part of the test setup: these stand in for the two client
   // libraries, modelling how each one delivers messages.
 
-  /** node-redis v4+: `isOpen`, and `subscribe` takes the listener. */
+  /**
+   * node-redis v4+: `isOpen`, and `subscribe` takes the listener.
+   */
   function nodeRedis() {
     const listeners = new Map<
       string,
@@ -313,7 +319,9 @@ describe("redisPubSub", () => {
     };
   }
 
-  /** ioredis: `subscribe(channel)`, messages of every channel as "message" events. */
+  /**
+   * ioredis: `subscribe(channel)`, messages of every channel as "message" events.
+   */
   function ioredis() {
     const handlers: ((channel: string, message: string) => void)[] = [];
     const subscribed = new Set<string>();
@@ -395,13 +403,15 @@ describe("an instance with a pubsub", () => {
       onError: onError ? (m) => onError(m) : undefined,
     });
 
-    r.abilityBuilder.comments.allow("read");
+    r.abilities.comments.allow("read");
     r.implementObject({ table: "comments", refName: "Comment" });
     r.implementQuery({ table: "comments" });
     return { r, db, data };
   }
 
-  /** A pubsub recording what is published, delivering what the test says. */
+  /**
+   * A pubsub recording what is published, delivering what the test says.
+   */
   function manual() {
     const published: string[] = [];
     let deliver: (m: string) => void = () => {};

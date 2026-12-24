@@ -52,10 +52,14 @@ export async function generateFromSchema({
   autoIncludeIdField,
   minifySchema = false,
 }: {
-  /** The schema to generate the client for. */
+  /**
+   * The schema to generate the client for.
+   */
   schema: GraphQLSchema;
 
-  /** The folder to write the client to. */
+  /**
+   * The folder to write the client to.
+   */
   outputPath: string;
 
   /**
@@ -65,7 +69,9 @@ export async function generateFromSchema({
    */
   rumbleImportPath?: string;
 
-  /** The URL the client sends its requests to. */
+  /**
+   * The URL the client sends its requests to.
+   */
   apiUrl?: string;
 
   /**
@@ -92,7 +98,9 @@ export async function generateFromSchema({
    */
   autoIncludeIdField?: string | boolean;
 
-  /** Writes the schema file on one line instead of indented. */
+  /**
+   * Writes the schema file on one line instead of indented.
+   */
   minifySchema?: boolean;
 }) {
   if (removeExisting) {

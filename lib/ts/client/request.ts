@@ -149,7 +149,9 @@ function typeToString(type: any): string {
   return type.name;
 }
 
-/** The named type inside any NON_NULL and LIST wrappers. */
+/**
+ * The named type inside any NON_NULL and LIST wrappers.
+ */
 function namedType(type: any): any {
   return type?.ofType ? namedType(type.ofType) : type;
 }

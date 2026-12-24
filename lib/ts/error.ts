@@ -1,12 +1,4 @@
-/**
- * Tells clients what kind of error a `RumbleError` is. GraphQL sends it as
- * `extensions.code`; REST and MCP answer with the matching HTTP status.
- */
-export type RumbleErrorCode =
-  | "BAD_REQUEST" // 400
-  | "UNAUTHENTICATED" // 401
-  | "FORBIDDEN" // 403
-  | "NOT_FOUND"; // 404
+import type { ErrorCode } from "#wasm";
 
 /**
  * Throw it to send its message to the client. Other errors reach clients
@@ -18,9 +10,9 @@ export type RumbleErrorCode =
  * ```
  */
 export class RumbleError extends Error {
-  readonly code?: RumbleErrorCode;
+  readonly code?: ErrorCode;
 
-  constructor(message: string, options?: { code?: RumbleErrorCode }) {
+  constructor(message: string, options?: { code?: ErrorCode }) {
     super(message);
     this.name = "RumbleError";
     this.code = options?.code;

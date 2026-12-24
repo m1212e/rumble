@@ -1,5 +1,63 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
+/// Tells clients what kind of error it is. GraphQL sends it as
+/// `extensions.code`; REST and MCP answer with the matching HTTP status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// The request itself is wrong (400).
+    BadRequest,
+
+    /// The caller is not signed in, or its credentials are invalid (401).
+    Unauthenticated,
+
+    /// The caller may not do this (403).
+    Forbidden,
+
+    /// The thing asked for does not exist, or the caller may not see it (404).
+    NotFound,
+
+    /// It took too long (504).
+    Timeout,
+}
+
+/// The code clients see on internal errors.
+pub(crate) const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
+
+impl ErrorCode {
+    /// The code as clients see it, e.g. `NOT_FOUND`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BadRequest => "BAD_REQUEST",
+            Self::Unauthenticated => "UNAUTHENTICATED",
+            Self::Forbidden => "FORBIDDEN",
+            Self::NotFound => "NOT_FOUND",
+            Self::Timeout => "TIMEOUT",
+        }
+    }
+
+    /// The code of this name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::BadRequest, Self::Unauthenticated, Self::Forbidden, Self::NotFound, Self::Timeout]
+            .into_iter()
+            .find(|code| code.name() == name)
+    }
+
+    /// The HTTP status of REST, MCP and context failures.
+    pub fn status(self) -> u16 {
+        match self {
+            Self::BadRequest => 400,
+            Self::Unauthenticated => 401,
+            Self::Forbidden => 403,
+            Self::NotFound => 404,
+            Self::Timeout => 504,
+        }
+    }
+}
+
 /// An error rumble reports to clients. Internal errors (the database, a
 /// host resolver failing unexpectedly) are masked as "Unexpected error." in
 /// production, see [`ErrorConfig`](crate::graphql::ErrorConfig).
@@ -7,7 +65,7 @@ use std::fmt;
 pub struct Error {
     message: String,
     internal: bool,
-    code: Option<&'static str>,
+    code: Option<ErrorCode>,
 }
 
 impl Error {
@@ -18,59 +76,40 @@ impl Error {
 
     /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).
     pub fn forbidden(msg: impl Into<String>) -> Self {
-        Self::new(msg).with_code("FORBIDDEN")
+        Self::new(msg).with_code(ErrorCode::Forbidden)
     }
 
     /// The thing asked for does not exist, or the caller may not see it
     /// (`NOT_FOUND`, HTTP 404 over REST).
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self::new(msg).with_code("NOT_FOUND")
+        Self::new(msg).with_code(ErrorCode::NotFound)
     }
 
     /// The caller is not signed in, or its credentials are invalid
     /// (`UNAUTHENTICATED`, HTTP 401 over REST and MCP).
     pub fn unauthenticated(msg: impl Into<String>) -> Self {
-        Self::new(msg).with_code("UNAUTHENTICATED")
+        Self::new(msg).with_code(ErrorCode::Unauthenticated)
     }
 
     /// The request itself is wrong (`BAD_REQUEST`, HTTP 400).
     pub fn bad_request(msg: impl Into<String>) -> Self {
-        Self::new(msg).with_code("BAD_REQUEST")
-    }
-
-    /// The code of this name, if rumble knows it (codes map to HTTP
-    /// statuses, so only these are kept).
-    pub fn known_code(code: &str) -> Option<&'static str> {
-        ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED", "BAD_REQUEST", "TIMEOUT"].into_iter().find(|c| *c == code)
-    }
-
-    /// The HTTP status of a code (REST, MCP and context failures).
-    pub fn status_of_code(code: Option<&str>) -> Option<u16> {
-        match code? {
-            "BAD_REQUEST" => Some(400),
-            "UNAUTHENTICATED" => Some(401),
-            "FORBIDDEN" => Some(403),
-            "NOT_FOUND" => Some(404),
-            "INTERNAL_SERVER_ERROR" => Some(500),
-            "TIMEOUT" => Some(504),
-            _ => None,
-        }
+        Self::new(msg).with_code(ErrorCode::BadRequest)
     }
 
     /// The status answering a request whose context could not be built:
     /// the code's, else 500 for internal errors and 401 for the rest (a
     /// context that refuses a caller on purpose).
     pub fn context_status(&self) -> u16 {
-        Self::status_of_code(self.code).unwrap_or(if self.internal { 500 } else { 401 })
+        self.code.map_or(if self.internal { 500 } else { 401 }, ErrorCode::status)
     }
 
     /// Sets `extensions.code` of the GraphQL error.
-    pub fn with_code(mut self, code: &'static str) -> Self {
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
         self.code = Some(code);
         self
     }
 
-    pub fn code(&self) -> Option<&'static str> {
+    pub fn code(&self) -> Option<ErrorCode> {
         self.code
     }
 

@@ -22,7 +22,7 @@ describe("where argument filters", async () => {
 
   describe("float / numeric where", () => {
     test("gt returns only comments with someNumber above the threshold", async () => {
-      rumble.abilityBuilder.comments.allow(["read"]);
+      rumble.abilities.comments.allow(["read"]);
 
       const { executor } = build();
 
@@ -55,7 +55,7 @@ describe("where argument filters", async () => {
     });
 
     test("lt returns only comments with someNumber below the threshold", async () => {
-      rumble.abilityBuilder.comments.allow(["read"]);
+      rumble.abilities.comments.allow(["read"]);
 
       const { executor } = build();
 
@@ -88,7 +88,7 @@ describe("where argument filters", async () => {
     });
 
     test("eq returns only comments matching a specific value", async () => {
-      rumble.abilityBuilder.comments.allow(["read"]);
+      rumble.abilities.comments.allow(["read"]);
 
       const { executor } = build();
 
@@ -120,7 +120,7 @@ describe("where argument filters", async () => {
 
   describe("string where", () => {
     test("eq returns only users with that exact firstName", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
 
       const { executor } = build();
 
@@ -150,7 +150,7 @@ describe("where argument filters", async () => {
     });
 
     test("isNull returns only users where firstName is null", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
 
       const { executor } = build();
 
@@ -171,7 +171,7 @@ describe("where argument filters", async () => {
     });
 
     test("isNotNull returns all users with a firstName set", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
 
       const { executor } = build();
 
@@ -201,8 +201,8 @@ describe("where argument filters", async () => {
 
   describe("nested relation where", () => {
     test("filtering posts by author's firstName returns only matching posts", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
-      rumble.abilityBuilder.posts.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
+      rumble.abilities.posts.allow(["read"]);
 
       const { executor } = build();
 
@@ -238,7 +238,7 @@ describe("where argument filters", async () => {
 
   describe("where combined with limit", () => {
     test("where + limit compose correctly", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
 
       const { executor } = build();
 

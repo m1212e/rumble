@@ -5,6 +5,21 @@ use rumble::pubsub::{Deliver, PubSubBackend};
 
 use super::*;
 
+#[wasm_bindgen(typescript_custom_section)]
+const PUBSUB: &str = r#"
+/**
+ * Shares changes between server instances, so subscriptions see writes made
+ * on any instance. Use `postgresPubSub` or `redisPubSub`, or implement it
+ * for another broker.
+ *
+ * `subscribe` returns a function that stops listening.
+ */
+export type PubSub = {
+    publish(message: string): void | Promise<void>;
+    subscribe(onMessage: (message: string) => void): (() => void) | Promise<() => void> | void;
+};
+"#;
+
 #[wasm_bindgen]
 extern "C" {
     /// `{ publish, subscribe }`, of whatever class.

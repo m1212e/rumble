@@ -1,9 +1,13 @@
-/** The GraphQL documents the request benches send, one per query shape. */
+/**
+ * The GraphQL documents the request benches send, one per query shape.
+ */
 export const queries = {
   list10: /* GraphQL */ `{ users(limit: 10) { id firstName lastName email } }`,
   list100: /* GraphQL */ `{ users(limit: 100) { id firstName lastName email } }`,
   list500: /* GraphQL */ `{ users(limit: 500) { id firstName lastName email } }`,
-  /** 20 users, 80 posts, 240 comments */
+  /**
+   * 20 users, 80 posts, 240 comments
+   */
   nested: /* GraphQL */ `{
     users(limit: 20) {
       id
@@ -12,7 +16,9 @@ export const queries = {
     }
   }`,
 
-  /** each comment resolves its author and post, the many to one direction */
+  /**
+   * each comment resolves its author and post, the many to one direction
+   */
   nestedBackwards: /* GraphQL */ `{
     comments(limit: 100) { id author { id firstName } post { id title } }
   }`,
@@ -37,7 +43,9 @@ export const queries = {
   }`,
 };
 
-/** Fails the run when a bench would only measure an error response. */
+/**
+ * Fails the run when a bench would only measure an error response.
+ */
 export function assertOk(result: { errors?: unknown[] }, label: string) {
   if (result.errors?.length) {
     throw new Error(

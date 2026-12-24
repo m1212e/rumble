@@ -417,7 +417,7 @@ async fn values_read_back_in_one_statement() {
     assert_eq!(sql.len(), 1, "{sql:?}");
     // timestamps as ISO 8601 in UTC, per element in arrays
     assert!(sql[0].contains(r#"to_char(r1."at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#), "{}", sql[0]);
-    assert!(sql[0].contains(r#"to_char(r1."atz" AT TIME ZONE 'UTC'"#), "{}", sql[0]);
+    assert!(sql[0].contains(r#"to_char((r1."atz" AT TIME ZONE 'UTC')"#), "{}", sql[0]);
     assert!(sql[0].contains(r#"unnest(r1."stamps") WITH ORDINALITY"#), "{}", sql[0]);
 
     same(
@@ -2992,7 +2992,7 @@ fn catalogs_refuse_what_they_cannot_build() {
     let model = |fields: &str| format!(r#"{{"models":[{{"name":"a","table":"a","fields":[{fields}]}}]}}"#);
     assert!(build("{").starts_with("invalid catalog: "));
     assert!(build(r#"{"models":[{"name":"a"}]}"#).starts_with("invalid catalog: missing field"));
-    assert_eq!(build(&model(r#"{"name":"id","type":"i32"}"#)), "model `a` has no primary key");
+    assert_eq!(build(&model(r#"{"name":"id","type":"i32"}"#)), "table \"a\" has no primary key");
     assert_eq!(build(&model(r#"{"name":"id","primaryKey":true}"#)), "field `id` has no type");
     assert_eq!(build(&model(r#"{"name":"id","type":"","primaryKey":true}"#)), "a.id: empty column type");
     assert_eq!(build(&model(r#"{"name":"id","type":"[]","primaryKey":true}"#)), "a.id: empty column type");

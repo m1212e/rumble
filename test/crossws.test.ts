@@ -27,7 +27,7 @@ describe("websocketHooks", async () => {
     }),
   });
 
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
 
@@ -47,7 +47,9 @@ describe("websocketHooks", async () => {
   await server.ready();
   afterAll(() => server.close(true));
 
-  /** Connects and collects what the server sends. */
+  /**
+   * Connects and collects what the server sends.
+   */
   function connect(options: { headers?: Record<string, string> } = {}) {
     const url = new URL("/graphql", server.url!.replace("http", "ws"));
     const socket = new WebSocket(url, {

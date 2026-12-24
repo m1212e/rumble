@@ -735,7 +735,7 @@ impl Engine {
 fn timed_out() -> async_graphql::Response {
     let mut e = async_graphql::ServerError::new("the query took too long", None);
     let mut ext = async_graphql::ErrorExtensionValues::default();
-    ext.set("code", "TIMEOUT");
+    ext.set("code", crate::ErrorCode::Timeout.name());
     e.extensions = Some(ext);
     async_graphql::Response::from_errors(vec![e])
 }

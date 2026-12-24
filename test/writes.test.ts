@@ -45,24 +45,24 @@ describe.each([
       context: () => ({ userId: me.id }),
     });
 
-    r.abilityBuilder.users.allow("read");
+    r.abilities.users.allow("read");
 
-    r.abilityBuilder.posts
+    r.abilities.posts
       .allow("read")
       .when({ columns: ["id", "title", "ownerId"] });
 
     // only posts of your own, and not their text
-    r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
+    r.abilities.posts.allow("create").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
 
-    r.abilityBuilder.posts
+    r.abilities.posts
       .allow("delete")
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
 
     // your own posts' titles and owners, and they must stay yours
-    r.abilityBuilder.posts.allow("update").when(({ userId }) => ({
+    r.abilities.posts.allow("update").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
@@ -291,7 +291,7 @@ test("several rows that set every column go in at once", async () => {
   );
 
   const r = await rumble({ db });
-  r.abilityBuilder.notes.allow(["read", "create"]);
+  r.abilities.notes.allow(["read", "create"]);
 
   const rows = (["good", "bad"] as const).map((mood, i) => ({
     id: `00000000-0000-4000-8000-00000000000${i}`,

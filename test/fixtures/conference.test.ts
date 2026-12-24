@@ -56,7 +56,9 @@ async function take<T>(it: AsyncIterator<T>, n: number, ms = 5000) {
   return out;
 }
 
-/** Whether the iterator yields within `ms`. */
+/**
+ * Whether the iterator yields within `ms`.
+ */
 async function yields<T>(it: AsyncIterator<T>, ms = 300) {
   return Promise.race([
     it.next().then(() => true),

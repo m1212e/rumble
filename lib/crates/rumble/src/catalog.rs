@@ -15,15 +15,19 @@ use toasty_core::schema::app::{
 use toasty_core::schema::db::{self, IndexOp, IndexScope};
 use toasty_core::stmt;
 
+mod resolve;
+
 use crate::Error;
 use crate::meta::{ColumnHints, EnumMeta, ScalarKind};
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct Catalog {
     pub models: Vec<CatalogModel>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct CatalogModel {
     /// Name used to address the model from the host, e.g. `post`.
     pub name: String,
@@ -36,9 +40,30 @@ pub struct CatalogModel {
     pub schema: Option<String>,
 
     pub fields: Vec<CatalogField>,
+
+    /// Relations to other models, for hosts that only know which columns they
+    /// join: [`Catalog::from_json`] turns them into `belongsTo`, `hasMany` and
+    /// `hasOne` fields.
+    #[serde(default)]
+    pub relations: Vec<CatalogRelation>,
 }
 
+/// Rows of `target` whose `to` columns equal the `from` columns of this model.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
+pub struct CatalogRelation {
+    pub name: String,
+    pub target: String,
+
+    /// Whether it is a list.
+    pub many: bool,
+
+    pub from: Vec<String>,
+    pub to: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogField {
     pub name: String,
@@ -47,7 +72,8 @@ pub struct CatalogField {
     #[serde(default)]
     pub column: Option<String>,
 
-    /// Column type: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `string`,
+    /// Column type, as Postgres names it (`integer`, `timestamp with time
+    /// zone`) or short: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `string`,
     /// `uuid`, `json`, `jsonb`, `timestamp`, `timestamptz`, `date`,
     /// `numeric`, or any other Postgres type name (read and written as
     /// text). A `[]` suffix makes it an array.
@@ -73,14 +99,18 @@ pub struct CatalogField {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct CatalogEnum {
-    /// The GraphQL type name.
+    /// The GraphQL type name; derived from the name in the database without
+    /// (`order_status` becomes `OrderStatusEnum`).
+    #[serde(default)]
     pub name: String,
 
     pub values: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct CatalogBelongsTo {
     pub target: String,
 
@@ -92,6 +122,7 @@ pub struct CatalogBelongsTo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct CatalogHasMany {
     pub target: String,
 
@@ -133,6 +164,22 @@ impl Names {
     }
 }
 
+/// The short name of a Postgres type that has several, e.g. `i32` for `integer`.
+fn short_type(ty: &str) -> &str {
+    match ty {
+        "boolean" => "bool",
+        "smallint" | "smallserial" => "i16",
+        "integer" | "serial" => "i32",
+        "bigint" | "bigserial" => "i64",
+        "real" => "f32",
+        "double precision" => "f64",
+        "text" | "varchar" | "char" | "character varying" | "character" => "string",
+        "timestamp with time zone" => "timestamptz",
+        "timestamp without time zone" => "timestamp",
+        other => other,
+    }
+}
+
 /// The Toasty type, storage type and GraphQL kind of a catalog column type.
 fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, Option<db::Type>, ScalarKind), Error> {
     if let Some(inner) = ty.strip_suffix("[]") {
@@ -141,6 +188,7 @@ fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, O
         return Ok((stmt::Type::List(Box::new(t)), Some(db::Type::List(Box::new(storage))), kind));
     }
 
+    let ty = short_type(ty);
     let custom = |kind| (stmt::Type::String, Some(db::Type::Custom(ty.to_string())), kind);
     if let Some(kind) = enum_kind {
         // `schema.name`, each part quoted
@@ -180,7 +228,12 @@ fn default_storage(ty: &stmt::Type) -> db::Type {
 
 impl Catalog {
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))
+        let mut catalog: Self =
+            serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))?;
+
+        resolve::enum_names(&mut catalog)?;
+        resolve::relations(&mut catalog)?;
+        Ok(catalog)
     }
 
     /// Builds the Toasty models, the host name of each and what the Toasty
@@ -225,6 +278,14 @@ impl CatalogModel {
                 (has_relation(has, f.has_many.is_some(), names)?, true)
             } else {
                 let ty = f.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
+                let dimensions = ty.matches("[]").count();
+                if dimensions > 1 {
+                    let column = f.column.as_ref().unwrap_or(&f.name);
+                    return Err(Error::new(format!(
+                        "column \"{column}\" has {dimensions} dimensions; only one is supported"
+                    )));
+                }
+
                 let primitive = primitive(ty, f.enum_.as_ref(), hints)
                     .map_err(|e| Error::new(format!("{}.{}: {}", self.name, f.name, e.message())))?;
 
@@ -253,7 +314,7 @@ impl CatalogModel {
         }
 
         if pk.is_empty() {
-            return Err(Error::new(format!("model `{}` has no primary key", self.name)));
+            return Err(Error::new(format!("table \"{}\" has no primary key", self.name)));
         }
 
         Ok(Model::Root(ModelRoot {

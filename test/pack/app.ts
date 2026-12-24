@@ -23,7 +23,7 @@ export async function setup() {
     context: () => ({ userId: "u1" }),
   });
 
-  r.abilityBuilder.person
+  r.abilities.person
     .allow("read")
     .when(({ userId }) => r.fields.person.id.eq(userId));
 

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rumble::Toggle;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use wasm_bindgen::JsCast;
 
 use super::*;
@@ -34,12 +34,15 @@ impl<T> std::ops::Deref for Js<T> {
 #[derive(Deserialize, tsify::Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct JsOptions {
-    /// Sees every internal error (default: logs with `console.error`).
-    #[tsify(optional, type = "(message: string, info: { traceId?: string }) => void")]
+    /// Receives unexpected errors (anything but a `RumbleError`), e.g. to send
+    /// them to your error tracker.
+    ///
+    /// @default logs with `console.error`
+    #[tsify(optional, type = "(message: string, info: ErrorInfo) => void")]
     pub on_error: Option<Js<Function>>,
 
     /// Sees every MCP tool call.
-    #[tsify(optional, type = "(call: any, context: any) => void")]
+    #[tsify(optional, type = "(call: McpCall, context: any) => void")]
     pub on_mcp_call: Option<Js<Function>>,
 
     /// Tells AI callers apart; requests over MCP always are.
@@ -47,18 +50,38 @@ pub struct JsOptions {
     #[tsify(optional, type = "(context: any) => boolean")]
     pub is_ai: Option<Js<Function>>,
 
-    /// Shares changes with other instances.
-    #[tsify(
-        optional,
-        type = "{ publish(message: string): unknown; subscribe(onMessage: (message: string) => void): unknown }"
-    )]
+    /// Shares changes between server instances so subscriptions see writes
+    /// from all of them. Only needed when you run more than one instance.
+    ///
+    /// @example
+    /// ```ts
+    /// pubsub: postgresPubSub(pool),
+    /// ```
+    #[tsify(optional, type = "PubSub")]
     pub pubsub: Option<Js<pubsub::PubSub>>,
 
-    #[tsify(optional, type = "boolean | { webhooks?: Toggle<WebhookOptions> }")]
+    /// Serves a REST API next to GraphQL. Add `webhooks` to let clients
+    /// subscribe with a callback URL.
+    ///
+    /// @example
+    /// ```ts
+    /// rest: { basePath: "/api", webhooks: true },
+    /// ```
+    #[tsify(optional, type = "Toggle<RestConfig & { webhooks?: Toggle<WebhookOptions> }>")]
     pub rest: Option<Toggle<RestCallbacks>>,
 
     #[tsify(type = "Telemetry | undefined")]
     pub telemetry: Option<Telemetry>,
+}
+
+/// Extra details `onError` gets about an error.
+#[derive(Serialize, tsify::Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorInfo {
+    /// The OpenTelemetry trace id of the failed operation, when `otel` is on.
+    #[tsify(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_id: Option<String>,
 }
 
 /// The part of the REST options that holds callbacks.
@@ -235,32 +258,19 @@ fn report(on_error: Option<Js<Function>>) -> Arc<dyn Fn(&rumble::Error) + Send +
             return host::console_error(&args);
         };
 
-        let info = js_sys::Object::new();
-        if let Some(id) = trace_id {
-            let _ = Reflect::set(&info, &JsValue::from_str("traceId"), &JsValue::from_str(&id));
-        }
-
+        let info = to_js(&ErrorInfo { trace_id });
         let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
     })
 }
 
 fn on_mcp_call(f: Js<Function>) -> rumble::McpCallHook {
     Arc::new(move |call: rumble::McpCall, ctx: &rumble::Ctx| {
-        let info = js_sys::Object::new();
-        let set = |k: &str, v: &JsValue| {
-            let _ = Reflect::set(&info, &JsValue::from_str(k), v);
-        };
-
-        set("tool", &JsValue::from_str(&call.tool));
-        set("arguments", &json_to_js(&call.arguments).unwrap_or(JsValue::NULL));
-        set("outcome", &JsValue::from_str(call.outcome));
-
-        if let Some(e) = &call.error {
-            set("error", &JsValue::from_str(e));
-        }
-
-        let _ = f.call2(&JsValue::NULL, &info, &ctx_js(ctx));
+        let _ = f.call2(&JsValue::NULL, &to_js(&call), &ctx_js(ctx));
     })
+}
+
+fn to_js(value: &impl Serialize) -> JsValue {
+    serde_json::to_value(value).ok().and_then(|v| json_to_js(&v).ok()).unwrap_or(JsValue::NULL)
 }
 
 fn is_ai(f: Js<Function>) -> rumble::AiDetect {

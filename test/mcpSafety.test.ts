@@ -46,8 +46,8 @@ async function makeInstance(oauth = false) {
     onMcpCall: (call, ctx) => calls.push([call, ctx]),
   });
 
-  r.abilityBuilder.person.allow("read");
-  r.abilityBuilder.person.hideFromAI(["iban"]);
+  r.abilities.person.allow("read");
+  r.abilities.person.hideFromAI(["iban"]);
   r.implementObject({ table: "person" });
   r.implementQuery({ table: "person" });
 

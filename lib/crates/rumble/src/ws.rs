@@ -143,7 +143,7 @@ impl Engine {
                         // a subscription to a missing row goes on: it waits for the row
                         let missing = response.errors.iter().any(|e| {
                             let code = e.extensions.as_ref().and_then(|ext| ext.get("code"));
-                            code == Some(&async_graphql::Value::from("NOT_FOUND"))
+                            code == Some(&async_graphql::Value::from(crate::ErrorCode::NotFound.name()))
                         });
 
                         if response.data == async_graphql::Value::Null && response.is_err() && !missing {

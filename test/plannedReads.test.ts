@@ -8,16 +8,18 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 const setup = async () => {
   const seeded = await makeSeededDBInstanceForTest();
   const r = await rumble({ db: seeded.db, context: () => ({}) });
-  r.abilityBuilder.posts.allow("read");
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.posts.allow("read");
+  r.abilities.users.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "posts" });
   r.implementObject({ table: "users" });
   r.implementObject({ table: "comments" });
   r.implementQuery({ table: "posts" });
   r.implementQuery({ table: "comments" });
 
-  /** The statements one query sends, and its data. */
+  /**
+   * The statements one query sends, and its data.
+   */
   const read = async (query: string) => {
     const before = seeded.statements.length;
     const res: any = await r.execute({ query }, {});
@@ -33,7 +35,9 @@ const setup = async () => {
   return { r, read, ...seeded };
 };
 
-/** The columns of `table` a statement selects, by its alias. */
+/**
+ * The columns of `table` a statement selects, by its alias.
+ */
 const selected = (sql: string, alias: string) =>
   [...sql.matchAll(new RegExp(`${alias}\\."(\\w+)"`, "g"))].map((m) => m[1]);
 
@@ -114,7 +118,7 @@ describe("planned reads", () => {
   test("an application filter sees whole rows", async () => {
     const { r, read, data } = await setup();
     let seen: any[] = [];
-    r.abilityBuilder.posts.filter("read").by(({ entities }) => {
+    r.abilities.posts.filter("read").by(({ entities }) => {
       seen = entities;
       return entities.filter((p: any) => p.text.length > 0);
     });

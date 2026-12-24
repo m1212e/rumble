@@ -18,7 +18,7 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
     }),
   });
 
-  const ab = r.abilityBuilder;
+  const ab = r.abilities;
   ab.posts.allow("read");
 
   if (scenario === "relational") {

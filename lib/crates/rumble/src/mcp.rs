@@ -100,19 +100,25 @@ pub struct McpConfig {
     pub oauth: Option<McpOAuth>,
 }
 
-/// One tool call over MCP, for an audit log (see `Builder::on_mcp_call`).
-#[derive(Clone, Debug)]
+/// One tool call over MCP, for an audit log (see `onMcpCall`, in Rust
+/// `Builder::on_mcp_call`).
+#[derive(Clone, Debug, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 pub struct McpCall {
     /// The tool, i.e. the root field.
     pub tool: String,
 
     /// The arguments as the agent sent them.
+    #[cfg_attr(feature = "ts", tsify(type = "unknown"))]
     pub arguments: Json,
 
     /// `done` or `failed`.
+    #[cfg_attr(feature = "ts", tsify(type = "\"done\" | \"failed\""))]
     pub outcome: &'static str,
 
     /// What failed, for `failed`.
+    #[cfg_attr(feature = "ts", tsify(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 

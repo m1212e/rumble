@@ -10,9 +10,9 @@ import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 async function setup() {
   const seeded = await makeSeededDBInstanceForTest();
   const r = await rumble({ db: seeded.db });
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.posts.allow("read");
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.users.allow("read");
+  r.abilities.posts.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "users" });
   r.implementObject({ table: "posts" });
   r.implementObject({ table: "comments" });
@@ -28,7 +28,9 @@ async function setup() {
         .sort(),
   });
 
-  /** The ids of `t`'s rows matching the filter `make` builds. */
+  /**
+   * The ids of `t`'s rows matching the filter `make` builds.
+   */
   const ids = async (t: string, make: () => Filter) => {
     table = t;
     where = make;
@@ -112,6 +114,45 @@ describe("combinators", async () => {
     ).toEqual(sorted(onlyA));
   });
 
+  test("fields are looked up once and stay usable", async () => {
+    expect(p.author.email).toBe(p.author.email);
+    expect(r.fields.posts.id).toBe(p.id);
+
+    // the same field with different values
+    const both = [p.id.eq(a!.id), p.id.eq(b!.id)];
+    expect(await ids("posts", () => both[0]!)).toEqual([a!.id]);
+    expect(await ids("posts", () => both[1]!)).toEqual([b!.id]);
+  });
+
+  test("and and or refuse what is no filter", () => {
+    expect(() => and({ id: "1" } as any)).toThrow(
+      new RumbleError('rumble: `and` and `or` take filters, got {"id":"1"}'),
+    );
+  });
+
+  test("a callback of some, none or every has to return a filter", () => {
+    const u = r.fields.users as any;
+    expect(() => u.posts.some(() => undefined)).toThrow(
+      new RumbleError(
+        'rumble: `some` on "posts" needs a function that returns a filter, got undefined',
+      ),
+    );
+
+    expect(() => u.posts.every({ id: "1" })).toThrow(
+      new RumbleError(
+        'rumble: `every` on "posts" needs a function of the fields, got {"id":"1"}',
+      ),
+    );
+
+    // what it throws comes out as it is
+    const mine = new Error("mine");
+    expect(() =>
+      u.posts.none(() => {
+        throw mine;
+      }),
+    ).toThrow(mine);
+  });
+
   test("names that do not exist are refused", () => {
     expect(() => (p as any).nope).toThrow(
       'rumble: "posts" has no field "nope"',
@@ -127,6 +168,34 @@ describe("combinators", async () => {
 
     // symbols are no field names
     expect((p as any)[Symbol.iterator]).toBeUndefined();
+  });
+});
+
+test("columns may be named like the methods of every object", async () => {
+  const odd = pg.pgTable("odd", {
+    id: pg.text().primaryKey(),
+    constructor: pg.text("kind"),
+    toString: pg.text("label"),
+  } as any);
+
+  const db = await makeDBForTest(
+    `create table odd (id text primary key, kind text, label text);
+     insert into odd values ('1', 'a', 'x'), ('2', 'b', 'y');`,
+    defineRelations({ odd }, () => ({})),
+  );
+
+  const r: any = await rumble({ db });
+  r.abilities.odd.allow("read").when({
+    where: (o: any) => or(o.constructor.eq("a"), o.toString.eq("nothing")),
+  });
+  r.queryField("ids", {
+    type: ["String"],
+    resolve: async ({ guarded }: any) =>
+      (await guarded.odd.findMany()).map((row: any) => row.id),
+  });
+
+  expect(await r.execute({ query: "{ ids }" }, {})).toEqual({
+    data: { ids: ["1"] },
   });
 });
 
@@ -155,8 +224,8 @@ describe("has-one paths", () => {
     );
 
     const r = await rumble({ db });
-    r.abilityBuilder.people.allow("read");
-    r.abilityBuilder.profiles.allow("read");
+    r.abilities.people.allow("read");
+    r.abilities.profiles.allow("read");
     r.implementObject({ table: "people", refName: "Person" });
 
     r.queryField("byBio", {
@@ -179,11 +248,11 @@ describe("has-one paths", () => {
   });
 });
 
-describe("ability builder", () => {
+describe("abilities", () => {
   test("a filter given to when is the rule's condition", async () => {
     const { r, posts } = await setup();
     const a = posts[0]!;
-    r.abilityBuilder.posts.allow("update").when(r.fields.posts.id.eq(a.id));
+    r.abilities.posts.allow("update").when(r.fields.posts.id.eq(a.id));
     r.implementObject({ table: "posts" });
 
     r.queryField("updatable", {
@@ -201,7 +270,7 @@ describe("ability builder", () => {
     const user = [...data.users].sort((a, b) => a.id.localeCompare(b.id))[0]!;
     const read = async (columns: Record<string, boolean>) => {
       const r = await rumble({ db });
-      r.abilityBuilder.users.allow("read").when({ columns } as any);
+      r.abilities.users.allow("read").when({ columns } as any);
       r.implementObject({ table: "users" });
       r.implementQuery({ table: "users" });
 
@@ -225,7 +294,7 @@ describe("ability builder", () => {
 
   test("an unknown table is refused", async () => {
     const { r } = await setup();
-    expect(() => (r.abilityBuilder as any).nothing).toThrow(
+    expect(() => (r.abilities as any).nothing).toThrow(
       new RumbleError('rumble: unknown table "nothing"'),
     );
   });

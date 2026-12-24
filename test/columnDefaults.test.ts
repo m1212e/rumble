@@ -23,12 +23,10 @@ async function setup(broken = false) {
   );
 
   const r = await rumble({ db });
-  r.abilityBuilder.things.allow("read");
+  r.abilities.things.allow("read");
 
   // the caller may set the name only
-  r.abilityBuilder.things
-    .allow(["create", "update"])
-    .when({ columns: ["name"] });
+  r.abilities.things.allow(["create", "update"]).when({ columns: ["name"] });
 
   r.implementObject({ table: "things" });
   r.implementQuery({ table: "things" });

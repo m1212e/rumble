@@ -20,7 +20,9 @@ declare const db: DB;
 
 type Table = "users" | "posts" | "comments";
 
-/** Drizzle's `where` for a table, as its relational query takes it. */
+/**
+ * Drizzle's `where` for a table, as its relational query takes it.
+ */
 type DrizzleWhere<T extends Table> = NonNullable<
   NonNullable<Parameters<DB["query"][T]["findMany"]>[0]>["where"]
 >;
@@ -31,7 +33,9 @@ type Opts<T extends Table, M extends keyof Tools[T]> = NonNullable<
   Parameters<Extract<Tools[T][M], (...args: any[]) => any>>[0]
 >;
 
-/** rumble's `where` for a table and tool. */
+/**
+ * rumble's `where` for a table and tool.
+ */
 type ToolWhere<
   T extends Table,
   M extends "findMany" | "findFirst" | "count" | "update" | "delete",
@@ -165,21 +169,21 @@ export async function drizzleCompat() {
 
   // ─── abilities: `when` takes Drizzle's filter ──────────────────────────
 
-  r.abilityBuilder.posts.allow("read").when({ where: postsWhere });
-  r.abilityBuilder.posts.allow("read").when(() => ({ where: postsWhere }));
+  r.abilities.posts.allow("read").when({ where: postsWhere });
+  r.abilities.posts.allow("read").when(() => ({ where: postsWhere }));
 
-  r.abilityBuilder.posts
+  r.abilities.posts
     .allow("update")
     .when((ctx) => ({ where: { ownerId: ctx.userId } }));
 
-  r.abilityBuilder.users
+  r.abilities.users
     .allow("read")
     .when(() => ({ where: { posts: { title: { ilike: "%a%" } } } }));
 
   // @ts-expect-error unknown column, today and after
-  r.abilityBuilder.posts.allow("read").when({ where: { notAColumn: 1 } });
+  r.abilities.posts.allow("read").when({ where: { notAColumn: 1 } });
 
-  r.abilityBuilder.posts
+  r.abilities.posts
     .allow("read")
     // @ts-expect-error wrong value type, today and after
     .when(() => ({ where: { id: 1 } }));

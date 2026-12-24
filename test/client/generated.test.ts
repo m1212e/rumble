@@ -18,9 +18,9 @@ describe("generated client", async () => {
     subscriptionDebounceMs: 0,
   });
 
-  r.abilityBuilder.users.allow("read");
+  r.abilities.users.allow("read");
 
-  r.abilityBuilder.posts
+  r.abilities.posts
     .allow(["read", "update"])
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
 

@@ -15,6 +15,7 @@
 
 import { expectTypeOf } from "bun:test";
 import type { SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   type Filter,
   type GraphQLResponse,
@@ -25,6 +26,7 @@ import {
   type ValueOfDef,
 } from "../../lib/ts";
 import type { DB } from "../db/db";
+import * as schema from "../db/schema";
 
 declare const db: DB;
 
@@ -48,7 +50,7 @@ export async function apiTypes() {
   // ─── rumble() ─────────────────────────────────────────────────────────────
 
   expectTypeOf<keyof typeof r>().toEqualTypeOf<
-    | "abilityBuilder"
+    | "abilities"
     | "fields"
     | "implementObject"
     | "implementQuery"
@@ -80,87 +82,85 @@ export async function apiTypes() {
   // @ts-expect-error a drizzle instance without relations
   await rumble({ db: {} });
 
-  // ─── abilityBuilder: one entry per table ──────────────────────────────────
+  // ─── abilities: one entry per table ──────────────────────────────────
 
-  expectTypeOf<keyof typeof r.abilityBuilder>().toEqualTypeOf<
+  expectTypeOf<keyof typeof r.abilities>().toEqualTypeOf<
     "users" | "posts" | "comments"
   >();
 
   // @ts-expect-error tables that don't exist
-  r.abilityBuilder.notATable;
+  r.abilities.notATable;
 
   // the default actions
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.users.allow("create");
-  r.abilityBuilder.users.allow("update");
-  r.abilityBuilder.users.allow("delete");
-  r.abilityBuilder.users.allow(["read", "update"]);
+  r.abilities.users.allow("read");
+  r.abilities.users.allow("create");
+  r.abilities.users.allow("update");
+  r.abilities.users.allow("delete");
+  r.abilities.users.allow(["read", "update"]);
   // @ts-expect-error an action that doesn't exist
-  r.abilityBuilder.users.allow("definitelyNotAnAction");
+  r.abilities.users.allow("definitelyNotAnAction");
   // @ts-expect-error an action that doesn't exist, in a list
-  r.abilityBuilder.users.allow(["read", "publish"]);
+  r.abilities.users.allow(["read", "publish"]);
   // @ts-expect-error an action that doesn't exist, on filter()
-  r.abilityBuilder.users.filter("definitelyNotAnAction");
+  r.abilities.users.filter("definitelyNotAnAction");
 
   // static conditions: filters of the table's fields, its columns, a limit
-  r.abilityBuilder.users.allow("read").when({
+  r.abilities.users.allow("read").when({
     where: (u) => u.email.eq("a"),
     columns: ["id", "email"],
     limit: 3,
   });
 
-  r.abilityBuilder.users.allow("read").when({ columns: { email: false } });
+  r.abilities.users.allow("read").when({ columns: { email: false } });
 
-  r.abilityBuilder.users
+  r.abilities.users
     .allow("read")
     .when({ where: (u) => u.posts.some((p) => p.title.eq("t")) });
 
-  r.abilityBuilder.comments
+  r.abilities.comments
     .allow("read")
     .when({ where: (c) => c.post.author.email.ilike("%@x") });
 
   // @ts-expect-error unknown column in where
-  r.abilityBuilder.users.allow("read").when({ where: (u) => u.notAColumn });
+  r.abilities.users.allow("read").when({ where: (u) => u.notAColumn });
   // @ts-expect-error wrong value type in where
-  r.abilityBuilder.users.allow("read").when({ where: (u) => u.email.eq(1) });
+  r.abilities.users.allow("read").when({ where: (u) => u.email.eq(1) });
   // @ts-expect-error unknown column in columns
-  r.abilityBuilder.users.allow("read").when({ columns: ["notAColumn"] });
+  r.abilities.users.allow("read").when({ columns: ["notAColumn"] });
   // @ts-expect-error unknown column in a columns map
-  r.abilityBuilder.users.allow("read").when({ columns: { notAColumn: true } });
+  r.abilities.users.allow("read").when({ columns: { notAColumn: true } });
   // @ts-expect-error a limit is a number
-  r.abilityBuilder.users.allow("read").when({ limit: "3" });
+  r.abilities.users.allow("read").when({ limit: "3" });
 
   // dynamic conditions see the context and the table's fields
-  r.abilityBuilder.users.allow("read").when((ctx, u) => {
+  r.abilities.users.allow("read").when((ctx, u) => {
     expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
     expectTypeOf(u.id.eq).parameter(0).toEqualTypeOf<string>();
     return u.id.eq(ctx.userId);
   });
 
-  r.abilityBuilder.users.allow("read").when(() => "allow");
-  r.abilityBuilder.users.allow("read").when(() => undefined);
-  r.abilityBuilder.users.allow("read").when(() => null);
+  r.abilities.users.allow("read").when(() => "allow");
+  r.abilities.users.allow("read").when(() => undefined);
+  r.abilities.users.allow("read").when(() => null);
 
-  r.abilityBuilder.users
+  r.abilities.users
     .allow("read")
     .when(async (ctx) => ({ where: (u) => u.id.eq(ctx.userId), limit: 1 }));
 
   // @ts-expect-error only "allow" is a valid string answer
-  r.abilityBuilder.users.allow("read").when(() => "deny");
+  r.abilities.users.allow("read").when(() => "deny");
   // @ts-expect-error the context has no such field
-  r.abilityBuilder.users.allow("read").when((ctx) => ctx.orgId);
+  r.abilities.users.allow("read").when((ctx) => ctx.orgId);
 
   // application filters: prefetch() is an optional step before by()
-  r.abilityBuilder.users
-    .filter("read")
-    .by(({ context, entities, prefetched }) => {
-      expectTypeOf(context).toEqualTypeOf<{ userId: string }>();
-      expectTypeOf(entities).toEqualTypeOf<UserRow[]>();
-      expectTypeOf(prefetched).toBeUndefined();
-      return entities;
-    });
+  r.abilities.users.filter("read").by(({ context, entities, prefetched }) => {
+    expectTypeOf(context).toEqualTypeOf<{ userId: string }>();
+    expectTypeOf(entities).toEqualTypeOf<UserRow[]>();
+    expectTypeOf(prefetched).toBeUndefined();
+    return entities;
+  });
 
-  r.abilityBuilder.users
+  r.abilities.users
     .filter(["read", "update"])
     .prefetch(async ({ context }) => new Set([context.userId]))
     .by(({ entities, prefetched }) => {
@@ -168,15 +168,29 @@ export async function apiTypes() {
       return entities.filter((e) => prefetched.has(e.id));
     });
 
-  r.abilityBuilder.users
+  r.abilities.users
     .filter("read")
     // @ts-expect-error filters return rows of the table
     .by(() => [{ notAUser: true }]);
 
-  r.abilityBuilder.users.hideFromAI(["email"]);
-  r.abilityBuilder.users.hideFromAI();
+  // @ts-expect-error strings are no rows
+  r.abilities.users.filter("read").by(() => ["u1"]);
+
+  r.abilities.users
+    .filter("read")
+    // @ts-expect-error neither are ids picked from the rows
+    .by(({ entities }) => entities.map((e) => e.id));
+
+  r.abilities.users
+    .filter("read")
+    .prefetch(() => ["u1"])
+    // @ts-expect-error what `prefetch` loaded is no row either
+    .by(({ prefetched }) => prefetched);
+
+  r.abilities.users.hideFromAI(["email"]);
+  r.abilities.users.hideFromAI();
   // @ts-expect-error unknown column
-  r.abilityBuilder.users.hideFromAI(["notAColumn"]);
+  r.abilities.users.hideFromAI(["notAColumn"]);
 
   // ─── fields: typed filter builders ────────────────────────────────────────
 
@@ -285,6 +299,12 @@ export async function apiTypes() {
 
       const canRead = await guarded.users.sql("read");
       expectTypeOf(canRead()).toEqualTypeOf<SQL>();
+      canRead(schema.users);
+      canRead(alias(schema.users, "authors"));
+      // @ts-expect-error another table
+      canRead(schema.posts);
+      // @ts-expect-error an alias of another table
+      canRead(alias(schema.posts, "authors"));
       return guarded.users.findMany();
     },
   });
@@ -580,14 +600,14 @@ export async function apiTypes() {
 
 export async function customActions() {
   const r = await rumble({ db, actions: ["read", "publish"] as const });
-  r.abilityBuilder.posts.allow("publish");
-  r.abilityBuilder.posts.allow(["read", "publish"]);
+  r.abilities.posts.allow("publish");
+  r.abilities.posts.allow(["read", "publish"]);
   r.implementQuery({ table: "posts", listAction: "publish" });
   // @ts-expect-error "delete" is not one of the actions
-  r.abilityBuilder.posts.allow("delete");
+  r.abilities.posts.allow("delete");
 
   // without context the context is empty
-  r.abilityBuilder.posts.allow("read").when((ctx) => {
+  r.abilities.posts.allow("read").when((ctx) => {
     expectTypeOf(ctx).toEqualTypeOf<Record<string, never>>();
     return "allow";
   });

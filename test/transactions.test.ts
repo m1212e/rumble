@@ -1,9 +1,46 @@
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { defineRelations, eq } from "drizzle-orm";
+import * as pg from "drizzle-orm/pg-core";
+import { alias } from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
-import { makeSeededDBInstanceForTest } from "./db/db";
+import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 import { nanoid } from "./nanoid";
+
+test("ability SQL keeps lists one value and takes an alias", async () => {
+  const items = pg.pgTable("items", {
+    id: pg.integer().primaryKey(),
+    name: pg.text().notNull(),
+    tags: pg.text().array().notNull(),
+  });
+
+  const db = await makeDBForTest(
+    `create table items (id int primary key, name text not null, tags text[] not null);
+     insert into items values (1, 'a', '{x,y}'), (2, 'b', '{x,y}'), (3, 'a', '{x}');`,
+    defineRelations({ items }, () => ({})),
+  );
+
+  const r = await rumble({ db });
+  r.abilities.items
+    .allow("read")
+    .when({ where: { tags: { eq: ["x", "y"] }, name: { in: ["a", "c"] } } });
+
+  r.implementObject({ table: "items" });
+  r.queryField("ids", {
+    type: ["Int"],
+    resolve: async ({ guarded }) => {
+      const canRead = await guarded.items.sql("read");
+      const other = alias(items, "other");
+      const own = await db.select().from(items).where(canRead());
+      const aliased = await db.select().from(other).where(canRead(other));
+      return [...own, ...aliased].map((item) => item.id);
+    },
+  });
+
+  expect(await r.execute({ query: "{ ids }" }, {})).toEqual({
+    data: { ids: [1, 1] },
+  });
+});
 
 describe("drizzle in custom resolvers", async () => {
   const setup = async (published: string[] = []) => {
@@ -16,13 +53,13 @@ describe("drizzle in custom resolvers", async () => {
       subscriptionDebounceMs: 0,
     });
 
-    r.abilityBuilder.users.allow("read");
+    r.abilities.users.allow("read");
 
-    r.abilityBuilder.posts
+    r.abilities.posts
       .allow(["read", "update"])
       .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
 
-    r.abilityBuilder.comments
+    r.abilities.comments
       .allow("read")
       .when(({ userId }) => ({ where: (c) => c.post.ownerId.eq(userId) }));
 
@@ -196,7 +233,7 @@ describe("drizzle in custom resolvers", async () => {
       return connect().then(tag);
     };
 
-    r.abilityBuilder.posts.allow("delete");
+    r.abilities.posts.allow("delete");
 
     r.mutationField("clear", {
       type: "Int",
@@ -254,7 +291,9 @@ describe("drizzle in custom resolvers", async () => {
 });
 
 describe("the transactions rumble opens for writes", async () => {
-  /** rumble over the seeded pool, seeing the connections it takes for transactions. */
+  /**
+   * rumble over the seeded pool, seeing the connections it takes for transactions.
+   */
   const setup = async (wrap?: (connection: any) => any) => {
     const { db, data } = await makeSeededDBInstanceForTest();
     const me = data.users[0]!;
@@ -295,9 +334,9 @@ describe("the transactions rumble opens for writes", async () => {
       context: () => ({ userId: me.id }),
     });
 
-    r.abilityBuilder.posts.allow("read");
+    r.abilities.posts.allow("read");
 
-    r.abilityBuilder.posts.allow("create").when(({ userId }) => ({
+    r.abilities.posts.allow("create").when(({ userId }) => ({
       where: (p) => p.ownerId.eq(userId),
     }));
 
@@ -395,7 +434,7 @@ describe("the transactions rumble opens for writes", async () => {
 
     expect(res.errors?.[0]?.message).toMatch(/Not allowed to create/);
     // rolled back, not closed
-    expect(stats().released).toEqual([undefined]);
+    expect(stats().released).toEqual([false]);
   });
 
   test("writes inside one transaction take turns: a refused one undoes only itself", async () => {

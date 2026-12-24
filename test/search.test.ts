@@ -48,7 +48,9 @@ type Options = {
   authorSearch?: false | { columns: Columns[] };
   bookSearch?: false | { columns: ("id" | "title" | "blurb" | "authorId")[] };
 
-  /** the author columns the caller may read; all without */
+  /**
+   * the author columns the caller may read; all without
+   */
   authorColumns?: Columns[];
 };
 
@@ -60,12 +62,12 @@ async function makeInstance({
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, search: {} });
   if (authorColumns) {
-    r.abilityBuilder.author.allow("read").when({ columns: authorColumns });
+    r.abilities.author.allow("read").when({ columns: authorColumns });
   } else {
-    r.abilityBuilder.author.allow("read");
+    r.abilities.author.allow("read");
   }
 
-  r.abilityBuilder.book.allow("read");
+  r.abilities.book.allow("read");
   r.implementObject({ table: "author", search: authorSearch });
   r.implementObject({ table: "book", search: bookSearch });
   r.implementQuery({ table: "author" });

@@ -19,7 +19,9 @@ export const MACHINE_TOKEN = "machine-secret";
 
 type Ctx = { userId?: string; machine?: boolean };
 
-/** The tables of one fixture, in their own Postgres schema. */
+/**
+ * The tables of one fixture, in their own Postgres schema.
+ */
 function tables(name: string) {
   const s = pg.pgSchema(name);
   const conferences = s.table("conferences", {
@@ -235,7 +237,7 @@ export async function conferenceApp(
     },
   });
 
-  const ab = r.abilityBuilder;
+  const ab = r.abilities;
   // servers with the machine token read everything
   const machine = ({ machine }: Ctx) =>
     machine ? ("allow" as const) : undefined;
@@ -363,7 +365,9 @@ export async function conferenceApp(
     pool,
     statements,
 
-    /** The parameters of each recorded statement. */
+    /**
+     * The parameters of each recorded statement.
+     */
     values,
     contexts: () => contexts,
     async close() {

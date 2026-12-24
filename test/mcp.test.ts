@@ -49,12 +49,12 @@ async function makeInstance(hideNotes = false) {
     isAI: (ctx) => ctx.agent,
   });
 
-  r.abilityBuilder.person.allow("read");
-  r.abilityBuilder.note.allow("read");
-  r.abilityBuilder.person.hideFromAI(["iban"]);
+  r.abilities.person.allow("read");
+  r.abilities.note.allow("read");
+  r.abilities.person.hideFromAI(["iban"]);
 
   if (hideNotes) {
-    r.abilityBuilder.note.hideFromAI();
+    r.abilities.note.hideFromAI();
   }
 
   r.implementObject({ table: "person" });
@@ -70,7 +70,9 @@ async function makeInstance(hideNotes = false) {
   return Object.assign(r, { sqlDb: db });
 }
 
-/** A 2026-07-28 request with its headers. */
+/**
+ * A 2026-07-28 request with its headers.
+ */
 const modern = (
   r: Awaited<ReturnType<typeof makeInstance>>,
   id: number,
@@ -388,7 +390,7 @@ describe("mcp safety at the door", () => {
       cors: options.cors ? { origins: options.cors } : undefined,
     });
 
-    r.abilityBuilder.person.allow("read");
+    r.abilities.person.allow("read");
     r.implementObject({ table: "person" });
     r.implementQuery({ table: "person" });
     return r;

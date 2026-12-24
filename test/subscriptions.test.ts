@@ -27,11 +27,11 @@ async function setup(
     changeFeed: options.changeFeed,
   });
 
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.comments.allow(["read", "update", "create", "delete"]);
+  r.abilities.users.allow("read");
+  r.abilities.comments.allow(["read", "update", "create", "delete"]);
 
   // posts of your own only
-  r.abilityBuilder.posts
+  r.abilities.posts
     .allow("read")
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
 
@@ -57,7 +57,9 @@ async function setup(
   return { r, db, data, me, seeded, statements: seeded.statements };
 }
 
-/** Collects the next `n` results of a subscription, failing after `ms`. */
+/**
+ * Collects the next `n` results of a subscription, failing after `ms`.
+ */
 async function take<T>(
   it: AsyncIterator<T>,
   n: number,
@@ -80,7 +82,9 @@ async function take<T>(
   return out;
 }
 
-/** Resolves to true if the subscription yields within `ms`. */
+/**
+ * Resolves to true if the subscription yields within `ms`.
+ */
 async function yields(it: AsyncIterator<unknown>, ms = 300) {
   return Promise.race([
     it.next().then(() => true),
@@ -88,7 +92,9 @@ async function yields(it: AsyncIterator<unknown>, ms = 300) {
   ]);
 }
 
-/** Waits until no statement was sent for `quietMs` (at most `maxMs`). */
+/**
+ * Waits until no statement was sent for `quietMs` (at most `maxMs`).
+ */
 async function settled(statements: string[], quietMs = 150, maxMs = 5000) {
   const until = Date.now() + maxMs;
   let seen = -1;
@@ -475,7 +481,7 @@ describe("query subscriptions", async () => {
       },
     });
 
-    r.abilityBuilder.comments.allow(["read", "update"]);
+    r.abilities.comments.allow(["read", "update"]);
     r.implementObject({ table: "comments", refName: "Comment" });
     r.implementQuery({ table: "comments" });
 

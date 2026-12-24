@@ -46,7 +46,9 @@ const schema: IntrospectionQuery = introspectionFromSchema(graphqlSchema);
 
 type Sent = { operationString: string; variables: Record<string, any> };
 
-/** A client recording the operations it is given, and answering them with nothing. */
+/**
+ * A client recording the operations it is given, and answering them with nothing.
+ */
 function recordingClient() {
   const sent: Sent[] = [];
   const record = (operationString: string, variables: any) => {

@@ -25,11 +25,11 @@ describe("per row column abilities", async () => {
 
   // full own row, everyone else without email
   const registerSelfAndOthers = () => {
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
     });
   };
@@ -58,11 +58,11 @@ describe("per row column abilities", async () => {
   });
 
   test("nullable masked column resolves to null on foreign rows", async () => {
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
 
@@ -130,15 +130,15 @@ describe("per row column abilities", async () => {
   });
 
   test("relations mask per row as well", async () => {
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
 
-    rumble.abilityBuilder.posts.allow("read");
+    rumble.abilities.posts.allow("read");
 
     const { executor } = build();
     const r: any = await executor({
@@ -183,12 +183,12 @@ describe("per row column abilities", async () => {
 
   test("explicit columns on both abilities with a real where on the broader one", async () => {
     const self = data.users[0];
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
       columns: { id: true, firstName: true, lastName: true, email: true },
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some(),
       columns: { id: true, firstName: true },
     });
@@ -227,15 +227,15 @@ describe("per row column abilities", async () => {
     const self = data.users.find((u: any) => u.id === commentedPost.ownerId)!;
     ({ rumble, build } = await makeRumbleSeedInstance(db, self.id));
 
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.comments.some((c) => c.post.ownerId.eq(userId)),
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
 
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const commenters = new Set(
       data.comments
@@ -282,11 +282,11 @@ describe("per row column abilities", async () => {
   });
 
   test("column restrictions of a single ability apply to relations", async () => {
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
     });
 
-    rumble.abilityBuilder.posts.allow("read");
+    rumble.abilities.posts.allow("read");
 
     const { executor } = build();
     const r: any = await executor({
@@ -318,7 +318,7 @@ describe("per row column abilities", async () => {
 
   test("custom resolvers using the read filter are masked per row", async () => {
     registerSelfAndOthers();
-    rumble.abilityBuilder.users.allow("update");
+    rumble.abilities.users.allow("update");
 
     const { executor } = build();
     const [self, other] = data.users;
@@ -382,10 +382,10 @@ describe("per row column abilities", async () => {
 
   test("runtime filters see the rows before they are masked", async () => {
     registerSelfAndOthers();
-    rumble.abilityBuilder.posts.allow("read");
+    rumble.abilities.posts.allow("read");
 
     const seenEmails: unknown[] = [];
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities }) => {
       seenEmails.push(...entities.map((e) => e.email));
       return entities;
     });
@@ -419,7 +419,7 @@ describe("per row column abilities", async () => {
   describe("rows pothos reloads on its own", () => {
     // returns the row without query(), so pothos reloads it
     const registerDirectUpdate = () => {
-      rumble.abilityBuilder.users.allow("update");
+      rumble.abilities.users.allow("update");
 
       rumble.mutationField("renameDirect", {
         type: { table: "users", name: "User" },
@@ -470,12 +470,12 @@ describe("per row column abilities", async () => {
     });
 
     test("matches reloaded rows whose primary key is masked", async () => {
-      rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+      rumble.abilities.users.allow("read").when(({ userId }, u) => ({
         where: u.id.eq(userId),
       }));
 
       // foreign rows don't get the id
-      rumble.abilityBuilder.users.allow("read").when({
+      rumble.abilities.users.allow("read").when({
         columns: { firstName: true },
       });
 
@@ -505,11 +505,11 @@ describe("per row column abilities", async () => {
     });
 
     test("rows reload by a primary key no ability grants", async () => {
-      rumble.abilityBuilder.users.allow("read").when({
+      rumble.abilities.users.allow("read").when({
         columns: { firstName: true },
       });
 
-      rumble.abilityBuilder.posts.allow("read");
+      rumble.abilities.posts.allow("read");
 
       const { executor } = build();
 
@@ -562,13 +562,13 @@ describe("per row column abilities", async () => {
       r.implementObject({ refName: "Post", table: "posts" });
       r.implementObject({ refName: "Comment", table: "comments" });
       r.implementQuery({ table: "users", listAction: "list" });
-      r.abilityBuilder.posts.allow("read");
+      r.abilities.posts.allow("read");
 
       let readAbilityUsed = false;
-      r.abilityBuilder.users.allow("list");
+      r.abilities.users.allow("list");
 
       // grants nothing, only records that the read action was evaluated
-      r.abilityBuilder.users.allow("read").when(() => {
+      r.abilities.users.allow("read").when(() => {
         readAbilityUsed = true;
         return undefined;
       });
@@ -600,7 +600,7 @@ describe("per row column abilities", async () => {
     });
 
     test("does not find rows the requester may not read", async () => {
-      rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+      rumble.abilities.users.allow("read").when(({ userId }, u) => ({
         where: u.id.eq(userId),
       }));
 

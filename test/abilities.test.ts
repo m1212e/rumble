@@ -25,7 +25,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow simple read with helper implementation", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -66,7 +66,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("omit indirect read with helper implementation", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -93,8 +93,8 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow indirect read with helper implementation", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.posts.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.posts.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -119,7 +119,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("error indirect read with helper implementation on one to one with error on non nullable relationship", async () => {
-    rumble.abilityBuilder.comments.allow(["read"]);
+    rumble.abilities.comments.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -140,7 +140,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("deny indirect read with helper implementation on one to one with error on nullable relationship", async () => {
-    rumble.abilityBuilder.comments.allow(["read"]);
+    rumble.abilities.comments.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -161,8 +161,8 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow indirect read with helper implementation on one to one", async () => {
-    rumble.abilityBuilder.comments.allow(["read"]);
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.comments.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -186,7 +186,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow read only with specific condition", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => c.published.eq(true),
     });
 
@@ -205,14 +205,14 @@ describe("test rumble abilities", async () => {
   });
 
   test("deny with dynamic specific condition", async () => {
-    rumble.abilityBuilder.comments.allow("read").when(() => {
+    rumble.abilities.comments.allow("read").when(() => {
       // here we could do
       // if(users.isLoggedIn()) {
       //   return { where: eq(schema.comments.ownerId, userId) };
       // }
 
       // in case we are not logged in we return nothing which MUST evaluate to not allowing things
-      // instead of allowing everything like rumble.abilityBuilder.comments.allow("read") would do
+      // instead of allowing everything like rumble.abilities.comments.allow("read") would do
       return undefined;
     });
 
@@ -231,11 +231,11 @@ describe("test rumble abilities", async () => {
   });
 
   test("deny read with dynamic specific condition AND static condition with diverging permissions", async () => {
-    rumble.abilityBuilder.comments.allow("read").when(() => {
+    rumble.abilities.comments.allow("read").when(() => {
       return undefined;
     });
 
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const { executor } = build();
     const r = await executor({
@@ -252,7 +252,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow read with dynamic specific wildcard condition", async () => {
-    rumble.abilityBuilder.comments.allow("read").when(() => {
+    rumble.abilities.comments.allow("read").when(() => {
       return "allow";
     });
 
@@ -271,7 +271,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow read only with specific condition based on request context", async () => {
-    rumble.abilityBuilder.comments
+    rumble.abilities.comments
       .allow("read")
       .when(({ userId }, c) => c.ownerId.eq(userId));
 
@@ -290,7 +290,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("limit read amount with abilities", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       limit: 3,
     });
 
@@ -309,7 +309,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("limit read amount with merge lower than ability in query argument", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       limit: 10,
     });
 
@@ -328,7 +328,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("limit read amount with ability lower than merge in query argument", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       limit: 5,
     });
 
@@ -347,11 +347,11 @@ describe("test rumble abilities", async () => {
   });
 
   test("limit read amount to max value with OR-merged abilities", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       limit: 3,
     });
 
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       limit: 4,
     });
 
@@ -370,7 +370,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("error simple read with helper implementation with column restrictions", async () => {
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: false,
         firstName: true,
@@ -396,7 +396,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("error simple read with helper implementation with multiple column restrictions", async () => {
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: false,
         firstName: false,
@@ -404,7 +404,7 @@ describe("test rumble abilities", async () => {
       },
     });
 
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: false,
         firstName: true,
@@ -430,14 +430,14 @@ describe("test rumble abilities", async () => {
   });
 
   test("permissive columns with overlapping abilities", async () => {
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: false,
         firstName: true,
       },
     });
 
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: true,
         firstName: false,
@@ -460,14 +460,14 @@ describe("test rumble abilities", async () => {
   });
 
   test("permissive columns with permissive abilities", async () => {
-    rumble.abilityBuilder.users.allow(["read"]).when({
+    rumble.abilities.users.allow(["read"]).when({
       columns: {
         id: false,
         firstName: true,
       },
     });
 
-    rumble.abilityBuilder.users.allow(["read"]).when(() => {
+    rumble.abilities.users.allow(["read"]).when(() => {
       return "allow";
     });
 
@@ -487,13 +487,13 @@ describe("test rumble abilities", async () => {
   });
 
   test("deny read with stacked wildcard permission", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => and(c.published.eq(true), c.published.eq(false)),
     });
 
     // we do not want this to take action since we already have a published condition
     // acting differently would allow to override the published condition which might lead to unexpected behavior
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const { executor } = build();
     const r = await executor({
@@ -510,7 +510,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("pagination", async () => {
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const { executor } = build();
     const r = await executor({
@@ -543,8 +543,8 @@ describe("test rumble abilities", async () => {
   });
 
   test("pagination in relation", async () => {
-    rumble.abilityBuilder.users.allow("read");
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.users.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const { executor } = build();
     const r = await executor({
@@ -577,7 +577,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("count query", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -606,12 +606,12 @@ describe("test rumble abilities", async () => {
 
   test("OR-merge two ability where conditions returns rows matching either", async () => {
     // ability A: only published comments
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => c.published.eq(true),
     });
 
     // ability B: only unpublished comments
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => c.published.eq(false),
     });
 
@@ -631,7 +631,7 @@ describe("test rumble abilities", async () => {
   });
 
   test("OR-merge: single ability where condition still filters correctly", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => c.published.eq(true),
     });
 
@@ -658,12 +658,12 @@ describe("test rumble abilities", async () => {
 
   test("OR-merge: dynamic ability OR static ability allows union of results", async () => {
     // static: only comments by current user
-    rumble.abilityBuilder.comments
+    rumble.abilities.comments
       .allow("read")
       .when(({ userId }, c) => c.ownerId.eq(userId));
 
     // static: only published comments
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       where: (c) => c.published.eq(true),
     });
 
@@ -685,7 +685,7 @@ describe("test rumble abilities", async () => {
 
   //TODO
   // test("perform read with applied condition and merge filters", async () => {
-  // 	rumble.abilityBuilder.comments.allow("read").when({
+  // 	rumble.abilities.comments.allow("read").when({
   // 		limit: 100,
   // 		where: {
   // 			published: true,
@@ -730,9 +730,9 @@ describe("test rumble abilities", async () => {
   // Static wildcard + column restriction ordering tests
   // postId is notNull in schema, so querying it when excluded triggers a real GraphQL error
   test("static allow() first, then allow().when(columns) second — all columns should be accessible via OR", async () => {
-    rumble.abilityBuilder.comments.allow("read"); // unrestricted
+    rumble.abilities.comments.allow("read"); // unrestricted
 
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       columns: { id: true, postId: false },
     });
 
@@ -753,12 +753,12 @@ describe("test rumble abilities", async () => {
   });
 
   test("allow().when(columns) first, then static allow() second — bare allow() is a no-op once .when() was registered", async () => {
-    rumble.abilityBuilder.comments.allow("read").when({
+    rumble.abilities.comments.allow("read").when({
       columns: { id: true, postId: false },
     });
 
     // bare allow() after .when() is intentionally a no-op (safety: won't silently override conditions)
-    rumble.abilityBuilder.comments.allow("read");
+    rumble.abilities.comments.allow("read");
 
     const { executor } = build();
     const r = await executor({

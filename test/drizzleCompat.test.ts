@@ -20,7 +20,9 @@ type Rows = {
   comments: (typeof schema.comments.$inferSelect)[];
 };
 
-/** A case: a table and a Drizzle filter object, built from the seeded rows. */
+/**
+ * A case: a table and a Drizzle filter object, built from the seeded rows.
+ */
 type Case = [name: string, table: Table, where: (d: Rows) => object];
 
 const u = (d: Rows) => d.users[0]!;
@@ -29,7 +31,9 @@ const c = (d: Rows) => d.comments[0]!;
 const ids = <T extends { id: string }>(rows: T[], n: number) =>
   rows.slice(0, n).map((r) => r.id);
 
-/** One line per case: add an operator, add a line. */
+/**
+ * One line per case: add an operator, add a line.
+ */
 const cases: Case[] = [
   // column values and operators
   ["empty filter", "users", () => ({})],
@@ -205,7 +209,9 @@ const rejected: Case[] = [
   ["unknown operator", "users", () => ({ id: { equals: "x" } })],
 ];
 
-/** The cases update and delete run (each on a fresh database). */
+/**
+ * The cases update and delete run (each on a fresh database).
+ */
 const writeCases = new Set([
   "column value",
   "in",
@@ -217,14 +223,18 @@ const writeCases = new Set([
   "many relation, nested",
 ]);
 
-/** A change to a column no write case filters on. */
+/**
+ * A change to a column no write case filters on.
+ */
 const untouched = {
   users: { lastName: "x" },
   posts: { text: "x" },
   comments: { text: "x" },
 };
 
-/** The seeded database, with some nulls: null handling needs them. */
+/**
+ * The seeded database, with some nulls: null handling needs them.
+ */
 async function seededWithNulls() {
   const s = await makeSeededDBInstanceForTest();
   const { db, data } = s;
@@ -252,7 +262,9 @@ async function seededWithNulls() {
   return { db, rows };
 }
 
-/** The ids Drizzle selects with `where`, sorted. */
+/**
+ * The ids Drizzle selects with `where`, sorted.
+ */
 async function drizzleIds(db: DB, table: Table, where: object) {
   const rows = await (db.query[table] as any).findMany({
     where,
@@ -274,7 +286,7 @@ async function rumbleOn(db: DB) {
   const all = await rumble({ db, defaultLimit: null });
   const actions = ["read", "update", "delete", "create"] as const;
   for (const t of ["users", "posts", "comments"] as const) {
-    all.abilityBuilder[t].allow([...actions]);
+    all.abilities[t].allow([...actions]);
     all.implementObject({ table: t });
   }
 
@@ -299,9 +311,7 @@ async function rumbleOn(db: DB) {
   const ruled = await rumble({ db, defaultLimit: null });
   let current: object = {};
   for (const t of ["users", "posts", "comments"] as const) {
-    ruled.abilityBuilder[t]
-      .allow("read")
-      .when(() => ({ where: current as any }));
+    ruled.abilities[t].allow("read").when(() => ({ where: current as any }));
 
     ruled.implementObject({ table: t });
     ruled.implementQuery({ table: t });

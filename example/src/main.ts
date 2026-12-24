@@ -48,20 +48,20 @@ const r = await rumble({
 */
 
 // users can see and edit themselves
-r.abilityBuilder.users
+r.abilities.users
   .allow(["read", "update", "delete"])
   .when(({ userId }) => ({ where: { id: userId } }));
 
 // everyone can read posts
-r.abilityBuilder.posts.allow("read");
+r.abilities.posts.allow("read");
 
 // only the author can update or delete a post
-r.abilityBuilder.posts
+r.abilities.posts
   .allow(["update", "delete"])
   .when(({ userId }) => ({ where: { authorId: userId } }));
 
 // a condition can decide more elaborately: a filter, "allow" for everything, or nothing
-r.abilityBuilder.comments.allow("read").when(({ userId }) => {
+r.abilities.comments.allow("read").when(({ userId }) => {
   if (userId === 1) {
     return "allow"; // everything is allowed
   }
@@ -74,11 +74,11 @@ r.abilityBuilder.comments.allow("read").when(({ userId }) => {
 });
 
 // you can also grant only some columns, for every row or per condition
-// r.abilityBuilder.users.allow("read").when({ columns: ["id", "name"] });
+// r.abilities.users.allow("read").when({ columns: ["id", "name"] });
 
 // application level filters run after the database query, for checks SQL can't do
 // (an external permission service, for example); `prefetch` starts that work in parallel
-r.abilityBuilder.posts
+r.abilities.posts
   .filter("read")
   .prefetch(async ({ context: _context }) => ({ somePrefetch: "data" }))
   .by(({ entities, prefetched: _prefetched }) => {

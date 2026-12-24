@@ -12,12 +12,20 @@ export default {
     const pool = new Pool({ connectionString: env.DATABASE_URL, max: 1 });
     const db = drizzle({ client: pool, relations });
     const r = await rumble({ db, rest: true });
-    r.abilityBuilder.users.allow("read");
-    r.abilityBuilder.posts.allow("read");
+    r.abilities.users.allow("read");
+    r.abilities.posts.allow("read");
     r.implementObject({ table: "users", refName: "User" });
     r.implementObject({ table: "posts", refName: "Post" });
     r.implementQuery({ table: "users" });
     r.implementQuery({ table: "posts" });
+
+    // workerd refuses code built from strings, which this must not need
+    r.subscriptionField("tick", {
+      type: "Int",
+      subscribe: async function* () {
+        yield 1;
+      },
+    });
 
     try {
       return await r.handle(request);

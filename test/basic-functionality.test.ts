@@ -22,7 +22,7 @@ describe("test rumble basics", async () => {
   });
 
   test("allow simple read without any conditions", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -40,7 +40,7 @@ describe("test rumble basics", async () => {
   });
 
   test("allow simple write without any conditions", async () => {
-    rumble.abilityBuilder.users.allow(["update", "read"]);
+    rumble.abilities.users.allow(["update", "read"]);
 
     const newName = "NewFirstName";
 
@@ -62,7 +62,7 @@ describe("test rumble basics", async () => {
 
   test("do not allow simple write without any conditions", async () => {
     // note the wrong ability here
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const newName = "NewFirstName";
 
@@ -82,7 +82,7 @@ describe("test rumble basics", async () => {
   });
 
   test("adjustment field full name", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -106,7 +106,7 @@ describe("test rumble basics", async () => {
   });
 
   test("single entity lookup with non-existent ID returns an error", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const { executor } = build();
     const r = await executor({
@@ -126,7 +126,7 @@ describe("test rumble basics", async () => {
   test("defaultLimit caps list results when no explicit limit is given", async () => {
     const s = await makeSeededDBInstanceForTest();
     const r = await makeRumbleSeedInstance(s.db, s.data.users[0].id, 2);
-    r.rumble.abilityBuilder.users.allow(["read"]);
+    r.rumble.abilities.users.allow(["read"]);
 
     const { executor } = r.build();
 
@@ -145,7 +145,7 @@ describe("test rumble basics", async () => {
   });
 
   test("isAllowed guard on countQuery blocks access when it returns false", async () => {
-    rumble.abilityBuilder.comments.allow(["read"]);
+    rumble.abilities.comments.allow(["read"]);
 
     // Register a count query for comments with access permanently denied
     rumble.implementCount({
@@ -167,7 +167,7 @@ describe("test rumble basics", async () => {
   });
 
   test("isAllowed guard on countQuery permits access when it returns true", async () => {
-    rumble.abilityBuilder.comments.allow(["read"]);
+    rumble.abilities.comments.allow(["read"]);
 
     rumble.implementCount({
       table: "comments",

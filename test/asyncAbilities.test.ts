@@ -26,7 +26,9 @@ describe("async abilities", async () => {
     build = r.build;
   });
 
-  /** resolves on a later tick so a sync implementation can't accidentally pass */
+  /**
+   * resolves on a later tick so a sync implementation can't accidentally pass
+   */
   const later = <T>(value: T) =>
     new Promise<T>((resolve) =>
       setTimeout(() => resolve(value), 5),
@@ -40,7 +42,7 @@ describe("async abilities", async () => {
   describe("when()", () => {
     test("an async when() restricts the result in the database", async () => {
       const allowed = data.users.slice(0, 5).map((u) => u.id);
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(allowed);
       });
@@ -55,7 +57,7 @@ describe("async abilities", async () => {
     });
 
     test("an async when() can use the request context", async () => {
-      rumble.abilityBuilder.posts.allow("read").when(async ({ userId }, f) => {
+      rumble.abilities.posts.allow("read").when(async ({ userId }, f) => {
         await later(null);
         return f.ownerId.eq(userId);
       });
@@ -67,7 +69,7 @@ describe("async abilities", async () => {
     });
 
     test("an async when() resolving to 'allow' is unrestricted", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         return "allow" as const;
       });
@@ -79,7 +81,7 @@ describe("async abilities", async () => {
     });
 
     test("an async when() resolving to undefined allows nothing", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         return undefined;
       });
@@ -92,11 +94,9 @@ describe("async abilities", async () => {
     test("sync and async when() callbacks are OR-combined", async () => {
       const syncIds = data.users.slice(0, 3).map((u) => u.id);
       const asyncIds = data.users.slice(3, 7).map((u) => u.id);
-      rumble.abilityBuilder.users
-        .allow("read")
-        .when((_ctx, f) => f.id.in(syncIds));
+      rumble.abilities.users.allow("read").when((_ctx, f) => f.id.in(syncIds));
 
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(asyncIds);
       });
@@ -111,7 +111,7 @@ describe("async abilities", async () => {
     test("multiple async when() callbacks run in parallel", async () => {
       const started: number[] = [];
       for (let i = 0; i < 3; i++) {
-        rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+        rumble.abilities.users.allow("read").when(async (_ctx, f) => {
           started.push(Date.now());
           await later(null);
           return f.id.eq(data.users[i].id);
@@ -128,7 +128,7 @@ describe("async abilities", async () => {
     });
 
     test("a rejecting async when() surfaces as a graphql error", async () => {
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, _f) => {
         await later(null);
         throw new Error("permission service down");
       });
@@ -143,7 +143,7 @@ describe("async abilities", async () => {
   describe("what post-fetch filters can't do", () => {
     test("limit applies after the async filter, not before", async () => {
       const allowed = data.users.slice(0, 20).map((u) => u.id);
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(allowed);
       });
@@ -160,7 +160,7 @@ describe("async abilities", async () => {
 
     test("offset pages through the allowed rows only", async () => {
       const allowed = data.users.slice(0, 10).map((u) => u.id);
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(allowed);
       });
@@ -174,7 +174,7 @@ describe("async abilities", async () => {
 
     test("count queries respect the async filter", async () => {
       const allowed = data.users.slice(0, 7).map((u) => u.id);
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.in(allowed);
       });
@@ -189,11 +189,11 @@ describe("async abilities", async () => {
   describe("relations ", () => {
     test("an async when() on the related table filters nested fields", async () => {
       const owner = data.users[0];
-      rumble.abilityBuilder.users.allow("read").when({
+      rumble.abilities.users.allow("read").when({
         where: (u) => u.id.eq(owner.id),
       });
 
-      rumble.abilityBuilder.posts.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.posts.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.ownerId.eq(owner.id);
       });
@@ -215,12 +215,12 @@ describe("async abilities", async () => {
 
     test("an async when() on the parent and the child combine", async () => {
       const owner = data.users[0];
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.id.eq(owner.id);
       });
 
-      rumble.abilityBuilder.posts.allow("read").when(async (_ctx, f) => {
+      rumble.abilities.posts.allow("read").when(async (_ctx, f) => {
         await later(null);
         return f.ownerId.eq(owner.id);
       });
@@ -239,7 +239,7 @@ describe("async abilities", async () => {
   describe("per-request memoization", () => {
     test("an async when() runs once per request even if used by several fields", async () => {
       let calls = 0;
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, _f) => {
         calls++;
         await later(null);
         return "allow" as const;
@@ -253,7 +253,7 @@ describe("async abilities", async () => {
 
     test("separate requests don't share the memoized result", async () => {
       let calls = 0;
-      rumble.abilityBuilder.users.allow("read").when(async (_ctx, _f) => {
+      rumble.abilities.users.allow("read").when(async (_ctx, _f) => {
         calls++;
         await later(null);
         return "allow" as const;

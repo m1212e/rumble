@@ -131,7 +131,7 @@ pub(crate) const INTERNAL: &str = "rumbleInternal";
 
 /// The error of a read whose row does not exist, or not for the caller.
 fn is_not_found(e: &async_graphql::Error) -> bool {
-    e.extensions.as_ref().and_then(|ext| ext.get("code")) == Some(&Gql::from("NOT_FOUND"))
+    e.extensions.as_ref().and_then(|ext| ext.get("code")) == Some(&Gql::from(crate::ErrorCode::NotFound.name()))
 }
 
 fn gql_err(e: Error) -> async_graphql::Error {
@@ -141,12 +141,12 @@ fn gql_err(e: Error) -> async_graphql::Error {
     if e.is_internal() {
         err = err.extend_with(|_, ext| {
             ext.set(INTERNAL, true);
-            ext.set("code", "INTERNAL_SERVER_ERROR");
+            ext.set("code", crate::error::INTERNAL_SERVER_ERROR);
         });
     }
 
     if let Some(code) = e.code() {
-        err = err.extend_with(|_, ext| ext.set("code", code));
+        err = err.extend_with(|_, ext| ext.set("code", code.name()));
     }
 
     err

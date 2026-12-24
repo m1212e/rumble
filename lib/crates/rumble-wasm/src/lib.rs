@@ -5,23 +5,27 @@
 //! `Post::fields().owner_id().eq(1)` in Rust. Filters stay in Rust; JS holds
 //! handles to them, so there is no wire format.
 
-mod builder;
+mod abilities;
+mod config;
 mod driver;
 mod engine;
 mod filters;
+mod grants;
 mod host;
 mod options;
 mod pubsub;
 mod runtime;
+mod setup;
 mod tracing_js;
 mod where_object;
 
-pub use builder::*;
+pub use abilities::*;
 pub use engine::*;
 pub use filters::*;
 pub use options::*;
+pub use setup::*;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell, RefMut};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,8 +38,8 @@ use rumble::{
     ResolveParams, Rule,
 };
 use send_wrapper::SendWrapper;
+use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Path};
-use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 
 fn err(e: impl std::fmt::Display) -> JsValue {
@@ -47,6 +51,15 @@ fn js_to_json(v: &JsValue) -> Result<serde_json::Value, JsValue> {
         return Ok(serde_json::Value::Null);
     }
 
+    // the values of most filters: no detour over JSON text
+    if let Some(text) = v.as_string() {
+        return Ok(serde_json::Value::String(text));
+    }
+
+    if let Some(flag) = v.as_bool() {
+        return Ok(serde_json::Value::Bool(flag));
+    }
+
     let s = js_sys::JSON::stringify(v)?.as_string().unwrap_or_else(|| "null".into());
     serde_json::from_str(&s).map_err(err)
 }
@@ -55,39 +68,53 @@ fn json_to_js(v: &serde_json::Value) -> Result<JsValue, JsValue> {
     js_sys::JSON::parse(&v.to_string())
 }
 
+thread_local! {
+    static ERROR_CLASS: RefCell<Option<Function>> = const { RefCell::new(None) };
+}
+
+/// Sets the class of the errors meant for clients: `new RumbleError(message, { code })`.
+#[wasm_bindgen(js_name = provideErrorClass)]
+pub fn provide_error_class(class: Function) {
+    ERROR_CLASS.set(Some(class));
+}
+
 /// A rumble error as a JS error: client-facing ones are `RumbleError`s, so
 /// they stay unmasked when a resolver lets them through.
 fn rumble_err(e: rumble::Error) -> JsValue {
-    let error = js_sys::Error::new(e.message());
-    if !e.is_internal() {
-        error.set_name("RumbleError");
-    }
+    let class = ERROR_CLASS.with_borrow(Clone::clone).filter(|_| !e.is_internal());
+    let client_error = class.and_then(|class| {
+        let options = js_sys::Object::new();
+        if let Some(code) = e.code() {
+            Reflect::set(&options, &"code".into(), &code.name().into()).ok()?;
+        }
 
-    if let Some(code) = e.code() {
-        let _ = Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(code));
-    }
+        Reflect::construct(&class, &Array::of2(&e.message().into(), &options)).ok()
+    });
 
-    error.into()
+    client_error.unwrap_or_else(|| err(e))
+}
+
+/// Whether `e` is a `RumbleError`: an instance of the class or of one that
+/// extends it, or one of another copy of rumble, known by its name.
+fn is_rumble_error(e: &JsValue) -> bool {
+    let instance = ERROR_CLASS.with_borrow(|class| {
+        let prototype = Reflect::get(class.as_ref()?, &"prototype".into()).ok()?;
+        Some(prototype.dyn_ref::<js_sys::Object>()?.is_prototype_of(e))
+    });
+
+    instance == Some(true) || config::text(e, "name").ok().flatten().as_deref() == Some("RumbleError")
 }
 
 fn js_error(e: JsValue) -> rumble::Error {
-    let msg = Reflect::get(&e, &JsValue::from_str("message"))
-        .ok()
-        .and_then(|m| m.as_string())
-        .or_else(|| e.as_string())
-        .unwrap_or_else(|| format!("{e:?}"));
+    let text = |key| config::text(&e, key).ok().flatten();
+    let msg = text("message").or_else(|| e.as_string()).unwrap_or_else(|| format!("{e:?}"));
 
     // a RumbleError is meant for the client, anything else is masked in production
-    let safe =
-        Reflect::get(&e, &JsValue::from_str("name")).ok().and_then(|n| n.as_string()).as_deref() == Some("RumbleError");
-
-    if !safe {
+    if !is_rumble_error(&e) {
         return rumble::Error::internal(msg);
     }
 
-    // `new RumbleError(message, { code: "NOT_FOUND" })` picks the HTTP status over REST
-    let code = Reflect::get(&e, &JsValue::from_str("code")).ok().and_then(|c| c.as_string());
-    match code.as_deref().and_then(rumble::Error::known_code) {
+    match text("code").and_then(|code| rumble::ErrorCode::from_name(&code)) {
         Some(code) => rumble::Error::new(msg).with_code(code),
         None => rumble::Error::new(msg),
     }
@@ -109,31 +136,45 @@ fn boxed<T: 'static>(f: impl std::future::Future<Output = T> + 'static) -> BoxFu
     Box::pin(SendWrapper::new(f))
 }
 
-fn scalar_err(e: rumble::Error) -> JsValue {
-    err(e.message())
+/// Normalizes an email address the way the `EmailAddress` scalar does. Use it
+/// for values that don't come in through the API, like OIDC claims. Throws a
+/// `RumbleError` when the address is invalid.
+///
+/// @example
+/// ```ts
+/// const email = normalizeEmailAddress(claims.email);
+/// ```
+#[wasm_bindgen(js_name = normalizeEmailAddress)]
+pub fn normalize_email_address(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+) -> Result<String, JsValue> {
+    rumble::scalars::normalize_email_address(&js_to_json(&value)?).map_err(rumble_err)
 }
 
-/// Validates an email address and lowercases it, as the `EmailAddress` scalar does.
-#[wasm_bindgen(js_name = scalarEmailAddress)]
-pub fn normalize_email_address(value: JsValue) -> Result<String, JsValue> {
-    rumble::scalars::normalize_email_address(&js_to_json(&value)?).map_err(scalar_err)
+/// Normalizes a phone number the way the `PhoneNumber` scalar does. Throws a
+/// `RumbleError` when the number is invalid.
+#[wasm_bindgen(js_name = normalizePhoneNumber)]
+pub fn normalize_phone_number(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+) -> Result<String, JsValue> {
+    rumble::scalars::normalize_phone_number(&js_to_json(&value)?).map_err(rumble_err)
 }
 
-/// Validates a phone number and returns its E.164 form, as the `PhoneNumber` scalar does.
-#[wasm_bindgen(js_name = scalarPhoneNumber)]
-pub fn normalize_phone_number(value: JsValue) -> Result<String, JsValue> {
-    rumble::scalars::normalize_phone_number(&js_to_json(&value)?).map_err(scalar_err)
+/// Normalizes a person's name the way the `PersonName` scalar does. Throws a
+/// `RumbleError` when the name is invalid.
+#[wasm_bindgen(js_name = normalizePersonName)]
+pub fn normalize_person_name(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+) -> Result<String, JsValue> {
+    rumble::scalars::normalize_person_name(&js_to_json(&value)?).map_err(rumble_err)
 }
 
-/// Normalizes and validates a person's name, as the `PersonName` scalar does.
-#[wasm_bindgen(js_name = scalarPersonName)]
-pub fn normalize_person_name(value: JsValue) -> Result<String, JsValue> {
-    rumble::scalars::normalize_person_name(&js_to_json(&value)?).map_err(scalar_err)
-}
-
-/// Normalizes and validates an address, as the `AddressInput` type does.
-#[wasm_bindgen(js_name = scalarAddressInput)]
-pub fn parse_address_input(value: JsValue) -> Result<JsValue, JsValue> {
-    let address = rumble::scalars::parse_address_input(&js_to_json(&value)?).map_err(scalar_err)?;
+/// Normalizes a postal address the way the `AddressInput` type does. Throws a
+/// `RumbleError` naming every invalid field.
+#[wasm_bindgen(js_name = parseAddressInput, unchecked_return_type = "NormalizedAddress")]
+pub fn parse_address_input(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+) -> Result<JsValue, JsValue> {
+    let address = rumble::scalars::parse_address_input(&js_to_json(&value)?).map_err(rumble_err)?;
     json_to_js(&serde_json::to_value(address).map_err(err)?)
 }

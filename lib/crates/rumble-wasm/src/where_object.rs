@@ -3,9 +3,27 @@
 //! filter means "some related row matches" and `EmptyFilter` is skipped.
 //! `None` stands for no condition.
 
+use super::config::json_text;
 use super::*;
 
-pub fn filter(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+/// What users write as `where`: a filter or one of Drizzle's filter objects.
+pub fn read(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+
+    if let Some(filter) = Filter::read(value)? {
+        return Ok(Some(filter));
+    }
+
+    if !value.is_object() && !is_empty_filter(value) {
+        return Err(refused(format!("expected a filter for \"{table}\", got {}", json_text(value))));
+    }
+
+    filter(meta, table, value)
+}
+
+fn filter(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     all(entries(value)?, |key, value| {
         if let Some(logic) = logic(key, value, |sub| filter(meta, table, sub)) {
             return logic;
@@ -33,7 +51,7 @@ fn relation(meta: &Meta, path: &FieldPath, value: &JsValue) -> Result<Option<Fil
     }
 
     // Drizzle skips a relation filter that filters nothing
-    Ok(filter(meta, &path.table(), value)?.map(|inner| path.some(&inner)))
+    Ok(filter(meta, path.table(), value)?.map(|inner| path.some(&inner)))
 }
 
 /// A column's filter object (`{ gt: 1, lt: 9 }`) or value (`1`).
@@ -57,12 +75,12 @@ fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Opt
     let list = || {
         value()
             .dyn_into::<Array>()
-            .map_err(|arg| refused(format!("`{op}` on \"{name}\" needs a list, got {}", json(&arg))))
+            .map_err(|arg| refused(format!("`{op}` on \"{name}\" needs a list, got {}", json_text(&arg))))
     };
 
     let pattern = || {
         arg.as_string()
-            .ok_or_else(|| refused(format!("`{op}` on \"{name}\" needs a string pattern, got {}", json(arg))))
+            .ok_or_else(|| refused(format!("`{op}` on \"{name}\" needs a string pattern, got {}", json_text(arg))))
     };
 
     let filter = match op {
@@ -139,14 +157,11 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
     }
 
     if !value.is_object() || Array::is_array(value) {
-        return Err(refused(format!("expected a filter object, got {}", json(value))));
+        return Err(refused(format!("expected a filter object, got {}", json_text(value))));
     }
 
     let mut out = Vec::new();
-    for entry in js_sys::Object::entries(value.unchecked_ref()).iter() {
-        let entry: Array = entry.unchecked_into();
-        let key = entry.get(0).as_string().unwrap_or_default();
-        let value = entry.get(1);
+    for (key, value) in config::entries(value) {
         if value.is_undefined() {
             return Err(refused(format!(
                 "unexpected `undefined` for \"{key}\" in a filter: use `EmptyFilter` to skip it"
@@ -164,11 +179,6 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
 /// Drizzle's `EmptyFilter`, a registered symbol.
 fn is_empty_filter(value: &JsValue) -> bool {
     value.is_symbol() && *value == JsValue::from(js_sys::Symbol::for_("drizzle:EmptyFilter"))
-}
-
-/// A value for an error message.
-fn json(value: &JsValue) -> String {
-    js_sys::JSON::stringify(value).ok().and_then(|s| s.as_string()).unwrap_or_else(|| "undefined".into())
 }
 
 fn refused(message: impl std::fmt::Display) -> JsValue {

@@ -783,7 +783,9 @@ export async function builderApi() {
   r.queryField("documentedArg", {
     type: "String",
     args: {
-      /** How many. */
+      /**
+       * How many.
+       */
       amount: { type: "Int", nullable: true },
     },
     resolve: ({ args }) => {

@@ -4,7 +4,9 @@
 import type { Span, Tracer } from "@opentelemetry/api";
 import type { Telemetry } from "#wasm";
 
-/** A logger rumble writes one line per operation to. pino fits as is. */
+/**
+ * A logger rumble writes one line per operation to. pino fits as is.
+ */
 export type RumbleLogger = {
   info(fields: Record<string, unknown>, message: string): void;
   error(fields: Record<string, unknown>, message: string): void;
@@ -42,7 +44,9 @@ export type OtelOptions = {
    */
   enabled?: boolean;
 
-  /** The tracer to use. Leave it out to use the global tracer provider. */
+  /**
+   * The tracer to use. Leave it out to use the global tracer provider.
+   */
   tracer?: Tracer;
 
   /**
@@ -78,7 +82,9 @@ export type LoggerOptions = {
    */
   enabled?: boolean;
 
-  /** The logger to write to. */
+  /**
+   * The logger to write to.
+   */
   logger: RumbleLogger;
 
   /**
@@ -101,7 +107,9 @@ const OPERATION_SPANS = new Set(["graphql.execute", "graphql.subscribe"]);
 
 type Api = typeof import("@opentelemetry/api");
 
-/** A running span of the engine. */
+/**
+ * A running span of the engine.
+ */
 type Running = {
   span?: Span;
   name: string;
@@ -110,7 +118,9 @@ type Running = {
   started: number;
 };
 
-/** The variables a sink may see: a copy, as a redactor may change them. */
+/**
+ * The variables a sink may see: a copy, as a redactor may change them.
+ */
 function redact(variables: Variables | undefined, include?: IncludeVariables) {
   if (!variables || include === false) {
     return undefined;
@@ -121,7 +131,9 @@ function redact(variables: Variables | undefined, include?: IncludeVariables) {
     : variables;
 }
 
-/** A variable as a span attribute, which can't be an object or a bigint. */
+/**
+ * A variable as a span attribute, which can't be an object or a bigint.
+ */
 function spanValue(value: unknown): any {
   if (typeof value === "bigint") {
     return String(value);
@@ -141,13 +153,17 @@ function spanValue(value: unknown): any {
   }
 }
 
-/** The ids of a span, unless it is a no-op one (no OpenTelemetry SDK runs). */
+/**
+ * The ids of a span, unless it is a no-op one (no OpenTelemetry SDK runs).
+ */
 function validContext(api: Api | undefined, span: Span | undefined) {
   const context = span?.spanContext();
   return context && api?.isSpanContextValid(context) ? context : undefined;
 }
 
-/** Logs a finished operation. */
+/**
+ * Logs a finished operation.
+ */
 function logOperation(
   api: Api | undefined,
   options: LoggerOptions,
@@ -177,7 +193,9 @@ function logOperation(
   }
 }
 
-/** Builds the engine hooks, or nothing when neither tracing nor logging is on. */
+/**
+ * Builds the engine hooks, or nothing when neither tracing nor logging is on.
+ */
 export async function telemetryHooks(
   otel: OtelOptions | undefined,
   logger: LoggerOptions | undefined,

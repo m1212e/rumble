@@ -6,7 +6,9 @@ import { Filter, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
-/** An instance with one query field running whatever the test hands it. */
+/**
+ * An instance with one query field running whatever the test hands it.
+ */
 async function setup() {
   const { db, data } = await makeSeededDBInstanceForTest();
   // the user with the most posts
@@ -16,10 +18,10 @@ async function setup() {
   );
 
   const r = await rumble({ db });
-  r.abilityBuilder.users.allow("read");
+  r.abilities.users.allow("read");
 
   // own posts only, for every action
-  r.abilityBuilder.posts
+  r.abilities.posts
     .allow(["read", "update", "create", "delete"])
     .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
 
@@ -33,7 +35,9 @@ async function setup() {
     resolve: async ({ ...tools }) => body(tools),
   });
 
-  /** Runs `fn` with the request tools; resolves to its result or throws its error. */
+  /**
+   * Runs `fn` with the request tools; resolves to its result or throws its error.
+   */
   const run = async <T>(fn: (tools: any) => Promise<T>): Promise<T> => {
     body = fn;
 
@@ -159,7 +163,7 @@ describe("reads", () => {
   test("application filters apply to reads in resolvers too", async () => {
     const { r, run, mine } = await setup();
     const dropped = mine[0]!.id;
-    r.abilityBuilder.posts
+    r.abilities.posts
       .filter("read")
       .by(({ entities }) => entities.filter((p) => p.id !== dropped));
 
@@ -317,7 +321,7 @@ describe("transactions", () => {
     });
 
     const r = await rumble({ db: other });
-    r.abilityBuilder.posts.allow("read");
+    r.abilities.posts.allow("read");
     r.implementObject({ table: "posts" });
     r.implementQuery({ table: "posts" });
 

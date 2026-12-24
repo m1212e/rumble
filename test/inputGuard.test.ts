@@ -22,11 +22,11 @@ describe("filter arguments respect column masks", async () => {
     build = r.build;
 
     // the email is readable on the own row only
-    rumble.abilityBuilder.users.allow("read").when(({ userId }, u) => ({
+    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
       where: u.id.eq(userId),
     }));
 
-    rumble.abilityBuilder.users.allow("read").when({
+    rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
     });
   });
@@ -120,7 +120,7 @@ describe("filter arguments respect column masks", async () => {
 
   test("a relation filter cannot reach masked columns of the related rows", async () => {
     const other = data.users[1]!;
-    rumble.abilityBuilder.posts.allow("read");
+    rumble.abilities.posts.allow("read");
 
     const r = await run(/* GraphQL */ `
       query {
@@ -182,7 +182,7 @@ describe("filter arguments respect column masks", async () => {
 
   test("sorting by a column no rule exposes leaves the order alone", async () => {
     const fresh = await makeRumbleSeedInstance(db, data.users[0]!.id);
-    fresh.rumble.abilityBuilder.users.allow("read").when({
+    fresh.rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true },
     });
 
@@ -216,7 +216,7 @@ describe("filter arguments respect column masks", async () => {
   test("without masks nothing changes", async () => {
     const other = data.users[1]!;
     const fresh = await makeRumbleSeedInstance(db, data.users[0]!.id);
-    fresh.rumble.abilityBuilder.users.allow("read");
+    fresh.rumble.abilities.users.allow("read");
 
     const { executor } = fresh.build();
     const r: any = await executor({
@@ -236,11 +236,11 @@ describe("filter arguments respect column masks", async () => {
   describe("relations follow the columns they join on", () => {
     // everybody reads all posts, but who wrote them only the author
     beforeEach(() => {
-      rumble.abilityBuilder.posts.allow("read").when(({ userId }, p) => ({
+      rumble.abilities.posts.allow("read").when(({ userId }, p) => ({
         where: p.ownerId.eq(userId),
       }));
 
-      rumble.abilityBuilder.posts.allow("read").when({
+      rumble.abilities.posts.allow("read").when({
         columns: { id: true, title: true },
       });
     });

@@ -1,17 +1,13 @@
 // The tools resolvers get: reads and writes through the caller's abilities.
 
-import { getColumns, is, SQL } from "drizzle-orm";
-import type { Session, Transaction } from "#wasm";
-import { toFilter } from "./abilities";
-import { pgDriver } from "./driver";
-import { drizzleSql } from "./drizzleSql";
+import { getColumns, is, SQL, sql } from "drizzle-orm";
+import type { Session, Setup, Transaction } from "#wasm";
 import { RumbleError } from "./error";
-import type { createFields } from "./filters";
 import type { RequestTools } from "./types";
 
-type Fields = ReturnType<typeof createFields>;
-
-/** The function drizzle fills a missing `column` with on this write. */
+/**
+ * The function drizzle fills a missing `column` with on this write.
+ */
 function defaultFnOf(column: any, write: "insert" | "update") {
   if (write === "update") {
     return column.onUpdateFn;
@@ -21,7 +17,9 @@ function defaultFnOf(column: any, write: "insert" | "update") {
   return column.defaultFn ?? (column.default ? undefined : column.onUpdateFn);
 }
 
-/** What drizzle's `$defaultFn` and `$onUpdate` add to a write of `row`. */
+/**
+ * What drizzle's `$defaultFn` and `$onUpdate` add to a write of `row`.
+ */
 function defaultsOf(table: any, write: "insert" | "update", row: any) {
   const out: Record<string, unknown> = {};
   for (const [name, column] of Object.entries<any>(getColumns(table))) {
@@ -49,34 +47,14 @@ function defaultsOf(table: any, write: "insert" | "update", row: any) {
 export function createRequestTools<DB, Action extends string>(
   drizzle: any,
   relations: Record<string, any>,
-  fields: Fields,
+  setup: Setup,
 ) {
-  const filterOf = (table: string, where: unknown) =>
-    toFilter(fields, table, where)?.clone();
-
-  /**
-   * The filter of a write. `where` is required so a forgotten one can't
-   * change every row; `Filter.always()` opts into that explicitly.
-   */
-  const whereOf = (table: string, write: string, opts: any) => {
-    // null, or a function answering nothing, counts as missing too
-    const filter = toFilter(fields, table, opts?.where);
-    if (filter === undefined) {
-      throw new RumbleError(
-        `${write} on \`${table}\` needs \`where\` (\`where: Filter.always()\` for every row the caller may ${write})`,
-        { code: "BAD_REQUEST" },
-      );
-    }
-
-    return filter;
-  };
-
   const tableTools = (session: Session, table: string) => {
     const find = async (opts: any = {}) =>
       JSON.parse(
         await session.find(
           table,
-          filterOf(table, opts.where),
+          setup.readFilter(table, opts.where),
           opts.limit ?? undefined,
           opts.offset ?? undefined,
           opts.action ?? "read",
@@ -88,17 +66,17 @@ export function createRequestTools<DB, Action extends string>(
       findFirst: async (opts: any = {}) =>
         (await find({ ...opts, limit: 1 }))[0],
       count: async (opts: any = {}) =>
-        session.count(table, filterOf(table, opts.where)),
+        session.count(table, setup.readFilter(table, opts.where)),
       update: async (opts: any) =>
         JSON.parse(
           await session.update(
             table,
-            whereOf(table, "update", opts),
-            JSON.stringify(opts.set),
+            setup.readFilter(table, opts?.where),
+            JSON.stringify(opts?.set ?? {}),
             JSON.stringify(
-              defaultsOf(relations[table].table, "update", opts.set),
+              defaultsOf(relations[table].table, "update", opts?.set),
             ),
-            opts.action ?? "update",
+            opts?.action ?? "update",
           ),
         ),
       insert: async (values: any, opts: any = {}) => {
@@ -120,14 +98,16 @@ export function createRequestTools<DB, Action extends string>(
         JSON.parse(
           await session.delete(
             table,
-            whereOf(table, "delete", opts),
-            opts.action ?? "delete",
+            setup.readFilter(table, opts?.where),
+            opts?.action ?? "delete",
           ),
         ),
     };
   };
 
-  /** `tools` plus the `…OrThrow` variants of its reads and writes. */
+  /**
+   * `tools` plus the `…OrThrow` variants of its reads and writes.
+   */
   const withOrThrow = (table: string, tools: any) => {
     const notFound = (what: string) => {
       throw new RumbleError(`No matching \`${table}\` row to ${what}.`, {
@@ -152,14 +132,20 @@ export function createRequestTools<DB, Action extends string>(
   const abilityTools = (session: Session, table: string) => ({
     filter: (action: string) => session.filter(table, action),
     sql: async (action: string) => {
-      const { sql, params } = await session.abilitySql(table, action);
+      const { strings, values } = await session.abilitySql(table, action);
 
-      return (t?: unknown) =>
-        drizzleSql(sql, params, t ?? relations[table].table);
+      // `sql.param` keeps a list one value, which `sql` would spread
+      return (t: unknown = relations[table].table) =>
+        sql(
+          strings as unknown as TemplateStringsArray,
+          ...values.map((v) => (v === undefined ? t : sql.param(v))),
+        );
     },
   });
 
-  /** Proxies `<table>` to `make(table)`. */
+  /**
+   * Proxies `<table>` to `make(table)`.
+   */
   const perTable = (make: (table: string) => unknown) =>
     new Proxy({} as any, {
       get: (_, table) => (typeof table === "string" ? make(table) : undefined),
@@ -186,7 +172,7 @@ export function createRequestTools<DB, Action extends string>(
           );
         }
 
-        const joined: Transaction = await session.join(pgDriver(client));
+        const joined: Transaction = await session.join(client);
         tx = joined;
         return fn(requestTools(joined.session(), d));
       });

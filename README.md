@@ -50,12 +50,12 @@ const r = await rumble({
   rest: true, // QUERY or GET /api/users, GET /api/user/{id}, /api/openapi.json
 });
 
-r.abilityBuilder.users.allow("read");
-r.abilityBuilder.posts.allow("read").when(({ userId }) => ({
+r.abilities.users.allow("read");
+r.abilities.posts.allow("read").when(({ userId }) => ({
   where: { OR: [{ published: true }, { ownerId: userId }] }, // drizzle's filter object
   columns: ["id", "title", "ownerId"],
 }));
-r.abilityBuilder.posts.filter("read").by(({ entities }) => entities); // app level checks
+r.abilities.posts.filter("read").by(({ entities }) => entities); // app level checks
 
 const User = r.implementObject({
   table: "users",
@@ -187,10 +187,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Status codes:** errors carry a code that REST and MCP answer with:
   `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
   `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
-  400. Throw `new RumbleError("Admins only.", { code: "FORBIDDEN" })` from
-  resolvers (Rust: `Error::forbidden(...)`, `Error::not_found`,
-  `Error::unauthenticated`). A `context` that throws a `RumbleError`
-  answers 401 unless it has another code; any other error is 500.
+  400, `TIMEOUT` 504. From resolvers, throw
+  `new RumbleError("Admins only.", { code: "FORBIDDEN" })` or a class that
+  extends `RumbleError` (Rust: `Error::forbidden(...)`, `Error::not_found`, or
+  any code with `Error::new(...).with_code(ErrorCode::Timeout)`). A `context`
+  that throws a `RumbleError` answers 401 unless it has another code; any
+  other error is 500.
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool; mutations one by
@@ -208,7 +210,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   context function checks the token. `onMcpCall(call, ctx)` sees every tool
   call (`tool`, `arguments`, `outcome`: done, preview or failed) for an
   audit log.
-- **Privacy from AI:** `r.abilityBuilder.users.hideFromAI(["email", "iban"])`
+- **Privacy from AI:** `r.abilities.users.hideFromAI(["email", "iban"])`
   hides columns from AI callers on every row, whatever their rules grant;
   `hideFromAI()` without columns hides the table. Callers over MCP are AI
   callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
@@ -244,9 +246,11 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **One source for the options:** the options that are data (`rest`, `mcp`,
   `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
   in Rust; their TypeScript types, docs included, are generated from it
-  with tsify into the wasm package's `.d.ts`. Only function options
-  (`context`, `isAI`, `onError`, `pubsub`, `otel`, webhook `send`) are
-  written in TypeScript.
+  with tsify into the wasm package's `.d.ts`. So are `onError`, `pubsub`,
+  the webhook options (`JsOptions` in `rumble-wasm`) and the types of the
+  catalog, addresses and MCP calls. TypeScript only holds the options that
+  depend on your own types (`db`, `context`, `isAI`, `actions`,
+  `onMcpCall`) or on a JS library (`otel`, `logger`).
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
   errors reach clients as "Unexpected error." and `onError`. With `otel`
@@ -280,6 +284,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | Before (Pothos and Yoga)                         | Now                                                                                      |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
+| `abilityBuilder.users.allow(...)`                | `abilities.users.allow(...)`                                                             |
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
@@ -417,18 +422,19 @@ UI, bump its version in `package.json`.
 
 Where things live (every Rust module starts with a comment saying what it does):
 
-| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)                    |
-| --------------------- | -------------------------------------------------------------------- | ---------------------------------------- |
-| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`       |
-| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)              |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `abilities.ts`, `filters.ts`             |
-| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `customTypes.ts`, `types.ts`             |
-| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools), `driver.ts` |
-| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                           |
-| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                              |
+| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)              |
+| --------------------- | -------------------------------------------------------------------- | ---------------------------------- |
+| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts` |
+| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)        |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types.ts`, `relationFilters.ts`   |
+| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types.ts`                         |
+| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools)        |
+| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                     |
+| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                        |
 
-The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `builder.rs`,
-`engine.rs`, `filters.rs`.
+The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `setup.rs`,
+`abilities.rs`, `engine.rs`, `filters.rs`. `config.rs` and `grants.rs` read the configs and
+ability answers as users write them.
 
 ## Waiting on Toasty
 

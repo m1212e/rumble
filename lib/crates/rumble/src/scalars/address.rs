@@ -63,14 +63,19 @@ fn data() -> &'static HashMap<String, Country> {
     })
 }
 
-/// An address after `normalize`: trimmed, codes upper-cased, the region
-/// resolved to its code where known.
+/// A checked address: trimmed, codes upper-cased, the region resolved to its
+/// code where known.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(tsify::Tsify))]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedAddress {
+    #[cfg_attr(feature = "ts", tsify(type = "string | null"))]
     pub street_address: Option<String>,
+    #[cfg_attr(feature = "ts", tsify(type = "string | null"))]
     pub locality: Option<String>,
+    #[cfg_attr(feature = "ts", tsify(type = "string | null"))]
     pub region: Option<String>,
+    #[cfg_attr(feature = "ts", tsify(type = "string | null"))]
     pub postal_code: Option<String>,
     pub country_code: String,
 }

@@ -62,7 +62,7 @@ const DDL = `
 async function instance() {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db });
-  r.abilityBuilder.things.allow("read");
+  r.abilities.things.allow("read");
   r.implementObject({ table: "things", refName: "Thing" });
   r.implementQuery({ table: "things" });
   return r;

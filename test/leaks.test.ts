@@ -10,7 +10,7 @@ async function setup(
 ) {
   const { db, data } = await makeSeededDBInstanceForTest();
   const r = await rumble({ db, ...options });
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
 

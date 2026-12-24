@@ -42,7 +42,7 @@ describe("primary keys with a differing database name", () => {
     );
 
     const r = await rumble({ db });
-    r.abilityBuilder.accounts.allow("read");
+    r.abilities.accounts.allow("read");
     r.implementObject({ table: "accounts" });
     r.implementQuery({ table: "accounts" });
 
@@ -84,7 +84,7 @@ describe("schemas containing views without a primary key", () => {
   test("building abilities and executing a query does not throw", async () => {
     const db = await makeDBForTest(ddl, relations);
     const r = await rumble({ db });
-    r.abilityBuilder.things.allow(["read"]);
+    r.abilities.things.allow(["read"]);
     r.implementObject({ table: "things" });
     r.implementQuery({ table: "things" });
 
@@ -97,10 +97,10 @@ describe("schemas containing views without a primary key", () => {
     expect(result.data.things).toEqual([{ id: "a", quantity: 3 }]);
   });
 
-  test("the view is excluded from the ability builder", async () => {
+  test("the view is excluded from the abilities", async () => {
     const db = await makeDBForTest(ddl, relations);
     const r = await rumble({ db });
-    expect(Object.keys(r.abilityBuilder)).toContain("things");
-    expect(Object.keys(r.abilityBuilder)).not.toContain("thingsView");
+    expect(Object.keys(r.abilities)).toContain("things");
+    expect(Object.keys(r.abilities)).not.toContain("thingsView");
   });
 });

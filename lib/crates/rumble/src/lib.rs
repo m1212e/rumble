@@ -79,7 +79,7 @@ internal! { use abilities::{AppFilter, FilterRows, Registry, Rule, RuleId}; }
 pub use async_graphql;
 
 internal! { use catalog::Catalog; }
-pub use error::Error;
+pub use error::{Error, ErrorCode};
 pub use fields::{Args, Id, InputType, OutputType, Raw};
 pub use graphql::{Limits, Search};
 

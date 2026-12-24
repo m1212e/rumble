@@ -2,16 +2,20 @@
 // and over WebSockets.
 
 import type { Engine, Listener } from "#wasm";
-import { readBody, tooLarge } from "./body";
+import type { ContextExtra } from "./options";
 
-/** A GraphQL operation to run, as sent over HTTP. */
+/**
+ * A GraphQL operation to run, as sent over HTTP.
+ */
 export type GraphQLRequest = {
   query: string;
   variables?: Record<string, unknown> | null;
   operationName?: string | null;
 };
 
-/** The result of a GraphQL operation. */
+/**
+ * The result of a GraphQL operation.
+ */
 export type GraphQLResponse = {
   data?: any;
   errors?: {
@@ -19,27 +23,25 @@ export type GraphQLResponse = {
     path?: (string | number)[];
     locations?: unknown;
 
-    /** Holds the error `code`; check it to tell kinds of errors apart. */
+    /**
+     * Holds the error `code`; check it to tell kinds of errors apart.
+     */
     extensions?: Record<string, unknown>;
   }[];
 };
 
-/** The WebSocket subprotocol to accept when you upgrade a connection. */
+/**
+ * The WebSocket subprotocol to accept when you upgrade a connection.
+ */
 export const WEBSOCKET_PROTOCOL = "graphql-transport-ws";
 
-/** What we use of a crossws `Peer`, so crossws stays optional. */
+/**
+ * What we use of a crossws `Peer`, so crossws stays optional.
+ */
 type WebSocketPeer = {
   request?: Request;
   send(data: string): unknown;
   close(code?: number, reason?: string): void;
-};
-
-type ContextExtra<Event> = {
-  event?: Event;
-  connectionParams?: Record<string, unknown>;
-
-  /** The request came over MCP: an AI agent calls. */
-  mcp?: boolean;
 };
 
 /**
@@ -103,27 +105,11 @@ export function createTransport<Ctx, Event>(
 
   async function handle(request: Request, event?: Event): Promise<Response> {
     const e = engine();
-    const headers = [...request.headers].flat();
-    const body =
-      request.method === "GET" || request.method === "HEAD"
-        ? ""
-        : await readBody(request, e.maxBodyBytes());
-
-    if (body === undefined) {
-      return tooLarge(e.maxBodyBytes()!);
-    }
-
     const mcp = e.isMcpUrl(request.url);
     const context = () =>
       makeContext(request, mcp ? { mcp, event } : { event });
 
-    const res = await e.handle(
-      request.method,
-      request.url,
-      headers,
-      body,
-      context,
-    );
+    const res = await e.handle(request, context);
 
     if (res.events) {
       // a subscription: server-sent events until the client goes away
@@ -182,7 +168,9 @@ export function createTransport<Ctx, Event>(
     };
   }
 
-  /** Connects a peer to the engine, unless another site's page opened it. */
+  /**
+   * Connects a peer to the engine, unless another site's page opened it.
+   */
   function connect(peer: WebSocketPeer) {
     const e = engine();
     const { request } = peer;

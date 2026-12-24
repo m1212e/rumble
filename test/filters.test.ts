@@ -23,8 +23,8 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("allow simple read with helper implementation and applied filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.users.filter(["read"]).by(({ entities }) => entities);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.users.filter(["read"]).by(({ entities }) => entities);
 
     const { executor } = build();
     const r = await executor({
@@ -49,9 +49,9 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out one on application level filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities: _entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities: _entities }) => {
       return [];
     });
 
@@ -71,9 +71,9 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out everything on application level filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities: _entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities: _entities }) => {
       return [];
     });
 
@@ -93,9 +93,9 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out some on application level filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities }) => {
       return entities.slice(3);
     });
 
@@ -115,10 +115,10 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out related on application level filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.posts.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.posts.allow(["read"]);
 
-    rumble.abilityBuilder.posts.filter("read").by(({ entities: _entities }) => {
+    rumble.abilities.posts.filter("read").by(({ entities: _entities }) => {
       return [];
     });
 
@@ -147,9 +147,9 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("nullable one relation without a related row resolves to null", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.posts.allow(["read"]);
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => entities);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.posts.allow(["read"]);
+    rumble.abilities.users.filter("read").by(({ entities }) => entities);
 
     await db
       .update(schema.posts)
@@ -179,11 +179,11 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("batches application level filter calls across sibling relations into a single invocation", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.posts.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.posts.allow(["read"]);
 
     const filter = mock(({ entities }: { entities: any[] }) => entities);
-    rumble.abilityBuilder.posts.filter("read").by(filter);
+    rumble.abilities.posts.filter("read").by(filter);
 
     const { executor } = build();
     const r = await executor({
@@ -207,13 +207,13 @@ describe("test rumble abilities and filters", async () => {
 
   // TODO
   // test("filter out some related on application level filters with applied ability", async () => {
-  //   rumble.abilityBuilder.users.allow(["read"]);
-  //   // rumble.abilityBuilder.posts.allow(["read"]).when({
+  //   rumble.abilities.users.allow(["read"]);
+  //   // rumble.abilities.posts.allow(["read"]).when({
   //   //   where: {
   //   //     id: data.users[0].id,
   //   //   },
   //   // });
-  //   rumble.abilityBuilder.posts.filter("read").by(({ entities }) => {
+  //   rumble.abilities.posts.filter("read").by(({ entities }) => {
   //     return entities.slice(0, 3);
   //   });
 
@@ -245,9 +245,9 @@ describe("test rumble abilities and filters", async () => {
   // });
 
   test("ensure presence of non requested fields on entity in filter", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities }) => {
       for (const e of entities) {
         expect(e).toHaveProperty("email");
         expect(e).toHaveProperty("firstName");
@@ -273,13 +273,13 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out some on multiple application level filters", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities }) => {
       return entities.slice(0, 10);
     });
 
-    rumble.abilityBuilder.users.filter("read").by(({ entities }) => {
+    rumble.abilities.users.filter("read").by(({ entities }) => {
       return entities.slice(10, 20);
     });
 
@@ -299,7 +299,7 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out some on multiple application level filters with duplicates", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const f1 = mock(({ entities }) => {
       return entities.slice(0, 10);
@@ -309,8 +309,8 @@ describe("test rumble abilities and filters", async () => {
       return entities.slice(0, 10);
     });
 
-    rumble.abilityBuilder.users.filter("read").by(f1);
-    rumble.abilityBuilder.users.filter("read").by(f2);
+    rumble.abilities.users.filter("read").by(f1);
+    rumble.abilities.users.filter("read").by(f2);
 
     const { executor } = build();
     const r = await executor({
@@ -331,7 +331,7 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter out with prefetch", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     let ctxRef: any;
     let prefetchResultRef: any;
@@ -347,7 +347,7 @@ describe("test rumble abilities and filters", async () => {
       return prefetchResultRef;
     });
 
-    rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
+    rumble.abilities.users.filter("read").prefetch(prefetch).by(filter);
 
     const { executor } = build();
     const r = await executor({
@@ -368,13 +368,13 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("filter function throw", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const filter = mock(async () => {
       throw new Error("Filter error");
     });
 
-    rumble.abilityBuilder.users.filter("read").by(filter);
+    rumble.abilities.users.filter("read").by(filter);
 
     const { executor } = build();
     const r = await executor({
@@ -392,7 +392,7 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("prefetch throw", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const filter = mock(async () => {
       throw new Error("Filter error");
@@ -402,7 +402,7 @@ describe("test rumble abilities and filters", async () => {
       throw new Error("Filter error");
     });
 
-    rumble.abilityBuilder.users.filter("read").prefetch(prefetch).by(filter);
+    rumble.abilities.users.filter("read").prefetch(prefetch).by(filter);
 
     const { executor } = build();
     const r = await executor({
@@ -421,14 +421,14 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("prefetch throw without entities to filter is not an unhandled rejection", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
-    rumble.abilityBuilder.posts.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
+    rumble.abilities.posts.allow(["read"]);
 
     const prefetch = mock(async () => {
       throw new Error("Prefetch error");
     });
 
-    rumble.abilityBuilder.users
+    rumble.abilities.users
       .filter("read")
       .prefetch(prefetch)
       .by(({ entities }) => entities);
@@ -468,18 +468,18 @@ describe("test rumble abilities and filters", async () => {
   });
 
   test("nested prefetching", async () => {
-    rumble.abilityBuilder.users.allow(["read"]);
+    rumble.abilities.users.allow(["read"]);
 
     const prefetch = mock(async () => {
       return {};
     });
 
-    rumble.abilityBuilder.users
+    rumble.abilities.users
       .filter(["read"])
       .prefetch(prefetch)
       .by(({ entities }) => entities);
 
-    rumble.abilityBuilder.posts
+    rumble.abilities.posts
       .filter(["read"])
       .prefetch(prefetch)
       .by(({ entities }) => entities);
@@ -511,16 +511,14 @@ describe("test rumble abilities and filters", async () => {
   // in some drizzle-orm versions before EmptyFilter handling was added.
   describe("unrestricted ability + application-level filter only", () => {
     test("three levels of nested relations resolve without a query-building error", async () => {
-      rumble.abilityBuilder.users.allow(["read"]);
-      rumble.abilityBuilder.posts.allow(["read"]);
-      rumble.abilityBuilder.comments.allow(["read"]);
+      rumble.abilities.users.allow(["read"]);
+      rumble.abilities.posts.allow(["read"]);
+      rumble.abilities.comments.allow(["read"]);
 
-      rumble.abilityBuilder.users.filter("read").by(({ entities }) => entities);
-      rumble.abilityBuilder.posts.filter("read").by(({ entities }) => entities);
+      rumble.abilities.users.filter("read").by(({ entities }) => entities);
+      rumble.abilities.posts.filter("read").by(({ entities }) => entities);
 
-      rumble.abilityBuilder.comments
-        .filter("read")
-        .by(({ entities }) => entities);
+      rumble.abilities.comments.filter("read").by(({ entities }) => entities);
 
       const { executor } = build();
       const r = await executor({
@@ -544,16 +542,14 @@ describe("test rumble abilities and filters", async () => {
     });
 
     test("mutation returning nested relations resolves without a query-building error", async () => {
-      rumble.abilityBuilder.users.allow(["read", "update"]);
-      rumble.abilityBuilder.posts.allow(["read"]);
-      rumble.abilityBuilder.comments.allow(["read"]);
+      rumble.abilities.users.allow(["read", "update"]);
+      rumble.abilities.posts.allow(["read"]);
+      rumble.abilities.comments.allow(["read"]);
 
-      rumble.abilityBuilder.users.filter("read").by(({ entities }) => entities);
-      rumble.abilityBuilder.posts.filter("read").by(({ entities }) => entities);
+      rumble.abilities.users.filter("read").by(({ entities }) => entities);
+      rumble.abilities.posts.filter("read").by(({ entities }) => entities);
 
-      rumble.abilityBuilder.comments
-        .filter("read")
-        .by(({ entities }) => entities);
+      rumble.abilities.comments.filter("read").by(({ entities }) => entities);
 
       const { executor } = build();
       const r = await executor({

@@ -1,25 +1,15 @@
 // Shares changes between server instances so subscriptions on one instance
 // see writes made on another. A single instance needs none of this.
 
-/**
- * Shares changes between server instances, so subscriptions see writes made
- * on any instance. Use `postgresPubSub` or `redisPubSub`, or implement it
- * for another broker.
- *
- * `subscribe` returns a function that stops listening.
- */
-export type PubSub = {
-  publish(message: string): void | Promise<void>;
-  subscribe(
-    onMessage: (message: string) => void,
-  ): (() => void) | Promise<() => void> | void;
-};
+import type { PubSub } from "#wasm";
 
 const DEFAULT_CHANNEL = "rumble_changes";
 
 type PgNotification = { channel: string; payload?: string };
 
-/** Minimal node-postgres shapes, so `pg` stays optional. */
+/**
+ * Minimal node-postgres shapes, so `pg` stays optional.
+ */
 type PgClient = {
   query(text: string, values?: unknown[]): Promise<unknown>;
   on(event: "notification", listener: (msg: PgNotification) => void): unknown;
@@ -79,7 +69,9 @@ export function postgresPubSub(
   };
 }
 
-/** node-redis (v4+) or ioredis clients. */
+/**
+ * node-redis (v4+) or ioredis clients.
+ */
 type RedisClient = {
   publish(channel: string, message: string): unknown;
   subscribe(

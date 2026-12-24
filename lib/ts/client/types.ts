@@ -90,7 +90,9 @@ export type ObjectFieldSelection<O> = RequireAtLeastOneFieldSet<{
       boolean;
 }>;
 
-/** The result type of a selection, plus `IdField` where the type has it. */
+/**
+ * The result type of a selection, plus `IdField` where the type has it.
+ */
 export type ApplySelection<
   Object,
   Selection,
@@ -119,7 +121,9 @@ export type ApplySelection<
  */
 export type Unsubscriber = (() => void) & { unsubscribe: () => void };
 
-/** A value to subscribe to for updates. Works as a Svelte store. */
+/**
+ * A value to subscribe to for updates. Works as a Svelte store.
+ */
 export type Subscribeable<Data> = {
   subscribe: (subscription: (value: Data) => void) => Unsubscriber;
 };

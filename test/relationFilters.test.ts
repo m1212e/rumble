@@ -51,8 +51,8 @@ async function setup() {
   );
 
   const r = await rumble({ db });
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.posts.allow(["read", "update"]);
+  r.abilities.users.allow("read");
+  r.abilities.posts.allow(["read", "update"]);
 
   const User = r.implementObject({ table: "users" });
   const Post = r.implementObject({ table: "posts" });
@@ -163,8 +163,8 @@ describe("relations with a `where`", async () => {
   test("filters in code match by matching rows", async () => {
     let probe: [table: "users" | "posts", where: any];
     const own = await rumble({ db });
-    own.abilityBuilder.users.allow("read");
-    own.abilityBuilder.posts.allow("read");
+    own.abilities.users.allow("read");
+    own.abilities.posts.allow("read");
 
     own.queryField("probe", {
       type: ["String"],
@@ -287,7 +287,7 @@ test("a one-to-one over a shared primary key works both ways", async () => {
 
   const r = await rumble({ db });
   for (const table of ["people", "profiles"] as const) {
-    r.abilityBuilder[table].allow("read");
+    r.abilities[table].allow("read");
     r.implementObject({ table });
     r.implementQuery({ table });
   }

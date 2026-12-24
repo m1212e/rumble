@@ -10,8 +10,8 @@ describe("verify where filter alignment fixes", async () => {
     data.users.at(0)?.id,
   );
 
-  rumble.abilityBuilder.users.allow(["read"]);
-  rumble.abilityBuilder.users.filter(["read"]).by(({ entities }) => entities);
+  rumble.abilities.users.allow(["read"]);
+  rumble.abilities.users.filter(["read"]).by(({ entities }) => entities);
 
   const { executor } = build();
 

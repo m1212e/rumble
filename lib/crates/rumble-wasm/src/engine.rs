@@ -1,5 +1,7 @@
 //! The built engine, sessions, transactions and running subscriptions.
 
+use wasm_bindgen_futures::JsFuture;
+
 use super::*;
 
 #[wasm_bindgen]
@@ -20,19 +22,13 @@ impl Engine {
         self.inner.sdl()
     }
 
-    /// Whether a URL addresses the MCP endpoint.
     /// Whether a browser at `origin` may open a WebSocket (see the Rust docs).
     #[wasm_bindgen(js_name = websocketOriginAllowed)]
     pub fn websocket_origin_allowed(&self, origin: Option<String>, host: Option<String>) -> bool {
         self.inner.websocket_origin_allowed(origin.as_deref(), host.as_deref())
     }
 
-    /// The largest request body accepted, in bytes.
-    #[wasm_bindgen(js_name = maxBodyBytes)]
-    pub fn max_body_bytes(&self) -> Option<f64> {
-        self.inner.limits().max_body_bytes.map(|n| n as f64)
-    }
-
+    /// Whether a URL addresses the MCP endpoint.
     #[wasm_bindgen(js_name = isMcpUrl)]
     pub fn is_mcp_url(&self, url: &str) -> bool {
         self.inner.http_config().mcp.as_ref().is_some_and(|m| rumble::mcp::is_mcp_path(m, url))
@@ -45,63 +41,59 @@ impl Engine {
     }
 
     /// Answers a GraphQL over HTTP request; resolves to `{ status, headers, body }`.
-    /// `context(request)` builds the request context, it may return a promise.
-    pub fn handle(
-        &self,
-        method: String,
-        url: String,
-        headers: Vec<String>,
-        body: String,
-        context: Function,
-    ) -> Promise {
+    /// `context()` builds the request context, it may return a promise.
+    pub fn handle(&self, request: web_sys::Request, context: Function) -> Promise {
         let engine = self.inner.clone();
+        let max_body = engine.limits().max_body_bytes;
 
-        runtime::spawn(async move {
-            let request = rumble::HttpRequest {
-                method,
-                url,
-                headers: headers.chunks(2).map(|p| (p[0].clone(), p.get(1).cloned().unwrap_or_default())).collect(),
-                body: body.into_bytes(),
-            };
+        let answer = |request| {
+            runtime::spawn(async move {
+                let context = Arc::new(SendWrapper::new(context));
+                let response = engine
+                    .handle(request, move |_| {
+                        let context = context.clone();
 
-            let context = Arc::new(SendWrapper::new(context));
-            let response = engine
-                .handle(request, move |_| {
-                    let context = context.clone();
+                        SendWrapper::new(async move {
+                            let value = context.call0(&JsValue::NULL).map_err(js_error)?;
+                            let value = match value.dyn_into::<Promise>() {
+                                Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
+                                Err(v) => v,
+                            };
 
-                    SendWrapper::new(async move {
-                        let value = context.call0(&JsValue::NULL).map_err(js_error)?;
-                        let value = match value.dyn_into::<Promise>() {
-                            Ok(p) => runtime::await_js(p).await.map_err(js_error)?,
-                            Err(v) => v,
-                        };
-
-                        Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+                            Ok(Arc::new(SendWrapper::new(value)) as rumble::Ctx)
+                        })
                     })
-                })
-                .await;
+                    .await;
 
-            let out = js_sys::Object::new();
-            Reflect::set(&out, &"status".into(), &JsValue::from(response.status))?;
+                let out = js_sys::Object::new();
+                Reflect::set(&out, &"status".into(), &JsValue::from(response.status))?;
 
-            let headers = Array::new();
-            for (k, v) in response.headers {
-                headers.push(&Array::of2(&k.into(), &v.into()));
-            }
-
-            Reflect::set(&out, &"headers".into(), &headers)?;
-
-            match response.body {
-                rumble::Body::Bytes(bytes) => {
-                    Reflect::set(&out, &"body".into(), &js_sys::Uint8Array::from(&bytes[..]).into())?;
+                let headers = Array::new();
+                for (k, v) in response.headers {
+                    headers.push(&Array::of2(&k.into(), &v.into()));
                 }
-                rumble::Body::Stream(events) => {
-                    let events = events.map(|chunk| String::from_utf8_lossy(&chunk).into_owned()).boxed();
-                    Reflect::set(&out, &"events".into(), &Listener::new(events).into())?;
-                }
-            }
 
-            Ok(out.into())
+                Reflect::set(&out, &"headers".into(), &headers)?;
+
+                match response.body {
+                    rumble::Body::Bytes(bytes) => {
+                        Reflect::set(&out, &"body".into(), &js_sys::Uint8Array::from(&bytes[..]).into())?;
+                    }
+                    rumble::Body::Stream(events) => {
+                        let events = events.map(|chunk| String::from_utf8_lossy(&chunk).into_owned()).boxed();
+                        Reflect::set(&out, &"events".into(), &Listener::new(events).into())?;
+                    }
+                }
+
+                Ok(out.into())
+            })
+        };
+
+        // the client may send slowly: the runtime starts once the body is
+        // here, as it would busy-wait for it
+        wasm_bindgen_futures::future_to_promise(async move {
+            let request = http_request(&request, max_body).await?;
+            JsFuture::from(answer(request)).await
         })
     }
 
@@ -259,32 +251,41 @@ impl Session {
     }
 
     /// The caller's `action` ability on `model` as SQL for the host's own
-    /// queries: `{ sql, params }`, the row's columns written
-    /// `__rumble_table__."column"` (the host puts its table there).
-    #[wasm_bindgen(js_name = abilitySql)]
+    /// queries: the arguments of a template tag like Drizzle's `sql`. An
+    /// `undefined` value stands for the host's table.
+    #[wasm_bindgen(
+        js_name = abilitySql,
+        unchecked_return_type = "Promise<{ strings: string[]; values: unknown[] }>"
+    )]
     pub fn ability_sql(&self, model: String, action: String) -> Promise {
         let s = self.inner.clone();
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let (sql, params) = s.ability_sql(id, &action, TABLE_MARKER).await.map_err(rumble_err)?;
-            let sql = driver::cast_params(&sql, &params);
-            let out = js_sys::Object::new();
-            Reflect::set(&out, &"sql".into(), &sql.into())?;
+            let sql = format!("({})", driver::cast_params(&sql, &params));
+            let (strings, holes) = template(&sql);
+            let strings: Array = strings.into_iter().map(JsValue::from).collect();
+            let values: Array = holes
+                .into_iter()
+                .map(|hole| hole.map_or(JsValue::UNDEFINED, |n| driver::param(&params[n - 1].value)))
+                .collect();
 
-            let values: Array = params.iter().map(|p| driver::param(&p.value)).collect();
-            Reflect::set(&out, &"params".into(), &values)?;
+            let out = js_sys::Object::new();
+            Reflect::set(&out, &"strings".into(), &strings)?;
+            Reflect::set(&out, &"values".into(), &values)?;
             Ok(out.into())
         })
     }
 
-    /// Joins the transaction open on `driver` (a driver over one
-    /// connection): the session's statements run there.
-    pub fn join(&self, driver: JsValue) -> Promise {
+    /// Joins the transaction open on `client`, a node-postgres connection: the
+    /// session's statements run there.
+    pub fn join(&self, client: JsValue) -> Promise {
         let s = self.inner.clone();
+        let client = driver::Client::Connection(client.unchecked_into());
 
         runtime::spawn(async move {
-            let tx = s.join(driver::JsDriver::new(driver)).await.map_err(rumble_err)?;
+            let tx = s.join(driver::JsDriver::new(client)).await.map_err(rumble_err)?;
             Ok(Transaction { inner: Some(tx) }.into())
         })
     }
@@ -333,12 +334,19 @@ impl Session {
     /// Updates the rows matching `filter` the caller may `action`; resolves
     /// to the updated rows as a JSON string.
     /// `defaults` are values the app fills in, which the caller needs no right to set.
-    pub fn update(&self, model: String, filter: &Filter, set: String, defaults: String, action: String) -> Promise {
+    pub fn update(
+        &self,
+        model: String,
+        filter: Option<Filter>,
+        set: String,
+        defaults: String,
+        action: String,
+    ) -> Promise {
         let s = self.inner.clone();
-        let filter = filter.expr.clone();
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
+            let filter = write_filter(filter, &model, "update")?;
             let set: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&set).map_err(err)?;
             let defaults = serde_json::from_str(&defaults).map_err(err)?;
             let rows = s.update_with_defaults(id, filter, &set, &defaults, &action).await.map_err(rumble_err)?;
@@ -361,20 +369,114 @@ impl Session {
     }
 
     /// Deletes the matching rows the caller may `action`; resolves to them as they were.
-    pub fn delete(&self, model: String, filter: &Filter, action: String) -> Promise {
+    pub fn delete(&self, model: String, filter: Option<Filter>, action: String) -> Promise {
         let s = self.inner.clone();
-        let filter = filter.expr.clone();
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
+            let filter = write_filter(filter, &model, "delete")?;
             let rows = s.delete(id, filter, &action).await.map_err(rumble_err)?;
             Ok(JsValue::from_str(&serde_json::Value::Array(rows).to_string()))
         })
     }
 }
 
+/// Reads a fetch `Request`. Of a body larger than `max` it reads only enough
+/// for the engine to refuse it, so a huge upload doesn't fill the memory.
+async fn http_request(request: &web_sys::Request, max: Option<usize>) -> Result<rumble::HttpRequest, JsValue> {
+    let headers = Array::from(&request.headers())
+        .iter()
+        .map(|pair| {
+            let pair: Array = pair.unchecked_into();
+            (pair.get(0).as_string().unwrap_or_default(), pair.get(1).as_string().unwrap_or_default())
+        })
+        .collect();
+
+    let mut out = rumble::HttpRequest { method: request.method(), url: request.url(), headers, body: vec![] };
+
+    let max = max.unwrap_or(usize::MAX);
+    let declared = out.header("content-length").and_then(|l| l.trim().parse::<usize>().ok());
+    if matches!(out.method.as_str(), "GET" | "HEAD") || declared.is_some_and(|l| l > max) {
+        return Ok(out);
+    }
+
+    if let Some(stream) = request.body() {
+        let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+
+        loop {
+            let chunk = JsFuture::from(reader.read()).await?;
+            if Reflect::get(&chunk, &"done".into())?.is_truthy() {
+                break;
+            }
+
+            let chunk: js_sys::Uint8Array = Reflect::get(&chunk, &"value".into())?.dyn_into()?;
+            out.body.extend(chunk.to_vec());
+
+            if out.body.len() > max {
+                let _ = JsFuture::from(reader.cancel()).await;
+                break;
+            }
+        }
+    }
+
+    // some clients send a byte order mark, which JSON doesn't allow
+    if out.body.starts_with(b"\xEF\xBB\xBF") {
+        out.body.drain(..3);
+    }
+
+    Ok(out)
+}
+
+/// The filter of a write. It is required, so a forgotten one can't change
+/// every row; `Filter.always()` opts into that.
+fn write_filter(filter: Option<Filter>, table: &str, write: &str) -> Result<Expr, JsValue> {
+    filter.map(|f| f.expr).ok_or_else(|| {
+        rumble_err(rumble::Error::bad_request(format!(
+            "{write} on `{table}` needs `where` (`where: Filter.always()` for every row the caller may {write})"
+        )))
+    })
+}
+
 /// Where [`Session::ability_sql`] leaves the table for the host.
 const TABLE_MARKER: &str = "__rumble_table__";
+
+/// Cuts `sql` at its parameters and table markers: the text around them, and
+/// for each cut the number of the parameter, or nothing for the table.
+fn template(sql: &str) -> (Vec<&str>, Vec<Option<usize>>) {
+    let (mut strings, mut holes) = (vec![], vec![]);
+    let (mut at, mut start, mut quote) = (0, 0, None);
+    while let Some(c) = sql[at..].chars().next() {
+        let rest = &sql[at..];
+        let hole = if quote.is_some() {
+            None
+        } else if rest.starts_with(TABLE_MARKER) {
+            Some((TABLE_MARKER.len(), None))
+        } else {
+            rest.strip_prefix('$').and_then(|n| {
+                let digits = n.len() - n.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                Some((1 + digits, Some(n[..digits].parse().ok()?)))
+            })
+        };
+
+        if let Some((length, value)) = hole {
+            strings.push(&sql[start..at]);
+            holes.push(value);
+            at += length;
+            start = at;
+            continue;
+        }
+
+        // names and strings may contain what looks like a parameter
+        if matches!(c, '"' | '\'') && quote.is_none_or(|q| q == c) {
+            quote = if quote.is_none() { Some(c) } else { None };
+        }
+
+        at += c.len_utf8();
+    }
+
+    strings.push(&sql[start..]);
+    (strings, holes)
+}
 
 /// A transaction the host opened, joined by the engine.
 #[wasm_bindgen]
@@ -508,5 +610,26 @@ impl WsConnection {
         self.tx.close_channel();
         self.abort.abort();
         runtime::pump();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_is_cut_at_parameters_and_tables() {
+        assert_eq!(
+            template(r#"(__rumble_table__."a" = $1::int4 AND $12)"#),
+            (vec!["(", r#"."a" = "#, "::int4 AND ", ")"], vec![None, Some(1), Some(12)])
+        );
+
+        assert_eq!(template("(FALSE)"), (vec!["(FALSE)"], vec![]));
+
+        // inside quotes
+        assert_eq!(
+            template(r#"__rumble_table__."it's $1" = 'say "$2" ö' || $3"#),
+            (vec!["", r#"."it's $1" = 'say "$2" ö' || "#, ""], vec![None, Some(3)])
+        );
     }
 }

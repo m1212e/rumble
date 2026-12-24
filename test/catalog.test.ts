@@ -1,5 +1,6 @@
-// The catalog the engine builds its models from, read off a drizzle schema
-// and its relations; and the schema checks rumble() makes at setup.
+// The catalog read off a drizzle schema and its relations (what the engine
+// makes of it is tested in Rust, tests/catalog.rs); and the schema checks
+// rumble() makes at setup.
 import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
@@ -39,39 +40,34 @@ describe("columns", () => {
     level: level(),
   });
 
-  const { catalog, columns } = catalogFromDrizzle(
-    defineRelations({ things }, () => ({})),
-  );
+  const catalog = catalogFromDrizzle(defineRelations({ things }, () => ({})));
 
   test("a model per table, named by its key", () => {
     expect(catalog.models.map((m) => [m.name, m.table, m.schema])).toEqual([
       ["things", "things_table", undefined],
     ]);
-
-    expect(columns.things!.primaryKey).toEqual(["id"]);
-    expect(columns.things!.columns).toContain("displayName");
   });
 
-  test("SQL types map to the engine's, unknown ones pass as they are", () => {
+  test("SQL types come in lower case, without their parameters", () => {
     const types = Object.fromEntries(
       model(catalog, "things").fields.map((f: any) => [f.name, f.type]),
     );
 
     expect(types).toEqual({
-      id: "i32",
-      big: "i64",
-      displayName: "string",
-      flag: "bool",
-      small: "i16",
-      smallAuto: "i16",
-      legacy: "string",
-      ratio: "f32",
-      precise: "f64",
-      code: "string",
+      id: "serial",
+      big: "bigserial",
+      displayName: "varchar",
+      flag: "boolean",
+      small: "smallint",
+      smallAuto: "smallserial",
+      legacy: "character varying",
+      ratio: "real",
+      precise: "double precision",
+      code: "char",
       price: "numeric",
-      at: "timestamptz",
+      at: "timestamp with time zone",
       localAt: "timestamp",
-      tags: "string[]",
+      tags: "text[]",
       mood: "mood",
       moods: "mood[]",
       level: "app.level",
@@ -96,67 +92,18 @@ describe("columns", () => {
     expect(field(catalog, "things", "flag").nullable).toBe(true);
   });
 
-  test("enums carry a GraphQL name and their values", () => {
-    expect(field(catalog, "things", "mood").enum).toEqual({
-      name: "MoodEnum",
-      values: ["sad", "happy"],
-    });
-
-    expect(field(catalog, "things", "moods").enum).toEqual({
-      name: "MoodEnum",
-      values: ["sad", "happy"],
-    });
-
-    expect(field(catalog, "things", "level").enum).toEqual({
-      name: "LevelEnum",
-      values: ["low", "high"],
-    });
-  });
-
-  test("enums of the same name in different schemas get names of their own", () => {
-    const other = pg.pgEnum("level", ["on", "off"]);
-    const both = pg.pgTable("both", {
-      id: pg.text().primaryKey(),
-      plain: other(),
-      scoped: level(),
-      list: level().array(),
-      mood: mood(),
-    });
-
-    const { catalog } = catalogFromDrizzle(
-      defineRelations({ both }, () => ({})),
-    );
-
-    const names = ["plain", "scoped", "list", "mood"].map(
-      (f) => field(catalog, "both", f).enum.name,
-    );
-
-    expect(names).toEqual([
-      "LevelEnum",
-      "AppLevelEnum",
-      "AppLevelEnum",
-      "MoodEnum",
-    ]);
-  });
-
-  test("enums that can't get names of their own are refused", () => {
-    const one = pg.pgEnum("same_name", ["a"]);
-    const two = pg.pgEnum("sameName", ["b"]);
-    const t = pg.pgTable("t", {
-      id: pg.text().primaryKey(),
-      a: one(),
-      b: two(),
-    });
-
-    expect(() =>
-      catalogFromDrizzle(defineRelations({ t }, () => ({}))),
-    ).toThrow('"same_name" and "sameName" would share the GraphQL name');
+  test("enums carry their values", () => {
+    const values = (f: string) => field(catalog, "things", f).enum.values;
+    expect(values("mood")).toEqual(["sad", "happy"]);
+    expect(values("moods")).toEqual(["sad", "happy"]);
+    expect(values("level")).toEqual(["low", "high"]);
+    expect(field(catalog, "things", "flag").enum).toBeUndefined();
   });
 
   test("a table in a pgSchema names its schema", () => {
     const scoped = app.table("scoped", { id: pg.text().primaryKey() });
     const out = catalogFromDrizzle(defineRelations({ scoped }, () => ({})));
-    expect(out.catalog.models[0]).toMatchObject({
+    expect(out.models[0]).toMatchObject({
       table: "scoped",
       schema: "app",
     });
@@ -170,26 +117,9 @@ describe("columns", () => {
     );
 
     const out = catalogFromDrizzle(defineRelations({ pairs }, () => ({})));
-    expect(out.columns.pairs!.primaryKey).toEqual(["a", "b"]);
-    expect(field(out.catalog, "pairs", "note").primaryKey).toBe(false);
-  });
-
-  test("a table without a primary key is refused", () => {
-    const loose = pg.pgTable("loose", { name: pg.text() });
-    expect(() =>
-      catalogFromDrizzle(defineRelations({ loose }, () => ({}))),
-    ).toThrow(new RumbleError('table "loose" has no primary key'));
-  });
-
-  test("arrays of more than one dimension are refused", () => {
-    const grid = pg.pgTable("grid", {
-      id: pg.text().primaryKey(),
-      cells: pg.integer().array("[][]"),
-    });
-
-    expect(() =>
-      catalogFromDrizzle(defineRelations({ grid }, () => ({}))),
-    ).toThrow("has 2 dimensions; only one is supported");
+    expect(field(out, "pairs", "a").primaryKey).toBe(true);
+    expect(field(out, "pairs", "b").primaryKey).toBe(true);
+    expect(field(out, "pairs", "note").primaryKey).toBe(false);
   });
 
   test("views are left out", () => {
@@ -201,8 +131,7 @@ describe("columns", () => {
       defineRelations({ things, view }, () => ({})),
     );
 
-    expect(out.catalog.models.map((m) => m.name)).toEqual(["things"]);
-    expect(Object.keys(out.columns)).toEqual(["things"]);
+    expect(out.models.map((m) => m.name)).toEqual(["things"]);
   });
 });
 
@@ -223,134 +152,68 @@ describe("relations", () => {
     userId: pg.text(),
   });
 
-  const { catalog } = catalogFromDrizzle(
-    defineRelations({ users, profiles, posts, notes }, (r) => ({
-      users: {
-        posts: r.many.posts({ from: r.users.id, to: r.posts.authorId }),
-        // from the key to a non key: a has-one
-        profile: r.one.profiles({ from: r.users.id, to: r.profiles.userId }),
-        // no `one` back from notes
-        notes: r.many.notes({ from: r.users.id, to: r.notes.userId }),
-      },
-      posts: {
-        author: r.one.users({ from: r.posts.authorId, to: r.users.id }),
-      },
-    })),
-  );
-
-  test("a `one` over a foreign key belongs to its target", () => {
-    expect(field(catalog, "posts", "author")).toEqual({
-      name: "author",
-      belongsTo: { target: "users", key: "authorId", references: "id" },
-    });
-  });
-
-  test("a `many` pairs with the `one` pointing back", () => {
-    expect(field(catalog, "users", "posts")).toEqual({
-      name: "posts",
-      hasMany: { target: "posts", pair: "author" },
-    });
-  });
-
-  test("a `many` without a `one` back gets a hidden one on its target", () => {
-    expect(field(catalog, "users", "notes")).toEqual({
-      name: "notes",
-      hasMany: { target: "notes", pair: "__users_notes" },
-    });
-
-    expect(field(catalog, "notes", "__users_notes")).toEqual({
-      name: "__users_notes",
-      belongsTo: { target: "users", key: "userId", references: "id" },
-    });
-  });
-
-  test("a `one` from a primary key to a non key is a has-one", () => {
-    expect(field(catalog, "users", "profile")).toEqual({
-      name: "profile",
-      hasOne: { target: "profiles", pair: "__users_profile" },
-    });
-
-    expect(field(catalog, "profiles", "__users_profile")).toEqual({
-      name: "__users_profile",
-      belongsTo: { target: "users", key: "userId", references: "id" },
-    });
-  });
-
-  test("a relation pairs with the one over the same columns, not a similar one", () => {
-    const orgs = pg.pgTable("orgs", { id: pg.text().primaryKey() });
-    const people = pg.pgTable("people", {
-      id: pg.text().primaryKey(),
-      slug: pg.text().notNull(),
-      bossId: pg.text(),
-    });
-
-    const docs = pg.pgTable("docs", {
-      id: pg.text().primaryKey(),
-      authorId: pg.text(),
-      editorId: pg.text(),
-      ownerRef: pg.text(),
-    });
-
-    const { catalog } = catalogFromDrizzle(
-      defineRelations({ orgs, people, docs }, (r) => ({
-        docs: {
-          author: r.one.people({ from: r.docs.authorId, to: r.people.id }),
-          editor: r.one.people({ from: r.docs.editorId, to: r.people.id }),
-          // the same column, to another table and to another column
-          org: r.one.orgs({ from: r.docs.ownerRef, to: r.orgs.id }),
-          bySlug: r.one.people({ from: r.docs.ownerRef, to: r.people.slug }),
-        },
-        people: {
-          boss: r.one.people({ from: r.people.bossId, to: r.people.id }),
-          team: r.many.people({ from: r.people.id, to: r.people.bossId }),
-          edited: r.many.docs({ from: r.people.id, to: r.docs.editorId }),
-          written: r.many.docs({ from: r.people.id, to: r.docs.authorId }),
-          owned: r.many.docs({ from: r.people.id, to: r.docs.ownerRef }),
-        },
-      })),
-    );
-
-    const pair = (name: string) => field(catalog, "people", name).hasMany.pair;
-    expect(pair("team")).toBe("boss");
-    expect(pair("edited")).toBe("editor");
-    expect(pair("written")).toBe("author");
-    expect(pair("owned")).toBe("__people_owned");
-  });
-
-  test("a `one` between two primary keys may find no row", () => {
-    const { catalog } = catalogFromDrizzle(
-      defineRelations({ users, notes }, (r) => ({
-        users: { note: r.one.notes({ from: r.users.id, to: r.notes.id }) },
-      })),
-    );
-
-    expect(field(catalog, "users", "note")).toEqual({
-      name: "note",
-      nullable: true,
-      belongsTo: { target: "notes", key: "id", references: "id" },
-    });
-  });
-
-  test("part of a composite key is no key of its own", () => {
-    const members = pg.pgTable(
-      "members",
-      { userId: pg.text().notNull(), team: pg.text().notNull() },
-      (t) => [pg.primaryKey({ columns: [t.userId, t.team] })],
-    );
-
-    const { catalog } = catalogFromDrizzle(
-      defineRelations({ users, members }, (r) => ({
+  test("relations carry the columns they join, by their drizzle keys", () => {
+    const catalog = catalogFromDrizzle(
+      defineRelations({ users, profiles, posts }, (r) => ({
         users: {
-          member: r.one.members({ from: r.users.id, to: r.members.userId }),
+          posts: r.many.posts({ from: r.users.id, to: r.posts.authorId }),
+          profile: r.one.profiles({ from: r.users.id, to: r.profiles.userId }),
         },
-        members: {
-          user: r.one.users({ from: r.members.userId, to: r.users.id }),
+        posts: {
+          author: r.one.users({ from: r.posts.authorId, to: r.users.id }),
         },
       })),
     );
 
-    expect(field(catalog, "users", "member").hasOne.pair).toBe("user");
-    expect(field(catalog, "members", "user").nullable).toBeUndefined();
+    expect(model(catalog, "users").relations).toEqual([
+      {
+        name: "posts",
+        target: "posts",
+        many: true,
+        from: ["id"],
+        to: ["authorId"],
+      },
+      {
+        name: "profile",
+        target: "profiles",
+        many: false,
+        from: ["id"],
+        to: ["userId"],
+      },
+    ]);
+
+    expect(model(catalog, "posts").relations).toEqual([
+      {
+        name: "author",
+        target: "users",
+        many: false,
+        from: ["authorId"],
+        to: ["id"],
+      },
+    ]);
+
+    expect(model(catalog, "profiles").relations).toEqual([]);
+  });
+
+  test("a relation defined on one side only takes its columns from the other", () => {
+    const catalog = catalogFromDrizzle(
+      defineRelations({ users, posts }, (r) => ({
+        users: { posts: r.many.posts() },
+        posts: {
+          author: r.one.users({ from: r.posts.authorId, to: r.users.id }),
+        },
+      })),
+    );
+
+    expect(model(catalog, "users").relations).toEqual([
+      {
+        name: "posts",
+        target: "posts",
+        many: true,
+        from: ["id"],
+        to: ["authorId"],
+      },
+    ]);
   });
 
   test("`through` is refused", () => {
@@ -390,33 +253,6 @@ describe("relations", () => {
       ),
     ).toThrow("relation users.posts takes over the `where` of its other side");
   });
-
-  test("relations over composite keys are refused", () => {
-    const parents = pg.pgTable(
-      "parents",
-      { a: pg.text().notNull(), b: pg.text().notNull() },
-      (t) => [pg.primaryKey({ columns: [t.a, t.b] })],
-    );
-
-    const children = pg.pgTable("children", {
-      id: pg.text().primaryKey(),
-      pa: pg.text(),
-      pb: pg.text(),
-    });
-
-    expect(() =>
-      catalogFromDrizzle(
-        defineRelations({ parents, children }, (r) => ({
-          children: {
-            parent: r.one.parents({
-              from: [r.children.pa, r.children.pb],
-              to: [r.parents.a, r.parents.b],
-            }),
-          },
-        })),
-      ),
-    ).toThrow("relation children.parent: composite keys are not supported yet");
-  });
 });
 
 describe("hidden back relations", () => {
@@ -439,8 +275,8 @@ describe("hidden back relations", () => {
     );
 
     const r = await rumble({ db });
-    r.abilityBuilder.people.allow("read");
-    r.abilityBuilder.notes.allow("read");
+    r.abilities.people.allow("read");
+    r.abilities.notes.allow("read");
 
     const Person = r.implementObject({ table: "people", refName: "Person" });
     r.implementObject({ table: "notes" });
@@ -469,6 +305,30 @@ describe("rumble() setup checks", () => {
     const bare = { ...db, _: { ...db._, relations: undefined } };
     await expect(rumble({ db: bare as any })).rejects.toThrow(
       "rumble: create your drizzle instance with `relations` (drizzle(..., { relations }))",
+    );
+  });
+
+  test("a schema the engine can't serve is refused", async () => {
+    const setup = async (tables: Record<string, any>) =>
+      rumble({
+        db: await makeDBForTest(
+          "select 1",
+          defineRelations(tables, () => ({})),
+        ),
+      });
+
+    const loose = pg.pgTable("loose", { name: pg.text() });
+    await expect(setup({ loose })).rejects.toThrow(
+      new RumbleError('table "loose" has no primary key'),
+    );
+
+    const grid = pg.pgTable("grid", {
+      id: pg.text().primaryKey(),
+      cells: pg.integer().array("[][]"),
+    });
+
+    await expect(setup({ grid })).rejects.toThrow(
+      new RumbleError('column "cells" has 2 dimensions; only one is supported'),
     );
   });
 
@@ -537,20 +397,40 @@ describe("rumble() setup checks", () => {
 
     const posts = pg.pgTable("posts", { id: pg.text().primaryKey() });
     const staff = pg.pgTable("staff", { id: pg.text().primaryKey() });
+    const people = pg.pgTable("people", { id: pg.text().primaryKey() });
+    const orderStatus = pg.pgTable("order_status", {
+      id: pg.text().primaryKey(),
+    });
+
     const db = await makeDBForTest(
-      "create table categories (id text primary key); create table posts (id text primary key); create table staff (id text primary key);",
-      defineRelations({ categories, posts, staff }, () => ({})),
+      "create table categories (id text primary key); create table posts (id text primary key); create table staff (id text primary key); create table people (id text primary key); create table order_status (id text primary key);",
+      defineRelations(
+        { categories, posts, staff, people, orderStatus },
+        () => ({}),
+      ),
     );
 
     const r = await rumble({ db });
     r.implementObject({ table: "categories" });
     r.implementObject({ table: "posts" });
     r.implementObject({ table: "staff" });
+    r.implementObject({ table: "people" });
+
+    expect(r.implementObject({ table: "orderStatus" }).name).toBe(
+      "OrderStatus",
+    );
+
     r.implementQuery({ table: "categories" });
 
     const types = [...r.sdl().matchAll(/^type (\w+) \{/gm)].map((m) => m[1]);
     expect(types).toEqual(
-      expect.arrayContaining(["Category", "Post", "Staff"]),
+      expect.arrayContaining([
+        "Category",
+        "Post",
+        "Staff",
+        "Person",
+        "OrderStatus",
+      ]),
     );
   });
 });

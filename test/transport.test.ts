@@ -4,7 +4,9 @@ import { describe, expect, test } from "bun:test";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
-/** Resolves once `check` holds, failing after `ms`. */
+/**
+ * Resolves once `check` holds, failing after `ms`.
+ */
 async function until(check: () => boolean, ms = 3000) {
   const deadline = Date.now() + ms;
   while (!check()) {
@@ -28,7 +30,7 @@ async function setup() {
     }),
   });
 
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementQuery({ table: "comments" });
 

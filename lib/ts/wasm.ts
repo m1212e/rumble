@@ -11,36 +11,7 @@ initSync({
   module: readFileSync(new URL("../wasm/rumble_wasm_bg.wasm", import.meta.url)),
 });
 
-export type {
-  Cors,
-  Limits,
-  McpConfig,
-  Options,
-  RestConfig,
-  Search,
-  Telemetry,
-  Toggle,
-  WebhookOptions,
-} from "../wasm/rumble_wasm.js";
-
-export {
-  and,
-  createBuilder,
-  Engine,
-  type EngineBuilder,
-  type FieldPath,
-  Filter,
-  GrantAnswer,
-  Listener,
-  not,
-  or,
-  Session,
-  scalarAddressInput,
-  scalarEmailAddress,
-  scalarPersonName,
-  scalarPhoneNumber,
-  type Transaction,
-} from "../wasm/rumble_wasm.js";
+export * from "../wasm/rumble_wasm.js";
 
 /**
  * A UI file of the API docs (GraphiQL, the API reference), gzipped, so the

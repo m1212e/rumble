@@ -6,21 +6,4 @@ import module from "../wasm/rumble_wasm_bg.wasm?module";
 // pages are not served
 initSync({ module });
 
-export {
-  and,
-  createBuilder,
-  Engine,
-  type EngineBuilder,
-  type FieldPath,
-  Filter,
-  GrantAnswer,
-  Listener,
-  not,
-  or,
-  Session,
-  scalarAddressInput,
-  scalarEmailAddress,
-  scalarPersonName,
-  scalarPhoneNumber,
-  type Transaction,
-} from "../wasm/rumble_wasm.js";
+export * from "../wasm/rumble_wasm.js";

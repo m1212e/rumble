@@ -41,6 +41,14 @@ const DDL = `
                           ('b3', 'Small Gods', 284, 'a2');
 `;
 
+class TooSlow extends RumbleError {
+  override name = "TooSlow";
+
+  constructor() {
+    super("The archive did not answer.", { code: "TIMEOUT" });
+  }
+}
+
 async function makeInstance(
   rest: Parameters<typeof rumble>[0]["rest"] = true,
   apiDocs = false,
@@ -60,10 +68,10 @@ async function makeInstance(
     },
   });
 
-  r.abilityBuilder.author.allow("read").when({ columns: ["id", "name"] });
-  r.abilityBuilder.book.allow("read");
+  r.abilities.author.allow("read").when({ columns: ["id", "name"] });
+  r.abilities.book.allow("read");
 
-  r.abilityBuilder.book
+  r.abilities.book
     .allow("update")
     .when((ctx) => (ctx.admin ? "allow" : undefined));
 
@@ -110,6 +118,14 @@ async function makeInstance(
     nullable: true,
     resolve: () => {
       throw new RumbleError("Admins only.", { code: "FORBIDDEN" });
+    },
+  });
+
+  r.queryField("slow", {
+    type: "String",
+    nullable: true,
+    resolve: () => {
+      throw new TooSlow();
     },
   });
 
@@ -297,6 +313,14 @@ describe("REST", () => {
     expect(((await vault.json()) as any).errors[0].extensions.code).toBe(
       "FORBIDDEN",
     );
+
+    // an app's own class, known by what it extends
+    const slow = await get(r, "/api/slow");
+    expect(slow.status).toBe(504);
+    expect(((await slow.json()) as any).errors[0]).toMatchObject({
+      message: "The archive did not answer.",
+      extensions: { code: "TIMEOUT" },
+    });
 
     const refused = await get(r, "/api/books", {
       headers: { "x-token": "bad" },

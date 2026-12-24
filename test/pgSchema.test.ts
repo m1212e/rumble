@@ -46,9 +46,9 @@ describe("pgSchema tables", async () => {
 
   const db = drizzle({ client: pool, relations });
   const r = await rumble({ db, context: () => ({ me: "a1" }) });
-  r.abilityBuilder.authors.allow("read");
+  r.abilities.authors.allow("read");
 
-  r.abilityBuilder.books
+  r.abilities.books
     .allow(["read", "update"])
     .when(({ me }) => ({ where: (b) => b.authorId.eq(me) }));
 

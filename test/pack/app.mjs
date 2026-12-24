@@ -27,7 +27,7 @@ const person = pg.pgTable("person", {
 const db = drizzle({ client: pool, relations: defineRelations({ person }) });
 
 const r = await rumble({ db, rest: true, apiDocs: true });
-r.abilityBuilder.person.allow("read");
+r.abilities.person.allow("read");
 r.implementObject({ table: "person" });
 r.implementQuery({ table: "person" });
 

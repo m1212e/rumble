@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use rumble::{Error, Grant, Outcome, Rumble};
+use rumble::{Error, ErrorCode, Grant, Outcome, Rumble};
 use serde_json::json;
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -126,11 +126,11 @@ fn build_err(b: Rumble) -> String {
 #[test]
 fn errors_carry_codes_and_http_statuses() {
     let cases = [
-        (Error::forbidden("f"), Some("FORBIDDEN"), 403),
-        (Error::not_found("n"), Some("NOT_FOUND"), 404),
-        (Error::unauthenticated("u"), Some("UNAUTHENTICATED"), 401),
-        (Error::bad_request("b"), Some("BAD_REQUEST"), 400),
-        (Error::new("x").with_code("TIMEOUT"), Some("TIMEOUT"), 504),
+        (Error::forbidden("f"), Some(ErrorCode::Forbidden), 403),
+        (Error::not_found("n"), Some(ErrorCode::NotFound), 404),
+        (Error::unauthenticated("u"), Some(ErrorCode::Unauthenticated), 401),
+        (Error::bad_request("b"), Some(ErrorCode::BadRequest), 400),
+        (Error::new("x").with_code(ErrorCode::Timeout), Some(ErrorCode::Timeout), 504),
         // a context that refuses a caller without a code: 401
         (Error::new("plain"), None, 401),
         // an internal failure building the context: 500
@@ -144,19 +144,23 @@ fn errors_carry_codes_and_http_statuses() {
     }
 
     // a code wins over the internal flag
-    assert_eq!(Error::internal("x").with_code("NOT_FOUND").context_status(), 404);
-    assert_eq!(Error::internal("x").with_code("INTERNAL_SERVER_ERROR").context_status(), 500);
-    // unknown codes map to no status, so the context's fallback applies
-    assert_eq!(Error::status_of_code(Some("TEAPOT")), None);
-    assert_eq!(Error::status_of_code(None), None);
-    assert_eq!(Error::new("x").with_code("TEAPOT").context_status(), 401);
+    assert_eq!(Error::internal("x").with_code(ErrorCode::NotFound).context_status(), 404);
 
-    for code in ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED", "BAD_REQUEST", "TIMEOUT"] {
-        assert_eq!(Error::known_code(code), Some(code));
+    for (code, name) in [
+        (ErrorCode::BadRequest, "BAD_REQUEST"),
+        (ErrorCode::Unauthenticated, "UNAUTHENTICATED"),
+        (ErrorCode::Forbidden, "FORBIDDEN"),
+        (ErrorCode::NotFound, "NOT_FOUND"),
+        (ErrorCode::Timeout, "TIMEOUT"),
+    ] {
+        assert_eq!(code.name(), name);
+        assert_eq!(ErrorCode::from_name(name), Some(code));
+        // the TypeScript type is made of the serde names
+        assert_eq!(json!(code), name);
     }
 
-    assert_eq!(Error::known_code("INTERNAL_SERVER_ERROR"), None, "not one a host may set");
-    assert_eq!(Error::known_code("forbidden"), None, "codes are case sensitive");
+    assert_eq!(ErrorCode::from_name("INTERNAL_SERVER_ERROR"), None, "not one a host may set");
+    assert_eq!(ErrorCode::from_name("forbidden"), None, "codes are case sensitive");
 
     let e = Error::bad_request("the reason");
     assert_eq!(e.to_string(), "the reason");

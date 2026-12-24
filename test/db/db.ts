@@ -15,7 +15,9 @@ let counter = 0;
 const admin = new Pool({ connectionString: url, max: 2 });
 const pools: Pool[] = [];
 
-/** Drops the schemas of test runs that are over (they pile up otherwise). */
+/**
+ * Drops the schemas of test runs that are over (they pile up otherwise).
+ */
 async function dropStaleSchemas() {
   const { rows } = await admin.query<{ nspname: string }>(
     "select nspname from pg_namespace where nspname like 'rumble_test_%'",
@@ -109,7 +111,9 @@ export async function makeSeededDBInstanceForTest() {
 
 export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];
 
-/** An empty Postgres schema with the given DDL, for tests with their own tables. */
+/**
+ * An empty Postgres schema with the given DDL, for tests with their own tables.
+ */
 export async function makeDBForTest<R extends Record<string, any>>(
   ddl: string,
   relations: R,

@@ -51,7 +51,9 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 type Sent = { operationString: string; variables: Record<string, any> };
 
-/** A client recording what it is sent; it answers with `answer`, or never. */
+/**
+ * A client recording what it is sent; it answers with `answer`, or never.
+ */
 function recordingClient(answer?: () => any) {
   const sent: Sent[] = [];
   const record = (operationString: string, variables: any) => {
@@ -65,7 +67,9 @@ function recordingClient(answer?: () => any) {
   };
 }
 
-/** The operation without its layout. */
+/**
+ * The operation without its layout.
+ */
 const squash = (s: string) =>
   s.replace(/\s+/g, " ").replace(/ ?([{}()]) ?/g, "$1");
 
@@ -301,7 +305,9 @@ describe("mutations run once", () => {
 });
 
 describe("nativeDateExchange", () => {
-  /** Runs results through the exchange as urql would. */
+  /**
+   * Runs results through the exchange as urql would.
+   */
   const exchange = async (results: any[]) =>
     pipe(
       (nativeDateExchange as Exchange)({

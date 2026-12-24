@@ -11,7 +11,9 @@ import * as schema from "./db/schema";
 // Query subscriptions run their query again on every change, so every run
 // must send the statement of the first one.
 
-/** Waits until no statement was sent for `quietMs` (at most `maxMs`). */
+/**
+ * Waits until no statement was sent for `quietMs` (at most `maxMs`).
+ */
 async function settled(statements: string[], quietMs = 150, maxMs = 5000) {
   const until = Date.now() + maxMs;
   let seen = -1;
@@ -75,17 +77,17 @@ async function setup() {
   const r = await rumble<typeof db, { minimum: number }>({ db });
   // a relation filter is guarded with the related table's read rules, a
   // column filter with the rules exposing the column: both add to the where
-  r.abilityBuilder.posts.allow("read").when({
+  r.abilities.posts.allow("read").when({
     where: (p) => p.title.eq("visible"),
   });
 
-  r.abilityBuilder.comments.allow("read").when({
+  r.abilities.comments.allow("read").when({
     where: (c) => c.published.eq(true),
     columns: ["id", "postId", "text"],
   });
 
   // someNumber only where this (dynamic, per run) rule exposes it
-  r.abilityBuilder.comments
+  r.abilities.comments
     .allow("read")
     .when(({ minimum }, c) =>
       and(c.published.eq(true), c.someNumber.gte(minimum)),

@@ -21,8 +21,9 @@
 use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use serde_json::{Map, Value as Json, json};
 
+use crate::error::INTERNAL_SERVER_ERROR;
 use crate::http::{HttpRequest, HttpResponse, query_params};
-use crate::{Engine, Error};
+use crate::{Engine, Error, ErrorCode};
 
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -307,14 +308,13 @@ fn arg_value(registry: &Registry, ty: &str, raw: &str) -> Result<Json, String> {
 }
 
 pub(crate) fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
-    let code = |e: &async_graphql::ServerError| {
-        e.extensions.as_ref().and_then(|x| x.get("code")).and_then(|c| match c {
-            async_graphql::Value::String(s) => Some(s.clone()),
-            _ => None,
-        })
+    let status = |e: &async_graphql::ServerError| match e.extensions.as_ref()?.get("code")? {
+        async_graphql::Value::String(code) if code == INTERNAL_SERVER_ERROR => Some(500),
+        async_graphql::Value::String(code) => ErrorCode::from_name(code).map(ErrorCode::status),
+        _ => None,
     };
 
-    errors.iter().map(|e| Error::status_of_code(code(e).as_deref()).unwrap_or(400)).max().unwrap_or(400)
+    errors.iter().map(|e| status(e).unwrap_or(400)).max().unwrap_or(400)
 }
 
 pub(crate) fn json_response(status: u16, body: &Json) -> HttpResponse {
@@ -786,10 +786,13 @@ impl Engine {
     pub(crate) fn context_failed(&self, e: &Error) -> HttpResponse {
         let (status, message) = self.context_failure(e);
 
-        json_response(
-            status,
-            &json!({ "errors": [{ "message": message, "extensions": { "code": e.code().unwrap_or(if status == 401 { "UNAUTHENTICATED" } else { "INTERNAL_SERVER_ERROR" }) } }] }),
-        )
+        let code = match e.code() {
+            Some(code) => code.name(),
+            None if status == 401 => ErrorCode::Unauthenticated.name(),
+            None => INTERNAL_SERVER_ERROR,
+        };
+
+        json_response(status, &json!({ "errors": [{ "message": message, "extensions": { "code": code } }] }))
     }
 }
 

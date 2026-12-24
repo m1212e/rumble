@@ -44,9 +44,9 @@ const DDL = `
 describe("composite primary keys", async () => {
   const db = await makeDBForTest(DDL, relations);
   const r = await rumble({ db, rest: true });
-  r.abilityBuilder.project.allow("read");
+  r.abilities.project.allow("read");
 
-  r.abilityBuilder.member
+  r.abilities.member
     .allow(["read", "update"])
     .when((_ctx, m) => m.role.ne("owner"));
 

@@ -39,12 +39,10 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     logger: "logger" in extra ? extra.logger : { logger },
   });
 
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.posts.allow("read").when(() => "allow");
+  r.abilities.users.allow("read");
+  r.abilities.posts.allow("read").when(() => "allow");
 
-  r.abilityBuilder.posts
-    .filter("read")
-    .by(({ entities }) => entities.slice(0, 1));
+  r.abilities.posts.filter("read").by(({ entities }) => entities.slice(0, 1));
 
   r.implementObject({ table: "users", refName: "User" });
   r.implementObject({ table: "posts", refName: "Post" });
@@ -771,7 +769,7 @@ async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     ...extra,
   });
 
-  r.abilityBuilder.users.allow("read");
+  r.abilities.users.allow("read");
   r.implementObject({ table: "users", refName: "User" });
   r.implementQuery({ table: "users" });
 
@@ -790,7 +788,9 @@ async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   return { r, data, spans, ops, logger, logged };
 }
 
-/** Runs the users query once over each transport, each on its own instance. */
+/**
+ * Runs the users query once over each transport, each on its own instance.
+ */
 async function overEveryTransport() {
   const run = async (
     send: (r: Awaited<ReturnType<typeof engineSetup>>["r"]) => Promise<void>,
@@ -1275,7 +1275,7 @@ describe("telemetry through the engine", () => {
     const { db, data } = await makeSeededDBInstanceForTest();
     const r = await rumble({ db, otel: { tracer }, logger: { logger } });
     let allowed = true;
-    r.abilityBuilder.users.allow("read").when(() => {
+    r.abilities.users.allow("read").when(() => {
       if (!allowed) {
         throw new RumbleError("rules changed");
       }
@@ -1332,7 +1332,7 @@ describe("telemetry through the engine", () => {
     const { db, data } = await makeSeededDBInstanceForTest();
     const r = await rumble({ db, otel: { tracer } });
     let allowed = true;
-    r.abilityBuilder.users.allow("read").when(() => {
+    r.abilities.users.allow("read").when(() => {
       if (!allowed) {
         throw new RumbleError("rules changed");
       }

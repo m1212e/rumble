@@ -103,8 +103,17 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Postgres renders timestamps like the JS driver does: ISO 8601 in UTC.
-const ISO: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
+/// The SQL of a timestamp (without time zone) as ISO 8601 text, like the JS
+/// driver reads it: years outside 1 to 9999 with a sign and six digits, and
+/// `infinity` as it is.
+fn iso(x: &str) -> String {
+    let rest = r#"-MM-DD"T"HH24:MI:SS.MS"Z""#;
+    format!(
+        "CASE WHEN {x} >= '0001-01-01' AND {x} < '10000-01-01' THEN to_char({x}, 'YYYY{rest}') \
+         WHEN isfinite({x}) THEN to_char(extract(year FROM {x}) + ({x} < '0001-01-01')::int, 'FMSG000000') \
+         || to_char({x}, '{rest}') ELSE {x}::text END"
+    )
+}
 
 impl<'a> Compiler<'a> {
     fn alias(&mut self) -> String {
@@ -140,7 +149,7 @@ impl<'a> Compiler<'a> {
         format!("${}", self.params.len())
     }
 
-    /// The SQL of a column value as the engine reads it (see [`ISO`]).
+    /// The SQL of a column value as the engine reads it.
     fn output(&self, scope: &Scope, c: &ColumnMeta) -> Result<String> {
         let column = self.column(scope.model, c.index)?;
         let sql = format!("{}.{}", scope.alias, quote(&column.name));
@@ -157,8 +166,8 @@ impl<'a> Compiler<'a> {
         let one = |x: &str| -> Result<Option<String>> {
             Ok(match storage {
                 db::Type::Custom(name) => match name.as_str() {
-                    "timestamp" => Some(format!("to_char({x}, {ISO})")),
-                    "timestamptz" => Some(format!("to_char({x} AT TIME ZONE 'UTC', {ISO})")),
+                    "timestamp" => Some(iso(x)),
+                    "timestamptz" => Some(iso(&format!("({x} AT TIME ZONE 'UTC')"))),
                     // as pg-types reads them
                     "point" => Some(format!("jsonb_build_object('x', ({x})[0], 'y', ({x})[1])::text")),
                     "circle" => Some(format!(

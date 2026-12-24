@@ -19,9 +19,9 @@ async function instance(options: Partial<Parameters<typeof rumble>[0]> = {}) {
     ...options,
   });
 
-  r.abilityBuilder.users.allow("read");
-  r.abilityBuilder.posts.allow("read");
-  r.abilityBuilder.comments.allow("read");
+  r.abilities.users.allow("read");
+  r.abilities.posts.allow("read");
+  r.abilities.comments.allow("read");
   r.implementObject({ table: "users", refName: "User" });
   r.implementObject({ table: "posts", refName: "Post" });
   r.implementObject({ table: "comments", refName: "Comment" });
@@ -310,6 +310,92 @@ describe("secure defaults", () => {
     expect(chunked.status).toBe(413);
   });
 
+  const streamed = (chunks: AsyncGenerator<Uint8Array>) =>
+    new Request("http://api/graphql", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: (ReadableStream as any).from(chunks),
+    });
+
+  test("an endless upload is cut off", async () => {
+    const { r } = await instance({ limits: { maxBodyBytes: 100 } });
+    let sent = 0;
+    let stopped = false;
+    const endless = await r.handle(
+      streamed(
+        (async function* () {
+          try {
+            while (true) {
+              sent += 50;
+              yield new Uint8Array(50);
+            }
+          } finally {
+            stopped = true;
+          }
+        })(),
+      ),
+    );
+
+    expect(endless.status).toBe(413);
+    expect(stopped).toBe(true);
+    expect(sent).toBeLessThan(500);
+  });
+
+  test("a slow upload doesn't hold up other requests", async () => {
+    const { r } = await instance();
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ query: "{ __typename }" }),
+    );
+
+    let finish = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    const slow = r.handle(
+      streamed(
+        (async function* () {
+          yield bytes.slice(0, 5);
+          await waiting;
+          yield bytes.slice(5);
+        })(),
+      ),
+    );
+
+    const other = await r.handle(post("{ users(limit: 1) { id } }"));
+    expect((await other.json()).errors).toBeUndefined();
+    finish();
+
+    expect(await (await slow).json()).toEqual({
+      data: { __typename: "Query" },
+    });
+  });
+
+  test("characters split between chunks and a byte order mark are fine", async () => {
+    const { r } = await instance({ limits: { maxBodyBytes: null } });
+    r.queryField("echo", {
+      type: "String",
+      args: { text: "String" },
+      resolve: ({ args }) => args.text,
+    });
+
+    const bytes = new TextEncoder().encode(
+      `\uFEFF${JSON.stringify({ query: '{ echo(text: "Grüße 👋") }' })}`,
+    );
+
+    const res = await r.handle(
+      streamed(
+        (async function* () {
+          for (const byte of bytes) {
+            yield Uint8Array.of(byte);
+          }
+        })(),
+      ),
+    );
+
+    expect(await res.json()).toEqual({ data: { echo: "Grüße 👋" } });
+  });
+
   test("POSTs must be JSON, so forms from other sites can't run mutations", async () => {
     const { r } = await instance();
     r.mutationField("touch", { type: "Boolean", resolve: () => true });
@@ -460,7 +546,7 @@ describe("framework context", () => {
       }),
     });
 
-    r.abilityBuilder.users
+    r.abilities.users
       .allow("read")
       .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
 
@@ -478,5 +564,47 @@ describe("framework context", () => {
     );
 
     expect(await res.json()).toEqual({ data: { users: [{ id: me.id }] } });
+  });
+});
+
+describe("request bodies", () => {
+  const post = (body: BodyInit) =>
+    new Request("http://api/graphql", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+
+  test("waiting for one leaves the event loop free", async () => {
+    const { r } = await instance();
+    const body = '{"query":"{ __typename }"}';
+    await (await r.handle(post(body))).text();
+
+    let send!: () => void;
+    const slow = r.handle(
+      post(
+        new ReadableStream({
+          start(controller) {
+            send = () => {
+              controller.enqueue(new TextEncoder().encode(body));
+              controller.close();
+            };
+          },
+        }),
+      ),
+    );
+
+    // busy waiting took some 80 ms a request
+    const start = performance.now();
+    for (let i = 0; i < 20; i++) {
+      expect((await r.handle(post(body))).status).toBe(200);
+    }
+
+    expect(performance.now() - start).toBeLessThan(500);
+
+    send();
+    expect(await (await slow).json()).toEqual({
+      data: { __typename: "Query" },
+    });
   });
 });

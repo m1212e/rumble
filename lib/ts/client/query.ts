@@ -1,5 +1,4 @@
-import type { Client, CombinedError } from "@urql/core";
-import type { IntrospectionQuery } from "graphql";
+import { type ReactiveConfig, requestsByField } from "./fields";
 import { makeGraphQLQueryRequest } from "./request";
 import type { QueryableObjectFromGeneratedTypes } from "./types";
 
@@ -11,38 +10,15 @@ export function makeQuery<
   Query extends Record<string, any>,
   ForceReactivity extends boolean = false,
   IdField extends string = never,
->({
-  urqlClient,
-  forceReactivity,
-  schema,
-  autoIncludeIdField,
-  onError,
-}: {
-  urqlClient: Client;
-  forceReactivity?: ForceReactivity;
-  schema: IntrospectionQuery;
-  // any string, so a call naming its type arguments without the id field still compiles
-  autoIncludeIdField?: IdField | string;
-
-  /** Receives the errors of refreshes. A failed refresh keeps the last data. */
-  onError?: (error: CombinedError) => void;
-}) {
-  return new Proxy(
-    {},
-    {
-      get: (_target, prop) => {
-        return (input?: Record<string, any>) => {
-          return makeGraphQLQueryRequest({
-            queryName: prop as string,
-            input,
-            client: urqlClient,
-            forceReactivity,
-            schema,
-            autoIncludeIdField,
-            onError,
-          });
-        };
-      },
-    },
-  ) as QueryableObjectFromGeneratedTypes<Query, ForceReactivity, IdField>;
+>({ urqlClient, ...config }: ReactiveConfig<ForceReactivity, IdField>) {
+  return requestsByField<
+    QueryableObjectFromGeneratedTypes<Query, ForceReactivity, IdField>
+  >((queryName, input) =>
+    makeGraphQLQueryRequest({
+      ...config,
+      client: urqlClient,
+      queryName,
+      input,
+    }),
+  );
 }
