@@ -179,7 +179,7 @@ fn numbers(text: &str) -> Option<Vec<&str>> {
 }
 
 /// `2024-03-01 12:30:00.5+02` as `2024-03-01T10:30:00.500Z`; without an offset
-/// it is UTC. Years outside 1 to 9999 get a sign and six digits, with year 0
+/// it is UTC. Microseconds stay when there are some. Years outside 1 to 9999 get a sign and six digits, with year 0
 /// before year 1. Nothing for `infinity`.
 fn iso_timestamp(text: &str) -> Option<String> {
     let (text, bc) = match text.strip_suffix(" BC") {
@@ -194,9 +194,11 @@ fn iso_timestamp(text: &str) -> Option<String> {
     };
 
     let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
-    let millis = format!("{:0<3.3}", fraction);
+    // microseconds only when there are some
+    let micros = format!("{:0<6.6}", fraction);
+    let fraction = micros.strip_suffix("000").unwrap_or(&micros);
     if !bc && date.len() == 10 && matches!(offset, "" | "+00") {
-        return Some(format!("{date}T{clock}.{millis}Z"));
+        return Some(format!("{date}T{clock}.{fraction}Z"));
     }
 
     let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
@@ -209,7 +211,7 @@ fn iso_timestamp(text: &str) -> Option<String> {
     let second = total.rem_euclid(86_400);
     let year = if (1..=9999).contains(&year) { format!("{year:04}") } else { format!("{year:+07}") };
     let (h, m, s) = (second / 3600, second / 60 % 60, second % 60);
-    Some(format!("{year}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{millis}Z"))
+    Some(format!("{year}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{fraction}Z"))
 }
 
 /// The seconds of `hh`, `hh:mm` or `hh:mm:ss`.
@@ -293,7 +295,7 @@ mod tests {
         for (postgres, iso) in [
             ("2024-03-01 12:30:00", "2024-03-01T12:30:00.000Z"),
             ("2024-03-01 12:30:00.5", "2024-03-01T12:30:00.500Z"),
-            ("2024-03-01 12:30:00.123987+00", "2024-03-01T12:30:00.123Z"),
+            ("2024-03-01 12:30:00.123987+00", "2024-03-01T12:30:00.123987Z"),
             ("2024-03-01 00:30:00+02", "2024-02-29T22:30:00.000Z"),
             ("2023-12-31 23:30:00-05:30", "2024-01-01T05:00:00.000Z"),
             ("1890-01-01 00:00:00+00:53:28", "1889-12-31T23:06:32.000Z"),

@@ -75,6 +75,10 @@ pub struct Builder {
     /// (default true). Writes then happen entirely or not at all; without,
     /// a refused write is undone by a compensating statement.
     pub atomic_writes: bool,
+
+    /// What happens to related rows of a deleted one is up to the foreign keys
+    /// of the database. Without it Toasty deletes them too.
+    pub foreign_keys_decide: bool,
 }
 
 /// Decides from the request context whether the caller is an AI.
@@ -120,6 +124,7 @@ impl Builder {
             subscription_debounce: Some(std::time::Duration::from_millis(100)),
             on_mcp_call: None,
             atomic_writes: true,
+            foreign_keys_decide: false,
         })
     }
 
@@ -136,7 +141,7 @@ impl Builder {
             .max_pool_size(64);
 
         let db = builder.build(sql_bridge::Bridge(driver)).await?;
-        Self::with_hints(db, &names, &hints)
+        Ok(Self { foreign_keys_decide: true, ..Self::with_hints(db, &names, &hints)? })
     }
 
     pub fn meta(&self) -> &Arc<Meta> {
@@ -207,6 +212,7 @@ impl Builder {
             tx_connections: Default::default(),
             tx_slots: Arc::new(tokio::sync::Semaphore::new(tx_slots)),
             atomic_writes: self.atomic_writes,
+            foreign_keys_decide: self.foreign_keys_decide,
             batcher: Default::default(),
         });
 

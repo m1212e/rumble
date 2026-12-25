@@ -24,13 +24,18 @@ pub enum Output {
 pub struct ResolveParams {
     pub session: Arc<Session>,
 
-    /// The parent row as JSON, for fields on object types.
-    pub parent: Option<serde_json::Value>,
-
-    /// The parent row as loaded, with its column mask.
+    /// The parent row as loaded, with its column mask, for fields on object
+    /// types.
     pub row: Option<Arc<crate::loader::Row>>,
 
     pub args: serde_json::Value,
+}
+
+impl ResolveParams {
+    /// The parent row as JSON.
+    pub fn parent(&self) -> Option<serde_json::Value> {
+        self.row.as_ref().map(|row| row.to_json(self.session.meta()))
+    }
 }
 
 pub type Resolver = Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;

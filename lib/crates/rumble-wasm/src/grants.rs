@@ -4,9 +4,10 @@
 
 use super::config::{get, json_text};
 use super::*;
+use crate::setup::Schema;
 
 /// The answer of a dynamic rule. `null` and `undefined` grant nothing.
-pub(crate) fn outcome(meta: &Meta, table: &str, answer: &JsValue, fields: &JsValue) -> Result<Outcome, JsValue> {
+pub(crate) fn outcome(schema: Schema<'_>, table: &str, answer: &JsValue, fields: &JsValue) -> Result<Outcome, JsValue> {
     if answer.is_null() || answer.is_undefined() {
         return Ok(Outcome::Deny);
     }
@@ -15,12 +16,12 @@ pub(crate) fn outcome(meta: &Meta, table: &str, answer: &JsValue, fields: &JsVal
         return Ok(Outcome::Allow);
     }
 
-    grant(meta, table, answer, fields).map(Outcome::Grant)
+    grant(schema, table, answer, fields).map(Outcome::Grant)
 }
 
 /// A filter, or `{ where, columns, limit }`; a `where` function is called
 /// with the `fields` of the table.
-pub(crate) fn grant(meta: &Meta, table: &str, value: &JsValue, fields: &JsValue) -> Result<Grant, JsValue> {
+pub(crate) fn grant(schema: Schema<'_>, table: &str, value: &JsValue, fields: &JsValue) -> Result<Grant, JsValue> {
     if let Some(filter) = Filter::read(value)? {
         return Ok(Grant { filter: Some(filter.expr), ..Default::default() });
     }
@@ -38,15 +39,15 @@ pub(crate) fn grant(meta: &Meta, table: &str, value: &JsValue, fields: &JsValue)
     }
 
     Ok(Grant {
-        filter: where_object::read(meta, table, &condition)?.map(|f| f.expr),
-        columns: columns(meta, table, &get(value, "columns")?)?,
+        filter: where_object::read(schema, table, &condition)?.map(|f| f.expr),
+        columns: columns(schema, table, &get(value, "columns")?)?,
         limit: limit(table, &get(value, "limit")?)?,
     })
 }
 
 /// The granted columns of `["id", "email"]` or `{ id: true, email: false }`;
 /// `None` for all. A map that only hides columns grants the others.
-fn columns(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
+fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
@@ -79,7 +80,7 @@ fn columns(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Vec<Strin
         return Ok(Some(shown));
     }
 
-    let all = &meta.by_name(table).map_err(err)?.columns;
+    let all = &schema.meta.by_name(table).map_err(err)?.columns;
     Ok(Some(all.iter().map(|c| c.name.clone()).filter(|name| !hidden.contains(name)).collect()))
 }
 

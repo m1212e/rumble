@@ -12,6 +12,14 @@ extern "C" {
     #[wasm_bindgen(js_namespace = console, js_name = error, variadic)]
     pub fn console_error(args: &Array);
 
+    /// Milliseconds since some fixed time.
+    #[wasm_bindgen(js_namespace = performance)]
+    pub fn now() -> f64;
+
+    /// The text JS prints for a value, e.g. `Error: no broker`.
+    #[wasm_bindgen(catch, js_name = String)]
+    pub fn js_text(value: &JsValue) -> Result<String, JsValue>;
+
     #[wasm_bindgen(js_name = setTimeout)]
     fn set_timeout(f: &Function, ms: f64) -> Timer;
 

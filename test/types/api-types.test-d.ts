@@ -14,16 +14,30 @@
  */
 
 import { expectTypeOf } from "bun:test";
-import type { SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import type { Tracer } from "@opentelemetry/api";
+import { defineRelations, type SQL } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import {
+  alias,
+  bigint,
+  customType,
+  date,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 import {
   type Filter,
   type GraphQLResponse,
   type IncludeVariables,
   type ObjectRef,
+  type OtelOptions,
   type RumbleOptions,
   rumble,
-  type ValueOfDef,
+  type ValueOf,
 } from "../../lib/ts";
 import type { DB } from "../db/db";
 import * as schema from "../db/schema";
@@ -546,13 +560,13 @@ export async function apiTypes() {
     }),
   });
 
-  expectTypeOf<ValueOfDef<["Int"]>>().toEqualTypeOf<number[]>();
+  expectTypeOf<ValueOf<["Int"]>>().toEqualTypeOf<number[]>();
 
-  expectTypeOf<ValueOfDef<{ type: "Boolean"; nullable: true }>>().toEqualTypeOf<
+  expectTypeOf<ValueOf<{ type: "Boolean"; nullable: true }>>().toEqualTypeOf<
     boolean | null | undefined
   >();
 
-  expectTypeOf<ValueOfDef<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
+  expectTypeOf<ValueOf<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
     (number | null | undefined)[]
   >();
 
@@ -624,6 +638,9 @@ expectTypeOf<IncludeVariables>().toEqualTypeOf<
     ) => Record<string, unknown> | undefined)
 >();
 
+expectTypeOf<Options["otel"]>().toEqualTypeOf<OtelOptions | undefined>();
+expectTypeOf<OtelOptions["tracer"]>().toEqualTypeOf<Tracer | undefined>();
+
 const logger = { info: () => {}, error: () => {} };
 ({
   db,
@@ -652,3 +669,107 @@ const logger = { info: () => {}, error: () => {} };
 ({ db, actions: ["read", "write"] }) satisfies Options;
 // @ts-expect-error the context answers the app's context
 ({ db, context: () => ({ orgId: 1 }) }) satisfies Options;
+
+const events = pgTable("events", {
+  id: bigint({ mode: "bigint" }).primaryKey(),
+  at: timestamp().notNull(),
+  day: date({ mode: "date" }).notNull(),
+});
+
+declare const eventsDB: NodePgDatabase<ReturnType<typeof defineEventRelations>>;
+
+const defineEventRelations = () => defineRelations({ events }, () => ({}));
+
+// the values of rows can be returned as the scalars their columns have
+export async function rowValues() {
+  const r = await rumble({ db: eventsDB });
+  const Slot = r.objectType("Slot", {
+    fields: { at: "DateTime", ids: ["BigInt"] },
+  });
+
+  r.implementObject({
+    table: "events",
+    fields: (t) => ({
+      key: t.field({ type: "ID", resolve: ({ parent }) => parent.id }),
+      number: t.field({ type: "BigInt", resolve: ({ parent }) => parent.id }),
+      start: t.field({ type: "DateTime", resolve: ({ parent }) => parent.at }),
+      date: t.field({ type: "Date", resolve: ({ parent }) => parent.day }),
+      slot: t.field({
+        type: Slot,
+        resolve: ({ parent }) => ({ at: parent.at, ids: [parent.id] }),
+      }),
+      // @ts-expect-error: a date is no text
+      text: t.field({ type: "String", resolve: ({ parent }) => parent.at }),
+    }),
+  });
+
+  r.queryField("since", {
+    type: "DateTime",
+    args: { at: "DateTime" },
+    resolve: ({ args }) => {
+      // arguments arrive as text
+      expectTypeOf(args.at).toEqualTypeOf<string>();
+      return args.at;
+    },
+  });
+}
+
+const citext = customType<{ data: string }>({ dataType: () => "citext" });
+const mood = pgEnum("mood", ["HAPPY", "SAD"]);
+
+const note = pgTable("note", {
+  id: uuid().primaryKey(),
+  row: integer().generatedAlwaysAsIdentity(),
+  title: text().notNull(),
+  mood: mood(),
+  tag: citext(),
+  day: date({ mode: "string" }),
+});
+
+declare const notesDB: NodePgDatabase<
+  ReturnType<typeof defineRelations<{ notes: typeof note }>>
+>;
+
+/**
+ * Mistakes that would only fail in the database.
+ */
+export async function notes() {
+  const r = await rumble({ db: notesDB });
+
+  r.queryField("notes", {
+    type: "Boolean",
+    resolve: async ({ guarded: { notes } }) => {
+      const row = { id: "1", title: "a" };
+      type Note = typeof note.$inferSelect;
+
+      expectTypeOf(await notes.insert(row)).toEqualTypeOf<Note | undefined>();
+      expectTypeOf(await notes.insert([row])).toEqualTypeOf<Note[]>();
+
+      // @ts-expect-error: no such column
+      await notes.insert({ id: "1", title: "a", titel: "b" });
+      // @ts-expect-error: no such column
+      await notes.insert([{ id: "1", title: "a", titel: "b" }]);
+      // @ts-expect-error: `title` is missing
+      await notes.insert({ id: "1" });
+
+      const where = { id: "1" };
+      await notes.update({ where, set: { title: "b", day: null } });
+      // @ts-expect-error: Postgres generates it
+      await notes.update({ where, set: { row: 1 } });
+      // @ts-expect-error: no such column
+      await notes.update({ where, set: { titel: "b" } });
+      return true;
+    },
+  });
+
+  const { notes } = r.fields;
+  notes.title.like("a%").and(notes.tag.ilike("a%")).and(notes.mood.like("H%"));
+  notes.day.gt("2026-01-01").and(notes.id.isNotNull());
+
+  // @ts-expect-error: a uuid is no text for Postgres
+  notes.id.like("a%");
+  // @ts-expect-error: neither is a date
+  notes.day.ilike("2026%");
+  // @ts-expect-error: nor a number
+  notes.row.like("1%");
+}

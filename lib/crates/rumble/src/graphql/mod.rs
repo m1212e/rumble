@@ -402,12 +402,11 @@ fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Fie
         FieldFuture::new(async move {
             let session = session(&ctx)?.clone();
             let row = if on_object { Some(row(&ctx)?.0.clone()) } else { None };
-            let parent = row.as_ref().map(|r| r.to_json(session.meta()));
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
 
             let result =
-                resolve(ResolveParams { session: session.clone(), parent, row, args }).await.map_err(gql_err)?;
+                resolve(ResolveParams { session: session.clone(), row, args }).await.map_err(gql_err)?;
 
             custom_output(&session, &output, &types, result, ctx.field()).await
         })
@@ -435,7 +434,7 @@ fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<Subscripti
             let args = custom_args(&ctx.args, &arg_types, &types)?;
             session.context_dependent();
 
-            let events = subscribe(ResolveParams { session: session.clone(), parent: None, row: None, args });
+            let events = subscribe(ResolveParams { session: session.clone(), row: None, args });
 
             Ok(events
                 .enumerate()

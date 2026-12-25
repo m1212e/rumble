@@ -23,7 +23,7 @@ async-trait.workspace = true
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["console", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "console", "Headers", "ReadableStream", "ReadableStreamDefaultController", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "ResponseInit", "Url"] }
 # nanoid's randomness, from the host's `crypto`
 getrandom = { version = "0.3", features = ["wasm_js"] }
 send_wrapper = { version = "0.6", features = ["futures"] }

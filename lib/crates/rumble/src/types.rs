@@ -163,7 +163,7 @@ impl Types {
 
                 let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
                     Some(serialize) => serialize(value)?,
-                    None => value,
+                    None => built_in(name, value),
                 };
 
                 Ok(Some(FieldValue::value(Gql::from_json(value).map_err(|e| Error::new(e.to_string()))?)))
@@ -259,3 +259,17 @@ impl Types {
 
 /// The JSON behind an [`ObjectType`] value.
 pub(crate) struct ObjectValue(pub Json);
+
+/// A host's value as the scalar `name` writes it: ids as text, and days
+/// without a time.
+fn built_in(name: &str, value: Json) -> Json {
+    match (name, value) {
+        ("ID", Json::Number(id)) => Json::String(id.to_string()),
+        ("Date", Json::String(mut day)) => {
+            // `Date` objects arrive as `2024-05-01T00:00:00.000Z`
+            day.truncate(day.find('T').unwrap_or(day.len()));
+            Json::String(day)
+        }
+        (_, value) => value,
+    }
+}

@@ -3,7 +3,6 @@
 // `JsOptions` in rumble-wasm), docs included.
 
 import type { JsOptions, McpCall, Options } from "#wasm";
-import type { LoggerOptions, OtelOptions } from "./telemetry";
 
 /**
  * What `context` gets besides the request.
@@ -27,7 +26,7 @@ export type RumbleOptions<
   Action extends string,
   Event = unknown,
 > = Omit<Options, "rest"> &
-  Pick<JsOptions, "onError" | "pubsub" | "rest"> & {
+  Pick<JsOptions, "logger" | "onError" | "otel" | "pubsub" | "rest"> & {
     /**
      * Your Drizzle instance, created with `relations`.
      *
@@ -75,24 +74,4 @@ export type RumbleOptions<
      * did.
      */
     onMcpCall?: (call: McpCall, ctx: Ctx) => void;
-
-    /**
-     * Traces operations with OpenTelemetry. Needs `@opentelemetry/api`.
-     *
-     * @example
-     * ```ts
-     * otel: { tracer: trace.getTracer("api") },
-     * ```
-     */
-    otel?: OtelOptions;
-
-    /**
-     * Logs every operation through your logger.
-     *
-     * @example
-     * ```ts
-     * logger: { logger: pino() },
-     * ```
-     */
-    logger?: LoggerOptions;
   };

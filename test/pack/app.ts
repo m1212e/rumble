@@ -1,4 +1,5 @@
-// Type-checks against the published .d.ts files.
+// Type-checks against the published .d.ts files. What `setup` returns also has
+// to be nameable in a declaration file.
 import { RumbleError, rumble } from "@m1212e/rumble";
 import { serve } from "crossws/server";
 import { defineRelations } from "drizzle-orm";
@@ -27,11 +28,20 @@ export async function setup() {
     .allow("read")
     .when(({ userId }) => r.fields.person.id.eq(userId));
 
-  r.implementObject({ table: "person" });
+  const Person = r.implementObject({ table: "person" });
+  const Mood = r.enumType("Mood", { values: ["HAPPY", "SAD"] });
+  const Pet = r.objectType("Pet", { fields: { name: "String", mood: Mood } });
 
   const handler: (req: Request) => Promise<Response> = r.handle;
   serve({ manual: true, fetch: r.handle, websocket: r.websocketHooks });
-  return { handler, error: new RumbleError("no", { code: "FORBIDDEN" }) };
+  return {
+    r,
+    Person,
+    Mood,
+    Pet,
+    handler,
+    error: new RumbleError("no", { code: "FORBIDDEN" }),
+  };
 }
 
 // the generated client (written by app.mjs) types its results

@@ -89,6 +89,13 @@ r.mutationField("rename", {
 serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 ```
 
+- **Rows are Drizzle's.** `parent`, `guarded` and ability filters give the values
+  your schema's types promise: a `Date` for a timestamp, a bigint, the text of a
+  numeric, whatever a custom type's `fromDriver` returns. Inserts, updates and
+  filters take the same values, and the API keeps its own scalars.
+- **Deleting is up to your foreign keys.** `guarded.<table>.delete` deletes the
+  matching rows of that table; `on delete` in the database decides about the
+  rows that refer to them.
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
   tells subscriptions of its writes: use it wherever it can express what you
   need. For joins, aggregates and the like use your own Drizzle instance, which
@@ -248,10 +255,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
   in Rust; their TypeScript types, docs included, are generated from it
   with tsify into the wasm package's `.d.ts`. So are `onError`, `pubsub`,
-  the webhook options (`JsOptions` in `rumble-wasm`) and the types of the
-  catalog, addresses and MCP calls. TypeScript only holds the options that
-  depend on your own types (`db`, `context`, `isAI`, `actions`,
-  `onMcpCall`) or on a JS library (`otel`, `logger`).
+  `otel`, `logger`, the webhook options (`JsOptions` in `rumble-wasm`) and
+  the types of the catalog, addresses and MCP calls. TypeScript only holds
+  the options that depend on your own types (`db`, `context`, `isAI`,
+  `actions`, `onMcpCall`).
 - **Production defaults:** introspection, GraphiQL and unlimited queries are
   only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
   errors reach clients as "Unexpected error." and `onError`. With `otel`
@@ -271,9 +278,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   every 5 s on event streams so proxies and servers keep quiet subscriptions open. All
   are in `limits`. Responses over 1 KiB are gzipped for clients that accept
   it (`compression: false` when a proxy in front compresses).
-- **Edge:** the package resolves a workerd or Vercel Edge build of the engine
-  through the `workerd` and `edge-light` export conditions
-  (`bun run test:workerd` checks Cloudflare's runtime against Postgres).
+- **Edge:** on Cloudflare Workers the `workerd` import condition picks an
+  engine loader without file access (`bun run test:workerd` checks it against
+  Postgres). Vercel's Edge runtime is not supported; use its Node.js runtime.
 - **Publishing:** `bun run build` bundles `lib/ts` with tsdown into `lib/dist`
   (ESM with `.d.ts`) next to the wasm builds in `lib/wasm`; `files` in `package.json`
   ships only those. `bun run test:pack` packs the tarball, installs it into a
@@ -416,25 +423,26 @@ Everything is built from dependencies, without scripts that download things:
 `lib/crates/rumble-wasm/Cargo.toml`, and it uses the wasm-bindgen version of
 `Cargo.lock`), and GraphiQL, React and Scalar are pinned npm dev dependencies:
 the crate's `build.rs` compiles them in (so run `bun install` before
-`cargo build`), and `tsdown` copies them into `lib/dist/assets` for the npm
-package (from source, the TS side reads them from `node_modules`).
-Both take the files listed in `lib/crates/rumble/ui-assets.json`; to update a
-UI, bump its version in `package.json`.
+`cargo build`), and `bun run build:wasm` gzips them into `lib/wasm/assets` for
+the npm package. Both take the files listed in
+`lib/crates/rumble/ui-assets.json`; to update a UI, bump its version in
+`package.json` and build again.
 
 Where things live (every Rust module starts with a comment saying what it does):
 
-| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)              |
-| --------------------- | -------------------------------------------------------------------- | ---------------------------------- |
-| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts` |
-| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)        |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types.ts`                         |
-| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types.ts`                         |
-| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (resolver tools)        |
-| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                     |
-| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                        |
+| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)                   |
+| --------------------- | -------------------------------------------------------------------- | --------------------------------------- |
+| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`      |
+| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (transactions)               |
+| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                          |
+| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                             |
 
 The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `setup.rs`,
-`abilities.rs`, `engine.rs`, `filters.rs`. `config.rs` and `grants.rs` read the configs and
+`abilities.rs`, `engine.rs`, `filters.rs`, `tools.rs`, `transport.rs`. `columns.rs` turns column
+values into Drizzle's and back. `config.rs` and `grants.rs` read the configs and
 ability answers as users write them.
 
 ## Waiting on Toasty
@@ -447,5 +455,7 @@ The engine works around these until they are fixed upstream:
 - A list value inside `IN` is read as a record: array columns compare with
   `@>`/`<@` instead.
 - Text array parameters are typed by their element.
+- Deleting a row deletes its has-many rows too, and never ends when a table has
+  a relation to itself: for Drizzle schemas `loader.rs` writes the `DELETE`.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

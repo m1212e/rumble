@@ -5,9 +5,10 @@
 
 use super::config::json_text;
 use super::*;
+use crate::setup::Schema;
 
 /// What users write as `where`: a filter or one of Drizzle's filter objects.
-pub fn read(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+pub fn read(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
@@ -20,12 +21,12 @@ pub fn read(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>,
         return Err(refused(format!("expected a filter for \"{table}\", got {}", json_text(value))));
     }
 
-    filter(meta, table, value)
+    filter(schema, table, value)
 }
 
-fn filter(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn filter(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     all(entries(value)?, |key, value| {
-        if let Some(logic) = logic(key, value, |sub| filter(meta, table, sub)) {
+        if let Some(logic) = logic(key, value, |sub| filter(schema, table, sub)) {
             return logic;
         }
 
@@ -35,23 +36,23 @@ fn filter(meta: &Meta, table: &str, value: &JsValue) -> Result<Option<Filter>, J
             )));
         }
 
-        let Some(path) = FieldPath::resolve(meta, table, &[key])? else {
+        let Some(path) = FieldPath::resolve(schema, table, &[key])? else {
             return Err(refused(format!("unknown filter field \"{key}\" on \"{table}\"")));
         };
 
-        if path.is_column() { column(&path, &format!("{table}.{key}"), value) } else { relation(meta, &path, value) }
+        if path.is_column() { column(&path, &format!("{table}.{key}"), value) } else { relation(schema, &path, value) }
     })
 }
 
 /// A relation's filter: `true`/`false` for exists, or a filter object.
-fn relation(meta: &Meta, path: &FieldPath, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn relation(schema: Schema<'_>, path: &FieldPath, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if let Some(wanted) = value.as_bool() {
         let exists = path.some(&Filter::always());
         return Ok(Some(if wanted { exists } else { exists.not() }));
     }
 
     // Drizzle skips a relation filter that filters nothing
-    Ok(filter(meta, path.table(), value)?.map(|inner| path.some(&inner)))
+    Ok(filter(schema, path.table(), value)?.map(|inner| path.some(&inner)))
 }
 
 /// A column's filter object (`{ gt: 1, lt: 9 }`) or value (`1`).

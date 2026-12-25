@@ -9,9 +9,42 @@ use wasm_bindgen_futures::JsFuture;
 use super::values::{self, Oid};
 use crate::{config, runtime};
 
+#[wasm_bindgen(typescript_custom_section)]
+const DRIVER: &str = r#"
+/**
+ * Sends rumble's SQL to the database. rumble builds one from your Drizzle
+ * instance's client; implement it only to wrap or replace that.
+ */
+export type Driver = {
+    /**
+     * Runs one statement. Resolve to the rows as arrays when `returning` is
+     * set, else to the number of affected rows.
+     */
+    query(
+        sql: string,
+        params: unknown[],
+        returning: boolean,
+    ): Promise<unknown[][] | number>;
+
+    /**
+     * Checks out one connection for a transaction. Implement it when `query`
+     * runs on a pool. rumble calls `release` when done, with `failed` set if
+     * the connection broke.
+     */
+    begin?(): Promise<Driver & { release(failed: boolean): void }>;
+
+    /**
+     * How many statements may run at once.
+     *
+     * @default 10
+     */
+    maxConnections?: number;
+};
+"#;
+
 #[derive(Debug, Clone)]
 pub(crate) enum Client {
-    /// A `Driver` object, see its type in `types.ts`.
+    /// A `Driver` object.
     Host(HostDriver),
 
     /// A node-postgres pool: a transaction takes one of its connections.

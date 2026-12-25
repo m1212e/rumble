@@ -105,13 +105,14 @@ fn quote(name: &str) -> String {
 
 /// The SQL of a timestamp (without time zone) as ISO 8601 text, like the JS
 /// driver reads it: years outside 1 to 9999 with a sign and six digits, and
-/// `infinity` as it is.
+/// `infinity` as it is. Microseconds only when there are some.
 fn iso(x: &str) -> String {
-    let rest = r#"-MM-DD"T"HH24:MI:SS.MS"Z""#;
+    let rest = r#"-MM-DD"T"HH24:MI:SS.US"Z""#;
     format!(
-        "CASE WHEN {x} >= '0001-01-01' AND {x} < '10000-01-01' THEN to_char({x}, 'YYYY{rest}') \
+        "CASE WHEN {x} >= '0001-01-01' AND {x} < '10000-01-01' \
+         THEN replace(to_char({x}, 'YYYY{rest}'), '000Z', 'Z') \
          WHEN isfinite({x}) THEN to_char(extract(year FROM {x}) + ({x} < '0001-01-01')::int, 'FMSG000000') \
-         || to_char({x}, '{rest}') ELSE {x}::text END"
+         || replace(to_char({x}, '{rest}'), '000Z', 'Z') ELSE {x}::text END"
     )
 }
 
@@ -647,6 +648,28 @@ impl Session {
         })?;
 
         Ok((sql, c.params))
+    }
+
+    /// Deletes the rows of `model` matching `filter`, and no others; `None` for
+    /// a filter the compiler can't express.
+    pub(crate) fn delete_statement(
+        &self,
+        model: ModelId,
+        filter: &Expr,
+    ) -> std::result::Result<Option<toasty::sql::Statement>, Error> {
+        let schema = self.inner.db.schema().clone();
+        let mut c = Compiler { meta: &self.inner.meta, schema: &schema, params: vec![], aliases: 0 };
+        let scope = Scope { model, alias: c.alias() };
+        let from = format!("{} AS {}", c.table(model), scope.alias);
+
+        let condition = match c.expr(filter, &[scope]) {
+            Ok(condition) => condition,
+            Err(PlanError::Unsupported(_)) => return Ok(None),
+            Err(PlanError::Failed(e)) => return Err(e),
+        };
+
+        let statement = toasty::sql::statement(format!("DELETE FROM {from} WHERE {condition}"));
+        Ok(Some(c.params.into_iter().fold(statement, |s, p| s.bind_typed(p.value, p.ty))))
     }
 }
 

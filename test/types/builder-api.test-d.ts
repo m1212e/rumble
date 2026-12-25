@@ -21,16 +21,16 @@
 import { expectTypeOf } from "bun:test";
 import {
   type ArgsOf,
-  type NoArgs,
   type NormalizedAddress,
-  type RowKey,
   rumble,
   type ValueOf,
-  type ValueOfDef,
 } from "../../lib/ts";
 import type { DB } from "../db/db";
 
 declare const db: DB;
+
+// biome-ignore lint/complexity/noBannedTypes: no args is the empty object type
+type NoArgs = {};
 
 type UserRow = {
   id: string;
@@ -60,28 +60,28 @@ expectTypeOf<ValueOf<"Address">>().toEqualTypeOf<NormalizedAddress>();
 expectTypeOf<ValueOf<"AddressInput">>().toEqualTypeOf<NormalizedAddress>();
 
 // required unless nullable, at every level
-expectTypeOf<ValueOfDef<"Int">>().toEqualTypeOf<number>();
-expectTypeOf<ValueOfDef<{ type: "Int" }>>().toEqualTypeOf<number>();
+expectTypeOf<ValueOf<"Int">>().toEqualTypeOf<number>();
+expectTypeOf<ValueOf<{ type: "Int" }>>().toEqualTypeOf<number>();
 
 expectTypeOf<
-  ValueOfDef<{ type: "Int"; nullable: false }>
+  ValueOf<{ type: "Int"; nullable: false }>
 >().toEqualTypeOf<number>();
 
-expectTypeOf<ValueOfDef<{ type: "Int"; nullable: true }>>().toEqualTypeOf<
+expectTypeOf<ValueOf<{ type: "Int"; nullable: true }>>().toEqualTypeOf<
   number | null | undefined
 >();
 
-expectTypeOf<ValueOfDef<["Int"]>>().toEqualTypeOf<number[]>();
+expectTypeOf<ValueOf<["Int"]>>().toEqualTypeOf<number[]>();
 
-expectTypeOf<ValueOfDef<{ type: ["Int"]; nullable: true }>>().toEqualTypeOf<
+expectTypeOf<ValueOf<{ type: ["Int"]; nullable: true }>>().toEqualTypeOf<
   number[] | null | undefined
 >();
 
-expectTypeOf<ValueOfDef<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
+expectTypeOf<ValueOf<[{ type: "Int"; nullable: true }]>>().toEqualTypeOf<
   (number | null | undefined)[]
 >();
 
-expectTypeOf<ValueOfDef<[["String"]]>>().toEqualTypeOf<string[][]>();
+expectTypeOf<ValueOf<[["String"]]>>().toEqualTypeOf<string[][]>();
 
 // args: required ones are required keys, nullable ones optional; readonly
 expectTypeOf<
@@ -345,6 +345,8 @@ export async function builderApi() {
     resolve: ({ context }) => context.userId,
   });
 
+  r.queryField("userBigKey", { type: User, resolve: () => 1n });
+
   r.queryField("userList", {
     type: [User],
     resolve: ({ guarded }) => guarded.users.findMany(),
@@ -375,8 +377,6 @@ export async function builderApi() {
     nullable: true,
     resolve: () => null,
   });
-
-  expectTypeOf<RowKey>().toEqualTypeOf<string | number | bigint>();
 
   // ─── implementObject: t.field ────────────────────────────────────────────
 

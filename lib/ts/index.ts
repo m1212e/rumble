@@ -7,46 +7,46 @@ import {
   provideErrorClass,
   type Session,
 } from "#wasm";
-import { catalogFromDrizzle } from "./catalog";
+import { catalogFromDrizzle, columnsFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
 import { RumbleError } from "./error";
 import type { RumbleOptions } from "./options";
-import { telemetryHooks } from "./telemetry";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
+import type { Abilities } from "./types/abilities";
 import type {
-  Abilities,
-  ArgsOf,
+  AddField,
+  AddSubscriptionField,
   CountConfig,
-  CustomTypes,
-  FieldConfig,
-  FieldsOf,
-  FieldType,
-  InputDefs,
-  MutationFieldConfig,
-  NoArgs,
   ObjectConfig,
   ObjectRef,
   QueryConfig,
-  ResolverResult,
-  SubscriptionFieldConfig,
-  TableKeys,
-} from "./types";
+} from "./types/fields";
+import type { CustomTypes } from "./types/graphql";
+import type { FieldsOf, TableKeys } from "./types/schema";
 
 export type {
   Cors,
+  Driver,
   ErrorCode as RumbleErrorCode,
   ErrorInfo,
+  GraphQLRequest,
+  GraphQLResponse,
+  IncludeVariables,
   Limits,
+  LoggerOptions,
   McpCall,
   McpConfig,
   NormalizedAddress,
   Options,
+  OtelOptions,
   PubSub,
   RestConfig,
+  RumbleLogger,
   Search,
   Toggle,
   WebhookOptions,
+  WebSocketPeer,
 } from "#wasm";
 
 export {
@@ -66,20 +66,14 @@ export type { RumbleOptions } from "./options";
 
 export { postgresPubSub, redisPubSub } from "./pubsub";
 
-export type {
-  IncludeVariables,
-  LoggerOptions,
-  OtelOptions,
-  RumbleLogger,
-} from "./telemetry";
+export { WEBSOCKET_PROTOCOL } from "./transport";
 
-export {
-  type GraphQLRequest,
-  type GraphQLResponse,
-  WEBSOCKET_PROTOCOL,
-} from "./transport";
-
-export type * from "./types";
+// what `r` is made of has to be public: TypeScript names it in the declaration
+// files of apps that export `r`
+export type * from "./types/abilities";
+export type * from "./types/fields";
+export type * from "./types/graphql";
+export type * from "./types/schema";
 
 // the errors the engine throws are the ones apps catch
 provideErrorClass(RumbleError);
@@ -101,6 +95,7 @@ export async function rumble<
   Event = unknown,
 >(options: RumbleOptions<DB, Ctx, Action, Event>) {
   type Tables = TableKeys<DB>;
+  type App = { db: DB; context: Ctx; action: Action };
   const relations = options.db._.relations;
   if (!relations) {
     throw new RumbleError(
@@ -108,18 +103,16 @@ export async function rumble<
     );
   }
 
+  const tracing = options.otel && (options.otel.enabled ?? true);
   const setup = await createSetup(catalogFromDrizzle(relations), options.db, {
     ...options,
-    telemetry: await telemetryHooks(options.otel, options.logger),
+    otelApi: tracing ? await import("@opentelemetry/api") : undefined,
+    columns: columnsFromDrizzle(relations),
   });
 
   setup.filterRelations(relations);
 
-  const requestTools = createRequestTools<DB, Action>(
-    options.db,
-    relations,
-    setup,
-  );
+  const requestTools = createRequestTools<DB, Action>(options.db, relations);
 
   /**
    * `config` as the engine calls it; resolvers get their parameters by name.
@@ -175,7 +168,7 @@ export async function rumble<
      * ```
      */
     implementObject: <T extends Tables>(
-      config: ObjectConfig<DB, T, Ctx, Action>,
+      config: ObjectConfig<App, T>,
     ): ObjectRef<T> => {
       const fields = config.fields?.({ field } as any);
       return {
@@ -193,7 +186,7 @@ export async function rumble<
      * r.implementQuery({ table: "posts" }); // posts(...) and post(id)
      * ```
      */
-    implementQuery: <T extends Tables>(config: QueryConfig<T, Action>) =>
+    implementQuery: <T extends Tables>(config: QueryConfig<App, T>) =>
       setup.query(config),
 
     /**
@@ -204,7 +197,7 @@ export async function rumble<
      * r.implementCount({ table: "posts" });
      * ```
      */
-    implementCount: <T extends Tables>(config: CountConfig<T, Ctx, Action>) =>
+    implementCount: <T extends Tables>(config: CountConfig<App, T>) =>
       setup.count(config),
 
     /**
@@ -215,19 +208,13 @@ export async function rumble<
      * r.queryField("hello", { type: "String", resolve: () => "hi" });
      * ```
      */
-    queryField: <
-      const A extends InputDefs = NoArgs,
-      const S extends FieldType = FieldType,
-      N extends boolean = false,
-      const R extends ResolverResult<
-        DB,
-        NoInfer<S>,
-        NoInfer<N>
-      > = ResolverResult<DB, S, N>,
-    >(
-      name: string,
-      config: FieldConfig<null, A, S, Ctx, DB, Action, N, R>,
-    ) => setup.queryField(name, field(config)),
+    queryField: ((name, config) =>
+      setup.queryField(name, field(config))) as AddField<
+      App,
+      null,
+      [name: string],
+      void
+    >,
 
     /**
      * Adds a mutation field with your own resolver.
@@ -244,19 +231,24 @@ export async function rumble<
      * });
      * ```
      */
-    mutationField: <
-      const A extends InputDefs = NoArgs,
-      const S extends FieldType = FieldType,
-      N extends boolean = false,
-      const R extends ResolverResult<
-        DB,
-        NoInfer<S>,
-        NoInfer<N>
-      > = ResolverResult<DB, S, N>,
-    >(
-      name: string,
-      config: MutationFieldConfig<A, S, Ctx, DB, Action, N, R>,
-    ) => setup.mutationField(name, field(config)),
+    mutationField: ((name, config) =>
+      setup.mutationField(name, field(config))) as AddField<
+      App,
+      null,
+      [name: string],
+      void,
+      {
+        /**
+         * Offers this mutation to AI agents as an MCP tool.
+         *
+         * @example
+         * ```ts
+         * r.mutationField("deletePost", { mcp: true, ... });
+         * ```
+         */
+        mcp?: boolean;
+      }
+    >,
 
     /**
      * Adds a subscription field whose events you produce yourself.
@@ -271,24 +263,17 @@ export async function rumble<
      * });
      * ```
      */
-    subscriptionField: <
-      const A extends InputDefs = NoArgs,
-      const S extends FieldType = FieldType,
-      N extends boolean = false,
-    >(
-      name: string,
-      config: SubscriptionFieldConfig<A, S, Ctx, DB, Action, N>,
-    ) =>
+    subscriptionField: ((name, config) =>
       setup.subscriptionField(name, {
         ...config,
         subscribe: (
-          args: ArgsOf<A>,
+          args: any,
           context: Ctx,
           session: Session,
           signal: AbortSignal,
         ) =>
           config.subscribe({ ...requestTools(session), args, context, signal }),
-      }),
+      })) as AddSubscriptionField<App>,
 
     ...({
       scalar: (name: string, config: unknown) => setup.scalar(name, config),

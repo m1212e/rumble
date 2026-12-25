@@ -44,6 +44,9 @@ pub(crate) struct Inner {
     /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
     pub atomic_writes: bool,
 
+    /// See [`crate::Builder::foreign_keys_decide`].
+    pub foreign_keys_decide: bool,
+
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
 }

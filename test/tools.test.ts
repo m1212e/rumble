@@ -1,9 +1,10 @@
 // The tools resolvers get: reads through the caller's abilities, `where`
 // handling, ability filters, and nested transactions.
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { defineRelations, eq } from "drizzle-orm";
+import * as pg from "drizzle-orm/pg-core";
 import { Filter, RumbleError, rumble } from "../lib/ts";
-import { makeSeededDBInstanceForTest } from "./db/db";
+import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
 /**
@@ -249,6 +250,52 @@ describe("writes", () => {
   });
 });
 
+describe("options", () => {
+  test("a table's tools work on their own", async () => {
+    const { run, mine } = await setup();
+    const [n, rows] = await run(async ({ guarded }) => {
+      const { count, findMany } = guarded.posts;
+      return Promise.all([count(), findMany({ limit: 1 })]);
+    });
+
+    expect(n).toBe(mine.length);
+    expect(rows.length).toBe(1);
+  });
+
+  test("they are read right away, not when the statement runs", async () => {
+    const { run, mine } = await setup();
+    const row: any = await run(({ guarded }) => {
+      const opts: any = { where: { id: mine[0]!.id } };
+      const found = guarded.posts.findFirst(opts);
+      opts.where = { id: mine[1]!.id };
+      return found;
+    });
+
+    expect(row.id).toBe(mine[0]!.id);
+  });
+
+  test("wrong ones reject, they don't throw or go unnoticed", async () => {
+    const { run } = await setup();
+    const messages = await run(async ({ guarded: { posts } }) => {
+      const calls = [
+        posts.findMany({ limit: "5" }),
+        posts.findMany({ where: { nope: 1 } }),
+        posts.update({ set: { title: "x" } }),
+        posts.insert("x"),
+      ];
+
+      return Promise.all(calls.map((c) => c.catch((e: Error) => e.message)));
+    });
+
+    expect(messages).toEqual([
+      'rumble: `limit` on "posts" is a number, got "5"',
+      'rumble: unknown filter field "nope" on "posts"',
+      expect.stringContaining("update on `posts` needs `where`"),
+      'rumble: expected the values of a `posts` row, got "x"',
+    ]);
+  });
+});
+
 describe("transactions", () => {
   test("a nested transaction is a savepoint: its failure undoes only itself", async () => {
     const { run, mine, db } = await setup();
@@ -290,6 +337,43 @@ describe("transactions", () => {
 
     expect(titles[a!.id]).toBe("outer");
     expect(titles[b!.id]).toBe(b!.title);
+  });
+
+  test("each level of nested transactions undoes its own work", async () => {
+    const { run, mine, db } = await setup();
+    const retitle = (tools: any, index: number, title: string) =>
+      tools.guarded.posts.update({
+        where: (p: any) => p.id.eq(mine[index]!.id),
+        set: { title },
+      });
+
+    await run(({ transaction }) =>
+      transaction(async (first: any) => {
+        await retitle(first, 0, "first");
+
+        await first
+          .transaction(async (second: any) => {
+            await retitle(second, 1, "second");
+
+            await second
+              .transaction(async (third: any) => {
+                await retitle(third, 2, "third");
+                throw new Error("undo third");
+              })
+              .catch(() => {});
+
+            throw new Error("undo second");
+          })
+          .catch(() => {});
+      }),
+    );
+
+    const rows = await db.select().from(schema.posts);
+    const titles = mine.slice(0, 3).map(({ id }) => {
+      return rows.find((p) => p.id === id)!.title;
+    });
+
+    expect(titles).toEqual(["first", mine[1]!.title, mine[2]!.title]);
   });
 
   test("a nested transaction that succeeds commits with its outer one", async () => {
@@ -380,5 +464,142 @@ describe("what resolvers return", () => {
     expect(errors).toMatchObject([
       { message: "no", extensions: { code: "FORBIDDEN" } },
     ]);
+  });
+});
+
+test("bigints are values like any other", async () => {
+  const accounts = pg.pgTable("accounts", {
+    id: pg.text().primaryKey(),
+    cents: pg.bigint({ mode: "bigint" }).notNull(),
+    parts: pg.bigint({ mode: "bigint" }).array(),
+    limit: pg.bigint({ mode: "bigint" }).$defaultFn(() => 2n ** 53n + 1n),
+  });
+
+  const db = await makeDBForTest(
+    `create table accounts (id text primary key, cents bigint not null, parts bigint[], "limit" bigint);`,
+    defineRelations({ accounts }, () => ({})),
+  );
+
+  const r = await rumble({ db });
+  r.abilities.accounts.allow(["read", "create", "update"]);
+  const Account = r.implementObject({ table: "accounts" });
+  const big = 2n ** 53n + 3n;
+
+  r.queryField("go", {
+    type: "Int",
+    resolve: async ({ guarded: { accounts } }) => {
+      await accounts.insert([
+        { id: "a", cents: big, parts: [1n, big] },
+        { id: "b", cents: 5n },
+      ]);
+
+      await accounts.update({ where: { id: "b" }, set: { cents: 6n } });
+
+      return (
+        (await accounts.count({ where: { cents: big } })) +
+        (await accounts.count({ where: (a) => a.cents.in([6n, 7n]) }))
+      );
+    },
+  });
+
+  // rows of a Drizzle query hold bigints
+  r.queryField("rows", {
+    type: [Account],
+    resolve: () => db.select().from(accounts).orderBy(accounts.id),
+  });
+
+  expect(await r.execute({ query: "{ go }" }, {})).toEqual({ data: { go: 2 } });
+
+  expect(await db.select().from(accounts).orderBy(accounts.id)).toEqual([
+    { id: "a", cents: big, parts: [1n, big], limit: 2n ** 53n + 1n },
+    { id: "b", cents: 6n, parts: null, limit: 2n ** 53n + 1n },
+  ]);
+
+  const { data, errors } = await r.execute({ query: "{ rows { id } }" }, {});
+  expect(errors).toBeUndefined();
+  expect(data.rows).toEqual([{ id: "a" }, { id: "b" }]);
+});
+
+describe("deleting a row with related rows", () => {
+  const folders = pg.pgTable("folders", {
+    id: pg.integer().primaryKey(),
+    parentId: pg.integer(),
+  });
+
+  const files = pg.pgTable("files", {
+    id: pg.integer().primaryKey(),
+    folderId: pg.integer().notNull(),
+  });
+
+  const relations = defineRelations({ folders, files }, (r) => ({
+    folders: {
+      children: r.many.folders({ from: r.folders.id, to: r.folders.parentId }),
+      files: r.many.files({ from: r.folders.id, to: r.files.folderId }),
+    },
+  }));
+
+  /**
+   * Deletes folder 1, which only `folders` allows; resolves to what is left.
+   */
+  const deleteFolder = async (parentId: string, folderId: string) => {
+    const db = await makeDBForTest(
+      `create table folders (id integer primary key, "parentId" integer ${parentId});
+      create table files (id integer primary key, "folderId" integer not null ${folderId});
+      insert into folders values (1, null), (2, 1), (3, 2);
+      insert into files values (1, 1), (2, 3);`,
+      relations,
+    );
+
+    const r = await rumble({ db });
+    r.abilities.folders.allow(["read", "delete"]);
+    r.queryField("run", {
+      type: "Int",
+      resolve: async ({ guarded }) =>
+        (await guarded.folders.delete({ where: { id: 1 } })).length,
+    });
+
+    const { data, errors } = await r.execute({ query: "{ run }" }, {});
+    return {
+      deleted: data?.run,
+      failed: errors !== undefined,
+      folders: await db.select().from(folders).orderBy(folders.id),
+      files: await db.select().from(files).orderBy(files.id),
+    };
+  };
+
+  test("leaves them alone without a foreign key", async () => {
+    expect(await deleteFolder("", "")).toEqual({
+      deleted: 1,
+      failed: false,
+      folders: [
+        { id: 2, parentId: 1 },
+        { id: 3, parentId: 2 },
+      ],
+      files: [
+        { id: 1, folderId: 1 },
+        { id: 2, folderId: 3 },
+      ],
+    });
+  });
+
+  test("does what the foreign keys say", async () => {
+    const cascade = "references folders on delete cascade";
+    const setNull = "references folders on delete set null";
+    expect(await deleteFolder(setNull, cascade)).toEqual({
+      deleted: 1,
+      failed: false,
+      folders: [
+        { id: 2, parentId: null },
+        { id: 3, parentId: 2 },
+      ],
+      files: [{ id: 2, folderId: 3 }],
+    });
+  });
+
+  test("fails when a foreign key forbids it", async () => {
+    const left = await deleteFolder("", "references folders");
+    expect(left.failed).toBe(true);
+    expect(left.folders).toHaveLength(3);
+    expect(left.files).toHaveLength(2);
   });
 });

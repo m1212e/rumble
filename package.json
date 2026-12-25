@@ -31,18 +31,18 @@
     "lib/wasm/rumble_wasm.js",
     "lib/wasm/rumble_wasm.d.ts",
     "lib/wasm/rumble_wasm_bg.wasm",
+    "lib/wasm/assets",
     "README.md",
     "LICENSE"
   ],
   "imports": {
     "#wasm": {
       "workerd": "./lib/ts/wasm.workerd.ts",
-      "edge-light": "./lib/ts/wasm.edge-light.ts",
       "default": "./lib/ts/wasm.ts"
     }
   },
   "scripts": {
-    "build:wasm": "wasm-pack build lib/crates/rumble-wasm --release --target web --out-dir ../../wasm --out-name rumble_wasm --no-pack && rm -f lib/wasm/.gitignore",
+    "build:wasm": "wasm-pack build lib/crates/rumble-wasm --release --target web --out-dir ../../wasm --out-name rumble_wasm --no-pack && rm -f lib/wasm/.gitignore && bun scripts/ui-assets.ts",
     "build": "tsdown",
     "test": "bun test",
     "test:rust": "cargo test -p rumble-rs --all-features && cargo test -p rumble-wasm --lib",

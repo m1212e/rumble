@@ -1728,7 +1728,7 @@ async fn mcp_tools_list_and_call() {
                 description: None,
                 resolve: Arc::new(|p: rumble::ResolveParams| {
                     Box::pin(async move {
-                        match p.parent.as_ref().and_then(|row| row["id"].as_str()) {
+                        match p.parent().as_ref().and_then(|row| row["id"].as_str()) {
                             Some("u2") => Err(Error::new("no badge service")),
                             _ => Ok(json!("gold")),
                         }

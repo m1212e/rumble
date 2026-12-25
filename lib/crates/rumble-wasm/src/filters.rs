@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Weak;
 
 use super::*;
-use crate::setup::Tables;
+use crate::setup::{Schema, Tables};
 
 /// A filter expression held in Rust.
 #[wasm_bindgen]
@@ -120,12 +120,16 @@ pub struct FieldPath {
     path: Path,
     target: Target,
     table: String,
+
+    /// The column it leads to, unless that is a relation.
+    column: Option<Rc<Column>>,
 }
 
 impl FieldPath {
     /// Resolves `["author", "name"]` on `posts`; `None` when the last name is
     /// no field.
-    pub(crate) fn resolve(meta: &Meta, table: &str, names: &[&str]) -> Result<Option<FieldPath>, JsValue> {
+    pub(crate) fn resolve(schema: Schema<'_>, table: &str, names: &[&str]) -> Result<Option<FieldPath>, JsValue> {
+        let Schema { meta, columns } = schema;
         let table = meta.by_name(table).map_err(|_| err(format!("rumble: unknown table \"{table}\"")))?;
 
         // relations drizzle does not know about
@@ -135,7 +139,8 @@ impl FieldPath {
 
         Ok(filter::path(meta, table.id, names).ok().map(|(path, target)| {
             let table = meta.model(target.model).name.clone();
-            FieldPath { path, target, table }
+            let column = names.last().and_then(|name| columns.get(target.model, name)).cloned();
+            FieldPath { path, target, table, column }
         }))
     }
 }
@@ -156,8 +161,7 @@ impl FieldPath {
     }
 
     fn value(&self, v: &JsValue) -> Result<toasty_core::stmt::Value, JsValue> {
-        let ty = self.target.column.as_ref().ok_or_else(|| err("a relation cannot be compared with a value"))?;
-        rumble::value::from_json(ty, &js_to_json(v)?).map_err(err)
+        self.column.as_ref().ok_or_else(|| err("a relation cannot be compared with a value"))?.value(v)
     }
 
     fn values(&self, v: &Array) -> Result<Vec<toasty_core::stmt::Value>, JsValue> {
@@ -277,7 +281,7 @@ impl FieldSource {
             };
 
             let path: Vec<&str> = names.iter().map(String::as_str).chain([name.as_str()]).collect();
-            let Some(path) = FieldPath::resolve(&*self.tables.meta()?, &root, &path)? else {
+            let Some(path) = FieldPath::resolve(self.tables.schema(&*self.tables.meta()?), &root, &path)? else {
                 return Err(err(format!("rumble: \"{table}\" has no field \"{name}\"")));
             };
 

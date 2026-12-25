@@ -13,13 +13,12 @@ import {
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { RumbleError, rumble } from "../lib/ts";
-import { telemetryHooks } from "../lib/ts/telemetry";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
 
 // Ported in spirit from telemetry.test.ts, tracing.test.ts and
-// telemetryUniformity.test.ts: the engine reports spans, the TS package maps
-// them to OpenTelemetry and log lines.
+// telemetryUniformity.test.ts: the engine writes its spans to OpenTelemetry
+// and to the logger.
 
 async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   const exporter = new InMemorySpanExporter();
@@ -276,11 +275,11 @@ describe("telemetry", () => {
   });
 });
 
-// ─── the hooks the engine calls, on their own ───────────────────────────────
+// ─── what each sink gets ────────────────────────────────────────────────────
 // From the old attributeValue / resolveVariables / traceCorrelationFields /
-// telemetryEnabled tests: the engine hands every span to these hooks.
+// telemetryEnabled tests.
 
-function hookSetup() {
+function sinks() {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
@@ -295,75 +294,70 @@ function hookSetup() {
   return { tracer, logger, spans, logged };
 }
 
-describe("telemetry hooks", () => {
-  test("none without an enabled sink", async () => {
-    const { tracer, logger } = hookSetup();
-    expect(await telemetryHooks(undefined, undefined)).toBeUndefined();
+const echo =
+  "query E($id: Int, $limit: Int, $obj: JSON) { echo(n: $id, obj: $obj) more: echo(n: $limit) }";
 
-    expect(
-      await telemetryHooks(
-        { enabled: false, tracer },
-        { enabled: false, logger },
-      ),
-    ).toBeUndefined();
+type Options = Parameters<typeof rumble>[0];
 
-    expect(await telemetryHooks({ tracer }, undefined)).toBeDefined();
-    expect(await telemetryHooks(undefined, { logger })).toBeDefined();
+/**
+ * Runs one operation on an instance with these sinks, `echo` by default.
+ */
+async function runWith(
+  options: Pick<Options, "otel" | "logger" | "onError">,
+  variables: Record<string, unknown> = { id: 1, limit: 5 },
+  query = echo,
+) {
+  const { r } = await engineSetup({
+    otel: undefined,
+    logger: undefined,
+    ...options,
   });
 
-  test("what the engine attaches follows the sinks", async () => {
-    const { tracer, logger } = hookSetup();
-    const flags = async (...args: Parameters<typeof telemetryHooks>) => {
-      const h = (await telemetryHooks(...args))!;
-      return [h.includeDocument, h.includeVariables];
-    };
+  r.queryField("boom", {
+    type: "String",
+    resolve: () => {
+      throw new RumbleError("boom");
+    },
+  });
 
-    expect(await flags({ tracer }, undefined)).toEqual([true, true]);
+  return r.execute({ query, variables }, {});
+}
 
-    expect(
-      await flags(
-        { tracer, includeDocument: false, includeVariables: false },
-        undefined,
-      ),
-    ).toEqual([false, false]);
+const variablesOf = (span: { attributes: Record<string, unknown> }) =>
+  Object.fromEntries(
+    Object.entries(span.attributes)
+      .filter(([name]) => name.startsWith("graphql.variables"))
+      .map(([name, value]) => [name.slice("graphql.variables.".length), value]),
+  );
 
-    // the document only goes to spans, never to logs
-    expect(await flags(undefined, { logger })).toEqual([false, true]);
+describe("telemetry sinks", () => {
+  test("a disabled sink gets nothing", async () => {
+    const { tracer, logger, spans, logged } = sinks();
+    await runWith({
+      otel: { enabled: false, tracer },
+      logger: { enabled: false, logger },
+    });
 
-    expect(await flags(undefined, { logger, includeVariables: false })).toEqual(
-      [false, false],
-    );
+    expect(spans()).toEqual([]);
+    expect(logged()).toEqual([]);
 
-    // one sink wanting the variables is enough
-    expect(
-      await flags(
-        { tracer, includeVariables: false },
-        { logger, includeVariables: () => ({}) },
-      ),
-    ).toEqual([true, true]);
-
-    expect(await flags({ enabled: false, tracer }, { logger })).toEqual([
-      false,
-      true,
-    ]);
+    await runWith({ otel: { enabled: false, tracer }, logger: { logger } });
+    expect(spans()).toEqual([]);
+    expect(logged().length).toBe(1);
+    expect(logged()[0]![0]).not.toHaveProperty("trace_id");
   });
 
   test("spans get one flat attribute per variable, logs one object", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, { logger }))!;
-    const id = h.start(null, "graphql.execute", {
-      "graphql.operation.name": "Op",
-      "graphql.document": "query Op { x }",
-      "graphql.variables": { id: "42", limit: 10 },
-    });
-
-    h.end(id, null);
+    const { tracer, logger, spans, logged } = sinks();
+    await runWith({ otel: { tracer }, logger: { logger } });
 
     expect(spans()[0]!.attributes).toEqual({
-      "graphql.operation.name": "Op",
-      "graphql.document": "query Op { x }",
-      "graphql.variables.id": "42",
-      "graphql.variables.limit": 10,
+      "rumble.transport": "direct",
+      "graphql.operation.name": "E",
+      "graphql.operation.type": "query",
+      "graphql.document": echo,
+      "graphql.variables.id": 1,
+      "graphql.variables.limit": 5,
     });
 
     const [fields, message] = logged()[0]!;
@@ -373,97 +367,68 @@ describe("telemetry hooks", () => {
     expect(Object.keys(fields).sort()).toEqual([
       "durationMs",
       "graphql.operation.name",
+      "graphql.operation.type",
       "graphql.variables",
+      "rumble.transport",
       "span_id",
       "trace_flags",
       "trace_id",
     ]);
 
-    expect(fields["graphql.variables"]).toEqual({ id: "42", limit: 10 });
+    expect(fields["graphql.variables"]).toEqual({ id: 1, limit: 5 });
     expect(fields.durationMs).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(fields.durationMs)).toBe(true);
   });
 
   test("no variables field without variables", async () => {
-    const { logger, logged } = hookSetup();
-    const h = (await telemetryHooks(undefined, { logger }))!;
-    h.end(h.start(null, "graphql.execute", { "rumble.transport": "x" }), null);
+    const { logger, logged } = sinks();
+    await runWith({ logger: { logger } }, {});
     expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
 
     // and none when a redactor empties them
-    const r = (await telemetryHooks(undefined, {
-      logger,
-      includeVariables: () => ({}),
-    }))!;
-
-    r.end(
-      r.start(null, "graphql.execute", { "graphql.variables": { a: 1 } }),
-      null,
-    );
-
+    await runWith({ logger: { logger, includeVariables: () => ({}) } });
     expect(logged()[1]![0]).not.toHaveProperty("graphql.variables");
   });
 
   test("a redactor may drop single variables or all of them", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks(
-      { tracer, includeVariables: () => undefined },
-      { logger, includeVariables: ({ password: _, ...rest }) => rest },
-    ))!;
+    const { tracer, logger, spans, logged } = sinks();
+    await runWith({
+      otel: { tracer, includeVariables: () => undefined },
+      logger: { logger, includeVariables: ({ limit: _, ...rest }) => rest },
+    });
 
-    h.end(
-      h.start(null, "graphql.execute", {
-        "graphql.variables": { id: "42", password: "hunter2" },
-      }),
-      null,
-    );
-
-    expect(spans()[0]!.attributes).toEqual({});
-    expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: "42" });
-  });
-
-  test("false drops the variables of one sink only", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks(
-      { tracer, includeVariables: false },
-      { logger },
-    ))!;
-
-    h.end(
-      h.start(null, "graphql.execute", { "graphql.variables": { id: 1 } }),
-      null,
-    );
-
-    expect(spans()[0]!.attributes).toEqual({});
+    expect(variablesOf(spans()[0]!)).toEqual({});
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: 1 });
   });
 
   test("each redactor gets a copy, so the real variables stay untouched", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
+    const { tracer, logger, spans, logged } = sinks();
     const seen: unknown[] = [];
-    const h = (await telemetryHooks(
+    const variables = { id: 1, limit: 5 };
+
+    await runWith(
       {
-        tracer,
-        includeVariables: (received) => {
-          seen.push({ ...received });
-          received.id = 999;
-          delete received.limit;
-          return received;
+        otel: {
+          tracer,
+          includeVariables: (received) => {
+            seen.push({ ...received });
+            received.id = 999;
+            delete received.limit;
+            return received;
+          },
+        },
+        logger: {
+          logger,
+          includeVariables: (received) => {
+            seen.push({ ...received });
+            return received;
+          },
         },
       },
-      {
-        logger,
-        includeVariables: (received) => {
-          seen.push({ ...received });
-          return received;
-        },
-      },
-    ))!;
+      variables,
+    );
 
-    const attributes = { "graphql.variables": { id: 1, limit: 5 } };
-
-    h.end(h.start(null, "graphql.execute", attributes), null);
-    expect(spans()[0]!.attributes).toEqual({ "graphql.variables.id": 999 });
+    expect(variablesOf(spans()[0]!)).toEqual({ id: 999 });
 
     // the logger's redactor and the log line see the original values
     expect(seen).toEqual([
@@ -472,118 +437,96 @@ describe("telemetry hooks", () => {
     ]);
 
     expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: 1, limit: 5 });
-
-    expect(attributes).toEqual({ "graphql.variables": { id: 1, limit: 5 } });
+    expect(variables).toEqual({ id: 1, limit: 5 });
   });
 
-  test("objects a redactor returns are JSON encoded for spans", async () => {
-    const { tracer, spans } = hookSetup();
-    const h = (await telemetryHooks(
-      {
+  test("what a redactor returns fits a span: JSON for objects, text for bigints", async () => {
+    const { tracer, spans } = sinks();
+    const circular: any = { a: 1 };
+    circular.self = circular;
+
+    await runWith({
+      otel: {
         tracer,
         includeVariables: () => ({
           where: { id: { eq: 1 } },
           tags: ["a", "b"],
           none: null,
+          big: 10n,
+          nested: { id: 1n },
+          circular,
         }),
       },
-      undefined,
-    ))!;
+    });
 
-    h.end(
-      h.start(null, "graphql.execute", { "graphql.variables": { x: 1 } }),
-      null,
-    );
-
-    expect(spans()[0]!.attributes).toEqual({
-      "graphql.variables.where": '{"id":{"eq":1}}',
-      "graphql.variables.tags": '["a","b"]',
+    expect(variablesOf(spans()[0]!)).toEqual({
+      where: '{"id":{"eq":1}}',
+      tags: '["a","b"]',
+      big: "10",
+      nested: '{"id":"1"}',
+      circular: "[object Object]",
     });
   });
 
-  test("bigints a redactor returns survive as strings", async () => {
-    const { tracer, spans } = hookSetup();
-    const h = (await telemetryHooks(
-      {
+  test("a redactor that throws costs only its variables", async () => {
+    const { tracer, logger, spans, logged } = sinks();
+    const errors: [string, string | undefined][] = [];
+    const fail = (sink: string) => () => {
+      throw new Error(`no ${sink} variables`);
+    };
+
+    const { data } = await runWith({
+      otel: { tracer, includeVariables: fail("span") },
+      logger: { logger, includeVariables: fail("log") },
+      onError: (message, { traceId }) => errors.push([message, traceId]),
+    });
+
+    expect(data).toEqual({ echo: "ok", more: "ok" });
+    expect(spans().map((s) => s.name)).toEqual(["graphql.execute"]);
+    expect(variablesOf(spans()[0]!)).toEqual({});
+    expect(logged().length).toBe(1);
+    expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
+    expect(logged()[0]![0]["graphql.operation.name"]).toBe("E");
+
+    const { traceId } = spans()[0]!.spanContext();
+    expect(errors).toEqual([
+      ["no span variables", traceId],
+      ["no log variables", traceId],
+    ]);
+  });
+
+  test("a redactor, a logger and onError may run operations themselves", async () => {
+    const { tracer, spans } = sinks();
+    const nested: Promise<unknown>[] = [];
+    // once per place, as the operation it runs comes by there as well
+    const places = new Set(["redactor", "logger", "onError"]);
+    const run = (place: string) => {
+      if (places.delete(place)) {
+        nested.push(r.execute({ query: "{ echo }" }, {}));
+      }
+    };
+
+    const { r } = await engineSetup({
+      otel: {
         tracer,
-        includeVariables: () => ({ big: 10n, nested: { id: 1n } }) as any,
+        includeVariables: () => {
+          run("redactor");
+          throw new Error("no variables");
+        },
       },
-      undefined,
-    ))!;
-
-    h.end(
-      h.start(null, "graphql.execute", { "graphql.variables": { x: 1 } }),
-      null,
-    );
-
-    expect(spans()[0]!.attributes).toEqual({
-      "graphql.variables.big": "10",
-      "graphql.variables.nested": '{"id":"1"}',
-    });
-  });
-
-  test("a circular value a redactor returns does not lose the span", async () => {
-    const { tracer, spans } = hookSetup();
-    const circular: any = { a: 1 };
-    circular.self = circular;
-
-    const h = (await telemetryHooks(
-      { tracer, includeVariables: () => ({ circular }) },
-      undefined,
-    ))!;
-
-    h.end(
-      h.start(null, "graphql.execute", { "graphql.variables": { x: 1 } }),
-      null,
-    );
-
-    expect(spans().length).toBe(1);
-
-    expect(typeof spans()[0]!.attributes["graphql.variables.circular"]).toBe(
-      "string",
-    );
-  });
-
-  test("attributes set later reach the span and the log line", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, { logger }))!;
-    const id = h.start(null, "graphql.execute", { "rumble.transport": "rest" });
-    h.set(id, { "graphql.operation.type": "query" });
-    h.end(id, null);
-
-    expect(spans()[0]!.attributes).toEqual({
-      "rumble.transport": "rest",
-      "graphql.operation.type": "query",
+      logger: { logger: { info: () => run("logger"), error: () => {} } },
+      onError: () => run("onError"),
     });
 
-    expect(logged()[0]![0]).toMatchObject({
-      "rumble.transport": "rest",
-      "graphql.operation.type": "query",
-    });
-  });
-
-  test("children join their parent's trace", async () => {
-    const { tracer, spans } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, undefined))!;
-    const op = h.start(null, "graphql.execute", {});
-    const child = h.start(op, "rumble.abilities.prepare", {});
-    const other = h.start(null, "other", {});
-    for (const id of [child, other, op]) {
-      h.end(id, null);
-    }
-
-    const [c, o, p] = spans();
-    expect(c!.parentSpanContext?.spanId).toBe(p!.spanContext().spanId);
-    expect(c!.spanContext().traceId).toBe(p!.spanContext().traceId);
-    expect(o!.parentSpanContext).toBeUndefined();
-    expect(o!.spanContext().traceId).not.toBe(p!.spanContext().traceId);
+    const ok = { data: { echo: "ok" } };
+    expect(await r.execute({ query: "{ echo }" }, {})).toEqual(ok);
+    expect(await Promise.all(nested)).toEqual([ok, ok, ok]);
+    expect(spans().length).toBe(4);
   });
 
   test("a failure records the exception and the error status once", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, { logger }))!;
-    const id = h.start(null, "graphql.execute", {});
-    h.end(id, "boom");
+    const { tracer, logger, spans, logged } = sinks();
+    await runWith({ otel: { tracer }, logger: { logger } }, {}, "{ boom }");
 
     const span = spans()[0]!;
     expect(spans().length).toBe(1);
@@ -603,45 +546,48 @@ describe("telemetry hooks", () => {
   });
 
   test("a successful span keeps the unset status and no events", async () => {
-    const { tracer, spans } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, undefined))!;
-    h.end(h.start(null, "graphql.execute", {}), null);
+    const { tracer, spans } = sinks();
+    await runWith({ otel: { tracer } });
     expect(spans()[0]!.status).toEqual({ code: 0 });
     expect(spans()[0]!.events).toEqual([]);
   });
 
-  test("only whole operations are logged, subscriptions as such", async () => {
-    const { logger, logged } = hookSetup();
-    const h = (await telemetryHooks(undefined, { logger }))!;
-    for (const name of [
-      "rumble.abilities.prepare",
-      "graphql.subscribe.event",
-      "SELECT",
-    ]) {
-      h.end(h.start(null, name, {}), null);
+  test("only whole operations are logged, with otel or without", async () => {
+    for (const otel of [undefined, { tracer: sinks().tracer }]) {
+      const { logger, logged } = sinks();
+      const { r } = await engineSetup({ otel, logger: { logger } });
+      await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
+      expect(logged().map(([, message]) => message)).toEqual([
+        "graphql execute completed",
+      ]);
     }
+  });
 
-    expect(logged().length).toBe(0);
-    h.end(h.start(null, "graphql.subscribe", {}), null);
-    h.end(h.start(null, "graphql.subscribe", {}), "gone");
-    expect(logged()[0]![1]).toBe("graphql subscription completed");
-    expect(logged("error")[0]![1]).toBe("graphql subscription failed");
+  test("subscriptions are logged as such, without otel too", async () => {
+    const { logger, logged } = sinks();
+    const { r } = await engineSetup({ otel: undefined, logger: { logger } });
+    const sub = r.subscribe(
+      { query: "subscription { users(limit: 1) { id } }" },
+      {},
+    );
+
+    await sub.next();
+    await sub.return!();
+
+    expect(logged().map(([, message]) => message)).toContain(
+      "graphql subscription completed",
+    );
   });
 
   test("log lines name the trace in W3C format", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
-    const h = (await telemetryHooks({ tracer }, { logger }))!;
-    const id = h.start(null, "graphql.execute", {});
-    const traceId = h.traceId(id);
-    h.end(id, null);
+    const { tracer, logger, spans, logged } = sinks();
+    await runWith({ otel: { tracer }, logger: { logger } });
 
     const sc = spans()[0]!.spanContext();
-    expect(traceId).toBe(sc.traceId);
-    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
-    expect(traceId).not.toBe("0".repeat(32));
-
     const fields = logged()[0]![0];
     expect(fields.trace_id).toBe(sc.traceId);
+    expect(fields.trace_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(fields.trace_id).not.toBe("0".repeat(32));
     expect(fields.span_id).toBe(sc.spanId);
     expect(fields.span_id).toMatch(/^[0-9a-f]{16}$/);
     // the raw flags (the old code formatted them as "01")
@@ -649,44 +595,32 @@ describe("telemetry hooks", () => {
   });
 
   test("unsampled spans say so in the trace flags", async () => {
-    const logger = { info: mock(() => {}), error: mock(() => {}) };
+    const { logger, logged } = sinks();
     const tracer = new BasicTracerProvider({
       sampler: new AlwaysOffSampler(),
     }).getTracer("test");
 
-    const h = (await telemetryHooks({ tracer }, { logger }))!;
-    h.end(h.start(null, "graphql.execute", {}), null);
+    await runWith({ otel: { tracer }, logger: { logger } });
 
-    const fields = (logger.info.mock.calls[0] as any)[0];
+    const fields = logged()[0]![0];
     expect(fields.trace_flags).toBe(0);
     expect(fields.trace_id).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  test("injectTraceId: false, or no tracing, leaves the trace out", async () => {
-    const { tracer, logger, logged } = hookSetup();
-    const off = (await telemetryHooks(
-      { tracer },
-      { logger, injectTraceId: false },
-    ))!;
+  test("injectTraceId: false leaves the trace out", async () => {
+    const { tracer, logger, logged } = sinks();
+    await runWith({
+      otel: { tracer },
+      logger: { logger, injectTraceId: false },
+    });
 
-    off.end(off.start(null, "graphql.execute", {}), null);
-
-    const logOnly = (await telemetryHooks(undefined, { logger }))!;
-    const id = logOnly.start(null, "graphql.execute", {});
-    expect(logOnly.traceId(id)).toBeUndefined();
-    logOnly.end(id, null);
-
-    for (const [fields] of logged()) {
-      expect(fields).not.toHaveProperty("trace_id");
-      expect(fields).not.toHaveProperty("span_id");
-      expect(fields).not.toHaveProperty("trace_flags");
-    }
-
-    expect(logged().length).toBe(2);
+    const fields = logged()[0]![0];
+    expect(fields).not.toHaveProperty("trace_id");
+    expect(fields).not.toHaveProperty("span_id");
+    expect(fields).not.toHaveProperty("trace_flags");
   });
 
   test("without a tracer the global provider's rumble tracer is used", async () => {
-    const { tracer: _, spans } = hookSetup();
     const exporter = new InMemorySpanExporter();
     const provider = new BasicTracerProvider({
       spanProcessors: [new SimpleSpanProcessor(exporter)],
@@ -695,26 +629,20 @@ describe("telemetry hooks", () => {
     trace.setGlobalTracerProvider(provider);
 
     try {
-      const h = (await telemetryHooks({}, undefined))!;
-      h.end(h.start(null, "graphql.execute", {}), null);
-
+      await runWith({ otel: {} });
       const [span] = exporter.getFinishedSpans();
       expect(span!.name).toBe("graphql.execute");
       expect(span!.instrumentationScope.name).toBe("rumble");
-      expect(spans()).toEqual([]);
     } finally {
       trace.disable();
     }
   });
 
   test("no trace ids from an invalid span context", async () => {
-    const logger = { info: mock(() => {}), error: mock(() => {}) };
+    const { logger, logged } = sinks();
     // no tracer and no global provider: the API's no-op tracer
-    const h = (await telemetryHooks({}, { logger }))!;
-    h.end(h.start(null, "graphql.execute", {}), null);
-
-    const fields = (logger.info.mock.calls[0] as any)[0];
-    expect(fields).not.toHaveProperty("trace_id");
+    await runWith({ otel: {}, logger: { logger } });
+    expect(logged()[0]![0]).not.toHaveProperty("trace_id");
   });
 });
 
@@ -758,7 +686,7 @@ class AsyncLocalStorageContextManager {
 const usersQuery = "query U($limit: Int) { users(limit: $limit) { id } }";
 
 async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
-  const { tracer, logger, spans, logged } = hookSetup();
+  const { tracer, logger, spans, logged } = sinks();
   const { db, data } = await makeSeededDBInstanceForTest();
   const r = await rumble({
     db,
@@ -1025,7 +953,7 @@ describe("telemetry through the engine", () => {
 
   test("redactors and logs see nested variables as objects", async () => {
     const seen: unknown[] = [];
-    const log = hookSetup();
+    const log = sinks();
     const { r } = await engineSetup({
       logger: {
         logger: log.logger,
@@ -1052,7 +980,7 @@ describe("telemetry through the engine", () => {
   });
 
   test("includeDocument and includeVariables off keep the identifying attributes", async () => {
-    const { tracer, spans } = hookSetup();
+    const { tracer, spans } = sinks();
     const { r, logged } = await engineSetup({
       otel: { tracer, includeDocument: false, includeVariables: false },
     });
@@ -1087,7 +1015,7 @@ describe("telemetry through the engine", () => {
   });
 
   test("both sinks off for variables: the engine leaves them out", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
+    const { tracer, logger, spans, logged } = sinks();
     const { r } = await engineSetup({
       otel: { tracer, includeVariables: false },
       logger: { logger, includeVariables: false },
@@ -1271,7 +1199,7 @@ describe("telemetry through the engine", () => {
   });
 
   test("a failed run of a query subscription fails its event span", async () => {
-    const { tracer, logger, spans, logged } = hookSetup();
+    const { tracer, logger, spans, logged } = sinks();
     const { db, data } = await makeSeededDBInstanceForTest();
     const r = await rumble({ db, otel: { tracer }, logger: { logger } });
     let allowed = true;
@@ -1328,7 +1256,7 @@ describe("telemetry through the engine", () => {
   });
 
   test("event indexes count the events of one subscription", async () => {
-    const { tracer, spans } = hookSetup();
+    const { tracer, spans } = sinks();
     const { db, data } = await makeSeededDBInstanceForTest();
     const r = await rumble({ db, otel: { tracer } });
     let allowed = true;

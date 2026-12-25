@@ -1,41 +1,18 @@
-// Loads the engine on Node, Bun and Deno: reads the .wasm file next to the
-// glue (lib/wasm, built by `bun run build:wasm`). Edge runtimes import the
-// .wasm file as a module instead (wasm.workerd.ts, wasm.edge-light.ts).
+// Loads the engine on Node, Bun and Deno from lib/wasm, which
+// `bun run build:wasm` fills. Cloudflare Workers import the .wasm file as a
+// module instead (wasm.workerd.ts).
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
-import { memoize } from "es-toolkit";
-import uiAssets from "../crates/rumble/ui-assets.json" with { type: "json" };
+import { readFile } from "node:fs/promises";
 import { initSync, provideUiAssets } from "../wasm/rumble_wasm.js";
 
+// a literal path, so deployment tools find the file and ship it
 initSync({
   module: readFileSync(new URL("../wasm/rumble_wasm_bg.wasm", import.meta.url)),
 });
 
+// the files of GraphiQL and the API reference, so the docs need no CDN
+provideUiAssets((name) =>
+  readFile(new URL(`../wasm/assets/${name}.gz`, import.meta.url)),
+);
+
 export * from "../wasm/rumble_wasm.js";
-
-/**
- * A UI file of the API docs (GraphiQL, the API reference), gzipped, so the
- * docs load nothing from a CDN. The package ships them next to this file
- * (tsdown copies them from their npm packages into `assets/`); from source
- * they come straight from those packages, the repository's dev dependencies.
- */
-const readUiAsset = memoize(async (name: string) => {
-  const path = (uiAssets as Record<string, string>)[name];
-
-  return path
-    ? readShipped(name, path).then(
-        (b) => new Uint8Array(gzipSync(b)),
-        () => undefined,
-      )
-    : undefined;
-});
-
-provideUiAssets(readUiAsset);
-
-async function readShipped(name: string, path: string) {
-  const { readFile } = await import("node:fs/promises");
-
-  return readFile(new URL(`./assets/${name}`, import.meta.url)).catch(() =>
-    readFile(new URL(`../../node_modules/${path}`, import.meta.url)),
-  );
-}

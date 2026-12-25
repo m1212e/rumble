@@ -6,6 +6,7 @@
 //! handles to them, so there is no wire format.
 
 mod abilities;
+mod columns;
 mod config;
 mod driver;
 mod engine;
@@ -16,16 +17,22 @@ mod options;
 mod pubsub;
 mod runtime;
 mod setup;
+mod tools;
 mod tracing_js;
+mod transport;
 mod where_object;
 
 pub use abilities::*;
+pub use columns::*;
 pub use engine::*;
 pub use filters::*;
 pub use options::*;
 pub use setup::*;
+pub use tools::*;
+pub use transport::*;
 
 use std::cell::{OnceCell, RefCell, RefMut};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,6 +45,7 @@ use rumble::{
     ResolveParams, Rule,
 };
 use send_wrapper::SendWrapper;
+use serde::Deserialize;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Path};
 use wasm_bindgen::prelude::*;
@@ -60,8 +68,39 @@ fn js_to_json(v: &JsValue) -> Result<serde_json::Value, JsValue> {
         return Ok(serde_json::Value::Bool(flag));
     }
 
-    let s = js_sys::JSON::stringify(v)?.as_string().unwrap_or_else(|| "null".into());
-    serde_json::from_str(&s).map_err(err)
+    if v.is_bigint() {
+        let digits = host::js_text(v)?;
+        return Ok(digits.parse::<i64>().map_or(serde_json::Value::String(digits), Into::into));
+    }
+
+    if let Ok(text) = js_sys::JSON::stringify(v) {
+        return serde_json::from_str(&text.as_string().unwrap_or_else(|| "null".into())).map_err(err);
+    }
+
+    // bigints inside; whatever else JSON can't hold throws again
+    stringify_bigints(v)?;
+    match v.dyn_ref::<Array>() {
+        Some(items) => items.iter().map(|item| js_to_json(&item)).collect(),
+        None => {
+            let fields = config::entries(v).into_iter().filter(|(_, v)| !v.is_undefined() && !v.is_function());
+            fields.map(|(name, value)| Ok((name, js_to_json(&value)?))).collect()
+        }
+    }
+}
+
+/// `JSON.stringify`, which also takes bigints; `null` for what JSON leaves out.
+fn js_to_text(v: &JsValue) -> Result<String, JsValue> {
+    let text = js_sys::JSON::stringify(v).or_else(|_| stringify_bigints(v))?;
+    Ok(text.as_string().unwrap_or_else(|| "null".into()))
+}
+
+/// `JSON.stringify` with bigints, which JSON doesn't have, as text.
+fn stringify_bigints(v: &JsValue) -> Result<js_sys::JsString, JsValue> {
+    let replacer = Closure::<dyn Fn(JsValue, JsValue) -> Result<JsValue, JsValue>>::new(|_, value: JsValue| {
+        if value.is_bigint() { host::js_text(&value).map(Into::into) } else { Ok(value) }
+    });
+
+    js_sys::JSON::stringify_with_replacer(v, replacer.as_ref())
 }
 
 fn json_to_js(v: &serde_json::Value) -> Result<JsValue, JsValue> {

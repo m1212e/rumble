@@ -9,9 +9,14 @@ import {
   is,
   View,
 } from "drizzle-orm";
+import { nodePgCodecs } from "drizzle-orm/node-postgres/codecs";
 import { getTableConfig } from "drizzle-orm/pg-core";
-import { findKey } from "es-toolkit";
-import type { Catalog, CatalogField, CatalogRelation } from "#wasm";
+import type {
+  Catalog,
+  CatalogField,
+  CatalogRelation,
+  DrizzleColumn,
+} from "#wasm";
 import { RumbleError } from "./error";
 
 /**
@@ -46,14 +51,19 @@ function fieldsOf(table: any): CatalogField[] {
     pk.columns.map((c) => c.name),
   );
 
-  return Object.entries<any>(getColumns(table)).map(([name, c]) => ({
-    name,
-    column: c.name !== name ? c.name : undefined,
-    ...columnType(c),
-    nullable: !c.notNull,
-    primaryKey: c.primary || keys.includes(c.name),
-    auto: c.columnType?.includes("Serial") || undefined,
-  }));
+  return Object.entries<any>(getColumns(table)).map(([name, c]) => {
+    const primaryKey = c.primary || keys.includes(c.name);
+
+    return {
+      name,
+      column: c.name !== name ? c.name : undefined,
+      ...columnType(c),
+      nullable: !c.notNull,
+      primaryKey,
+      // the database fills other serial columns like any default
+      auto: (primaryKey && c.columnType?.includes("Serial")) || undefined,
+    };
+  });
 }
 
 function relation(from: string, name: string, rel: any): CatalogRelation {
@@ -73,7 +83,12 @@ function relation(from: string, name: string, rel: any): CatalogRelation {
    * The keys of `columns` in their drizzle table.
    */
   const keysOf = (table: any, columns: any[]) =>
-    columns.map((c) => findKey(getColumns(table), (o) => o === c._.column)!);
+    columns.map(
+      (c) =>
+        Object.entries(getColumns(table)).find(
+          ([, column]) => column === c._.column,
+        )![0],
+    );
 
   return {
     name,
@@ -102,4 +117,40 @@ export function catalogFromDrizzle(relations: Record<string, any>): Catalog {
         ),
       })),
   };
+}
+
+/**
+ * Lists how Drizzle reads, writes and fills the columns of each table. The
+ * engine gives resolvers the same values as Drizzle.
+ */
+export function columnsFromDrizzle(
+  relations: Record<string, any>,
+): Record<string, DrizzleColumn[]> {
+  const columnsOf = (table: any): DrizzleColumn[] =>
+    Object.entries<any>(getColumns(table)).map(([name, c]) => ({
+      name,
+      codec: c.codec,
+      normalize: (nodePgCodecs as Record<string, any>)[c.codec]?.normalize,
+      fromDriver: mapper(c, "mapFromDriverValue"),
+      toDriver: mapper(c, "mapToDriverValue"),
+      // like drizzle: `$onUpdate` also fills inserts that have no other default
+      onInsert: c.defaultFn ?? (c.default ? undefined : c.onUpdateFn),
+      onUpdate: c.onUpdateFn,
+    }));
+
+  return Object.fromEntries(
+    Object.entries(relations).map(([name, { table }]) => [
+      name,
+      columnsOf(table),
+    ]),
+  );
+}
+
+/**
+ * A column's own conversion; nothing when it keeps values as they are.
+ */
+function mapper(column: any, name: "mapFromDriverValue" | "mapToDriverValue") {
+  return column[name].isNoop
+    ? undefined
+    : (value: unknown) => column[name](value);
 }

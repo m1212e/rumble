@@ -117,6 +117,8 @@ fn pg_cast(ty: &db::Type) -> Option<String> {
             db::Type::Document { binary: false } => "json",
             db::Type::Json => "json",
             db::Type::Jsonb => "jsonb",
+            // a cast to `bit` alone means `bit(1)`
+            db::Type::Custom(name) if name == "bit" => return None,
             db::Type::Custom(name) => name,
             _ => return None,
         }

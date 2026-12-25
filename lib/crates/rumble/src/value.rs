@@ -25,7 +25,17 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
             .and_then(Number::from_f64)
             .map(Json::Number)
             .unwrap_or_else(|| Json::String(s.clone())),
+        (Value::String(s), ScalarKind::DateTime) => Json::String(millis(s)),
         _ => to_json(value),
+    }
+}
+
+/// An ISO timestamp in milliseconds, the precision of the API; the engine
+/// keeps the microseconds of the database.
+fn millis(iso: &str) -> String {
+    match iso.len().checked_sub(8).and_then(|at| iso.get(at..)) {
+        Some(end) if end.starts_with('.') && end.ends_with('Z') => format!("{}Z", &iso[..iso.len() - 4]),
+        _ => iso.to_owned(),
     }
 }
 
@@ -67,7 +77,10 @@ pub fn to_json(value: &Value) -> Json {
         Value::U16(n) => Json::Number((*n).into()),
         Value::U32(n) => Json::Number((*n).into()),
         Value::U64(n) => Json::Number((*n).into()),
-        Value::F32(n) => Number::from_f64(*n as f64).map(Json::Number).unwrap_or(Json::Null),
+        // the shortest text that means this `f32`: 0.1 and not 0.10000000149011612
+        Value::F32(n) => {
+            n.to_string().parse().ok().and_then(Number::from_f64).map(Json::Number).unwrap_or(Json::Null)
+        }
         Value::F64(n) => Number::from_f64(*n).map(Json::Number).unwrap_or(Json::Null),
         Value::String(s) => Json::String(s.clone()),
         Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
@@ -123,8 +136,8 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
         Type::U16 => Value::U16(int(json).ok_or_else(bad)? as u16),
         Type::U32 => Value::U32(int(json).ok_or_else(bad)? as u32),
         Type::U64 => Value::U64(int(json).ok_or_else(bad)? as u64),
-        Type::F32 => Value::F32(json.as_f64().ok_or_else(bad)? as f32),
-        Type::F64 => Value::F64(json.as_f64().ok_or_else(bad)?),
+        Type::F32 => Value::F32(float(json).ok_or_else(bad)? as f32),
+        Type::F64 => Value::F64(float(json).ok_or_else(bad)?),
         Type::List(inner) => match json {
             Json::Array(items) => Value::List(items.iter().map(|i| from_json(inner, i)).collect::<Result<_, _>>()?),
             _ => return Err(bad()),
@@ -142,6 +155,16 @@ pub fn from_json_owned(ty: &Type, json: Json) -> Result<Value, Error> {
             Ok(Value::List(items.into_iter().map(|i| from_json_owned(inner, i)).collect::<Result<_, _>>()?))
         }
         (ty, json) => from_json(ty, &json),
+    }
+}
+
+/// A number, or one of those JSON only has as text.
+fn float(json: &Json) -> Option<f64> {
+    match json.as_str() {
+        Some("NaN") => Some(f64::NAN),
+        Some("Infinity") => Some(f64::INFINITY),
+        Some("-Infinity") => Some(f64::NEG_INFINITY),
+        _ => json.as_f64(),
     }
 }
 

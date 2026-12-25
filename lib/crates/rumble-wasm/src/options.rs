@@ -16,7 +16,13 @@ pub struct Js<T>(SendWrapper<T>);
 
 impl<'de, T: JsCast> Deserialize<'de> for Js<T> {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        serde_wasm_bindgen::preserve::deserialize(de).map(|v| Js(SendWrapper::new(v)))
+        serde_wasm_bindgen::preserve::deserialize(de).map(Js::new)
+    }
+}
+
+impl<T> Js<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Js(SendWrapper::new(value))
     }
 }
 
@@ -70,8 +76,31 @@ pub struct JsOptions {
     #[tsify(optional, type = "Toggle<RestConfig & { webhooks?: Toggle<WebhookOptions> }>")]
     pub rest: Option<Toggle<RestCallbacks>>,
 
-    #[tsify(type = "Telemetry | undefined")]
-    pub telemetry: Option<Telemetry>,
+    /// Traces operations with OpenTelemetry. Needs `@opentelemetry/api`.
+    ///
+    /// @example
+    /// ```ts
+    /// otel: { tracer: trace.getTracer("api") },
+    /// ```
+    #[tsify(optional)]
+    pub otel: Option<tracing_js::OtelOptions>,
+
+    /// Logs every operation through your logger.
+    ///
+    /// @example
+    /// ```ts
+    /// logger: { logger: pino() },
+    /// ```
+    #[tsify(optional)]
+    pub logger: Option<tracing_js::LoggerOptions>,
+
+    /// The module `@opentelemetry/api`, when `otel` is on.
+    #[tsify(type = "object | undefined")]
+    pub otel_api: Option<Js<tracing_js::OtelApi>>,
+
+    /// The Drizzle columns of each table.
+    #[tsify(type = "Record<string, DrizzleColumn[]>")]
+    pub columns: HashMap<String, Vec<DrizzleColumn>>,
 }
 
 /// Extra details `onError` gets about an error.
@@ -114,27 +143,82 @@ pub struct WebhookOptions {
     pub send: Option<Js<Function>>,
 }
 
-/// Receives the engine's spans.
+/// How `implementObject` exposes a table.
 #[derive(Deserialize, tsify::Tsify)]
 #[serde(rename_all = "camelCase")]
-pub struct Telemetry {
-    /// Starts a span and returns it. The other callbacks, and the start of a
-    /// child, get back what it returned.
-    #[tsify(type = "(parent: any, name: string, attributes: Record<string, any>) => any")]
-    pub start: Js<Function>,
+pub struct ObjectOptions {
+    pub table: String,
 
-    #[tsify(type = "(span: any, attributes: Record<string, any>) => void")]
-    pub set: Js<Function>,
+    /// Names the GraphQL type, e.g. `"Author"`.
+    ///
+    /// @default the singular of the table name, e.g. `"Person"` for `people`
+    #[tsify(optional)]
+    pub ref_name: Option<String>,
 
-    #[tsify(type = "(span: any, error: string | null) => void")]
-    pub end: Js<Function>,
+    /// Adds your own fields. `parent` in `resolve` is the row.
+    ///
+    /// @example
+    /// ```ts
+    /// fields: (t) => ({
+    ///   name: t.field({ type: "String", resolve: ({ parent: u }) => u.name }),
+    /// }),
+    /// ```
+    #[tsify(optional, type = "unknown")]
+    pub fields: Option<Js<JsValue>>,
 
-    /// The trace of a running span, for error reports.
-    #[tsify(type = "(span: any) => string | undefined")]
-    pub trace_id: Js<Function>,
+    /// Picks the columns fuzzy `search` looks at, or turns it off with `false`.
+    ///
+    /// @default all text columns
+    #[tsify(optional, type = "false | { columns: readonly string[] }")]
+    pub search: Option<Js<JsValue>>,
+}
 
-    pub include_document: bool,
-    pub include_variables: bool,
+/// The queries `implementQuery` adds for a table.
+#[derive(Deserialize, tsify::Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryOptions {
+    pub table: String,
+
+    /// Renames the list query.
+    #[tsify(optional)]
+    pub list_name: Option<String>,
+
+    /// Renames the by-id query.
+    #[tsify(optional)]
+    pub single_name: Option<String>,
+
+    /// The ability action the list query checks.
+    ///
+    /// @default "read"
+    #[tsify(optional)]
+    pub list_action: Option<String>,
+
+    /// The ability action the by-id query checks.
+    ///
+    /// @default "read"
+    #[tsify(optional)]
+    pub read_action: Option<String>,
+}
+
+/// The count query `implementCount` adds for a table.
+#[derive(Deserialize, tsify::Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct CountOptions {
+    pub table: String,
+
+    /// Renames the query.
+    #[tsify(optional)]
+    pub name: Option<String>,
+
+    /// Decides per request whether the caller may count at all.
+    #[tsify(optional, type = "(context: any) => boolean | Promise<boolean>")]
+    pub is_allowed: Option<Js<Function>>,
+
+    /// The ability action whose rows are counted.
+    ///
+    /// @default "read"
+    #[tsify(optional)]
+    pub list_action: Option<String>,
 }
 
 impl JsOptions {
@@ -152,16 +236,15 @@ impl JsOptions {
         b.sleep = Some(Arc::new(host::sleep));
         // shared query subscriptions run as background tasks of the runtime
         b.spawn = Some(Arc::new(runtime::spawn_detached));
-        let report = report(self.on_error);
+        let report = report(self.on_error.clone());
         b.schema.errors.report = Some(report.clone());
         b.on_mcp_call = self.on_mcp_call.map(on_mcp_call);
         b.ai_detect = self.is_ai.map(|f| is_ai(f, report));
         b.ui_assets = UI_ASSETS.with_borrow(Clone::clone).filter(|_| api_docs).map(read_ui_asset);
 
-        if let Some(telemetry) = self.telemetry {
-            b.telemetry.include_document = telemetry.include_document;
-            b.telemetry.include_variables = telemetry.include_variables;
-            tracing_js::register(&b.instance, telemetry);
+        if let Some(sink) = tracing_js::Sink::new(self.otel_api, self.otel, self.logger, self.on_error) {
+            b.telemetry = sink.config();
+            tracing_js::register(&b.instance, sink);
         }
 
         let pubsub = self.pubsub.map(|p| Arc::new(pubsub::JsPubSub::new(p)));
@@ -248,22 +331,22 @@ type Report = Arc<dyn Fn(&rumble::Error) + Send + Sync>;
 
 /// Reports errors to `on_error`, or logs them.
 fn report(on_error: Option<Js<Function>>) -> Report {
-    Arc::new(move |e| {
-        // reports run inside the operation's span
-        let trace_id = tracing_js::current_trace_id();
+    // reports run inside the operation's span
+    Arc::new(move |e| report_message(on_error.as_ref(), e.message(), tracing_js::current_trace_id()))
+}
 
-        let Some(f) = &on_error else {
-            let args = Array::of2(&"rumble:".into(), &e.message().into());
-            if let Some(id) = trace_id {
-                args.push(&format!("(trace {id})").into());
-            }
+pub(crate) fn report_message(on_error: Option<&Js<Function>>, message: &str, trace_id: Option<String>) {
+    let Some(f) = on_error else {
+        let args = Array::of2(&"rumble:".into(), &message.into());
+        if let Some(id) = trace_id {
+            args.push(&format!("(trace {id})").into());
+        }
 
-            return host::console_error(&args);
-        };
+        return host::console_error(&args);
+    };
 
-        let info = to_js(&ErrorInfo { trace_id });
-        let _ = f.call2(&JsValue::NULL, &JsValue::from_str(e.message()), &info);
-    })
+    let info = to_js(&ErrorInfo { trace_id });
+    let _ = f.call2(&JsValue::NULL, &JsValue::from_str(message), &info);
 }
 
 fn on_mcp_call(f: Js<Function>) -> rumble::McpCallHook {
@@ -293,13 +376,13 @@ thread_local! {
 }
 
 /// Sets where every engine gets the files of GraphiQL and the API reference
-/// from: `read(name)` resolves to one (gzipped) or `undefined`. Runtimes
-/// without package files leave it out and don't serve those pages.
+/// from: `read(name)` resolves to one, gzipped, or rejects if it is missing.
+/// Runtimes without package files leave it out and don't serve those pages.
 #[wasm_bindgen(js_name = provideUiAssets)]
 pub fn provide_ui_assets(
-    #[wasm_bindgen(unchecked_param_type = "(name: string) => Promise<Uint8Array | undefined>")] read: Function,
+    #[wasm_bindgen(unchecked_param_type = "(name: string) => Promise<Uint8Array>")] read: Function,
 ) {
-    UI_ASSETS.set(Some(Js(SendWrapper::new(read))));
+    UI_ASSETS.set(Some(Js::new(read)));
 }
 
 fn read_ui_asset(f: Js<Function>) -> Arc<dyn Fn(String) -> BoxFuture<Option<Vec<u8>>> + Send + Sync> {

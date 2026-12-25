@@ -40,10 +40,6 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     fn subscribe(this: &PubSub, on_message: JsValue, on_lost: JsValue) -> Result<JsValue, JsValue>;
-
-    /// The text JS prints for a value, e.g. `Error: no broker`.
-    #[wasm_bindgen(catch, js_name = String)]
-    fn js_text(value: &JsValue) -> Result<String, JsValue>;
 }
 
 pub struct JsPubSub {
@@ -146,6 +142,6 @@ impl PubSubBackend for JsPubSub {
 }
 
 fn failed(what: &str, e: &JsValue) -> rumble::Error {
-    let e = js_text(e).unwrap_or_else(|_| format!("{e:?}"));
+    let e = host::js_text(e).unwrap_or_else(|_| format!("{e:?}"));
     rumble::Error::new(format!("pubsub {what} failed: {e}"))
 }

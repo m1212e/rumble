@@ -45,7 +45,7 @@ pub enum Related {
 type JsonRow = serde_json::Map<String, serde_json::Value>;
 
 /// New values by field index.
-type Assignments = Vec<(usize, Expr)>;
+pub type Assignments = Vec<(usize, Expr)>;
 
 impl Row {
     pub fn is_hidden(&self, index: usize) -> bool {
@@ -723,20 +723,8 @@ impl Session {
         rows: &[JsonRow],
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        self.insert_with_defaults(model, rows, &[], action).await
-    }
-
-    /// [`insert`](Self::insert) with what the host fills in per row. The
-    /// caller needs no right to set those columns.
-    pub async fn insert_with_defaults(
-        &self,
-        model: ModelId,
-        rows: &[JsonRow],
-        defaults: &[JsonRow],
-        action: &str,
-    ) -> Result<Vec<serde_json::Value>, Error> {
-        let read = |rows: &[JsonRow]| rows.iter().map(|r| self.assignments(model, r)).collect::<Result<Vec<_>, _>>();
-        let rows = self.insert_records(model, read(rows)?, read(defaults)?, action).await?;
+        let rows = rows.iter().map(|r| self.assignments(model, r)).collect::<Result<_, _>>()?;
+        let rows = self.insert_records(model, rows, vec![], action).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
@@ -763,7 +751,9 @@ impl Session {
         self.insert_records(model, rows, vec![], action).await
     }
 
-    async fn insert_records(
+    /// [`insert_rows`](Self::insert_rows) with what the host fills in per row.
+    /// The caller needs no right to set those columns.
+    pub async fn insert_records(
         &self,
         model: ModelId,
         rows: Vec<Assignments>,
@@ -830,8 +820,7 @@ impl Session {
                 let matching = s.select(model, allowed, &[], None, None).await?;
                 if matching.len() != keys.len() {
                     if !atomic {
-                        let delete = Query::new_select(model, key_filter(model, &m.primary_key, keys)).delete();
-                        s.exec(Statement::Delete(delete)).await?;
+                        s.delete_matching(model, key_filter(model, &m.primary_key, keys)).await?;
                     }
 
                     return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
@@ -871,13 +860,39 @@ impl Session {
                 let before = s.read_by_keys(model, keys.clone(), None).await?;
                 // the ability once more: the rows may have changed since
                 let write = filter::and(vec![key_filter(model, &pk, keys.clone()), ability.filter.clone()]);
-                let delete = Query::new_select(model, write).delete();
-                s.exec(Statement::Delete(delete)).await?;
+                s.delete_matching(model, write).await?;
                 s.changed(model, crate::pubsub::ChangeKind::Delete, &keys);
                 Ok(before)
             })
         })
         .await
+    }
+
+    /// Deletes the rows matching `filter`, without any checks.
+    async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<(), Error> {
+        if !self.inner.foreign_keys_decide {
+            self.exec(Statement::Delete(Query::new_select(model, filter).delete())).await?;
+            return Ok(());
+        }
+
+        let statement = match self.delete_statement(model, &filter)? {
+            Some(statement) => statement,
+            // a condition SQL can't express: by key
+            None => {
+                let pk = &self.meta().model(model).primary_key;
+                let rows = self.select(model, filter, &[], None, None).await?;
+                if rows.is_empty() {
+                    return Ok(());
+                }
+
+                let keys = rows.iter().map(|r| r.key(pk)).collect();
+                let by_key = self.delete_statement(model, &key_filter(model, pk, keys))?;
+                by_key.ok_or_else(|| Error::new("the keys of the rows to delete can't be written as SQL"))?
+            }
+        };
+
+        statement.exec(&mut self.db()).await?;
+        Ok(())
     }
 
     /// Updates the rows matching `filter` the caller may `action`, returning
@@ -892,21 +907,7 @@ impl Session {
         set: &JsonRow,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        self.update_with_defaults(model, filter, set, &JsonRow::new(), action).await
-    }
-
-    /// [`update`](Self::update) with what the host fills in. The caller
-    /// needs no right to set those columns.
-    pub async fn update_with_defaults(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        set: &JsonRow,
-        defaults: &JsonRow,
-        action: &str,
-    ) -> Result<Vec<serde_json::Value>, Error> {
-        let (set, defaults) = (self.assignments(model, set)?, self.assignments(model, defaults)?);
-        let rows = self.update_records(model, filter, set, defaults, action).await?;
+        let rows = self.update_records(model, filter, self.assignments(model, set)?, vec![], action).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
@@ -922,7 +923,9 @@ impl Session {
         self.update_records(model, filter, set, vec![], action).await
     }
 
-    async fn update_records(
+    /// [`update_rows`](Self::update_rows) with what the host fills in. The
+    /// caller needs no right to set those columns.
+    pub async fn update_records(
         &self,
         model: ModelId,
         filter: Expr,

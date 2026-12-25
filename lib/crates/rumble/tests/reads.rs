@@ -71,7 +71,7 @@ fn object_field(b: &mut Builder, model: &str, name: &str, f: fn(&Json) -> Json) 
         args: vec![],
         arg_descriptions: vec![],
         description: None,
-        resolve: Arc::new(move |p: rumble::ResolveParams| Box::pin(async move { Ok(f(p.parent.as_ref().unwrap())) })),
+        resolve: Arc::new(move |p: rumble::ResolveParams| Box::pin(async move { Ok(f(&p.parent().unwrap())) })),
         mcp: false,
     });
 }
@@ -416,7 +416,7 @@ async fn values_read_back_in_one_statement() {
     assert!(fallbacks.is_empty(), "{fallbacks:?}");
     assert_eq!(sql.len(), 1, "{sql:?}");
     // timestamps as ISO 8601 in UTC, per element in arrays
-    assert!(sql[0].contains(r#"to_char(r1."at", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#), "{}", sql[0]);
+    assert!(sql[0].contains(r#"to_char(r1."at", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#), "{}", sql[0]);
     assert!(sql[0].contains(r#"to_char((r1."atz" AT TIME ZONE 'UTC')"#), "{}", sql[0]);
     assert!(sql[0].contains(r#"unnest(r1."stamps") WITH ORDINALITY"#), "{}", sql[0]);
 

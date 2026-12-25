@@ -103,6 +103,14 @@ pub struct ColumnMeta {
 }
 
 impl ColumnMeta {
+    /// The type of the column, or of its items when it holds a list.
+    pub fn item_type(&self) -> &Type {
+        match &self.ty {
+            Type::List(item) => item,
+            ty => ty,
+        }
+    }
+
     /// The value as JSON: JSON documents parsed, everything else as is.
     pub fn to_json(&self, value: &toasty_core::stmt::Value) -> serde_json::Value {
         crate::value::to_json_as(value, self.kind)

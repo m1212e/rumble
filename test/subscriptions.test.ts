@@ -58,6 +58,23 @@ async function setup(
 }
 
 /**
+ * Reads that `yields` gave up waiting for. They still get the next result.
+ */
+const waiting = new WeakMap<
+  AsyncIterator<unknown>,
+  Promise<IteratorResult<any>>
+>();
+
+/**
+ * Reads the next result, or goes on with the read `yields` left waiting.
+ */
+function read<T>(it: AsyncIterator<T>): Promise<IteratorResult<T>> {
+  const next = waiting.get(it) ?? it.next();
+  waiting.delete(it);
+  return next;
+}
+
+/**
  * Collects the next `n` results of a subscription, failing after `ms`.
  */
 async function take<T>(
@@ -71,7 +88,7 @@ async function take<T>(
   );
 
   while (out.length < n) {
-    const next = await Promise.race([it.next(), timeout]);
+    const next = await Promise.race([read(it), timeout]);
     if (next.done) {
       break;
     }
@@ -86,10 +103,17 @@ async function take<T>(
  * Resolves to true if the subscription yields within `ms`.
  */
 async function yields(it: AsyncIterator<unknown>, ms = 300) {
-  return Promise.race([
-    it.next().then(() => true),
+  const next = read(it);
+  const yielded = await Promise.race([
+    next.then(() => true),
     new Promise<boolean>((r) => setTimeout(() => r(false), ms)),
   ]);
+
+  if (!yielded) {
+    waiting.set(it, next);
+  }
+
+  return yielded;
 }
 
 /**

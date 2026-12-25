@@ -1,201 +1,62 @@
-// The transports: GraphQL over HTTP (with REST, MCP and SSE), in process,
-// and over WebSockets.
+// The transports of rumble(): GraphQL over HTTP (with REST, MCP and SSE), in
+// process, and over WebSockets. The work happens in Rust (`transport.rs` in
+// rumble-wasm).
 
-import type { Engine, Listener } from "#wasm";
+import type {
+  Engine,
+  GraphQLRequest,
+  GraphQLResponse,
+  WebSocketPeer,
+  WsConnection,
+} from "#wasm";
 import type { ContextExtra } from "./options";
-
-/**
- * A GraphQL operation to run, as sent over HTTP.
- */
-export type GraphQLRequest = {
-  query: string;
-  variables?: Record<string, unknown> | null;
-  operationName?: string | null;
-};
-
-/**
- * The result of a GraphQL operation.
- */
-export type GraphQLResponse = {
-  data?: any;
-  errors?: {
-    message: string;
-    path?: (string | number)[];
-    locations?: unknown;
-
-    /**
-     * Holds the error `code`; check it to tell kinds of errors apart.
-     */
-    extensions?: Record<string, unknown>;
-  }[];
-};
 
 /**
  * The WebSocket subprotocol to accept when you upgrade a connection.
  */
 export const WEBSOCKET_PROTOCOL = "graphql-transport-ws";
 
-/**
- * What we use of a crossws `Peer`, so crossws stays optional.
- */
-type WebSocketPeer = {
-  request?: Request;
-  send(data: string): unknown;
-  close(code?: number, reason?: string): void;
-};
-
-/**
- * The responses of a running subscription, waiting to be read. Built
- * apart from the listener: the engine holds `push` and `end`, and they
- * must not keep the listener alive, so an iterator nobody reads any more
- * is collected and its subscription stops.
- */
-function responseInbox() {
-  const queue: GraphQLResponse[] = [];
-  let done = false;
-  let wake: (() => void) | undefined;
-
-  return {
-    push: (json: string) => {
-      queue.push(JSON.parse(json));
-      wake?.();
-    },
-    end: () => {
-      done = true;
-      wake?.();
-    },
-    ended: () => done,
-    next: async (): Promise<IteratorResult<GraphQLResponse>> => {
-      while (queue.length === 0 && !done) {
-        await new Promise<void>((r) => (wake = r));
-      }
-
-      wake = undefined;
-
-      const value = queue.shift();
-      return value ? { value, done: false } : { value: undefined, done: true };
-    },
-  };
-}
-
 export function createTransport<Ctx, Event>(
   engine: () => Engine,
-  buildContext:
-    | ((request: Request, extra: ContextExtra<Event>) => Ctx | Promise<Ctx>)
-    | undefined,
+  buildContext: (
+    request: Request,
+    extra: ContextExtra<Event>,
+  ) => Ctx | Promise<Ctx> = () => ({}) as Ctx,
 ) {
-  const makeContext = (request: Request, extra: ContextExtra<Event>) =>
-    buildContext ? buildContext(request, extra) : ({} as Ctx);
-
-  async function execute(
+  const execute = async (
     request: GraphQLRequest,
     context: Ctx,
-  ): Promise<GraphQLResponse> {
-    const e = engine();
-    const session = e.session(context);
-    const result = await e.execute(
-      session,
-      request.query,
-      request.variables ? JSON.stringify(request.variables) : undefined,
-      request.operationName ?? undefined,
+  ): Promise<GraphQLResponse> => engine().execute(request, context);
+
+  const handle = async (request: Request, event?: Event): Promise<Response> =>
+    engine().handle(request, (mcp) =>
+      buildContext(request, mcp ? { mcp, event } : { event }),
     );
-
-    return JSON.parse(result);
-  }
-
-  async function handle(request: Request, event?: Event): Promise<Response> {
-    const e = engine();
-    const mcp = e.isMcpUrl(request.url);
-    const context = () =>
-      makeContext(request, mcp ? { mcp, event } : { event });
-
-    const res = await e.handle(request, context);
-
-    if (res.events) {
-      // a subscription: server-sent events until the client goes away
-      const events: Listener = res.events;
-      const encoder = new TextEncoder();
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          events.start(
-            (chunk: string) => controller.enqueue(encoder.encode(chunk)),
-            () => controller.close(),
-          );
-        },
-        cancel() {
-          events.close();
-        },
-      });
-
-      request.signal?.addEventListener("abort", () => events.close());
-      return new Response(stream, { status: res.status, headers: res.headers });
-    }
-
-    return new Response(res.status === 204 ? null : res.body, {
-      status: res.status,
-      headers: res.headers,
-    });
-  }
 
   function subscribe(
     request: GraphQLRequest,
     context: Ctx,
   ): AsyncIterableIterator<GraphQLResponse> {
-    const e = engine();
-    const listener = e.subscribe(
-      e.session(context),
-      request.query,
-      request.variables ? JSON.stringify(request.variables) : undefined,
-      request.operationName ?? undefined,
-    );
-
-    const inbox = responseInbox();
-    listener.start(inbox.push, inbox.end);
+    const subscription = engine().subscribe(request, context);
 
     return {
       [Symbol.asyncIterator]() {
         return this;
       },
-      next: inbox.next,
+      async next() {
+        const value = await subscription.next();
+        return value
+          ? { value, done: false }
+          : { value: undefined, done: true };
+      },
       async return() {
-        if (!inbox.ended()) {
-          listener.close();
-        }
-
-        inbox.end();
+        subscription.close();
         return { value: undefined, done: true };
       },
     };
   }
 
-  /**
-   * Connects a peer to the engine, unless another site's page opened it.
-   */
-  function connect(peer: WebSocketPeer) {
-    const e = engine();
-    const { request } = peer;
-    const origin = request?.headers.get("origin") ?? undefined;
-    const host =
-      request?.headers.get("host") ??
-      (request ? new URL(request.url).host : undefined);
-
-    if (!e.websocketOriginAllowed(origin, host)) {
-      // it would act with this browser's cookies
-      peer.close(4403, "Forbidden");
-      return undefined;
-    }
-
-    return e.websocket(
-      (connectionParams: Record<string, unknown> | null) =>
-        makeContext(request ?? new Request("http://localhost/"), {
-          connectionParams: connectionParams ?? undefined,
-        }),
-      (data: string) => peer.send(data),
-      (code: number, reason: string) => peer.close(code, reason),
-    );
-  }
-
-  const connections = new WeakMap<WebSocketPeer, ReturnType<typeof connect>>();
+  const connections = new WeakMap<WebSocketPeer, WsConnection>();
   const websocketHooks = {
     upgrade(request: Request) {
       const offered = request.headers.get("sec-websocket-protocol") ?? "";
@@ -206,7 +67,15 @@ export function createTransport<Ctx, Event>(
         : undefined;
     },
     open(peer: WebSocketPeer) {
-      connections.set(peer, connect(peer));
+      const connection = engine().connect(peer, (params) =>
+        buildContext(peer.request ?? new Request("http://localhost/"), {
+          connectionParams: params ?? undefined,
+        }),
+      );
+
+      if (connection) {
+        connections.set(peer, connection);
+      }
     },
     message(peer: WebSocketPeer, message: { text(): string }) {
       connections.get(peer)?.receive(message.text());
@@ -216,10 +85,5 @@ export function createTransport<Ctx, Event>(
     },
   };
 
-  return {
-    execute,
-    handle,
-    subscribe,
-    websocketHooks,
-  };
+  return { execute, handle, subscribe, websocketHooks };
 }

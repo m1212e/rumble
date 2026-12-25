@@ -29,14 +29,14 @@ Not ported, because the engine has no such code:
 ## Telemetry
 
 The old helpers (`attributeValue`, `resolveVariables`, `traceCorrelationFields`,
-`buildTracedExecute`, ...) are gone: the engine reports spans and
-`lib/ts/telemetry.ts` maps them to OpenTelemetry and log lines.
-`telemetry.test.ts` tests those hooks on their own ("telemetry hooks") and
-through the engine on every transport. Old assertions that no longer apply:
+`buildTracedExecute`, ...) are gone: `tracing_js.rs` in `rumble-wasm` writes
+the engine's spans to OpenTelemetry and to the logger. `telemetry.test.ts`
+tests what each of the two gets ("telemetry sinks") and what every transport
+reports. Old assertions that no longer apply:
 
 - primitives, null, NaN, Infinity as attribute values: variables come from
   JSON, so there is no NaN or Infinity; null variables are left out.
-  Bigints and circular values can only come from a redactor (ported, failing).
+  Bigints and circular values can only come from a redactor.
 - homogeneous arrays kept as arrays: the engine JSON-encodes every list
   variable (`'["a","b"]'`), asserted as such.
 - `trace_flags` as two hex digits (`"01"`): the logger gets the raw number
