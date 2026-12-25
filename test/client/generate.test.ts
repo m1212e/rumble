@@ -1,0 +1,348 @@
+// The client generator on its own: the client code for each option, the TypeScript types it
+// writes for a schema, and the files it leaves on disk.
+import { describe, expect, test } from "bun:test";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  buildSchema,
+  type GraphQLInterfaceType,
+  GraphQLString,
+  type GraphQLUnionType,
+} from "graphql";
+import { generateClient } from "../../lib/ts/client/generate/client";
+import { generateFromSchema } from "../../lib/ts/client/generate/generate";
+import { makeTSRepresentation } from "../../lib/ts/client/generate/tsRepresentation";
+
+const base = {
+  rumbleImportPath: "rumble/client",
+  schemaPath: "./schema.js",
+  useExternalUrqlClient: false as string | boolean,
+};
+
+const squash = (s: string) => s.replace(/\s+/g, " ");
+
+describe("generateClient", () => {
+  test("by default: its own urql client, the URL given, no id field, no forced reactivity", () => {
+    const { imports, code } = generateClient({
+      ...base,
+      apiUrl: "http://api/graphql",
+    });
+
+    expect(imports).toEqual([
+      `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
+      `import { cacheExchange } from '@urql/exchange-graphcache';`,
+      `import { schema } from './schema.js';`,
+      `import { makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
+    ]);
+
+    expect(code).toContain(`url: "http://api/graphql"`);
+    expect(code).toContain(
+      "const urqlClient = new UrqlClient(defaultOptions);",
+    );
+    expect(code).toContain("makeMutation<Mutation>(");
+    expect(code).toContain("makeSubscription<Subscription, false>(");
+    expect(code).toContain("makeQuery<Query, false>(");
+    expect(code).not.toContain("autoIncludeIdField");
+    expect(code).not.toContain("forceReactivity");
+  });
+
+  test("without a URL it says to provide one", () => {
+    expect(generateClient(base).code).toContain(
+      `url: "PLEASE PROVIDE A URL WHEN GENERATING OR IMPORT AN EXTERNAL URQL CLIENT"`,
+    );
+  });
+
+  test("an external urql client is imported from its module instead of created", () => {
+    const { imports, code } = generateClient({
+      ...base,
+      useExternalUrqlClient: "./myClient",
+    });
+
+    expect(imports[0]).toBe(`import { urqlClient } from "./myClient";`);
+    expect(code).not.toContain("new UrqlClient(defaultOptions)");
+
+    // `true`: the code that uses it provides urqlClient itself
+    const own = generateClient({ ...base, useExternalUrqlClient: true });
+    expect(own.imports.some((i) => i.includes("urqlClient"))).toBe(false);
+    expect(own.code).not.toContain("new UrqlClient(defaultOptions)");
+  });
+
+  test("autoIncludeId adds the id field to every request and to the result types", () => {
+    const withId = squash(
+      generateClient({ ...base, autoIncludeId: true }).code,
+    );
+
+    expect(withId).toContain("makeMutation<Mutation, 'id'>(");
+    expect(withId).toContain("makeQuery<Query, false, 'id'>(");
+    expect(withId.match(/autoIncludeIdField: 'id'/g)).toHaveLength(3);
+
+    const named = squash(
+      generateClient({ ...base, autoIncludeId: "uuid" }).code,
+    );
+
+    expect(named).toContain("makeSubscription<Subscription, false, 'uuid'>(");
+    expect(named.match(/autoIncludeIdField: 'uuid'/g)).toHaveLength(3);
+
+    const off = generateClient({ ...base, autoIncludeId: false }).code;
+    expect(off).not.toContain("autoIncludeIdField");
+  });
+
+  test("forceReactivity applies to queries and subscriptions, not mutations", () => {
+    const code = squash(
+      generateClient({ ...base, forceReactivity: true }).code,
+    );
+
+    expect(code).toContain("makeQuery<Query, true>(");
+    expect(code).toContain("makeSubscription<Subscription, true>(");
+    expect(code.match(/forceReactivity: true/g)).toHaveLength(2);
+    expect(code).toContain("makeMutation<Mutation>(");
+  });
+});
+
+describe("makeTSRepresentation", () => {
+  const schema = buildSchema(/* GraphQL */ `
+    scalar Mystery
+    enum Color {
+      RED
+      GREEN
+    }
+    scalar BigInt
+    input Filter {
+      name: String
+      ids: [ID!]!
+      sizes: [[BigInt!]]
+      color: Color!
+      limit: Int! = 5
+    }
+    type Tag {
+      label: String!
+    }
+    type Item {
+      id: ID!
+      tags: [Tag!]!
+      grid: [[Int!]!]!
+      "The first tag"
+      first: Tag @deprecated(reason: "use tags")
+      children(limit: Int!, colors: [Color!], where: Filter): [Item]
+      search(term: String): [Item]
+      count: Int
+    }
+    interface Named {
+      name: String
+    }
+    union Thing = Item | Tag
+  `);
+
+  const rep = (name: string) =>
+    squash(makeTSRepresentation(schema.getType(name) as any));
+
+  test("objects: scalars as values, relations and fields with arguments as functions", () => {
+    expect(rep("Item")).toBe(
+      squash(`{
+  id: ID,
+  tags: () => Tag[],
+  grid: Int[][],
+  /**
+   * The first tag
+   * @deprecated use tags
+   */
+  first: () => Tag | null,
+  children: (p: {
+    limit: Int,
+    colors?: Color[] | null | undefined,
+    where?: Filter | null | undefined
+  }) => (Item | null)[] | null,
+  search: (p?: {
+    term?: String | null | undefined
+  }) => (Item | null)[] | null,
+  count: Int | null
+}`),
+    );
+  });
+
+  test("input objects: optional unless required, bigints next to numbers", () => {
+    expect(rep("Filter")).toBe(
+      squash(`{
+  name?: String | null | undefined,
+  ids: ID[],
+  sizes?: ((BigInt | bigint)[] | null)[] | null | undefined,
+  color: Color,
+  limit?: Int | undefined
+}`),
+    );
+  });
+
+  test("enums are unions of their values, scalars their TypeScript type", () => {
+    expect(rep("Color")).toBe(`"RED" | "GREEN"`);
+    expect(makeTSRepresentation(GraphQLString)).toBe("string");
+    expect(rep("Mystery")).toBe("unknown");
+  });
+
+  test("interfaces and unions are refused", () => {
+    expect(() =>
+      makeTSRepresentation(
+        schema.getType("Named") as GraphQLInterfaceType as any,
+      ),
+    ).toThrow("Unknown model type: Named");
+
+    expect(() =>
+      makeTSRepresentation(schema.getType("Thing") as GraphQLUnionType as any),
+    ).toThrow("Unknown model type: Thing");
+  });
+});
+
+describe("generateFromSchema", () => {
+  const schema = buildSchema(/* GraphQL */ `
+    type Item {
+      id: ID!
+    }
+    type Query {
+      items: [Item!]!
+    }
+  `);
+
+  const fresh = async () => mkdtemp(join(tmpdir(), "rumble-generate-"));
+
+  test("writes client and schema into a directory it creates, and names missing root types", async () => {
+    const root = await fresh();
+    const out = join(root, "nested", "client");
+    try {
+      await generateFromSchema({ outputPath: out, schema, apiUrl: "http://x" });
+      expect((await readdir(out)).sort()).toEqual(["client.ts", "schema.ts"]);
+
+      const client = await readFile(join(out, "client.ts"), "utf8");
+      expect(client).toStartWith("// This file is auto-generated.");
+      expect(client).toContain("export type Item = {");
+      expect(client).toContain("export type Mutation = {};");
+      expect(client).toContain("export type Subscription = {};");
+      expect(client).not.toContain("export type Query = {};");
+      // scalars are aliases of their TypeScript type
+      expect(client).toContain("export type ID = string;");
+
+      const schemaFile = await readFile(join(out, "schema.ts"), "utf8");
+      // readable: indented, one entry per line
+      expect(schemaFile.split("\n").length).toBeGreaterThan(20);
+      expect(schemaFile).toContain(`"name": "Item"`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the cache gets the keys of types without an id", async () => {
+    const out = await fresh();
+    try {
+      const keys = async (autoIncludeIdField?: string) => {
+        await generateFromSchema({
+          outputPath: out,
+          autoIncludeIdField,
+          schema: buildSchema(/* GraphQL */ `
+            type Client {
+              id: ID!
+            }
+            type Place {
+              city: String
+            }
+            type Tag {
+              slug: ID!
+            }
+            type Query {
+              client: Client
+              place: Place
+              tag: Tag
+            }
+          `),
+        });
+
+        const client = await readFile(join(out, "client.ts"), "utf8");
+        return squash(client.match(/keys: \{([^}]*)\}/)![1]!).trim();
+      };
+
+      expect(await keys()).toBe("Place: () => null, Tag: () => null,");
+      expect(await keys("slug")).toBe(
+        "Place: () => null, Tag: (data) => data.slug as string | null,",
+      );
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  test("minifySchema writes the schema on one line", async () => {
+    const out = await fresh();
+    try {
+      await generateFromSchema({ outputPath: out, schema, minifySchema: true });
+
+      const schemaFile = await readFile(join(out, "schema.ts"), "utf8");
+      const line = schemaFile
+        .split("\n")
+        .find((l) => l.startsWith("export const schema"))!;
+
+      expect(line).toContain(`"name":"Item"`);
+      expect(line).toEndWith("as IntrospectionQuery;");
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  test("clears the directory first, unless told not to", async () => {
+    const out = await fresh();
+    try {
+      await writeFile(join(out, "stale.ts"), "old");
+
+      await generateFromSchema({
+        outputPath: out,
+        schema,
+        removeExisting: false,
+      });
+
+      expect((await readdir(out)).sort()).toEqual([
+        "client.ts",
+        "schema.ts",
+        "stale.ts",
+      ]);
+
+      await generateFromSchema({ outputPath: out, schema });
+      expect((await readdir(out)).sort()).toEqual(["client.ts", "schema.ts"]);
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves files whose content did not change untouched", async () => {
+    const out = await fresh();
+    try {
+      await generateFromSchema({ outputPath: `${out}/`, schema });
+
+      const before = (await stat(join(out, "client.ts"))).mtimeMs;
+      await new Promise((r) => setTimeout(r, 20));
+
+      await generateFromSchema({
+        outputPath: out,
+        schema,
+        removeExisting: false,
+      });
+
+      expect((await stat(join(out, "client.ts"))).mtimeMs).toBe(before);
+
+      // a changed schema is written
+      await generateFromSchema({
+        outputPath: out,
+        schema: buildSchema("type Query { other: Int }"),
+        removeExisting: false,
+      });
+
+      expect(await readFile(join(out, "client.ts"), "utf8")).toContain(
+        "other: Int | null",
+      );
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+});

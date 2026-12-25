@@ -1,0 +1,47 @@
+[package]
+name = "rumble-wasm"
+description = "Spike: the rumble engine compiled to wasm, with a JS-backed Toasty driver"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rumble = { package = "rumble-rs", path = "../rumble", default-features = false, features = ["ts", "internal"] }
+toasty-core.workspace = true
+toasty-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# passes JS functions through serde, which tsify reads options with
+serde-wasm-bindgen = "0.6"
+async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
+tokio.workspace = true
+async-trait.workspace = true
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["AbortSignal", "console", "Headers", "ReadableStream", "ReadableStreamDefaultController", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "ResponseInit", "Url"] }
+# nanoid's randomness, from the host's `crypto`
+getrandom = { version = "0.3", features = ["wasm_js"] }
+send_wrapper = { version = "0.6", features = ["futures"] }
+console_error_panic_hook = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-channel = "0.3"
+tsify = { version = "0.5", default-features = false, features = ["js"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+# `bun run build:wasm` builds this crate with wasm-pack (an npm dev dependency),
+# which runs wasm-bindgen (the version in Cargo.lock) and then wasm-opt:
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+  "-Oz",
+  "--enable-bulk-memory",
+  "--enable-nontrapping-float-to-int",
+  "--enable-sign-ext",
+  "--enable-reference-types",
+  "--enable-multivalue",
+]

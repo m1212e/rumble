@@ -9,10 +9,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - name: Install dependencies
-        run: bun i
-      - name: Download address data
-        run: bun run generate:address-data
+      # the TS package imports the types of the wasm build
+      - uses: ./.github/actions/build-wasm
       - name: Run typecheck
-        run: bun typecheck
+        run: bun run typecheck

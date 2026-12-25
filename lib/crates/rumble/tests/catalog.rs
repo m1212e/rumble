@@ -1,0 +1,203 @@
+//! What `Catalog::from_json` fills in: the fields of `relations`, and the
+//! GraphQL names of enums.
+
+use rumble::catalog::CatalogField;
+use rumble::{Catalog, Error};
+use serde_json::{Value, json};
+
+fn catalog(models: Value) -> Result<Catalog, Error> {
+    Catalog::from_json(&json!({ "models": models }).to_string())
+}
+
+fn refused(models: Value) -> String {
+    catalog(models).unwrap_err().message().to_string()
+}
+
+/// A table of text columns, those in `key` making its primary key.
+fn table(name: &str, key: &[&str], columns: &[&str], relations: Value) -> Value {
+    let column = |c: &&str, key| json!({ "name": c, "type": "text", "primaryKey": key });
+    let fields: Vec<_> = key.iter().map(|c| column(c, true)).chain(columns.iter().map(|c| column(c, false))).collect();
+    json!({ "name": name, "table": name, "fields": fields, "relations": relations })
+}
+
+fn one(name: &str, target: &str, from: &str, to: &str) -> Value {
+    json!({ "name": name, "target": target, "many": false, "from": [from], "to": [to] })
+}
+
+fn many(name: &str, target: &str, from: &str, to: &str) -> Value {
+    json!({ "name": name, "target": target, "many": true, "from": [from], "to": [to] })
+}
+
+fn field<'c>(c: &'c Catalog, model: &str, name: &str) -> &'c CatalogField {
+    let model = c.models.iter().find(|m| m.name == model).unwrap();
+    model.fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name}"))
+}
+
+/// Target, key and references of a belongs-to.
+fn belongs_to<'c>(c: &'c Catalog, model: &str, name: &str) -> (&'c str, &'c str, &'c str) {
+    let b = field(c, model, name).belongs_to.as_ref().unwrap();
+    (&b.target, &b.key, &b.references)
+}
+
+/// Target and pair of a has-many.
+fn has_many<'c>(c: &'c Catalog, model: &str, name: &str) -> (&'c str, &'c str) {
+    let h = field(c, model, name).has_many.as_ref().unwrap();
+    (&h.target, &h.pair)
+}
+
+fn has_one<'c>(c: &'c Catalog, model: &str, name: &str) -> (&'c str, &'c str) {
+    let h = field(c, model, name).has_one.as_ref().unwrap();
+    (&h.target, &h.pair)
+}
+
+#[test]
+fn relations_become_fields_with_their_back_relation() {
+    let c = catalog(json!([
+        table(
+            "users",
+            &["id"],
+            &[],
+            json!([
+                many("posts", "posts", "id", "authorId"),
+                one("profile", "profiles", "id", "userId"),
+                many("notes", "notes", "id", "userId"),
+            ])
+        ),
+        table("profiles", &["id"], &["userId"], json!([])),
+        table("posts", &["id"], &["authorId"], json!([one("author", "users", "authorId", "id")])),
+        table("notes", &["id"], &["userId"], json!([])),
+    ]))
+    .unwrap();
+
+    assert_eq!(belongs_to(&c, "posts", "author"), ("users", "authorId", "id"));
+    assert!(!field(&c, "posts", "author").nullable);
+    assert_eq!(has_many(&c, "users", "posts"), ("posts", "author"));
+
+    // no `one` back: a hidden one
+    assert_eq!(has_many(&c, "users", "notes"), ("notes", "__users_notes"));
+    assert_eq!(belongs_to(&c, "notes", "__users_notes"), ("users", "userId", "id"));
+
+    // a `one` from a primary key to a non key
+    assert_eq!(has_one(&c, "users", "profile"), ("profiles", "__users_profile"));
+    assert_eq!(belongs_to(&c, "profiles", "__users_profile"), ("users", "userId", "id"));
+
+    assert!(c.models.iter().all(|m| m.relations.is_empty()));
+    c.build().unwrap();
+}
+
+#[test]
+fn a_relation_pairs_with_the_one_over_the_same_columns() {
+    let c = catalog(json!([
+        table("orgs", &["id"], &[], json!([])),
+        table(
+            "people",
+            &["id"],
+            &["slug", "bossId"],
+            json!([
+                one("boss", "people", "bossId", "id"),
+                many("team", "people", "id", "bossId"),
+                many("edited", "docs", "id", "editorId"),
+                many("written", "docs", "id", "authorId"),
+                many("again", "docs", "id", "authorId"),
+                many("owned", "docs", "id", "ownerRef"),
+            ])
+        ),
+        table(
+            "docs",
+            &["id"],
+            &["authorId", "editorId", "ownerRef"],
+            json!([
+                one("author", "people", "authorId", "id"),
+                one("editor", "people", "editorId", "id"),
+                // the same column, to another table and to another column
+                one("org", "orgs", "ownerRef", "id"),
+                one("bySlug", "people", "ownerRef", "slug"),
+            ])
+        ),
+    ]))
+    .unwrap();
+
+    let pair = |name| has_many(&c, "people", name).1;
+    assert_eq!(pair("team"), "boss");
+    assert_eq!(pair("edited"), "editor");
+    assert_eq!(pair("written"), "author");
+    assert_eq!(pair("again"), "__people_again", "`author` is taken");
+    assert_eq!(pair("owned"), "__people_owned");
+    c.build().unwrap();
+}
+
+#[test]
+fn a_one_between_two_primary_keys_may_find_no_row() {
+    let c = catalog(json!([
+        table("users", &["id"], &[], json!([one("note", "notes", "id", "id")])),
+        table("notes", &["id"], &[], json!([])),
+    ]))
+    .unwrap();
+
+    assert_eq!(belongs_to(&c, "users", "note"), ("notes", "id", "id"));
+    assert!(field(&c, "users", "note").nullable);
+}
+
+#[test]
+fn part_of_a_composite_key_is_no_key_of_its_own() {
+    let c = catalog(json!([
+        table("users", &["id"], &[], json!([one("member", "members", "id", "userId")])),
+        table("members", &["userId", "team"], &[], json!([one("user", "users", "userId", "id")])),
+    ]))
+    .unwrap();
+
+    assert_eq!(has_one(&c, "users", "member"), ("members", "user"));
+    assert!(!field(&c, "members", "user").nullable);
+}
+
+#[test]
+fn relations_that_cannot_work_are_refused() {
+    let composite = json!([{ "name": "parent", "target": "a", "many": false, "from": ["x", "y"], "to": ["x", "y"] }]);
+    assert_eq!(
+        refused(json!([table("a", &["x", "y"], &[], composite)])),
+        "relation a.parent: composite keys are not supported yet"
+    );
+
+    assert_eq!(refused(json!([table("a", &["id"], &[], json!([one("b", "zz", "id", "id")]))])), "unknown model `zz`");
+}
+
+#[test]
+fn arrays_have_one_dimension() {
+    let fields = json!([
+        { "name": "id", "type": "text", "primaryKey": true },
+        { "name": "cells", "column": "the_cells", "type": "integer[][]" },
+    ]);
+
+    let c = catalog(json!([{ "name": "grid", "table": "grid", "fields": fields }])).unwrap();
+    assert_eq!(
+        c.build().map(|_| ()).unwrap_err().message(),
+        "column \"the_cells\" has 2 dimensions; only one is supported"
+    );
+}
+
+fn with_enums(types: &[&str]) -> Result<Vec<String>, Error> {
+    let fields: Vec<_> =
+        types.iter().map(|ty| json!({ "name": ty, "type": ty, "enum": { "values": ["a"] } })).collect();
+
+    let c = catalog(json!([{ "name": "t", "table": "t", "fields": fields }]))?;
+    Ok(c.models[0].fields.iter().map(|f| f.enum_.as_ref().unwrap().name.clone()).collect())
+}
+
+#[test]
+fn enums_are_named_after_their_type() {
+    assert_eq!(
+        with_enums(&["mood", "mood[]", "app.order_status"]).unwrap(),
+        ["MoodEnum", "MoodEnum", "OrderStatusEnum"]
+    );
+
+    // the same name in different schemas
+    assert_eq!(
+        with_enums(&["level", "app.level", "app.level[]", "mood"]).unwrap(),
+        ["LevelEnum", "AppLevelEnum", "AppLevelEnum", "MoodEnum"]
+    );
+
+    assert_eq!(
+        with_enums(&["same_name", "sameName"]).unwrap_err().message(),
+        "the enums \"same_name\" and \"sameName\" would share the GraphQL name SameNameEnum"
+    );
+}

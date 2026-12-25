@@ -1,463 +1,345 @@
 # rumble
 
-rumble is a combined ability and graphql builder built around [drizzle](https://orm.drizzle.team/docs/overview) and [pothos](https://pothos-graphql.dev/docs/plugins/drizzle), inspired by [CASL](https://casl.js.org/v6/en/). It takes much of the required configuration off your shoulders and makes creating a GraphQL (or event REST via [SOFA](https://the-guild.dev/graphql/sofa-api)) api very easy! Additionally it offers strong support for real time data via GraphQL subscriptions!
+rumble turns your [Drizzle](https://orm.drizzle.team) schema into a GraphQL, REST and
+MCP API with abilities (inspired by [CASL](https://casl.js.org)): you say who may read
+and write which rows and columns, rumble applies it to every query, nested relations,
+subscriptions and writes included. It comes with a typed client generator, and
+every query can be subscribed to for updates.
 
-> Please note that drizzle hasn't reached a full stable release yet and, as shown in the warning [here](https://pothos-graphql.dev/docs/plugins/drizzle), this is not stable yet.
+One engine, written in Rust on [Toasty](https://github.com/tokio-rs/toasty),
+serves rumble for TypeScript (compiled to wasm) and for Rust. It builds the
+GraphQL schema, resolves abilities, runs every query and speaks HTTP, SSE,
+WebSockets and REST. Hosts supply the database driver, the request context
+and their own resolvers. Postgres only.
 
-> Using rumble and reading these docs requires some basic knowledge about the above mentioned tools. If you feel stuck, please make sure to familiarize yourself with those first! Especially familiarity with pothos and its drizzle plugin are very helpful!
-
-> rumble currently works best with postgres. Some features might not work with other databases.
-
-> Comes with a fully TS based client to consume any GraphQL API. See the client docs at the end to learn about usage with rumble and independent usage with any GraphQL API.
-
-## Getting started
-
-The following example is an excerpt from the example setup you can find [here](./example). If you are interested in a real world app thats using rumble (and is still work in progress) please see [CHASE](https://github.com/DeutscheModelUnitedNations/munify-chase).
-
-First, install rumble into your project:
-
+```sh
+bun add @m1212e/rumble drizzle-orm graphql
+npm i @m1212e/rumble drizzle-orm graphql
 ```
-bun add @m1212e/rumble graphql graphql-yoga drizzle-orm
-npm i @m1212e/rumble graphql graphql-yoga drizzle-orm
-```
-then call the rumble creator:
+
+A commented example app is in [example/src/main.ts](./example/src/main.ts)
+(`bun run dev:docker`, `bun run dev:example:seed`, `bun run dev:example`).
+
+Reads go out as **one SQL statement** per root field: the engine compiles
+the whole GraphQL selection, nested relations included, into a single
+Postgres query (correlated subqueries with `jsonb_agg`, like Drizzle's
+relational queries). Ability filters, column masks (`CASE WHEN`), limits
+and ordering all run inside that statement, and one JSON string crosses the
+wasm boundary. Toasty keeps the schema, the writes and your own queries.
+Should the planner meet an expression it can't compile, that read falls back
+to one query per relation level and records a `rumble.plan.fallback` span.
+
+| Path                     | What it is                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `lib/crates/rumble`      | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
+| `lib/crates/rumble-wasm` | wasm bindings, a Toasty driver backed by a JS database client                                    |
+| `lib/ts`                 | The TypeScript package (`@m1212e/rumble`) on top of the wasm build                               |
+
+## TypeScript
 
 ```ts
-import * as schema from "./db/schema";
-import * as relations from "./db/relations";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { serve } from "crossws/server";
 import { rumble } from "@m1212e/rumble";
 
-export const db = drizzle(
-  "postgres://postgres:postgres@localhost:5432/postgres",
-  { schema, relations },
-);
-
-const { abilityBuilder } = rumble({ db });
-```
-> If the creation of a drizzle instance with the schema definition seems unfamiliar to you, please see their excellent [getting started guide](https://orm.drizzle.team/docs/get-started)
-
-The rumble creator returns some functions which you can use to implement your api. The concepts rumble uses are described in the following sections:
-
-## Abilities
-
-Abilities are the way you define who can do things in your app. You can imagine an ability as `a thing that is allowed`. Abilities can be very wide and applied in general or precisely and narrowly scoped to very specific conditions. You can create abilities with the `abilityBuilder` function returned from the rumble initiator. There are three kinds of abilities:
-
-### Wildcard
-
-Wildcard abilities allow everyone to do a thing. The `allow` call takes a single `action` or an array of `action` strings. You can customize the available actions when calling the rumble initializer.
-
-```ts
-// everyone can read posts
-abilityBuilder.posts.allow("read");
-
-// everyone can read and write posts
-abilityBuilder.posts.allow(["read", "write"]);
-```
-
-### Condition Object
-
-Condition object abilities allow a thing under a certain, fixed condition which does not change. **Note, that the object has the same type as a drizzle query call.**
-
-```ts
-// everyone can read published posts
-abilityBuilder.posts.allow("read").when({
-  where: { published: true },
-});
-```
-
-### Condition Function
-
-Condition functions are functions that return condition objects. They are called each time an evaluation takes place and can dynamically decide if something should be allowed or not. They receive the request context as a parameter to decide e.g. based on cookies or headers if something is allowed or not.
-
-They run once per snapshot: again whenever a root field starts to resolve (a mutation after another, a subscription event, a live query refetching), so ids an async function loads stay current. Sibling root fields of one query share a run. A resolver that writes and then reads within the same root field calls `refreshAbilities(ctx.abilities)` in between.
-
-```ts
-// only the author can update posts
-abilityBuilder.posts
-  .allow(["update", "delete"])
-  .when(({ userId }) => ({ where: { authorId: userId } }));
-
-abilityBuilder.posts.allow("read").when(async ({ userId }) => ({
-  where: { teamId: { in: await permissions.teamsOf(userId) } },
-}));
-```
-
-> [!TIP]
-> Every relation in a condition renders as an `exists` subquery, which gets expensive for the database to plan. Keep conditions flat where you can.
-> E.g. compare a foreign key column instead of going through the relation: `{ authorId: userId }` instead of `{ author: { id: userId } }`, which adds a subquery just to compare an id the row already holds
-
-### Application level filters
-
-In some cases you can't implement all your checks via a database query filter. Say, for example, you want to query an external api which handles your authorization, before you return the data to the user. This can be done with application layer filters. They can be set very similar to abilities:
-
-```ts
-abilityBuilder.users.filter("read").by(({ context, entities }) => {
-  // const allowed = await queryExternalAuthorizationService(context.user, entities);
-
-  // we could filter the list to only return the entities the user is allowed to see
-  // even mapping to prevent leakage of certain fields is possible
-  return entities;
-});
-```
-The default implementation helpers automatically respect and call the filters, if you set any. Filters work in addition to abilities. They run on the completed query, which in most cases has had an ability applied, hence abilities have higher priority than filters. If you need to apply a filter to a manually implemented object, please use the `applyFilters` config field as shown in the example project.
-
-### Column masks and filter arguments
-
-An ability may grant columns only on the rows its `where` matches. The other rows are returned without them:
-
-```ts
-abilityBuilder.users
-  .allow("read")
-  .when(({ userId }) => ({ where: { id: userId } })); // everything on the own row
-abilityBuilder.users.allow("read").when({ columns: { id: true, name: true } }); // the rest on any other
-```
-Masking happens after the query ran, but a `where` or `orderBy` argument is applied by the database to the real values: `users(where: { email: { eq: "a@b.c" } })` would reveal whose email that is. The default helpers (`query`, `countQuery` and the generated relations) therefore restrict these arguments to what the caller may read:
-
-- a condition on a column only matches rows which expose that column, on all other rows it is false (also inside `NOT`/`OR`)
-- sorting by a column treats it as empty on rows which do not expose it
-- a relation filter is restricted to the related rows the caller may read and requires the columns the relation joins on to be exposed on them
-- a generated relation field lists only the related rows exposing the column it joins on, and resolves to nothing (`null` or an empty list) on a row whose own join column was masked
-
-In your own resolvers, pass client arguments through `guardFilterInput(ctx.abilities, table, action, { where, orderBy })` before merging them. Filters you build yourself are not restricted.
-
-### Applying abilities
-
-As you might have noticed, abilities resolve around drizzle query filters. This means, that we can use them to query the database with filters applied that directly restrict what the user is allowed to see, update and retrieve.
-
-```ts
-schemaBuilder.queryFields((t) => {
-  return {
-    posts: t.drizzleField({
-      type: [PostRef],
-      resolve: async (query, root, args, ctx, info) => {
-        return db.query.posts.findMany(
-          // here we apply our filter (filter() is async, so remember to await it)
-          query((await ctx.abilities.posts.filter("read")).query.many),
-        );
-      },
-    }),
-  };
-});
-```
-
-> The `filter()` call returns an object with `query` and `sql` fields. Depending on if you are using the drizzle query or and SQL based API (like update or delete), you need to apply different filters. Same goes for the `query.many` and `query.single` fields.
-
-#### Applying filters
-
-Applying filters on objects is done automatically if you use the helpers. If you manually implement an object ref, you can use the `applyFilters` config field to ensure the filters run as expected:
-
-```ts
-const PostRef = schemaBuilder.drizzleObject("posts", {
-	name: "Post",
-	// apply the application level filters
-	applyFilters: abilityBuilder._.registeredFilters({
-    action: "read",
-    table: "posts",
-  }),
-	fields: (t) => ({
-...
-```
-
-## Context & Configuration
-
-The `rumble` initiator offers various configuration options which you can pass. Most importantly, the `context` provider function which creates the request context that is passed to your abilities and resolvers.
-
-```ts
-rumble({
+const db = drizzle({ client: pool, relations });
+const r = await rumble({
   db,
-  context(request) {
-    return {
-      // here you could instead read some cookies or HTTP headers to retrieve an actual userId
-      userId: 2,
-    };
-  },
-});
-```
-> `rumble` offers more config options, use intellisense or take a look at [the rumble input type](lib/types/rumbleInput.ts) if you want to know more.
-
-## Helpers
-
-Rumble offers various helpers to make it easy and fast to implement your api. Ofcourse you can write your api by hand using the provided `schemaBuilder` from the rumble initiator, but since this might get repetitive, the provided helpers automate a lot of this work for you while also automatically applying the concepts of rumble directly into your api.
-
-### whereArg
-
-`whereArg` is a helper to implement query arguments for filtering the results of a query for certain results. In many cases you would implement arguments for a query with something as `matchUsername: t.arg.string()` which is supposed to restrict the query to users which have that username. The whereArg helper implements such a filter tailored to the specific entity which you then can directly pass on to the database query.
-
-```ts
-const WhereArgs = whereArg({
-  table: "posts",
+  context: async (request) => ({ userId: await userFrom(request) }),
+  search: true, // pg_trgm fuzzy search on list queries
+  rest: true, // QUERY or GET /api/users, GET /api/user/{id}, /api/openapi.json
 });
 
-schemaBuilder.queryFields((t) => {
-  return {
-    postsFiltered: t.drizzleField({
-      type: [PostRef],
-      args: {
-        // here we set our generated type as type for the where argument
-        where: t.arg({ type: WhereArgs }),
-      },
-      resolve: async (query, root, args, ctx, info) => {
-        return db.query.posts.findMany(
-          query(
-            // here we apply the ability filter
-            (await ctx.abilities.users.filter("read"))
-              // we can merge one time filters into the permission filter for this specific request
-              .merge({ where: args.where }).query.many,
-          ),
-        );
-      },
+r.abilities.users.allow("read");
+r.abilities.posts.allow("read").when(({ userId }) => ({
+  where: { OR: [{ published: true }, { ownerId: userId }] }, // drizzle's filter object
+  columns: ["id", "title", "ownerId"],
+}));
+r.abilities.posts.filter("read").by(({ entities }) => entities); // app level checks
+
+const User = r.implementObject({
+  table: "users",
+  // own fields: args and result typed from `type`, `nullable` and `args`
+  fields: (t) => ({
+    fullName: t.field({
+      type: "String",
+      resolve: ({ parent: u }) => `${u.firstName} ${u.lastName}`,
     }),
-  };
+  }),
 });
-```
-
-### object
-
-`object` is a helper to implement an object with relations. Don't worry about abilities, they are automatically applied. The helper returns the object reference which you can use in the rest of your api, for an example on how to use a type, see the above code snippet (`type: [PostRef],`).
-
-```ts
-const UserRef = object({
-  table: "users",
-});
-```
-
-### query
-
-The `query` helper is even simpler. It implements a `findFirst` and `findMany` query for the specified entity named as singular and plural of the entities name.
-
-```ts
-query({
-  table: "users",
-});
-```
-
-### pubsub
-
-In case you want to use subscriptions, `rumble` has got you covered! The rumble helpers all use the `smart subscriptions plugin` from `pothos`. The `pubsub` helper lets you easily hook into the subscription notification logic.
-
-```ts
-const { updated, created, removed } = pubsub({
-  table: "users",
-});
-```
-Now just call the functions whenever your application does the respective action and your subscriptions will get notified:
-
-```ts
-updateUsernameHandler() => {
-  await db.updateTheUsername();
-  // the pubsub function
-  updated(user.id);
-}
-// or if creating
-createUserHandler() => {
-  await db.createTheUser();
-  // the pubsub function
-  created();
-}
-```
-All `query` and `object` helper implementations will automatically update and work right out of the box, no additional config needed!
-
-> The rumble initiator lets you configure the subscription notifiers in case you want to use an external service like redis for your pubsub notifications instead of the internal default one
-
-### enum_
-
-The `enum_` helper is a little different to the others, as it will get called internally automatically if another helpers like `object` or `arg` detects an enum field. In most cases you should be good without calling it manually but in case you would like to have a reference to an enum object, you can get it from this helper.
-
-```ts
-const enumRef = enum_({
-  tsName: "moodEnum",
-});
-```
-> The enum parameter allows other fields to be used to reference an enum. This is largely due to how this is used internally. Because of the way how drizzle handles enums, we are not able to provide type safety with enums. In case you actually need to use it, the above way is the recommended approach.
-
-### Enable search
-
-> Search is currently only supported in postgres!
-
-rumble and its helpers offer out of the box search capabilities. You can activate this functionality by passing the `search` parameter to the `createRumble` function.
-
-```ts
-const rumble = createRumble({
-  ...
-  search: {
-    enabled: true,
-    threshold: 0.2, // optionally adjust this value to your needs
+r.implementObject({ table: "posts" });
+r.implementQuery({ table: "users" }); // users, user(id), and their twins: subscription { users }
+r.implementCount({ table: "posts" });
+r.mutationField("rename", {
+  type: User,
+  args: { id: "String", name: "String" },
+  // one named parameter: parent, args, context and the request tools;
+  // `guarded` reads and writes through the caller's abilities
+  // (updateOrThrow: NOT_FOUND when the caller can't update that user)
+  resolve: async ({ args, guarded }) => {
+    const [user] = await guarded.users.updateOrThrow({
+      where: { id: args.id }, // drizzle's filter object
+      set: { firstName: args.name },
+    });
+    return user;
   },
 });
-```
-This will add a search field to all list queries and many relations created by the rumble helper functions. E.g. if you have a `users` table with a `name` and `email` field, and use the `object` and `query` helpers to implement queries for this table, you will get a search argument like this:
 
-```graphql
-{
-  users(limit: 10, search: { term: "alice" }) {
-    id
-    name
-    email
-    search_distance
-  }
-}
-```
-The argument is an input object per table, e.g. `UsersSearchInputArgument`, holding the `term` and optionally the `fields` to search (see below). Additionally, a search distance will be returned for each result if the search argument is used (null otherwise). The results are returned sorted by their distance with the best matching fields in the first place. The search will respect all text fields (IDs included) on the table, you always search for all text columns at once. Matches in multiple columns stack and therefore result in a better matching score. So if you search for "alice" and there is a user with the name "Alice" and an email "alice@example.com", the two matching columns will result in a better score than e.g. "al007@example.com"/"Alice".
-
-> If you have abilities in place which prevent a caller from accessing certain columns, the search will not respect those columns to prevent leaking information.
-
-#### Choosing the searched columns
-
-By default every text column of a table is searched. A table's `object` can name the columns instead, or switch search off for the table:
-
-```ts
-object({
-  table: "users",
-  search: { columns: ["name", "email", "id"] },
-});
-object({ table: "files", search: false }); // no search argument for files
+// GraphQL (GET/POST), SSE and WebSocket subscriptions, GraphiQL, REST
+serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 ```
 
-The setting applies wherever the table is searched: its list query and every many relation leading to it. Only the named columns count for the match and the search distance, so columns that never match (an address, a foreign key) no longer dilute the score. A named column the caller may not read on every row is still left out. Naming a column the table does not have, or one that is not a text or id column, throws when the object is created, as does giving two objects of the same table different settings. A table without any text or id column gets no search argument.
+- **Rows are Drizzle's.** `parent`, `guarded` and ability filters give the values
+  your schema's types promise: a `Date` for a timestamp, a bigint, the text of a
+  numeric, whatever a custom type's `fromDriver` returns. Inserts, updates and
+  filters take the same values, and the API keeps its own scalars.
+- **Deleting is up to your foreign keys.** `guarded.<table>.delete` deletes the
+  matching rows of that table; `on delete` in the database decides about the
+  rows that refer to them.
+- **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
+  tells subscriptions of its writes: use it wherever it can express what you
+  need. For joins, aggregates and the like use your own Drizzle instance, which
+  checks nothing by itself: `await guarded.posts.sql("read")` is the
+  caller's ability as a Drizzle condition: `where: { RAW: canRead }` in
+  relational queries, `.where(canRead())` in selects (rows only; column
+  masks and application filters stay with the engine).
+  `transaction(async ({ guarded, tx }) => ...)` runs guarded reads and writes
+  and your Drizzle queries (on `tx`) in one transaction (node-postgres); a throw
+  rolls back, and subscriptions hear of the writes after commit:
 
-#### Narrowing the searched columns from the client
+  ```ts
+  r.mutationField("publish", {
+    type: Post,
+    args: { id: "ID" },
+    resolve: ({ args: { id }, context, transaction }) =>
+      transaction(async ({ guarded, tx }) => {
+        const [post] = await guarded.posts.update({ where: { id }, set: { published: true } });
+        await tx.insert(auditLog).values({ postId: id, by: context.userId });
+        return post;
+      }),
+  });
+  ```
+- **Client generation.** `await r.clientCreator({ outputPath: "./src/generated", apiUrl })`
+  writes a typed urql client (`client.query`,
+  `subscribe`, `mutate`, graphcache), importing its runtime from
+  `@m1212e/rumble/client`. Your editor shows the descriptions from the
+  schema. Run it in development, e.g. on server start.
+- **Query subscriptions.** Every query has a subscription twin of the same
+  name (`subscription { posts { ... } }`) that sends the result right away
+  and again when it may have changed. Writes carry the keys of their
+  rows: such a subscription runs again when it holds one of them, when a new or
+  updated row passes its list filter (asked of Postgres with the row's key),
+  or when the row can join a relation it reads. rumble's own writes announce
+  themselves; after raw SQL call `r.updated("posts", [id])`,
+  `r.inserted(...)`, `r.deleted(...)`, or `r.changed("posts")` when you
+  don't know the rows. Each instance decides for its own subscriptions, so
+  with several instances pass `pubsub: postgresPubSub(pool)` or
+  `redisPubSub({ publisher, subscriber })`. When Postgres drops the
+  connection, rumble listens again and re-runs the subscriptions once.
+- **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* ({ args, context, db, signal }) {...} })`
+  streams your own events; object types are read through the caller's
+  abilities at every event.
+- **Nothing outlives its client:** stopped subscriptions free everything
+  (a subscription field's `signal` aborts and its generator returns), an
+  iterator from `r.subscribe` that nobody reads any more is collected and
+  stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
+  after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
+  resubscribe. `r.activeSubscriptions()` counts what runs.
+- **Scaling query subscriptions:** equal ones (same query and variables,
+  callers whose abilities resolve the same, no custom code reading the
+  context) share one run per change (`multiplexSubscriptions`, default on;
+  `r.sharedSubscriptionGroups()` counts the groups). Changes arriving
+  within `subscriptionDebounceMs` (default 100) cause one run, with one
+  Postgres probe for all rows that may enter a list. Changes made while a
+  pubsub publish is under way go out together, merged per table. NOTIFY
+  is fine for a few instances; prefer Redis for many instances or heavy
+  write traffic.
+- **Writes from elsewhere** (experimental): `changeFeed: true` (or
+  `{ slot, intervalMs, schema }`) follows writes made outside rumble
+  through Postgres logical decoding (needs `wal_level = logical`; drop the
+  slot when you turn it off).
+- **Context that follows the caller:** over WebSocket and SSE, query
+  subscriptions and subscription fields build the context again (and re-resolve
+  abilities) before each run, so revoked rights apply at the next change
+  and a context that throws ends the subscription.
+- **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).
+  [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
+  `serve({ fetch: r.handle })`. In Express, mount it before body parsers:
+  `app.use(toNodeHandler(r.handle))`, from `srvx/node`.
+- **WebSockets** (`graphql-transport-ws`): `r.websocketHooks` are hooks for
+  [crossws](https://crossws.h3.dev), which serves them next to HTTP:
+  `serve({ fetch: r.handle, websocket: r.websocketHooks })` from
+  `crossws/server` (install `crossws` and `srvx`). For a server you already
+  have, pass the hooks to one of crossws' adapters. The context gets the
+  client's `connectionParams`.
+- **REST** (`rest: true` or `rest: { basePath, relationDepth, webhooks }`):
+  one route per root field, in SOFA's shape. Queries answer `QUERY` with
+  the arguments as a JSON body (and `GET` with a query string). Mutations
+  answer `POST`, or the verb their name starts with: `deleteBook(id: ID!)`
+  is `DELETE /api/deleteBook/{id}`, likewise `put`, `patch`, `post`.
+  Related rows come as their key (`"author": { "id": "a1" }`) after
+  `relationDepth` levels in full (default 0). `webhooks` delivers
+  subscriptions to URLs like SOFA did (`POST /api/webhook`,
+  `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
+  `terminationMessage`; stopping twice is fine, and the routes exist only
+  with subscriptions). OpenAPI 3.2 at `/api/openapi.json`, grouped by
+  entity (one tag per object type, described by its docs; counts and other
+  scalar fields join the query their name starts with). With `apiDocs`
+  (development by default, like GraphiQL) `GET /api` in a browser serves a
+  [Scalar](https://scalar.com) explorer.
+- **Docs UIs without CDNs:** GraphiQL and the API reference come with
+  rumble (their npm packages, pinned in `package.json`) and load their files
+  from `<page>/_assets/`, with Scalar's telemetry, proxy and web fonts off.
+  Rust compiles them in (feature `ui`, on by default, about 2 MB); the TS
+  package reads them from its files on Node, Bun and Deno, so the wasm
+  stays small. Edge runtimes serve the OpenAPI JSON but not the pages.
+- **Status codes:** errors carry a code that REST and MCP answer with:
+  `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
+  `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
+  400, `TIMEOUT` 504. From resolvers, throw
+  `new RumbleError("Admins only.", { code: "FORBIDDEN" })` or a class that
+  extends `RumbleError` (Rust: `Error::forbidden(...)`, `Error::not_found`, or
+  any code with `Error::new(...).with_code(ErrorCode::Timeout)`). A `context`
+  that throws a `RumbleError` answers 401 unless it has another code; any
+  other error is 500.
+- **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
+  `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
+  the `initialize` based versions). Every query is a tool; mutations one by
+  one with `mcp: true` on the mutation field, or all with `mutations: true`
+  (marked with `destructiveHint`, so clients can ask the user first). Calls run through the caller's abilities, with the
+  context built as for any request (`extra.mcp` is `true`). Single-row
+  queries are resources (`rumble://post/{id}`, `resources/read`), and
+  `subscriptions/listen` (2026-07-28) with `resourceSubscriptions` streams
+  `notifications/resources/updated` as server-sent events whenever a
+  subscribed row changes, through query subscriptions and the caller's abilities.
+  `oauth: { resource, authorizationServers }` makes the endpoint an OAuth
+  protected resource (RFC 9728 metadata at
+  `/.well-known/oauth-protected-resource/mcp`, 401 with `WWW-Authenticate`
+  without a token or when `context` throws an unauthenticated error); the
+  context function checks the token. `onMcpCall(call, ctx)` sees every tool
+  call (`tool`, `arguments`, `outcome`: done, preview or failed) for an
+  audit log.
+- **Privacy from AI:** `r.abilities.users.hideFromAI(["email", "iban"])`
+  hides columns from AI callers on every row, whatever their rules grant;
+  `hideFromAI()` without columns hides the table. Callers over MCP are AI
+  callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
+  GraphQL). MCP offers no tools or fields for what is hidden, and AI callers
+  can't filter or sort by a hidden column.
+- **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
+  `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
+  and `r.objectType("Point", { fields })` return their name as a typed
+  string: use it in `args` and `type` (`[Mood]` for a list), and the
+  resolver's arguments are typed from it.
+- **Types are typed and required.** `type` and `args` take the built-in
+  scalars (`"String"`, `"Int"`, `"ID"`, `"DateTime"`, …), the types above
+  and object refs, nothing else. Everything is required (`String!`) unless
+  marked `nullable`: `{ type: "String", nullable: true, resolve }` for a
+  field, `args: { limit: { type: "Int", nullable: true } }` for an
+  optional argument. `["Int"]` is `[Int!]!`; `[{ type: "Int", nullable: true }]`
+  allows null items.
+- **Built-in scalars:** `EmailAddress`, `PhoneNumber` (E.164, real
+  per-country rules), `PersonName`, `Address` and the validated
+  `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
+  `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
+  run the same checks on values from elsewhere (OIDC claims). `BigInt`
+  arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
+  range, TypeScript ones a `number`, so larger values than
+  `Number.MAX_SAFE_INTEGER` are refused there. Filters take any size.
+- **Tracing and logs:** the engine reports its work as `tracing` spans with
+  OpenTelemetry's names: operations (`graphql.execute`, `graphql.subscribe`,
+  one `graphql.subscribe.event` per result), ability checks, app filters,
+  every SQL statement (`db.query`, named `SELECT`/`INSERT`/..., with
+  `db.query.text`), MCP requests (`tools/call user`), pubsub
+  publish/receive, webhook deliveries and change feed reads. In TS,
+  `otel: { tracer }` maps them to OpenTelemetry and `logger: { logger: pino() }`
+  logs operations. In Rust they go to your `tracing` subscriber (with
+  `tracing-opentelemetry` to OpenTelemetry), and operation spans become
+  children of your HTTP request span.
+- **One source for the options:** the options that are data (`rest`, `mcp`,
+  `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
+  in Rust; their TypeScript types, docs included, are generated from it
+  with tsify into the wasm package's `.d.ts`. So are `onError`, `pubsub`,
+  `otel`, `logger`, the webhook options (`JsOptions` in `rumble-wasm`) and
+  the types of the catalog, addresses and MCP calls. TypeScript only holds
+  the options that depend on your own types (`db`, `context`, `isAI`,
+  `actions`, `onMcpCall`).
+- **Production defaults:** introspection, GraphiQL and unlimited queries are
+  only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
+  errors reach clients as "Unexpected error." and `onError`. With `otel`
+  on, `onError(message, { traceId })` names the failed operation's trace,
+  and the operation span keeps the real message, so log lines and traces
+  find each other. In Rust, internal errors are `tracing` error events, and
+  `on_error` runs inside the operation span (`tracing::Span::current()`).
+- **Secure by default:** document limits as graphql-armor's (depth 6,
+  complexity 5000, 50 directives, 15 aliases, 1000 tokens, no introspection
+  and no "did you mean" hints; `apiDocs` lifts them), request bodies and
+  WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
+  504 over REST), POSTs only as JSON (a cross-site form can't run a
+  mutation), GET and QUERY never run mutations, WebSockets only from this
+  server's origin or the CORS origins and closed when `connection_init`
+  doesn't come within 3 s, `nosniff` on every response and a strict
+  Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
+  every 5 s on event streams so proxies and servers keep quiet subscriptions open. All
+  are in `limits`. Responses over 1 KiB are gzipped for clients that accept
+  it (`compression: false` when a proxy in front compresses).
+- **Edge:** on Cloudflare Workers the `workerd` import condition picks an
+  engine loader without file access (`bun run test:workerd` checks it against
+  Postgres). Vercel's Edge runtime is not supported; use its Node.js runtime.
+- **Publishing:** `bun run build` bundles `lib/ts` with tsdown into `lib/dist`
+  (ESM with `.d.ts`) next to the wasm builds in `lib/wasm`; `files` in `package.json`
+  ships only those. `bun run test:pack` packs the tarball, installs it into a
+  fresh plain-Node project with drizzle-orm and pg, serves a query and
+  typechecks a consumer with `tsc --strict`. Needs Node 22 or later.
 
-Without `fields` the search looks at every column the server selected. `fields` narrows it to some of them. Its type is an enum per table, e.g. `UsersSearchFieldEnum`, listing exactly the columns the server searches, so a client can only pick from those and the generated client types it as a union of their names:
+### Coming from rumble 0.x (Pothos and Yoga)
 
-```graphql
-{
-  users(search: { term: "alice" }) {
-    id
-  } # every column the server searches
-  users(search: { term: "alice", fields: [email] }) {
-    id
-  } # only email
-}
-```
+| Before (Pothos and Yoga)                         | Now                                                                                      |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
+| `abilityBuilder.users.allow(...)`                | `abilities.users.allow(...)`                                                             |
+| `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
+| `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
+| `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
+| `createSofa()`                                   | `rest: true`                                                                             |
+| `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                                   |
+| `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await guarded.posts.sql("read") }`                                        |
+| `db.transaction(...)` beside rumble's writes     | `transaction(async ({ guarded, tx }) => ...)`, one transaction                           |
+| `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                                    |
+| `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                                |
+| `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
+| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
+| REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |
+| `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |
+| `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                                 |
+| `nativeDateExchange` in your own urql client     | nothing: remove it and generate again, the client reads dates by the schema              |
 
-A document declaring a variable for it uses the table's input type, e.g. `$search: UsersSearchInputArgument`. Over REST the argument is passed as JSON, e.g. `?search={"term":"alice","fields":["email"]}`.
-
-The server keeps the last word: a named column the caller may not read on every row is left out, and if nothing of the named fields is left (or `fields` is empty) the search finds no rows.
-
-#### Pro tip: Indexing
-
-In case your table grows large, it can be a good idea to create an index to increase performance. Under the hood, searching uses the [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html#PGTRGM-INDEX) extension. To create indexes for our searchable columns, we can adjust our drizzle schema accordingly:
-
-```ts
-export const user = pgTable(
-  "user",
-  {
-    id: text()
-      .$defaultFn(() => nanoid())
-      .primaryKey(),
-    email: text().notNull().unique(),
-    name: text().notNull(),
-  },
-  (table) => [
-    index("user_id_trgm")
-      .using("gin", sql`${table.id} gin_trgm_ops`)
-      .concurrently(),
-    index("user_email_trgm")
-      .using("gin", sql`${table.email} gin_trgm_ops`)
-      .concurrently(),
-    index("user_name_trgm")
-      .using("gin", sql`${table.name} gin_trgm_ops`)
-      .concurrently(),
-  ],
-);
-```
-> When deciding to create indexes for faster searches, ensure that you create them for all text based columns that exist in your table. This includes `text`, `char`, `varchar` and so on. Unless the table's `object` names the searched columns, rumble searches all the text columns, so it is recommended to create indexes for all of them (or only for the named ones), otherwise the search might not be as fast as possible.
-
-In case you never started rumble with the search mode activated and you want to create the indexes in your migration, please ensure that the `pg_trgm` extension is installed and enabled in your database. You can do this by running the following SQL command:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-```
-rumble does this automatically on startup if the search feature is enabled, nonetheless it is recommended to include the extension installation in your migration scripts to ensure that the extension is available when you create the indexes which rely on it.
-
-**What this means for you**: After creating the migration files containing the indexes the first time with the `drizzle-kit generate` command (or your respective migration tool), add the above SQL statement before any index creation inside that generated migration file. This will ensure that the extension is installed and enabled before the indexes that rely on it are created.
-
-Another important aspect to consider when using indexes is that the PostgreSQL instance should be properly configured for optimal performance (e.g. the drive type you use might have an impact). This includes tuning settings such as `random_page_cost` and `effective_io_concurrency`. Please see [this quick writeup on the topic](https://blog.frehi.be/2025/07/28/tuning-postgresql-performance-for-ssd). If not done properly, your indexes might not be used as expected rendering them useless.
-
-Please also note that `GIST` indexes are also supported by `pg_trgm` but will oftentimes not be useable for the sorting since a lot of columns are accumulated in the query which causes the query planner to not use them. Feel free to experiment with different index types and configurations to find the best fit for your specific use case.
-
-### and more...
-
-See [the example file](./example/src/main.ts) or clone it and let intellisense guide you. Rumble offers various other helpers which might become handy!
-
-## Running the server
-
-In case you directly want to run a server from your rumble instance, you can do so by using the `createYoga` function. It returns a graphql `yoga` instance which can be used to provide a graphql api in [a multitude of ways](https://the-guild.dev/graphql/yoga-server/docs/integrations/z-other-environments).
-
-```ts
-import { createServer } from "node:http";
-const server = createServer(createYoga());
-server.listen(3000, () => {
-  console.info("Visit http://localhost:3000/graphql");
-});
-```
-> `createYoga` sends no CORS headers unless you pass `cors` (Yoga's own default would reflect any origin with credentials, which lets other websites use a visitor's cookie session). An API that browsers on other origins call needs `cors: { origin: ["https://app.example.org"], credentials: true }`.
->
-> If you hit `Query depth limit of N exceeded` (or alias/directive/token limit) errors in production, pass `armorConfig` through to relax the [graphql-armor](https://github.com/Escape-Technologies/graphql-armor) defaults — e.g. `createYoga({ armorConfig: { maxDepth: { n: 20 } } })`. `armorConfig` is forwarded verbatim to `EnvelopArmorPlugin(...)` and is only applied when `enableApiDocs` is `false` (i.e. in production).
-
-## Usage & client generation
-
-You can use the GraphQL api with any client you like. However, rumble provides a generation api which can output a TypeScript client from a rumble instance. To perform a generation, use the exported function from your rumble instance like this:
-
-```ts
-
-const {	clientCreator } = rumble(...);
-
-await clientCreator({
-  // where should the client files be generated to
-	outputPath: "./example/src/generated-client",
-  // where will the client be able to reach your api
-	apiUrl: "http://localhost:3000/graphql",
-
-  // in case you do not want to specify a url yourself
-  // or you would like to perform some customization
-  // to the underlying urql client, you can set
-
-  // useExternalUrqlClient: "../client"
-
-  // to point to your custom client
-});
-```
-> The client uses [urql](https://nearform.com/open-source/urql/docs/basics/core/) under the hood. If you would like more info on how the internals work, please see their docs.
-
-This way of generating code is especially helpful in monorepos, where it is convenient to output client code when running the server during development. If you do not use a monorepo and want to decouple the generation process, see below.
-
-> The generated client contains metadata about the schema to function properly. Depending on the project and schema, this might be quite large and will increase bundle size. Additionally, this can provide sensitive information about the structure of your system. If you are concerned about this, it is recommended to use a different client.
+### Using the generated client
 
 An example usage might look like this:
 
 ```ts
 import { client } from "./generated-client/client";
 
-const users = client.liveQuery.users({
-  id: true,
-  name: true,
-});
+// once
+const posts = await client.query.posts({ id: true, title: true });
 
-users.subscribe((s) => s?.at(0));
-```
-Notice how the client offers `liveQuery` in addition to the traditional `query`, `mutation` and `subscription` operations. The live query is a hybrid query and subscription which basically performs a regular query and then checks if there is a subscription available with the same name (as it is the case when using the rumble query implementation helpers). In case there is one present, it will also subscribe. If no subscription with the same name can be found, it will perform a regular query.
-
-If you would like to ensure that there is data present before subscribing to updates, you can await the result:
-
-```ts
-// this waits for the first value to arrive
-const users = await client.liveQuery.users({
-  id: true,
-  name: true,
-});
-
-// this will guaranteed to have a value set
-users.subscribe((s) => s?.at(0));
-
-// you can directly access the values of an awaited result
-console.log(users.firstName);
+// the current result, then again whenever it changes: every query of a table
+// has a subscription twin of the same name
+const users = await client.subscribe.users({ id: true, name: true });
+console.log(users[0]?.name); // the awaited result is the data itself
+const stop = users.subscribe((u) => console.log(u?.at(0)));
 ```
 
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A live query keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeLiveQuery` (or `makeQuery`) when you build the client yourself. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+Queries and subscriptions work alike: awaiting one gives its first result, and
+the result is also an observable (and a Svelte store) of the ones that follow.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
 
-> As of `v0.16.12` the client has special support for the svelte reactive state system (runes). If you run a live query which deploys a subscription inside a svelte effect context, you will get reactivity without subscribing to anything right out of the box. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
-### Alternative decoupled client generation
+The client hands out `Date` and `DateTime` values as `Date`s, going by the
+schema, so text that looks like a date stays text. `BigInt` is a `number`, and
+arguments take a `bigint` too.
+
+> The client has special support for the svelte reactive state system (runes). If you read a subscription's result inside a svelte effect context, you get reactivity without subscribing to anything yourself. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
+#### Client generation without a rumble instance
 
 As an alternative to use the client generator with a fully instanciated rumble instance, you can also import the `generateFromSchema` function from rumble and pass it a standard `GraphQLSchema` object to generate the client:
 
@@ -466,8 +348,123 @@ import { generateFromSchema } from "@m1212e/rumble/client/generate";
 
 await generateFromSchema({
   // a schema object: https://github.com/graphql/graphql-js/blob/60ae6c48b9c78332bf3d6036e7d931a3617d0674/src/type/schema.ts#L130
-	schema: yourGraphQLSchemaObject
-	outputPath: "./generated";
-}) 
+  schema: yourGraphQLSchemaObject,
+  outputPath: "./generated",
+});
 ```
 This might become handy in separate code bases for api and client.
+
+## Rust
+
+The `rumble-rs` crate serves the same API from Rust, with Toasty models in
+place of a Drizzle schema. A full example is in
+[`lib/crates/rumble/examples/main.rs`](lib/crates/rumble/examples/main.rs).
+
+```rust
+let r = rumble::rumble()
+    .models(toasty::models!(User, Post))
+    .driver(PostgreSQL::new(url)?)
+    .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req.headers)? }) })
+    .build()
+    .await?;
+
+r.abilities::<Post>().allow("read");
+r.abilities::<Post>().allow(["update", "delete"]).when(|me: &Me| Post::fields().author_id().eq(me.user_id));
+
+r.implement_object::<Post>();
+r.implement_query::<Post>();
+
+r.query_field("myPosts").resolve(|r: Resolve<Me>| async move {
+    r.guarded.find_many(Post::filter_by_author_id(r.context.user_id)).await
+});
+
+let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
+```
+
+Configure everything before the first request: the schema is built then, and
+later configuration panics. Call `r.build()?` to fail early instead.
+
+Field signatures come from the Rust types. Derive `rumble::Args` for
+arguments (doc comments become their descriptions), `rumble::Output`,
+`rumble::Input` and `rumble::Enum` for your own types. Return a model
+(`Post`, `Option<Post>`, `Vec<Post>`) and rumble reads it again through the
+caller's abilities.
+
+```rust
+#[derive(rumble::Args)]
+struct GreetingArgs {
+    /// How often to greet.
+    times: Option<i32>,
+}
+
+r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingArgs, User>| async move {
+    Ok(format!("Hello {}", r.parent.name).repeat(r.args.times.unwrap_or(1) as usize))
+});
+```
+
+`r.guarded` reads and writes through the caller's abilities
+(`find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
+`NOT_FOUND` instead of answering nothing, like TS' `…OrThrow`), and
+`r.transaction(|tx| ...)` shares one transaction between `tx.guarded` and your own
+Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
+column grant read as `None` when they are an `Option`; otherwise reading the
+row fails. Offer a mutation to AI agents with `.mcp()`.
+
+The features `axum` and `tower` serve rumble over HTTP, and `postgres` and
+`redis` add `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share
+the TS package's message format, so Rust and TS servers can mix.
+
+## Developing
+
+```sh
+bun install
+bun run build:wasm                     # the engine as wasm into lib/wasm, with wasm-pack (needs rustup)
+bun test                               # needs Postgres (DATABASE_URL or localhost, `bun run dev:docker`)
+bun run test:rust                      # cargo test -p rumble-rs --all-features, needs Postgres (DATABASE_URL or localhost)
+bun run typecheck && bun run test:workerd
+bun run test:pack                      # packed tarball in plain Node
+bun run bench                          # request benchmarks against Postgres
+cargo fmt --all                        # Rust style (rustfmt.toml); the pre-commit hook runs it
+```
+
+Everything is built from dependencies, without scripts that download things:
+`wasm-pack` is an npm dev dependency (its `wasm-opt` flags are in
+`lib/crates/rumble-wasm/Cargo.toml`, and it uses the wasm-bindgen version of
+`Cargo.lock`), and GraphiQL, React and Scalar are pinned npm dev dependencies:
+the crate's `build.rs` compiles them in (so run `bun install` before
+`cargo build`), and `bun run build:wasm` gzips them into `lib/wasm/assets` for
+the npm package. Both take the files listed in
+`lib/crates/rumble/ui-assets.json`; to update a UI, bump its version in
+`package.json` and build again.
+
+Where things live (every Rust module starts with a comment saying what it does):
+
+| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)                   |
+| --------------------- | -------------------------------------------------------------------- | --------------------------------------- |
+| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`      |
+| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (transactions)               |
+| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                          |
+| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                             |
+
+The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `setup.rs`,
+`abilities.rs`, `engine.rs`, `filters.rs`, `tools.rs`, `transport.rs`. `columns.rs` turns column
+values into Drizzle's and back. `config.rs` and `grants.rs` read the configs and
+ability answers as users write them.
+
+## Waiting on Toasty
+
+The engine works around these until they are fixed upstream:
+
+- `LIKE` or other binary operators in `ORDER BY` panic ("cannot resolve column
+  in free context"), and pg_trgm has no operators: search goes through
+  `sql_bridge`, which rewrites marked expressions into raw SQL.
+- A list value inside `IN` is read as a record: array columns compare with
+  `@>`/`<@` instead.
+- Text array parameters are typed by their element.
+- Deleting a row deletes its has-many rows too, and never ends when a table has
+  a relation to itself: for Drizzle schemas `loader.rs` writes the `DELETE`.
+- Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
+  from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

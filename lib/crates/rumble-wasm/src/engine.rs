@@ -1,0 +1,77 @@
+//! The built engine.
+
+use super::*;
+
+#[wasm_bindgen]
+pub struct Engine {
+    pub(crate) inner: rumble::Engine,
+    pub(crate) pubsub: Option<Arc<pubsub::JsPubSub>>,
+    pub(crate) shared: Rc<Shared>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        tracing_js::unregister(self.inner.instance());
+    }
+}
+
+#[wasm_bindgen]
+impl Engine {
+    pub fn sdl(&self) -> String {
+        self.inner.sdl()
+    }
+
+    /// An OpenAPI 3 description of the REST routes, as JSON.
+    pub fn openapi(&self) -> String {
+        self.inner.openapi().to_string()
+    }
+
+    /// Announces that rows of `table` changed outside the engine, so query
+    /// subscriptions reading it run again. Forwarded like the engine's own writes.
+    pub fn changed(&self, table: &str) {
+        self.inner.changed(table);
+        runtime::pump();
+    }
+
+    /// Announces a change of these rows of `table` (`kind`: insert, update
+    /// or delete; `keys`: primary keys, arrays for composite ones).
+    #[wasm_bindgen(js_name = changedRows)]
+    pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
+        let kind = match kind {
+            "insert" => rumble::pubsub::ChangeKind::Insert,
+            "update" => rumble::pubsub::ChangeKind::Update,
+            "delete" => rumble::pubsub::ChangeKind::Delete,
+            other => return Err(err(format!("unknown change `{other}`"))),
+        };
+
+        let keys = keys.dyn_into::<Array>().unwrap_or_else(|key| Array::of1(&key));
+        let columns = &self.shared.tables.columns;
+        let keys = match self.shared.tables.meta()?.by_name(table) {
+            Ok(model) => keys.iter().map(|key| columns.announced_key(model.id, &key)).collect::<Result<Vec<_>, _>>()?,
+            // the name of a database table
+            Err(_) => keys.iter().map(|key| js_to_json(&key)).collect::<Result<_, _>>()?,
+        };
+
+        self.inner.changed_rows(table, kind, keys);
+        runtime::pump();
+        Ok(())
+    }
+
+    /// Subscriptions running now, e.g. to watch for leaks.
+    #[wasm_bindgen(js_name = activeSubscriptions)]
+    pub fn active_subscriptions(&self) -> usize {
+        self.inner.active_subscriptions()
+    }
+
+    /// Groups of equal query subscriptions sharing their runs now.
+    #[wasm_bindgen(js_name = sharedSubscriptionGroups)]
+    pub fn shared_subscription_groups(&self) -> usize {
+        self.inner.shared_subscription_groups()
+    }
+
+    /// Stops listening to the pubsub.
+    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
+    pub fn close(&self) -> Promise {
+        self.pubsub.as_ref().map_or_else(|| Promise::resolve(&JsValue::UNDEFINED), |p| p.close())
+    }
+}

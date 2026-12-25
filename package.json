@@ -1,131 +1,113 @@
 {
   "name": "@m1212e/rumble",
-  "module": "./out/index.mjs",
   "version": "0.36.3",
+  "description": "GraphQL, REST and MCP APIs with abilities from your Drizzle schema, on a Rust engine (wasm)",
   "type": "module",
-  "files": [
-    "out",
-    "README.md",
-    "LICENSE"
-  ],
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/m1212e/rumble.git"
   },
   "engines": {
-    "node": "^22.15.0 || ^24.0.0 || >=26.0.0"
+    "node": ">=22"
   },
-  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./lib/dist/index.d.ts",
+      "default": "./lib/dist/index.js"
+    },
+    "./client": {
+      "types": "./lib/dist/client.d.ts",
+      "default": "./lib/dist/client.js"
+    },
+    "./client/generate": {
+      "types": "./lib/dist/client/generate.d.ts",
+      "default": "./lib/dist/client/generate.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/dist",
+    "lib/wasm/rumble_wasm.js",
+    "lib/wasm/rumble_wasm.d.ts",
+    "lib/wasm/rumble_wasm_bg.wasm",
+    "lib/wasm/assets",
+    "README.md",
+    "LICENSE"
+  ],
+  "imports": {
+    "#wasm": {
+      "workerd": "./lib/ts/wasm.workerd.ts",
+      "default": "./lib/ts/wasm.ts"
+    }
+  },
   "scripts": {
+    "build:wasm": "wasm-pack build lib/crates/rumble-wasm --release --target web --out-dir ../../wasm --out-name rumble_wasm --no-pack && rm -f lib/wasm/.gitignore && bun scripts/ui-assets.ts",
+    "build": "tsdown",
+    "test": "bun test",
+    "test:rust": "cargo test -p rumble-rs --all-features && cargo test -p rumble-wasm --lib",
+    "test:workerd": "test/workerd/run.sh",
+    "test:pack": "test/pack/run.sh",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check --write .",
     "format": "bun run lint",
-    "lint": "bunx biome check --write .",
+    "fallow": "fallow audit",
+    "bench": "bun bench/run.ts",
     "dev:docker": "docker compose -f ./dev.docker-compose.yml up",
     "dev:example": "bun ./example/src/main.ts",
     "dev:example:seed": "bun example/src/db/seed.ts",
-    "build": "tsdown",
-    "lint:package": "publint && attw --pack . --profile node16",
-    "generate:address-data": "bun scripts/generateAddressData.ts && biome format --write lib/scalars/addressData.ts",
-    "typecheck": "tsc --noEmit",
-    "test:types": "tsc --noEmit",
-    "fallow": "fallow audit",
-    "bench": "bun bench/run.ts",
-    "bench:compare": "bun bench/compare.ts",
-    "bench:engine": "bun bench/engine-compare.ts"
+    "generate:address-data": "bun scripts/address-data.ts"
   },
-  "devDependencies": {
-    "@arethetypeswrong/cli": "^0.18.5",
-    "@biomejs/biome": "^2.6.10",
-    "@graphql-tools/executor-http": "^4.0.0",
-    "@m1212e/sofa-api": "^0.18.12",
-    "@types/bun": "^1.4.5",
-    "@types/node": "^26.6.11",
-    "@types/pg": "^8.23.1",
-    "@types/pluralize": "^0.0.33",
-    "drizzle-kit": "1.0.0-rc.6",
-    "drizzle-orm": "1.0.0-rc.6",
-    "drizzle-seed": "1.0.0-rc.5",
-    "expect-type": "^1.4.0",
-    "fallow": "^3.54.0",
-    "graphql": "^17.1.0",
-    "graphql-ws": "^6.5.0",
-    "graphql-yoga": "^6.1.1",
-    "lefthook": "^2.3.2",
-    "mitata": "^1.0.34",
-    "pg": "^8.23.1",
-    "publint": "^0.3.25",
-    "svelte": "^5.60.2",
-    "tsdown": "^0.23.8",
-    "typescript": "^7.0.2"
+  "dependencies": {
+    "@urql/core": "^6.0.4",
+    "@urql/exchange-graphcache": "^9.0.3",
+    "@urql/introspection": "^1.2.1",
+    "es-toolkit": "^1.54.0",
+    "wonka": "^6.3.6"
   },
   "peerDependencies": {
-    "typescript": "^4 || ^5 || ^6 || ^7",
-    "drizzle-orm": "^1",
+    "drizzle-orm": "1.0.0-rc.6",
     "graphql": "^16 || ^17",
-    "@m1212e/sofa-api": "^0.18",
-    "graphql-ws": "^6",
-    "svelte": "^5",
-    "graphql-yoga": "^6"
+    "@opentelemetry/api": "^1.9.0",
+    "svelte": "^5"
   },
   "peerDependenciesMeta": {
-    "graphql-ws": {
-      "optional": true
-    },
-    "@m1212e/sofa-api": {
+    "@opentelemetry/api": {
       "optional": true
     },
     "svelte": {
       "optional": true
     }
   },
-  "dependencies": {
-    "@escape.tech/graphql-armor": "^3.2.1",
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/semantic-conventions": "^1.45.0",
-    "@pothos/core": "^4.18.1",
-    "@pothos/plugin-drizzle": "^0.20.6",
-    "@pothos/plugin-smart-subscriptions": "^4.1.7",
-    "@pothos/plugin-tracing": "^1.1.4",
-    "@pothos/plugin-validation": "^4.3.6",
-    "@pothos/tracing-opentelemetry": "^1.2.1",
-    "@urql/core": "^6.0.4",
-    "@urql/exchange-graphcache": "^9.0.3",
-    "@urql/introspection": "^1.2.1",
-    "dataloader": "^2.2.3",
-    "es-toolkit": "^1.53.2",
-    "graphql-scalars": "^2.0.1",
-    "libphonenumber-js": "^1.13.18",
-    "pluralize": "^8.0.0",
-    "wonka": "^6.3.6",
-    "zod": "^4.6.7"
+    "@opentelemetry/sdk-trace-base": "^2.12.2",
+    "@scalar/api-reference": "1.89.0",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "crossws": "^0.4.17",
+    "drizzle-kit": "1.0.0-rc.6",
+    "drizzle-orm": "1.0.0-rc.6",
+    "drizzle-seed": "1.0.0-rc.5",
+    "fallow": "^3.59.1",
+    "graphiql": "3.9.0",
+    "graphql": "^17.1.0",
+    "lefthook": "^2.3.3",
+    "mitata": "^1.0.34",
+    "nanoid": "^6.0.2",
+    "pg": "^8.23.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "srvx": "^1.0.11",
+    "svelte": "^5.63.0",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2",
+    "wasm-pack": "0.15.2",
+    "workerd": "^1.20261217.1"
   },
-  "main": "./out/index.cjs",
-  "types": "./out/index.d.cts",
-  "exports": {
-    ".": {
-      "import": "./out/index.mjs",
-      "require": "./out/index.cjs"
-    },
-    "./client": {
-      "import": "./out/client.mjs",
-      "require": "./out/client.cjs"
-    },
-    "./client/generate": {
-      "import": "./out/client/generate.mjs",
-      "require": "./out/client/generate.cjs"
-    },
-    "./package.json": "./package.json"
-  },
-  "inlinedDependencies": {
-    "@envelop/instrumentation": "2.0.0",
-    "@sinclair/typebox": "0.34.52",
-    "@whatwg-node/cookie-store": "0.3.0",
-    "@whatwg-node/disposablestack": "0.1.0",
-    "@whatwg-node/promise-helpers": "2.0.1",
-    "@whatwg-node/server": "0.13.2",
-    "fets": "0.8.12",
-    "hotscript": "1.0.13",
-    "json-schema-to-ts": "3.1.1",
-    "ts-algebra": "2.0.0",
-    "ts-toolbelt": "9.6.0"
-  }
+  "trustedDependencies": [
+    "wasm-pack"
+  ]
 }
