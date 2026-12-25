@@ -1,18 +1,8 @@
 // What the client sends (operation text, variables, argument checks) and how it hands results
-// out: scalar results, forced reactivity, mutations, and the date exchange.
+// out: scalar results, forced reactivity, mutations, dates and expired subscriptions.
 import { describe, expect, test } from "bun:test";
-import type { Exchange } from "@urql/core";
 import { buildSchema, introspectionFromSchema } from "graphql";
-import {
-  fromArray,
-  fromValue,
-  lazy,
-  makeSubject,
-  never,
-  pipe,
-  toArray,
-} from "wonka";
-import { nativeDateExchange } from "../../lib/ts/client";
+import { fromValue, lazy, makeSubject, never } from "wonka";
 import {
   makeGraphQLMutationRequest,
   makeGraphQLQueryRequest,
@@ -20,6 +10,7 @@ import {
 
 const schema = introspectionFromSchema(
   buildSchema(/* GraphQL */ `
+    scalar BigInt
     scalar Date
     scalar DateTime
     scalar JSON
@@ -28,12 +19,17 @@ const schema = introspectionFromSchema(
       id: ID
       name: String
       tags(limit: Int): [String]
+      at: DateTime
+      days: [[Date]]
+      data: JSON
       children(limit: Int): [Item]
     }
 
     type Query {
       items(limit: Int): [Item]
       count(limit: Int): Int
+      now: DateTime
+      big(value: BigInt): Boolean
       since(day: Date, at: DateTime, days: [Date!], limit: Int): Int
     }
 
@@ -91,14 +87,13 @@ describe("the operation sent", () => {
       },
     });
 
-    // the innermost are named first
     expect(squash(operationString)).toBe(
       squash(
-        "query ItemsQuery($limit: Int, $limit1: Int, $limit2: Int) { items(limit: $limit2) { id children(limit: $limit) { name children(limit: $limit1) { id } } } }",
+        "query ItemsQuery($limit: Int, $limit1: Int, $limit2: Int) { items(limit: $limit) { id children(limit: $limit1) { name children(limit: $limit2) { id } } } }",
       ),
     );
 
-    expect(variables).toEqual({ limit: 2, limit1: 3, limit2: 1 });
+    expect(variables).toEqual({ limit: 1, limit1: 2, limit2: 3 });
   });
 
   test("a scalar field with arguments takes them without a selection", () => {
@@ -159,6 +154,18 @@ describe("the operation sent", () => {
     expect(() => sentQuery("since", { __args: { limit: new Date() } })).toThrow(
       "Unrecognized date type Int, expected Date or DateTime",
     );
+  });
+
+  test("bigints are sent as numbers, and as text where those would round", () => {
+    const sent = (value: bigint) =>
+      sentQuery("big", { __args: { value } }).variables.value;
+
+    expect(sent(12n)).toBe(12);
+    expect(sent(2n ** 60n)).toBe("1152921504606846976");
+  });
+
+  test("a field the API does not have is refused", () => {
+    expect(() => sentQuery("nope", {})).toThrow("The API has no query nope");
   });
 
   test("symbols and functions cannot be sent", () => {
@@ -304,60 +311,114 @@ describe("mutations run once", () => {
   });
 });
 
-describe("nativeDateExchange", () => {
-  /**
-   * Runs results through the exchange as urql would.
-   */
-  const exchange = async (results: any[]) =>
-    pipe(
-      (nativeDateExchange as Exchange)({
-        client: {} as any,
-        forward: () => fromArray(results) as any,
-        dispatchDebug: () => {},
-      })(never as any),
-      toArray,
+describe("dates", () => {
+  const ask = (queryName: string, data: unknown, input?: object) => {
+    const { client } = recordingClient(() =>
+      fromValue({ data: { [queryName]: data } }),
     );
 
-  test("ISO dates and timestamps become Dates, at any depth", async () => {
-    const [result] = await exchange([
+    return makeGraphQLQueryRequest({ queryName, input, client, schema });
+  };
+
+  test("only values of the date scalars become Dates", async () => {
+    const answer = [
       {
-        data: {
-          day: "2024-03-01",
-          at: "2024-03-01T12:30:00.000Z",
-          offset: "2024-03-01T12:30:00+02:00",
-          list: [{ when: "2024-03-01 12:30:00Z" }],
-        },
+        name: "2024-03-01",
+        tags: ["2024-03-01"],
+        data: { day: "2024-03-01" },
+        at: "2024-03-01T12:30:00+02:00",
+        days: [["2024-03-01", null], null],
+        children: [{ at: null }, null],
       },
-    ]);
+    ];
 
-    expect(result.data.day).toEqual(new Date("2024-03-01"));
-    expect(result.data.at).toEqual(new Date("2024-03-01T12:30:00.000Z"));
-    expect(result.data.offset).toEqual(new Date("2024-03-01T10:30:00.000Z"));
+    const before = structuredClone(answer);
+    const [item] = await ask("items", answer, {
+      name: true,
+      tags: true,
+      data: true,
+      at: true,
+      days: true,
+      children: { at: true },
+    });
 
-    expect(result.data.list[0].when).toEqual(
-      new Date("2024-03-01T12:30:00.000Z"),
-    );
+    expect(item).toEqual({
+      name: "2024-03-01",
+      tags: ["2024-03-01"],
+      data: { day: "2024-03-01" },
+      at: new Date("2024-03-01T10:30:00.000Z"),
+      days: [[new Date("2024-03-01"), null], null],
+      children: [{ at: null }, null],
+    });
+
+    // the answer belongs to urql's cache
+    expect(answer).toEqual(before);
   });
 
-  test("other values, and strings only shaped like dates, stay as they are", async () => {
-    const [result] = await exchange([
-      {
-        data: {
-          name: "2024",
-          number: 20240301,
-          impossible: "2024-13-45",
-          sentence: "on 2024-03-01",
-          none: null,
-        },
-      },
-    ]);
+  test("a query of a date resolves to it", async () => {
+    const now = await ask("now", "2024-03-01T12:30:00.000Z");
+    expect(now).toEqual(new Date("2024-03-01T12:30:00.000Z"));
+    expect(await ask("now", null)).toBeNull();
+  });
+});
 
-    expect(result.data).toEqual({
-      name: "2024",
-      number: 20240301,
-      impossible: "2024-13-45",
-      sentence: "on 2024-03-01",
-      none: null,
+describe("a subscription the server ends for its age", () => {
+  const expired = {
+    error: {
+      graphQLErrors: [{ extensions: { code: "SUBSCRIPTION_EXPIRED" } }],
+    },
+  };
+
+  const start = () => {
+    const runs: ReturnType<typeof makeSubject<any>>[] = [];
+    const errors: unknown[] = [];
+    const seen: unknown[] = [];
+    const client = {
+      subscription: () => {
+        const run = makeSubject<any>();
+        runs.push(run);
+        return run.source;
+      },
+    } as any;
+
+    const result: any = makeGraphQLQueryRequest({
+      queryName: "items",
+      input: { id: true },
+      operationVerb: "subscription",
+      onError: (error) => errors.push(error),
+      client,
+      schema,
     });
+
+    const stop = result.subscribe((v: any) => seen.push(v?.[0]?.id));
+    return { runs, errors, seen, stop };
+  };
+
+  test("runs again, unnoticed", async () => {
+    const { runs, errors, seen, stop } = start();
+    runs[0]!.next({ data: { items: [{ id: "1" }] } });
+    runs[0]!.next(expired);
+    runs[0]!.complete();
+    await tick();
+    await tick();
+
+    expect(runs).toHaveLength(2);
+    runs[1]!.next({ data: { items: [{ id: "1" }] } });
+    runs[1]!.next({ data: { items: [{ id: "2" }] } });
+    expect(seen).toEqual(["1", "2"]);
+    expect(errors).toEqual([]);
+    stop();
+  });
+
+  test("stays ended when nobody listens any more", async () => {
+    const { runs, stop } = start();
+    runs[0]!.next({ data: { items: [{ id: "1" }] } });
+    await tick();
+    runs[0]!.next(expired);
+    runs[0]!.complete();
+    stop();
+    await tick();
+    await tick();
+    expect(runs).toHaveLength(1);
   });
 });

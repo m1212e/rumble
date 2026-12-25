@@ -4,7 +4,6 @@
 // data three times over.
 
 export { makeMutation } from "./mutation";
-export { nativeDateExchange } from "./nativeDateExchange";
 export { makeQuery } from "./query";
 export type { SubscriptionObject } from "./subscription";
 export { makeSubscription } from "./subscription";

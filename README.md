@@ -122,7 +122,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Client generation.** `await r.clientCreator({ outputPath: "./src/generated", apiUrl })`
   writes a typed urql client (`client.query`,
   `subscribe`, `mutate`, graphcache), importing its runtime from
-  `@m1212e/rumble/client`. Run it in development, e.g. on server start.
+  `@m1212e/rumble/client`. Your editor shows the descriptions from the
+  schema. Run it in development, e.g. on server start.
 - **Query subscriptions.** Every query has a subscription twin of the same
   name (`subscription { posts { ... } }`) that sends the result right away
   and again when it may have changed. Writes carry the keys of their
@@ -240,7 +241,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   per-country rules), `PersonName`, `Address` and the validated
   `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
   `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
-  run the same checks on values from elsewhere (OIDC claims).
+  run the same checks on values from elsewhere (OIDC claims). `BigInt`
+  arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
+  range, TypeScript ones a `number`, so larger values than
+  `Number.MAX_SAFE_INTEGER` are refused there. Filters take any size.
 - **Tracing and logs:** the engine reports its work as `tracing` spans with
   OpenTelemetry's names: operations (`graphql.execute`, `graphql.subscribe`,
   one `graphql.subscribe.event` per result), ability checks, app filters,
@@ -307,6 +311,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |
 | `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |
 | `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                                 |
+| `nativeDateExchange` in your own urql client     | nothing: remove it and generate again, the client reads dates by the schema              |
 
 ### Using the generated client
 
@@ -318,8 +323,8 @@ import { client } from "./generated-client/client";
 // once
 const posts = await client.query.posts({ id: true, title: true });
 
-// the current result, then again whenever it changes: every query has a
-// subscription twin of the same name
+// the current result, then again whenever it changes: every query of a table
+// has a subscription twin of the same name
 const users = await client.subscribe.users({ id: true, name: true });
 console.log(users[0]?.name); // the awaited result is the data itself
 const stop = users.subscribe((u) => console.log(u?.at(0)));
@@ -327,7 +332,11 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 
 Queries and subscriptions work alike: awaiting one gives its first result, and
 the result is also an observable (and a Svelte store) of the ones that follow.
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+
+The client hands out `Date` and `DateTime` values as `Date`s, going by the
+schema, so text that looks like a date stays text. `BigInt` is a `number`, and
+arguments take a `bigint` too.
 
 > The client has special support for the svelte reactive state system (runes). If you read a subscription's result inside a svelte effect context, you get reactivity without subscribing to anything yourself. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
 #### Client generation without a rumble instance

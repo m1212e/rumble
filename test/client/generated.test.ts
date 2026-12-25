@@ -1,6 +1,6 @@
 // The generated client against a real server on the engine.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { rumble } from "../../lib/ts";
@@ -41,6 +41,26 @@ describe("generated client", async () => {
       )[0],
   });
 
+  const Echo = r.objectType("Echo", {
+    fields: {
+      text: "String",
+      at: { type: "DateTime", nullable: true },
+      days: [["Date"]],
+      big: "BigInt",
+    },
+  });
+
+  r.queryField("echo", {
+    type: Echo,
+    args: {
+      text: "String",
+      at: { type: "DateTime", nullable: true },
+      days: [["Date"]],
+      big: "BigInt",
+    },
+    resolve: ({ args }) => args,
+  });
+
   const server = await serve(r.handle);
   // inside the package, so the generated code finds its dependencies
   const dir = await mkdtemp(join(import.meta.dir, ".generated-"));
@@ -77,6 +97,34 @@ describe("generated client", async () => {
     });
 
     expect(one.title).toBeString();
+  });
+
+  test("values come back as they were sent, by the type of their field", async () => {
+    const warn = spyOn(console, "warn");
+    const day = new Date("2024-03-01");
+    const at = new Date("2024-03-01T12:30:00.000Z");
+
+    try {
+      const echo = await client.query.echo({
+        __args: { text: "2024-03-01", at, days: [[day]], big: 12n },
+        text: true,
+        at: true,
+        days: true,
+        big: true,
+      });
+
+      expect({ ...echo }).toEqual({
+        text: "2024-03-01",
+        at,
+        days: [[day]],
+        big: 12,
+      });
+
+      // the cache knows that `Echo` has no id
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a query's subscription twin updates after a mutation", async () => {

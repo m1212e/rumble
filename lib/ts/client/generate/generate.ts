@@ -4,9 +4,14 @@ import {
   getIntrospectedSchema,
   minifyIntrospectionQuery,
 } from "@urql/introspection";
-import type { GraphQLSchema } from "graphql";
+import {
+  type GraphQLNamedType,
+  type GraphQLSchema,
+  isObjectType,
+  isSpecifiedScalarType,
+} from "graphql";
 import { autoGenerationPreamble, generateClient } from "./client";
-import { makeTSRepresentation } from "./tsRepresentation";
+import { doc, makeTSRepresentation } from "./tsRepresentation";
 
 // Writes only when the content differs. Rewriting an identical file still
 // counts as a change to a file watcher, and Vite reloads every open page for it.
@@ -30,6 +35,24 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
   );
 
   return JSON.stringify(introspection, null, minify ? undefined : 2);
+}
+
+/**
+ * How the cache finds the key of objects without an `id`: by the id field of
+ * your choice, or not at all, which keeps them with the object they belong to.
+ */
+function cacheKeys(types: GraphQLNamedType[], idField?: string | boolean) {
+  const keys: Record<string, string> = {};
+  for (const type of types.filter(isObjectType)) {
+    const fields = type.getFields();
+    if (typeof idField === "string" && idField !== "id" && fields[idField]) {
+      keys[type.name] = `(data) => data.${idField} as string | null`;
+    } else if (!fields.id && !fields._id) {
+      keys[type.name] = "() => null";
+    }
+  }
+
+  return keys;
 }
 
 /**
@@ -116,40 +139,36 @@ export async function generateFromSchema({
     outputPath += "/";
   }
 
-  const imports: string[] = [];
+  const roots: unknown[] = [
+    schema.getQueryType(),
+    schema.getMutationType(),
+    schema.getSubscriptionType(),
+  ];
+
+  const types = Object.values(schema.getTypeMap()).filter(
+    (type) => !type.name.startsWith("__"),
+  );
+
   let code = "";
-
-  const typeMap = new Map<string, any>();
-  for (const [key, object] of Object.entries(schema.getTypeMap())) {
-    if (key.startsWith("__")) {
-      continue;
+  for (const type of types) {
+    const representation = makeTSRepresentation(type);
+    // `Date` is the global one
+    if (representation !== type.name) {
+      const comment = isSpecifiedScalarType(type) ? "" : doc(type);
+      code += `\n${comment}export type ${type.name} = ${representation};\n`;
     }
-
-    typeMap.set(key, object);
-  }
-
-  for (const [key, object] of typeMap.entries()) {
-    const rep = makeTSRepresentation(object);
-
-    if (rep === key) {
-      continue;
-    }
-
-    code += `
-export type ${key} = ${rep};
-		`;
   }
 
   // the client names all three root types, also the ones a schema lacks
   for (const root of ["Query", "Mutation", "Subscription"]) {
-    if (!typeMap.has(root)) {
+    if (!schema.getType(root)) {
       code += `\nexport type ${root} = {};\n`;
     }
   }
 
   const schemaFileName = "schema";
 
-  const c = generateClient({
+  const client = generateClient({
     apiUrl,
     // with the extension, so the import resolves under Node's ESM rules too
     schemaPath: `./${schemaFileName}.js`,
@@ -157,15 +176,16 @@ export type ${key} = ${rep};
     rumbleImportPath,
     forceReactivity,
     autoIncludeId: autoIncludeIdField,
+    keys: cacheKeys(
+      types.filter((type) => !roots.includes(type)),
+      autoIncludeIdField,
+    ),
   });
-
-  imports.push(...c.imports);
-  code += c.code;
 
   await Promise.all([
     writeFileIfChanged(
       join(outputPath, "client.ts"),
-      `${autoGenerationPreamble}\n${imports.join("\n")}\n${code}`,
+      `${autoGenerationPreamble}\n${client.imports.join("\n")}\n${code}${client.code}`,
     ),
     writeFileIfChanged(
       join(outputPath, `${schemaFileName}.ts`),

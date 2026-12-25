@@ -1,22 +1,9 @@
+// Runs requests with urql and hands their results out: as a promise, as an
+// observable, and as Svelte state.
+
 import type { Client, CombinedError } from "@urql/core";
-import { capitalize, isEqual, once } from "es-toolkit";
-import type {
-  IntrospectionInputValue,
-  IntrospectionQuery,
-  IntrospectionType,
-} from "graphql";
-import { DateResolver, DateTimeISOResolver } from "graphql-scalars";
-
-// since svelte is optional, dub this in case the import is not available, but if it is, use the real one
-let createSubscriber: typeof import("svelte/reactivity").createSubscriber =
-  () => () => {};
-
-const svelteReactivityReady: Promise<void> = import("svelte/reactivity")
-  .then((m) => {
-    createSubscriber = m.createSubscriber;
-  })
-  .catch(() => {});
-
+import { isEqual, once } from "es-toolkit";
+import type { IntrospectionQuery } from "graphql";
 import {
   filter,
   lazy,
@@ -30,7 +17,23 @@ import {
   take,
   toObservable,
 } from "wonka";
+import { makeOperation } from "./operation";
 import type { Unsubscriber } from "./types";
+
+// svelte is optional: without it, nothing subscribes
+let createSubscriber: typeof import("svelte/reactivity").createSubscriber =
+  () => () => {};
+
+const svelteReactivityReady: Promise<void> = import("svelte/reactivity")
+  .then((m) => {
+    createSubscriber = m.createSubscriber;
+  })
+  .catch(() => {});
+
+/**
+ * One result of the requested field.
+ */
+type Result = { data?: any; error?: CombinedError };
 
 type Observable = ReturnType<typeof toObservable<any>>;
 
@@ -56,31 +59,29 @@ function asSubscribeable(observable: Observable) {
  * State is reset on every (re)start of the pipeline so new subscriptions still
  * receive their initial value.
  */
-function dedupeResults(queryName: string) {
-  return (source: Source<any>): Source<any> =>
-    // not `onStart`: that runs after a value the source pushes at once
-    lazy(() => {
-      let hasLast = false;
-      let last: unknown;
+function dedupeResults(source: Source<Result>): Source<Result> {
+  // not `onStart`: that runs after a value the source pushes at once
+  return lazy(() => {
+    let hasLast = false;
+    let last: unknown;
 
-      return pipe(
-        source,
-        filter((v: any) => {
-          if (v.error) {
-            return true;
-          }
-
-          const data = v.data?.[queryName];
-          if (hasLast && isEqual(last, data)) {
-            return false;
-          }
-
-          hasLast = true;
-          last = data;
+    return pipe(
+      source,
+      filter(({ data, error }) => {
+        if (error) {
           return true;
-        }),
-      );
-    });
+        }
+
+        if (hasLast && isEqual(last, data)) {
+          return false;
+        }
+
+        hasLast = true;
+        last = data;
+        return true;
+      }),
+    );
+  });
 }
 
 /**
@@ -134,123 +135,60 @@ function shareLatest<T>(source: Source<T>): Source<T> {
   });
 }
 
-// TODO: this could use some refactoring and less type check disable (remove uses of any)
-// TODO: the client needs tests
+/**
+ * Runs a subscription, and again whenever the server ends it for its age
+ * (`maxSubscriptionLifetimeSeconds`).
+ */
+function renewing(run: () => Source<Result>): Source<Result> {
+  return make((observer) => {
+    let running: { unsubscribe(): void } | undefined;
+    let renewal: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
 
-function typeToString(type: any): string {
-  if (type.kind === "NON_NULL") {
-    return `${typeToString(type.ofType)}!`;
-  }
+    const start = () => {
+      let expired = false;
 
-  if (type.kind === "LIST") {
-    return `[${typeToString(type.ofType)}]`;
-  }
+      running = pipe(
+        run(),
+        onEnd(() => {
+          if (stopped) {
+            return;
+          }
 
-  return type.name;
+          if (expired) {
+            // later: urql still counts this one as active, and would join it
+            renewal = setTimeout(start, 0);
+          } else {
+            observer.complete();
+          }
+        }),
+        subscribe((result) => {
+          expired = !!result.error?.graphQLErrors?.some(
+            (e) => e.extensions?.code === "SUBSCRIPTION_EXPIRED",
+          );
+
+          if (!expired) {
+            observer.next(result);
+          }
+        }),
+      );
+    };
+
+    start();
+
+    return () => {
+      stopped = true;
+      clearTimeout(renewal);
+      running?.unsubscribe();
+    };
+  });
 }
 
 /**
- * The named type inside any NON_NULL and LIST wrappers.
+ * Whether a result is an object or list, which can carry `subscribe` itself.
  */
-function namedType(type: any): any {
-  return type?.ofType ? namedType(type.ofType) : type;
-}
-
-function unwrapNamedType(
-  typeRef: any,
-  types: readonly IntrospectionType[],
-): IntrospectionType | undefined {
-  const name = namedType(typeRef)?.name;
-  return types.find((t) => t.name === name);
-}
-
-function isCompositeKind(kind: string | undefined) {
-  return kind === "OBJECT" || kind === "INTERFACE" || kind === "UNION";
-}
-
-type VarContext = {
-  variables: Record<string, any>;
-  declarations: string[];
-  usedNames: Set<string>;
-};
-
-function allocateVarName(ctx: VarContext, baseName: string): string {
-  if (!ctx.usedNames.has(baseName)) {
-    ctx.usedNames.add(baseName);
-    return baseName;
-  }
-
-  let i = 1;
-  while (ctx.usedNames.has(`${baseName}${i}`)) {
-    i++;
-  }
-
-  const name = `${baseName}${i}`;
-  ctx.usedNames.add(name);
-  return name;
-}
-
-export const argsKey = "__args";
-
-function makeOperation({
-  operationVerb,
-  queryName,
-  schema,
-  input,
-  autoIncludeIdField,
-}: {
-  operationVerb: "query" | "subscription" | "mutation";
-  queryName: string;
-  schema: IntrospectionQuery;
-  input?: Record<string, any>;
-  autoIncludeIdField?: string;
-}) {
-  const otwQueryName = `${capitalize(queryName)}${capitalize(operationVerb)}`;
-  const field = schema.__schema.types
-    .filter((t) => t.kind === "OBJECT")
-    .find((t) => t.name === schema.__schema[`${operationVerb}Type`]!.name)!
-    .fields.find((f) => f.name === queryName)!;
-
-  const types = schema.__schema.types;
-
-  const varCtx: VarContext = {
-    variables: {},
-    declarations: [],
-    usedNames: new Set(),
-  };
-
-  const returnTypeIsComposite = isCompositeKind(
-    unwrapNamedType(field.type, types)?.kind,
-  );
-
-  const selectionString =
-    input && returnTypeIsComposite
-      ? stringifySelection({
-          parentTypeName: unwrapNamedType(field.type, types)!.name,
-          selection: input,
-          types,
-          autoIncludeIdField,
-          varCtx,
-        })
-      : "";
-
-  const argumentString = input?.[argsKey]
-    ? serializeArguments({
-        args: input[argsKey],
-        fieldArgs: field.args,
-        types,
-        varCtx,
-      })
-    : "";
-
-  const varDecl = varCtx.declarations.length
-    ? `(${varCtx.declarations.join(", ")})`
-    : "";
-
-  return {
-    operationString: `${operationVerb} ${otwQueryName}${varDecl} { ${queryName}${argumentString} ${selectionString}}`,
-    variables: varCtx.variables,
-  };
+function isObject(data: unknown): data is object {
+  return typeof data === "object" && data !== null && !(data instanceof Date);
 }
 
 /**
@@ -307,7 +245,7 @@ export function makeGraphQLQueryRequest({
 
   let svelteSubscriber: () => void = () => {};
 
-  const { operationString, variables } = makeOperation({
+  const { operationString, variables, read } = makeOperation({
     operationVerb,
     queryName,
     input,
@@ -315,10 +253,17 @@ export function makeGraphQLQueryRequest({
     autoIncludeIdField,
   });
 
-  const run = () =>
-    (operationVerb === "query"
-      ? client.query(operationString, variables)
-      : client.subscription(operationString, variables)) as Source<any>;
+  const request = () =>
+    pipe(
+      (operationVerb === "query"
+        ? client.query(operationString, variables)
+        : client.subscription(operationString, variables)) as Source<any>,
+      map(
+        ({ data, error }): Result => ({ data: read(data?.[queryName]), error }),
+      ),
+    );
+
+  const run = () => (operationVerb === "query" ? request() : renewing(request));
 
   // The promise's request. Shared, so an observable started while it is still on its way joins it
   // rather than asking a second time: without a cache exchange, the observable's own query would
@@ -342,9 +287,9 @@ export function makeGraphQLQueryRequest({
   // The current data comes before that, as the answer may come at once. (`merge` would drop such an
   // answer.)
   let replaysCurrent = false;
-  const results = make<any>((observer) => {
+  const results = make<Result>((observer) => {
     if (replaysCurrent) {
-      observer.next({ data: { [queryName]: currentData } });
+      observer.next({ data: currentData });
     }
 
     const running = pipe(
@@ -359,27 +304,25 @@ export function makeGraphQLQueryRequest({
   const observable = toObservable(
     pipe(
       results,
-      dedupeResults(queryName),
+      dedupeResults,
       // A failed update keeps the last data. Thrown from here it would escape into whichever source
       // pushed it (a subscription transport, a network exchange) as an uncaught error, so it goes to
       // `onError` instead. The first result's error rejects the promise below.
-      filter((v: any) => {
-        if (!v.error) {
-          return true;
+      filter(({ error }) => {
+        if (error) {
+          onError?.(error);
         }
 
-        onError?.(v.error);
-        return false;
+        return !error;
       }),
       shareLatest,
-      map((v: any) => {
-        const data = v.data?.[queryName];
-        if (typeof data === "object" && data !== null) {
-          currentData = data;
-          return dataProxy();
+      map(({ data }) => {
+        if (!isObject(data)) {
+          return data;
         }
 
-        return data;
+        currentData = data;
+        return dataProxy();
       }),
     ),
   );
@@ -406,7 +349,7 @@ export function makeGraphQLQueryRequest({
     let settled = false;
     const first = pipe(
       firstRequest,
-      subscribe((v: any) => {
+      subscribe(({ data, error }) => {
         if (settled) {
           return;
         }
@@ -417,18 +360,17 @@ export function makeGraphQLQueryRequest({
         // torn down while it hands over a result throws its abort into nowhere
         setTimeout(() => first.unsubscribe(), 0);
 
-        if (v.error) {
-          reject(v.error);
+        if (error) {
+          reject(error);
           return;
         }
 
-        const data = v.data?.[queryName];
-        if (typeof data !== "object" || data === null) {
+        if (!isObject(data)) {
           resolve(data);
           return;
         }
 
-        if (typeof forceReactivity === "boolean" && forceReactivity) {
+        if (forceReactivity) {
           subscriberReady.then(() => resolve(subscribeable));
           return;
         }
@@ -465,7 +407,7 @@ export function makeGraphQLMutationRequest({
   schema: IntrospectionQuery;
   autoIncludeIdField?: string;
 }) {
-  const { operationString, variables } = makeOperation({
+  const { operationString, variables, read } = makeOperation({
     operationVerb: "mutation",
     queryName: mutationName,
     input,
@@ -483,7 +425,7 @@ export function makeGraphQLMutationRequest({
           return;
         }
 
-        resolve(v.data?.[mutationName]);
+        resolve(read(v.data?.[mutationName]));
       }),
     );
   });
@@ -506,230 +448,4 @@ export function makeGraphQLMutationRequest({
 
   Object.assign(promise, asSubscribeable(observable));
   return promise;
-}
-
-function stringifySelection({
-  parentTypeName,
-  selection,
-  types,
-  autoIncludeIdField,
-  varCtx,
-}: {
-  selection: Record<string, any>;
-  parentTypeName: string;
-  types: readonly IntrospectionType[];
-  autoIncludeIdField?: string;
-  varCtx: VarContext;
-}) {
-  const parentType = types.find((t) => t.name === parentTypeName);
-
-  // Only where the type has the field (result objects without an identity
-  // have none), all the way down, and without writing it into the caller's
-  // selection object, which is often shared.
-  const entries = Object.entries(selection);
-  if (
-    autoIncludeIdField &&
-    typeof selection[autoIncludeIdField] === "undefined" &&
-    parentType &&
-    "fields" in parentType &&
-    parentType.fields.some((f) => f.name === autoIncludeIdField)
-  ) {
-    entries.unshift([autoIncludeIdField, true]);
-  }
-
-  const ret = entries
-    .filter(([key]) => key !== argsKey)
-    // fallow-ignore-next-line complexity
-    .reduce((acc, [key, value]) => {
-      if (typeof value === "object") {
-        const subField =
-          parentType && "fields" in parentType
-            ? parentType.fields.find((f) => f.name === key)
-            : undefined;
-
-        let argsString = "";
-        if (value[argsKey] && subField) {
-          argsString = serializeArguments({
-            args: value[argsKey],
-            types,
-            fieldArgs: subField.args,
-            varCtx,
-          });
-        }
-
-        const subNamedType = subField
-          ? unwrapNamedType(subField.type, types)
-          : undefined;
-
-        if (isCompositeKind(subNamedType?.kind)) {
-          acc += `${key}${argsString} ${stringifySelection({
-            parentTypeName: subNamedType!.name,
-            selection: value,
-            types,
-            autoIncludeIdField,
-            varCtx,
-          })}
-`;
-        } else {
-          acc += `${key}${argsString}
-`;
-        }
-      } else {
-        if (typeof value === "boolean" && value) {
-          acc += `${key}
-`;
-        }
-      }
-
-      return acc;
-    }, "");
-
-  return `{
-${ret} }`;
-}
-
-/**
- * The entries to send: `undefined` means "not given", so it is left out like a missing key. Only an
- * explicit `null` is sent as null, which resolvers may tell apart (clear a value vs. keep it).
- */
-function givenEntries(obj: object): [string, any][] {
-  return Object.entries(obj).filter(([, value]) => value !== undefined);
-}
-
-function serializeArguments({
-  args,
-  fieldArgs,
-  types,
-  varCtx,
-}: {
-  args: Record<any, any>;
-  fieldArgs: readonly IntrospectionInputValue[];
-  types: readonly IntrospectionType[];
-  varCtx: VarContext;
-}) {
-  const entries = givenEntries(args);
-
-  if (entries.length > 0) {
-    return `(${entries
-      .map(([key, value]) => {
-        const gqlArg = fieldArgs.find((a) => a.name === key);
-
-        if (!gqlArg) {
-          throw new Error(
-            `Argument ${key} not found in field args list ${JSON.stringify(fieldArgs.map((a) => a.name))}`,
-          );
-        }
-
-        const varName = allocateVarName(varCtx, key);
-        varCtx.declarations.push(`$${varName}: ${typeToString(gqlArg.type)}`);
-
-        varCtx.variables[varName] = serializeArgValue({
-          arg: value,
-          gqlArg,
-          types,
-        });
-
-        return `${key}: $${varName}`;
-      })
-      .join(", ")})`;
-  }
-
-  return "";
-}
-
-function serializeDate(arg: Date, gqlArg: IntrospectionInputValue) {
-  // list arguments serialize their items with the list's type
-  const name = namedType(gqlArg.type).name;
-  switch (name) {
-    case "Date":
-      return DateResolver.serialize(arg);
-    case "DateTime":
-      return DateTimeISOResolver.serialize(arg);
-    default:
-      throw new Error(
-        `Unrecognized date type ${name}, expected Date or DateTime`,
-      );
-  }
-}
-
-function serializeInputObject({
-  arg,
-  gqlArg,
-  types,
-}: {
-  arg: object;
-  gqlArg: IntrospectionInputValue;
-  types: readonly IntrospectionType[];
-}) {
-  const referenceInputObject = unwrapNamedType(gqlArg.type, types);
-
-  if (referenceInputObject?.kind !== "INPUT_OBJECT") {
-    return arg;
-  }
-
-  const result: Record<string, any> = {};
-  for (const [key, value] of givenEntries(arg)) {
-    const subArgType = referenceInputObject.inputFields.find(
-      (t) => t.name === key,
-    );
-
-    if (!subArgType) {
-      throw new Error(
-        `Expected an INPUT_OBJECT hit in named based lookup for name ${key} with arg ${referenceInputObject.inputFields.map((f) => f.name).join(", ")}`,
-      );
-    }
-
-    result[key] = serializeArgValue({
-      arg: value,
-      types,
-      gqlArg: subArgType,
-    });
-  }
-
-  return result;
-}
-
-function serializeArgValue({
-  arg,
-  gqlArg,
-  types,
-}: {
-  arg: any;
-  gqlArg: IntrospectionInputValue;
-  types: readonly IntrospectionType[];
-}): any {
-  if (arg === null) {
-    return null;
-  }
-
-  if (Array.isArray(arg)) {
-    return arg.map((v) => serializeArgValue({ arg: v, types, gqlArg }));
-  }
-
-  if (arg instanceof Date) {
-    return serializeDate(arg, gqlArg);
-  }
-
-  if (typeof arg === "object") {
-    return serializeInputObject({ arg, gqlArg, types });
-  }
-
-  return serializePrimitive(arg);
-}
-
-function serializePrimitive(arg: unknown) {
-  // only list items get here undefined, and a list has no way to leave one out
-  if (arg === undefined) {
-    return null;
-  }
-
-  if (["string", "number", "bigint", "boolean"].includes(typeof arg)) {
-    return arg;
-  }
-
-  if (typeof arg === "symbol" || typeof arg === "function") {
-    throw new Error(`Cannot stringify a ${typeof arg} to send as gql arg`);
-  }
-
-  throw new Error("Cannot stringify an unknown type");
 }

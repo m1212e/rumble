@@ -22,8 +22,11 @@ import type {
 
 // what the client entry offers
 expectTypeOf<keyof typeof client>().toEqualTypeOf<
-  "makeMutation" | "makeQuery" | "makeSubscription" | "nativeDateExchange"
+  "makeMutation" | "makeQuery" | "makeSubscription"
 >();
+
+// @ts-expect-error the client reads dates itself
+type _GoneToo = typeof client.nativeDateExchange;
 
 // @ts-expect-error liveQuery is gone, subscriptions do what it did
 type _Gone = typeof client.makeLiveQuery;

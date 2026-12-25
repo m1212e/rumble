@@ -37,15 +37,16 @@ describe("generateClient", () => {
     });
 
     expect(imports).toEqual([
-      `import { Client, fetchExchange } from '@urql/core';`,
+      `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
       `import { cacheExchange } from '@urql/exchange-graphcache';`,
-      `import { nativeDateExchange } from 'rumble/client';`,
       `import { schema } from './schema.js';`,
       `import { makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
     ]);
 
     expect(code).toContain(`url: "http://api/graphql"`);
-    expect(code).toContain("const urqlClient = new Client(defaultOptions);");
+    expect(code).toContain(
+      "const urqlClient = new UrqlClient(defaultOptions);",
+    );
     expect(code).toContain("makeMutation<Mutation>(");
     expect(code).toContain("makeSubscription<Subscription, false>(");
     expect(code).toContain("makeQuery<Query, false>(");
@@ -66,12 +67,12 @@ describe("generateClient", () => {
     });
 
     expect(imports[0]).toBe(`import { urqlClient } from "./myClient";`);
-    expect(code).not.toContain("new Client(defaultOptions)");
+    expect(code).not.toContain("new UrqlClient(defaultOptions)");
 
     // `true`: the code that uses it provides urqlClient itself
     const own = generateClient({ ...base, useExternalUrqlClient: true });
     expect(own.imports.some((i) => i.includes("urqlClient"))).toBe(false);
-    expect(own.code).not.toContain("new Client(defaultOptions)");
+    expect(own.code).not.toContain("new UrqlClient(defaultOptions)");
   });
 
   test("autoIncludeId adds the id field to every request and to the result types", () => {
@@ -113,10 +114,13 @@ describe("makeTSRepresentation", () => {
       RED
       GREEN
     }
+    scalar BigInt
     input Filter {
       name: String
       ids: [ID!]!
+      sizes: [[BigInt!]]
       color: Color!
+      limit: Int! = 5
     }
     type Tag {
       label: String!
@@ -124,7 +128,9 @@ describe("makeTSRepresentation", () => {
     type Item {
       id: ID!
       tags: [Tag!]!
-      first: Tag
+      grid: [[Int!]!]!
+      "The first tag"
+      first: Tag @deprecated(reason: "use tags")
       children(limit: Int!, colors: [Color!], where: Filter): [Item]
       search(term: String): [Item]
       count: Int
@@ -143,26 +149,33 @@ describe("makeTSRepresentation", () => {
       squash(`{
   id: ID,
   tags: () => Tag[],
+  grid: Int[][],
+  /**
+   * The first tag
+   * @deprecated use tags
+   */
   first: () => Tag | null,
   children: (p: {
     limit: Int,
     colors?: Color[] | null | undefined,
     where?: Filter | null | undefined
-  }) => Item[] | null,
+  }) => (Item | null)[] | null,
   search: (p?: {
     term?: String | null | undefined
-  }) => Item[] | null,
+  }) => (Item | null)[] | null,
   count: Int | null
 }`),
     );
   });
 
-  test("input objects: optional where nullable, lists not null but leavable", () => {
+  test("input objects: optional unless required, bigints next to numbers", () => {
     expect(rep("Filter")).toBe(
       squash(`{
   name?: String | null | undefined,
-  ids?: ID[] | undefined,
-  color: Color
+  ids: ID[],
+  sizes?: ((BigInt | bigint)[] | null)[] | null | undefined,
+  color: Color,
+  limit?: Int | undefined
 }`),
     );
   });
@@ -220,6 +233,44 @@ describe("generateFromSchema", () => {
       expect(schemaFile).toContain(`"name": "Item"`);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the cache gets the keys of types without an id", async () => {
+    const out = await fresh();
+    try {
+      const keys = async (autoIncludeIdField?: string) => {
+        await generateFromSchema({
+          outputPath: out,
+          autoIncludeIdField,
+          schema: buildSchema(/* GraphQL */ `
+            type Client {
+              id: ID!
+            }
+            type Place {
+              city: String
+            }
+            type Tag {
+              slug: ID!
+            }
+            type Query {
+              client: Client
+              place: Place
+              tag: Tag
+            }
+          `),
+        });
+
+        const client = await readFile(join(out, "client.ts"), "utf8");
+        return squash(client.match(/keys: \{([^}]*)\}/)![1]!).trim();
+      };
+
+      expect(await keys()).toBe("Place: () => null, Tag: () => null,");
+      expect(await keys("slug")).toBe(
+        "Place: () => null, Tag: (data) => data.slug as string | null,",
+      );
+    } finally {
+      await rm(out, { recursive: true, force: true });
     }
   });
 

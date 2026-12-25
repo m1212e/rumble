@@ -1,194 +1,128 @@
 import {
   type GraphQLArgument,
   GraphQLEnumType,
+  type GraphQLInputField,
   GraphQLInputObjectType,
-  type GraphQLInputType,
-  GraphQLList,
   GraphQLNonNull,
   GraphQLObjectType,
-  type GraphQLOutputType,
   GraphQLScalarType,
+  type GraphQLType,
   getNamedType,
-  getNullableType,
+  isListType,
+  isRequiredArgument,
 } from "graphql";
 
-type GraphQLType =
-  | GraphQLObjectType<any, any>
-  | GraphQLEnumType
-  | GraphQLInputObjectType
-  | GraphQLScalarType;
-
-export function makeTSRepresentation(model: GraphQLType) {
-  if (model instanceof GraphQLObjectType) {
-    return makeTSTypeFromObject(model);
-  } else if (model instanceof GraphQLScalarType) {
-    return mapGraphqlScalarToTSTypeString(model);
-  } else if (model instanceof GraphQLEnumType) {
-    return makeStringLiteralUnionFromEnum(model);
-  } else if (model instanceof GraphQLInputObjectType) {
-    return makeTSTypeFromInputObject(model);
-  }
-
-  throw new Error(`Unknown model type: ${model}`);
-}
-
-function makeTSTypeFromObject(model: GraphQLObjectType) {
-  const stringifiedFields = new Map<string, string>();
-  for (const [key, value] of Object.entries(model.getFields())) {
-    stringifiedFields.set(key, makeTSObjectTypeField(value.type, value.args));
-  }
-
-  return `{
-  ${stringifiedFields
-    .entries()
-    .map(([key, value]) => `${key}: ${value}`)
-    .toArray()
-    .join(",\n  ")}    
-}`;
-}
-
-function makeTSTypeFromInputObject(model: GraphQLInputObjectType) {
-  const stringifiedFields = new Map<string, string>();
-  for (const [key, value] of Object.entries(model.getFields())) {
-    stringifiedFields.set(key, makeTSInputObjectTypeField(value.type));
-  }
-
-  return `{
-  ${stringifiedFields
-    .entries()
-    .map(
-      ([key, value]) =>
-        `${key}${value.includes("| undefined") ? "?" : ""}: ${value}`,
-    )
-    .toArray()
-    .join(",\n  ")}    
-}`;
-}
-
-// fallow-ignore-next-line complexity
-function makeTSObjectTypeField(
-  returnType: GraphQLOutputType,
-  args?: readonly GraphQLArgument[],
-) {
-  let isNonNullReturnType = false;
-  let isList = false;
-
-  for (let index = 0; index < 3; index++) {
-    if (returnType instanceof GraphQLList) {
-      isList = true;
-      returnType = returnType.ofType;
-    }
-
-    if (returnType instanceof GraphQLNonNull) {
-      isNonNullReturnType = true;
-      returnType = returnType.ofType;
-    }
-  }
-
-  let returnTypeString = (returnType as any).name;
-
-  if (isList) {
-    returnTypeString += "[]";
-  }
-
-  if (!isNonNullReturnType) {
-    returnTypeString += " | null";
-  }
-
-  const isRelationType = returnType instanceof GraphQLObjectType;
-
-  const argsStringMap = new Map<string, string>();
-
-  for (const arg of args ?? []) {
-    argsStringMap.set(arg.name, stringifyTSObjectArg(arg.type));
-  }
-
-  if (isRelationType || argsStringMap.size > 0) {
-    const makePOptional = argsStringMap
-      .entries()
-      .every(([, value]) => value.includes("| undefined"));
-
-    const argsString =
-      argsStringMap.size > 0
-        ? `p${makePOptional ? "?" : ""}: {
-  ${argsStringMap
-    .entries()
-    .map(
-      ([key, value]) =>
-        `  ${key}${value.includes("| undefined") ? "?" : ""}: ${value}`,
-    )
-    .toArray()
-    .join(",\n  ")}
-  }`
-        : "";
-
-    return `(${argsString}) => ${returnTypeString}`;
-  } else {
-    return returnTypeString;
-  }
-}
-
-function makeTSInputObjectTypeField(returnType: GraphQLInputType) {
-  let isNonNullReturnType = false;
-  let isList = false;
-
-  for (let index = 0; index < 3; index++) {
-    if (returnType instanceof GraphQLList) {
-      isList = true;
-      returnType = returnType.ofType;
-    }
-
-    if (returnType instanceof GraphQLNonNull) {
-      isNonNullReturnType = true;
-      returnType = returnType.ofType;
-    }
-  }
-
-  let returnTypeString = (returnType as any).name;
-
-  if (isList) {
-    returnTypeString += "[]";
-  }
-
-  if (!isNonNullReturnType) {
-    returnTypeString += " | null | undefined";
-  } else if (isList) {
-    returnTypeString += " | undefined";
-  }
-
-  return returnTypeString;
-}
-
-function stringifyTSObjectArg(type: GraphQLInputType) {
-  const list = getNullableType(type) instanceof GraphQLList ? "[]" : "";
-  // we also want undefined in args
-  const nullable = type instanceof GraphQLNonNull ? "" : " | null | undefined";
-  return getNamedType(type).name + list + nullable;
-}
-
-const SCALAR_TS_TYPES: Record<string, string> = {
+/**
+ * The TypeScript types of the scalars' values. Dates are `Date`s on the
+ * client, and rumble's own string scalars are plain strings on the wire.
+ */
+const SCALARS: Record<string, string> = {
   ID: "string",
   String: "string",
   Boolean: "boolean",
   Int: "number",
   Float: "number",
+  BigInt: "number",
   Date: "Date",
   DateTime: "Date",
   JSON: "any",
-  // rumble's own string scalars: normalized and validated on the server, plain strings on the wire
   EmailAddress: "string",
   PersonName: "string",
   PhoneNumber: "string",
-  Locale: "string",
 };
 
-function mapGraphqlScalarToTSTypeString(arg: any) {
-  return SCALAR_TS_TYPES[arg.name] ?? "unknown";
+/**
+ * The TypeScript type of a named GraphQL type: the scalars and enums by their
+ * values, objects by their fields. Fields to select from, or with arguments,
+ * are functions.
+ */
+export function makeTSRepresentation(type: unknown): string {
+  if (type instanceof GraphQLScalarType) {
+    return SCALARS[type.name] ?? "unknown";
+  }
+
+  if (type instanceof GraphQLEnumType) {
+    return type
+      .getValues()
+      .map((value) => `"${value.name}"`)
+      .join(" | ");
+  }
+
+  if (type instanceof GraphQLInputObjectType) {
+    return block(Object.values(type.getFields()).map(inputField));
+  }
+
+  if (type instanceof GraphQLObjectType) {
+    return block(
+      Object.values(type.getFields()).map((field) => {
+        const result = reference(field.type);
+        const args = field.args.length > 0 ? argsOf(field.args) : "";
+        const isFunction =
+          args || getNamedType(field.type) instanceof GraphQLObjectType;
+
+        return `${doc(field)}${field.name}: ${isFunction ? `(${args}) => ${result}` : result}`;
+      }),
+    );
+  }
+
+  throw new Error(`Unknown model type: ${type}`);
 }
 
-function makeStringLiteralUnionFromEnum(enumType: GraphQLEnumType) {
-  return enumType
-    .getValues()
-    .map((value) => `"${value.name}"`)
-    .join(" | ");
+function argsOf(args: readonly GraphQLArgument[]) {
+  const optional = args.some(isRequiredArgument) ? "" : "?";
+  return `p${optional}: ${block(args.map(inputField))}`;
+}
+
+/**
+ * An argument or a field of an input type; it can be left out unless the API
+ * requires it.
+ */
+function inputField(field: GraphQLArgument | GraphQLInputField) {
+  // the same rule for both
+  const required = isRequiredArgument(field as GraphQLArgument);
+  const type = reference(field.type, true);
+  return `${doc(field)}${field.name}${required ? "" : "?"}: ${type}${required ? "" : " | undefined"}`;
+}
+
+/**
+ * A type by its name, with its lists and nulls: `[Int]!` is
+ * `(Int | null)[]`.
+ */
+function reference(type: GraphQLType, input = false): string {
+  if (!(type instanceof GraphQLNonNull)) {
+    return `${reference(new GraphQLNonNull(type), input)} | null`;
+  }
+
+  const inner = type.ofType;
+  if (isListType(inner)) {
+    const item = reference(inner.ofType, input);
+    return item.includes("|") ? `(${item})[]` : `${item}[]`;
+  }
+
+  // the client sends JavaScript's bigints too
+  return input && inner.name === "BigInt" ? "BigInt | bigint" : inner.name;
+}
+
+/**
+ * The description from the schema as a comment, which editors show.
+ */
+export function doc({
+  description,
+  deprecationReason,
+}: {
+  description?: string | null;
+  deprecationReason?: string | null;
+}) {
+  const lines = (description ?? "").split("\n").filter(Boolean);
+  if (deprecationReason) {
+    lines.push(`@deprecated ${deprecationReason}`);
+  }
+
+  return lines.length > 0
+    ? `/**\n${lines.map((line) => ` * ${line.replaceAll("*/", "*\\/")}`).join("\n")}\n */\n`
+    : "";
+}
+
+function block(lines: string[]) {
+  return `{\n${lines.join(",\n").replace(/^/gm, "  ")}\n}`;
 }

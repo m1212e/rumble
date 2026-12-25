@@ -6,8 +6,12 @@
  * test/src/types/client-args.test-d.ts.
  */
 
+import { expectTypeOf } from "bun:test";
 import type { makeSubscription } from "../../lib/ts/client/subscription";
-import type { QueryableObjectFromGeneratedTypes } from "../../lib/ts/client/types";
+import type {
+  QueryableObjectFromGeneratedTypes,
+  Subscribeable,
+} from "../../lib/ts/client/types";
 
 type Kind = "NATION" | "CUSTOM";
 
@@ -29,6 +33,13 @@ type Query = {
   item: (p: { id: string }) => Item;
   latest: () => Item;
   count: (p?: { where?: { kind?: Kind | null } | null }) => number;
+  now: Date;
+  nextDay: (p: { after: Date }) => Date | null;
+  days: (p?: { limit?: number | null }) => Date[];
+  data: (p?: { path?: string | null }) => any;
+  maybe: () => Item | null;
+  slots: (p?: { limit?: number | null }) => (Item | null)[] | null;
+  grid: () => Item[][];
 };
 
 declare const query: QueryableObjectFromGeneratedTypes<Query, false>;
@@ -106,3 +117,38 @@ query.items({ id: true, note: { __args: { short: "yes" } } });
 query.count({ __args: { where: { kind: "CUSTOM" } } });
 // @ts-expect-error a misspelled argument
 query.count({ __args: { wher: { kind: "CUSTOM" } } });
+
+// --- what awaiting gives ---
+
+export async function results() {
+  // values are only themselves, and optional arguments may be left out
+  expectTypeOf(await query.count()).toEqualTypeOf<number>();
+  expectTypeOf(await query.count({})).toEqualTypeOf<number>();
+  expectTypeOf(await query.now()).toEqualTypeOf<Date>();
+  expectTypeOf(await query.data()).toBeAny();
+  expectTypeOf(
+    await query.nextDay({ __args: { after: new Date() } }),
+  ).toEqualTypeOf<Date | null>();
+  // @ts-expect-error a required argument
+  query.nextDay();
+
+  // a list of values has nothing to select either
+  expectTypeOf((await query.days())[0]!).toEqualTypeOf<Date>();
+
+  // nulls and lists stay as the API declares them
+  const maybe = await query.maybe({ id: true });
+  expectTypeOf(maybe?.id).toEqualTypeOf<string | undefined>();
+  // @ts-expect-error it may be null
+  maybe.id;
+  // the request itself never is
+  query.maybe({ id: true }).subscribe((item) => item?.id);
+
+  const slots = await query.slots({ id: true });
+  expectTypeOf(slots).toEqualTypeOf<
+    | (({ id: string } | null)[] & Subscribeable<({ id: string } | null)[]>)
+    | null
+  >();
+
+  const grid = await query.grid({ children: { name: true } });
+  expectTypeOf(grid[0]![0]!).toEqualTypeOf<{ children: { name: string }[] }>();
+}
