@@ -142,6 +142,51 @@ test("variables may hold bigints and dates", async () => {
   expect(value.data.same).toBe(Number.MAX_SAFE_INTEGER);
 });
 
+describe("a BigInt argument", () => {
+  const same = async (n: unknown) => {
+    const { r } = await setup();
+    let received: unknown;
+    r.queryField("received", {
+      type: "Boolean",
+      args: { list: ["BigInt"] },
+      resolve: ({ args }) => {
+        received = args.list;
+        return true;
+      },
+    });
+
+    const { errors } = await r.execute(
+      {
+        query: "query ($n: BigInt!) { received(list: [$n]) }",
+        variables: { n },
+      },
+      {},
+    );
+
+    return { received, error: errors?.[0]?.message };
+  };
+
+  test("reaches the resolver as a number, also when sent as text", async () => {
+    for (const sent of [12, "12", 12n]) {
+      expect(await same(sent)).toEqual({ received: [12], error: undefined });
+    }
+
+    const { received } = await same(String(Number.MIN_SAFE_INTEGER));
+    expect(received).toEqual([Number.MIN_SAFE_INTEGER]);
+  });
+
+  test("is refused when it is no integer, or a number would round it", async () => {
+    for (const [sent, error] of [
+      ["hello", "Not a 64 bit integer: hello"],
+      [1.5, "Not a 64 bit integer: 1.5"],
+      [2n ** 53n, "Too large for this argument: 9007199254740992"],
+      [String(2n ** 63n), "Not a 64 bit integer: 9223372036854775808"],
+    ] as const) {
+      expect(await same(sent)).toEqual({ received: undefined, error });
+    }
+  });
+});
+
 test("a request without a query is refused", async () => {
   const { r } = await setup();
   await expect(r.execute({} as any, {})).rejects.toThrow(

@@ -887,6 +887,7 @@ async fn rest_engine(url: &str, rest: RestConfig, deleted: Arc<Mutex<Vec<String>
         .arg("j", "JSON")
         .arg("s", "String")
         .arg("mail", "EmailAddress")
+        .arg("big", "BigInt")
         .returns("JSON")
         .description("Sends the arguments back.")
         .resolve(|r: Call| async move { Ok(r.args.0) });
@@ -940,6 +941,17 @@ async fn rest_methods_arguments_and_errors() {
     let res = call("GET", &q, "").await;
     assert_eq!(res.status, 200, "{}", text(&res));
     assert_eq!(body(&res), json!({ "n": 5, "f": 1.5, "b": true, "list": [1, 2], "j": { "a": [1] }, "s": "hi there" }));
+
+    // text or number, a `BigInt` reaches the resolver as its exact number
+    let big = json!({ "big": 9007199254740993i64 });
+    for sent in [r#"{"big":"9007199254740993"}"#, r#"{"big":9007199254740993}"#] {
+        assert_eq!(body(&call("QUERY", "/api/echo", sent).await), big);
+    }
+
+    assert_eq!(body(&call("GET", "/api/echo?big=9007199254740993", "").await), big);
+
+    let res = call("QUERY", "/api/echo", r#"{"big":"hello"}"#).await;
+    assert_eq!((res.status, message(&res)), (400, "Not a 64 bit integer: hello".into()));
 
     for (query, error) in [
         ("n=five", "argument `n`: not an integer"),
@@ -1105,6 +1117,7 @@ async fn openapi_describes_every_route() {
     assert_eq!(param("b")["schema"], json!({ "type": "boolean" }));
     assert_eq!(param("f")["schema"], json!({ "type": "number" }));
     assert_eq!(param("j")["schema"], json!({}));
+    assert_eq!(param("big")["schema"], json!({ "type": "integer", "format": "int64" }));
     assert_eq!(param("mail")["schema"], json!({ "type": "string" }), "host scalars are strings");
 
     // lists and input objects travel as JSON

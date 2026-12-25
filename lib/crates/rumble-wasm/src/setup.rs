@@ -311,6 +311,17 @@ fn codec(f: JsValue) -> Option<rumble::types::Codec> {
     }))
 }
 
+/// A `BigInt` argument, which JS resolvers get as a number: refused where that
+/// number would be rounded.
+fn parse_js_big_int(value: serde_json::Value) -> Result<serde_json::Value, rumble::Error> {
+    let number = rumble::scalars::parse_big_int(&value)?;
+    if number.unsigned_abs() > js_sys::Number::MAX_SAFE_INTEGER as u64 {
+        return Err(rumble::Error::new(format!("Too large for this argument: {number}")));
+    }
+
+    Ok(number.into())
+}
+
 /// The setup of an API for the models of `catalog`, read and written through
 /// `db`: a drizzle instance, a node-postgres pool or connection, or a `Driver`.
 #[wasm_bindgen(js_name = createSetup, unchecked_return_type = "Promise<Setup>")]
@@ -333,6 +344,10 @@ pub fn create_setup(
         let driver = driver::JsDriver::new(client);
         let mut builder = Builder::from_catalog(&catalog, driver).await.map_err(rumble_err)?;
         builder.atomic_writes = atomic;
+        if let Some(scalar) = builder.schema.types.scalars.get_mut("BigInt") {
+            scalar.parse = Some(Arc::new(parse_js_big_int));
+        }
+
         let pubsub = options.apply(data, &mut builder);
         let columns = Rc::new(Columns::new(builder.meta(), &catalog, columns));
         let tables = Tables { builder: Rc::new(RefCell::new(Some(builder))), built: Rc::default(), columns };

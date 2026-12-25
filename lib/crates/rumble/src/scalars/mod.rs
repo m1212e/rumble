@@ -1,5 +1,5 @@
 //! The scalars and types every rumble schema has besides its models:
-//! `EmailAddress`, `PhoneNumber`, `PersonName`, and `Address` with its
+//! `BigInt`, `EmailAddress`, `PhoneNumber`, `PersonName`, and `Address` with its
 //! validated input `AddressInput`. The checks are exported for values that
 //! do not arrive through GraphQL, e.g. OIDC claims.
 
@@ -81,6 +81,18 @@ pub fn normalize_phone_number(value: &Json) -> Result<String, Error> {
     Ok(number.format().mode(phonenumber::Mode::E164).to_string())
 }
 
+/// Reads a 64 bit integer: a number, or text for clients whose numbers can't
+/// hold it exactly, as the `BigInt` scalar does.
+pub fn parse_big_int(value: &Json) -> Result<i64, Error> {
+    let number = match value {
+        Json::Number(n) => n.as_i64(),
+        Json::String(s) => s.parse().ok(),
+        _ => None,
+    };
+
+    number.ok_or_else(|| Error::new(format!("Not a 64 bit integer: {}", shown(value))))
+}
+
 const ADDRESS_FIELDS: [&str; 5] = ["streetAddress", "locality", "region", "postalCode", "countryCode"];
 
 fn codec(f: fn(&Json) -> Result<String, Error>) -> Option<Codec> {
@@ -118,6 +130,16 @@ pub(crate) fn register(types: &mut Types) {
             },
         );
     }
+
+    types.scalars.insert(
+        "BigInt".into(),
+        ScalarType {
+            name: "BigInt".into(),
+            description: Some("A 64 bit integer".into()),
+            parse: Some(Arc::new(|v: Json| parse_big_int(&v).map(Json::from))),
+            serialize: None,
+        },
+    );
 
     types.objects.insert(
         "Address".into(),
@@ -163,6 +185,21 @@ mod tests {
         for bad in ["a@", "@b.c", "a b@c.d", "a@-b.c", "a@b..c"] {
             assert!(normalize_email_address(&json!(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn big_ints() {
+        for (value, number) in
+            [(json!(12), 12), (json!("12"), 12), (json!("-9223372036854775808"), i64::MIN), (json!(i64::MAX), i64::MAX)]
+        {
+            assert_eq!(parse_big_int(&value).unwrap(), number);
+        }
+
+        for bad in [json!("hello"), json!(""), json!(1.5), json!(true), json!([1]), json!("9223372036854775808")] {
+            assert!(parse_big_int(&bad).is_err(), "{bad}");
+        }
+
+        assert_eq!(parse_big_int(&json!("hello")).unwrap_err().message(), "Not a 64 bit integer: hello");
     }
 
     #[test]

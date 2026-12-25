@@ -649,7 +649,7 @@ fn scalar_schema(name: &str) -> Option<Json> {
         "String" | "ID" => json!({ "type": "string" }),
         "DateTime" => json!({ "type": "string", "format": "date-time" }),
         "Date" => json!({ "type": "string", "format": "date" }),
-        "BigInt" => json!({ "type": "string", "format": "int64" }),
+        "BigInt" => json!({ "type": "integer", "format": "int64" }),
         "JSON" => json!({}),
         _ => return None,
     })

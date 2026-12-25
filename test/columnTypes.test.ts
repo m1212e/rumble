@@ -114,6 +114,24 @@ describe("column types", () => {
     expect(sdl).toContain("enum MoodArrayNativeEnum");
   });
 
+  test("bigint filters take numbers and text, beyond what a number holds", async () => {
+    const r = await instance();
+    const ids = async (big: object) => {
+      const data = await run(
+        r,
+        "query ($big: BigIntWhereInputArgument) { things(where: { big: $big }, orderBy: { id: asc }) { id } }",
+        { big },
+      );
+
+      return data.things.map((t: { id: string }) => t.id);
+    };
+
+    expect(await ids({ eq: 1 })).toEqual(["2"]);
+    expect(await ids({ eq: "9007199254740991" })).toEqual(["1"]);
+    expect(await ids({ lt: String(2n ** 62n) })).toEqual(["1", "2"]);
+    expect(await ids({ gt: 2n ** 62n })).toEqual([]);
+  });
+
   test("where inputs follow the column types", async () => {
     const sdl = (await instance()).sdl();
     expect(sdl).toMatch(/big: BigIntWhereInputArgument/);

@@ -656,8 +656,7 @@ fn register_shared_types(
         .register(Enum::new("SortingParameter").item("asc").item("desc"))
         .register(Scalar::new("JSON").description("Any JSON value"))
         .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text"))
-        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"))
-        .register(Scalar::new("BigInt").description("A 64 bit integer"));
+        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"));
 
     let (scalars, inputs, objects, enums) = names.types_host.schema_types();
     builder = scalars.into_iter().fold(builder, SchemaBuilder::register);
