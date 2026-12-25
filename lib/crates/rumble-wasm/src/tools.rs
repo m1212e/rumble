@@ -2,20 +2,33 @@
 //! through the caller's abilities. `tools.ts` hands it to them by name.
 
 use std::borrow::Borrow;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use rumble::loader::{Assignments, Row};
+use js_sys::{Array, Function, Promise};
+use rumble_core::loader::{Assignments, ListArgs, Row};
+use rumble_core::{Error, ErrorCode};
+use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::Expr;
+use wasm_bindgen::prelude::*;
 
-use super::*;
+use crate::columns::Column;
+use crate::driver::sql_text::{Hole, TABLE_MARKER, cast_params, template};
+use crate::errors::{err, rumble_err, setup_error};
+use crate::filters::Filter;
+use crate::js::{self, Js};
+use crate::setup::Shared;
+use crate::{driver, runtime};
 
 /// A request, handed to custom resolvers to read and write through the
 /// caller's abilities.
 #[wasm_bindgen]
 pub struct Session {
-    pub(crate) inner: Arc<rumble::Session>,
+    pub(crate) inner: Arc<rumble_core::Session>,
     pub(crate) shared: Rc<Shared>,
 }
 
-fn model_id(s: &rumble::Session, model: &str) -> Result<ModelId, JsValue> {
+fn model_id(s: &rumble_core::Session, model: &str) -> Result<ModelId, JsValue> {
     Ok(s.meta().by_name(model).map_err(err)?.id)
 }
 
@@ -157,18 +170,16 @@ impl Session {
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let (sql, params) = s.ability_sql(id, &action, TABLE_MARKER).await.map_err(rumble_err)?;
-            let sql = format!("({})", driver::cast_params(&sql, &params));
+            let sql = format!("({})", cast_params(&sql, &params));
             let (strings, holes) = template(&sql);
             let strings: Array = strings.into_iter().map(JsValue::from).collect();
-            let values: Array = holes
-                .into_iter()
-                .map(|hole| hole.map_or(JsValue::UNDEFINED, |n| driver::param(&params[n - 1].value)))
-                .collect();
+            let values = holes.into_iter().map(|hole| match hole {
+                Hole::Table => Ok(JsValue::UNDEFINED),
+                Hole::Param(index) => driver::param(&params[index].value),
+            });
 
-            let out = js_sys::Object::new();
-            Reflect::set(&out, &"strings".into(), &strings)?;
-            Reflect::set(&out, &"values".into(), &values)?;
-            Ok(out.into())
+            let values: Array = values.collect::<Result<_, _>>().map_err(err)?;
+            Ok(js::object(&[("strings", strings.into()), ("values", values.into())]).into())
         })
     }
 
@@ -217,23 +228,23 @@ impl Session {
 
     fn options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
         let number = |name| {
-            let value = config::get(options, name)?;
+            let value = js::get(options, name)?;
             if value.is_null() || value.is_undefined() {
                 return Ok(None);
             }
 
             let number = value.as_f64().filter(|n| n.is_finite()).map(|n| n as i64);
             number.map(Some).ok_or_else(|| {
-                config::refused(format!("`{name}` on \"{table}\" is a number, got {}", config::json_text(&value)))
+                setup_error(format!("`{name}` on \"{table}\" is a number, got {}", js::json_text(&value)))
             })
         };
 
         Ok(Options {
             model: model_id(&self.inner, table)?,
-            filter: self.shared.read_filter(table, config::get(options, "where")?)?.map(|f| f.expr),
+            filter: self.shared.read_filter(table, js::get(options, "where")?)?.map(|f| f.expr),
             limit: number("limit")?,
             offset: number("offset")?,
-            action: config::text(options, "action")?.unwrap_or_else(|| action.into()),
+            action: js::text(options, "action")?.unwrap_or_else(|| action.into()),
         })
     }
 
@@ -247,7 +258,7 @@ impl Session {
         let session = self.inner.clone();
 
         Ok(async move {
-            let args = rumble::loader::ListArgs {
+            let args = ListArgs {
                 filter: options.filter,
                 limit: limit.or(options.limit),
                 offset: options.offset,
@@ -264,7 +275,7 @@ impl Session {
         table: &str,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let set = config::get(options, "set")?;
+        let set = js::get(options, "set")?;
         let options = self.options(table, options, "update")?;
         let model = options.model;
         let set = if set.is_null() || set.is_undefined() {
@@ -314,8 +325,8 @@ impl Session {
             let value = make.call0(&JsValue::UNDEFINED)?;
 
             // Drizzle's SQL
-            if config::get(&value, "getSQL")?.is_function() {
-                return Err(config::refused(format!(
+            if js::get(&value, "getSQL")?.is_function() {
+                return Err(setup_error(format!(
                     "the default of \"{}\" is SQL, which `guarded` can't write: return a value",
                     column.meta.name
                 )));
@@ -336,65 +347,24 @@ fn some<R>(rows: Rows<R>, table: &str, what: &str) -> Result<Rows<R>, JsValue> {
         return Ok(rows);
     }
 
-    let error = rumble::Error::new(format!("No matching `{table}` row to {what}."));
-    Err(rumble_err(error.with_code(rumble::ErrorCode::NotFound)))
+    let error = Error::new(format!("No matching `{table}` row to {what}."));
+    Err(rumble_err(error.with_code(ErrorCode::NotFound)))
 }
 
 /// The filter of a write. It is required, so a forgotten one can't change
 /// every row; `Filter.always()` opts into that.
 fn write_filter(filter: Option<Expr>, table: &str, write: &str) -> Result<Expr, JsValue> {
     filter.ok_or_else(|| {
-        rumble_err(rumble::Error::bad_request(format!(
+        rumble_err(Error::bad_request(format!(
             "{write} on `{table}` needs `where` (`where: Filter.always()` for every row the caller may {write})"
         )))
     })
 }
 
-/// Where [`Session::ability_sql`] leaves the table for the host.
-const TABLE_MARKER: &str = "__rumble_table__";
-
-/// Cuts `sql` at its parameters and table markers: the text around them, and
-/// for each cut the number of the parameter, or nothing for the table.
-fn template(sql: &str) -> (Vec<&str>, Vec<Option<usize>>) {
-    let (mut strings, mut holes) = (vec![], vec![]);
-    let (mut at, mut start, mut quote) = (0, 0, None);
-    while let Some(c) = sql[at..].chars().next() {
-        let rest = &sql[at..];
-        let hole = if quote.is_some() {
-            None
-        } else if rest.starts_with(TABLE_MARKER) {
-            Some((TABLE_MARKER.len(), None))
-        } else {
-            rest.strip_prefix('$').and_then(|n| {
-                let digits = n.len() - n.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-                Some((1 + digits, Some(n[..digits].parse().ok()?)))
-            })
-        };
-
-        if let Some((length, value)) = hole {
-            strings.push(&sql[start..at]);
-            holes.push(value);
-            at += length;
-            start = at;
-            continue;
-        }
-
-        // names and strings may contain what looks like a parameter
-        if matches!(c, '"' | '\'') && quote.is_none_or(|q| q == c) {
-            quote = if quote.is_none() { Some(c) } else { None };
-        }
-
-        at += c.len_utf8();
-    }
-
-    strings.push(&sql[start..]);
-    (strings, holes)
-}
-
 /// A transaction the host opened, joined by the engine.
 #[wasm_bindgen]
 pub struct Transaction {
-    inner: Option<rumble::Transaction>,
+    inner: Option<rumble_core::Transaction>,
     shared: Rc<Shared>,
 }
 
@@ -417,26 +387,5 @@ impl Transaction {
 
             Ok(JsValue::UNDEFINED)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sql_is_cut_at_parameters_and_tables() {
-        assert_eq!(
-            template(r#"(__rumble_table__."a" = $1::int4 AND $12)"#),
-            (vec!["(", r#"."a" = "#, "::int4 AND ", ")"], vec![None, Some(1), Some(12)])
-        );
-
-        assert_eq!(template("(FALSE)"), (vec!["(FALSE)"], vec![]));
-
-        // inside quotes
-        assert_eq!(
-            template(r#"__rumble_table__."it's $1" = 'say "$2" ö' || $3"#),
-            (vec!["", r#"."it's $1" = 'say "$2" ö' || "#, ""], vec![None, Some(3)])
-        );
     }
 }

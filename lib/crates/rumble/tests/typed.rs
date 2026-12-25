@@ -1,5 +1,6 @@
 //! The typed Rust API against Postgres: DATABASE_URL or the local dev database.
 
+use rumble::async_graphql;
 use std::sync::Arc;
 
 use rumble::{Grant, Rumble};
@@ -176,7 +177,7 @@ async fn typed_db_reads_and_writes_through_abilities() {
             "profiles": profiles.iter().map(|p| (p.handle.clone(), p.bio.clone())).collect::<Vec<_>>(),
             "masked": masked.message(),
             "found": found.id,
-            "missing": missing.iter().map(|e| (e.code(), e.message().to_string())).collect::<Vec<_>>(),
+            "missing": missing.iter().map(|e| (e.code().map(rumble::ErrorCode::name), e.message().to_string())).collect::<Vec<_>>(),
             "touched": ids(&touched),
         })))
     });
@@ -957,7 +958,7 @@ async fn mcp_oauth_and_audit() {
     }
 
     let url = database("mcp_safety");
-    let log: Arc<Mutex<Vec<(String, &'static str)>>> = Default::default();
+    let log: Arc<Mutex<Vec<(String, bool)>>> = Default::default();
     let sent: Arc<Mutex<Vec<String>>> = Default::default();
     let oauth = McpOAuth {
         resource: "https://app.example.org/mcp".into(),
@@ -971,7 +972,7 @@ async fn mcp_oauth_and_audit() {
         .mcp(McpConfig { oauth: Some(oauth), ..Default::default() })
         .on_mcp_call({
             let log = log.clone();
-            move |call, _ctx| log.lock().unwrap().push((call.tool, call.outcome))
+            move |call, _ctx| log.lock().unwrap().push((call.tool, call.error.is_some()))
         })
         .build()
         .await
@@ -1076,7 +1077,7 @@ async fn mcp_oauth_and_audit() {
 
     assert_eq!(
         *log.lock().unwrap(),
-        vec![("notify".to_string(), "done"), ("notify".to_string(), "failed"), ("users".to_string(), "failed")]
+        [("notify", false), ("notify", true), ("users", true)].map(|(tool, failed)| (tool.to_string(), failed))
     );
 }
 

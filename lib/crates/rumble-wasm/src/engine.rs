@@ -1,10 +1,20 @@
 //! The built engine.
 
-use super::*;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use js_sys::{Array, Promise};
+use rumble_core::pubsub::ChangeKind;
+use wasm_bindgen::prelude::*;
+
+use crate::convert::js_to_json;
+use crate::errors::err;
+use crate::setup::Shared;
+use crate::{pubsub, runtime, tracing_js};
 
 #[wasm_bindgen]
 pub struct Engine {
-    pub(crate) inner: rumble::Engine,
+    pub(crate) inner: rumble_core::Engine,
     pub(crate) pubsub: Option<Arc<pubsub::JsPubSub>>,
     pub(crate) shared: Rc<Shared>,
 }
@@ -38,9 +48,9 @@ impl Engine {
     #[wasm_bindgen(js_name = changedRows)]
     pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
         let kind = match kind {
-            "insert" => rumble::pubsub::ChangeKind::Insert,
-            "update" => rumble::pubsub::ChangeKind::Update,
-            "delete" => rumble::pubsub::ChangeKind::Delete,
+            "insert" => ChangeKind::Insert,
+            "update" => ChangeKind::Update,
+            "delete" => ChangeKind::Delete,
             other => return Err(err(format!("unknown change `{other}`"))),
         };
 

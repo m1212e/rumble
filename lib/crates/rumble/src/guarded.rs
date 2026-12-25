@@ -1,0 +1,284 @@
+//! Typed reads and writes through the caller's abilities.
+
+use std::sync::Arc;
+
+use rumble_core::filter;
+use rumble_core::loader::ListArgs;
+use toasty::schema::Model;
+use toasty::stmt::{IntoInsert, IntoStatement, List};
+use toasty_core::stmt::Statement;
+
+use crate::rows::{load_row, load_rows};
+use crate::{Action, BoxFuture, Error, Session, statement};
+
+/// Typed reads and writes through the caller's abilities. Each call takes
+/// a Toasty query (`Post::all()`, `Post::filter(...)`,
+/// `Post::filter_by_author_id(id)`, with `order_by`, `limit` and `offset`).
+#[derive(Clone)]
+pub struct Guarded {
+    session: Arc<Session>,
+}
+
+/// The call itself, with the session and the action to check.
+type Run<T> = Box<dyn FnOnce(Arc<Session>, String) -> BoxFuture<Result<T, Error>> + Send>;
+
+/// A pending [`Guarded`] call: `.await` it, or change its action first.
+///
+/// ```ignore
+/// let drafts = r.guarded.find_many(Post::all()).action("edit").await?;
+/// ```
+pub struct GuardedRequest<T> {
+    session: Arc<Session>,
+    action: String,
+    run: Run<T>,
+}
+
+impl<T> GuardedRequest<T> {
+    /// Checks this action instead of the default (`read`, `create`,
+    /// `update` or `delete`).
+    pub fn action(mut self, action: impl Action) -> Self {
+        self.action = action.name().to_string();
+        self
+    }
+}
+
+impl<T: Send + 'static> GuardedRequest<T> {
+    fn new<Fut>(
+        session: &Arc<Session>,
+        action: &str,
+        run: impl FnOnce(Arc<Session>, String) -> Fut + Send + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        Self { session: session.clone(), action: action.into(), run: Box::new(|s, action| Box::pin(run(s, action))) }
+    }
+
+    /// The same call with its answer passed through `f`.
+    fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> GuardedRequest<U> {
+        let GuardedRequest { session, action, run } = self;
+
+        GuardedRequest {
+            session,
+            action,
+            run: Box::new(move |s, action| Box::pin(async move { f(run(s, action).await?) })),
+        }
+    }
+}
+
+impl<T: 'static> IntoFuture for GuardedRequest<T> {
+    type Output = Result<T, Error>;
+    type IntoFuture = BoxFuture<Result<T, Error>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        (self.run)(self.session, self.action)
+    }
+}
+
+impl Guarded {
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Self { session }
+    }
+
+    /// The rows the caller may `action`, as a filter. Column masks and
+    /// application filters are not part of it.
+    ///
+    /// ```ignore
+    /// let mine = Post::filter(r.guarded.filter::<Post>("read").await?).exec(&mut db).await?;
+    /// ```
+    pub async fn filter<M: Model>(&self, action: impl Action) -> Result<toasty::stmt::Expr<bool>, Error> {
+        let filter = self.session.row_filter(M::id(), action.name()).await?;
+        Ok(toasty::stmt::Expr::from_untyped(filter))
+    }
+
+    /// Reads the rows of a query the caller may read.
+    ///
+    /// ```ignore
+    /// let posts = r.guarded.find_many(Post::filter_by_author_id(id)).await?;
+    /// ```
+    pub fn find_many<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let args = page_of::<M>(query);
+
+        GuardedRequest::new(&self.session, "read", move |s, action| async move {
+            let rows = s.find_rows(M::id(), args?, &action).await?;
+            load_rows(s.meta(), &rows)
+        })
+    }
+
+    /// Reads the first row of a query the caller may read.
+    ///
+    /// ```ignore
+    /// let post = r.guarded.find_first(Post::filter_by_id(id)).await?;
+    /// ```
+    pub fn find_first<M, Q>(&self, query: Q) -> GuardedRequest<Option<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let args = page_of::<M>(query);
+
+        GuardedRequest::new(&self.session, "read", move |s, action| async move {
+            let args = ListArgs { limit: Some(1), ..args? };
+            let rows = s.find_rows(M::id(), args, &action).await?;
+            rows.first().map(|r| load_row::<M>(s.meta(), r)).transpose()
+        })
+    }
+
+    /// Like [`find_first`](Self::find_first), but fails with `NOT_FOUND`
+    /// when the caller can't read a matching row.
+    ///
+    /// ```ignore
+    /// let post = r.guarded.find_first_or_throw(Post::filter_by_id(id)).await?;
+    /// ```
+    pub fn find_first_or_throw<M, Q>(&self, query: Q) -> GuardedRequest<M>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        self.find_first(query).then(|row| row.ok_or_else(|| not_found::<M>("read")))
+    }
+
+    /// Counts the rows of a query the caller may read.
+    ///
+    /// ```ignore
+    /// let n = r.guarded.count(Post::all()).await?;
+    /// ```
+    pub fn count<M, Q>(&self, query: Q) -> GuardedRequest<u64>
+    where
+        M: Model,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let args = page_of::<M>(query);
+        let model = M::id();
+
+        GuardedRequest::new(&self.session, "read", move |s, action| async move {
+            s.count(model, args?.filter, Some(&action)).await
+        })
+    }
+
+    /// Inserts a row the caller may create; returns it as the caller may
+    /// read it (`None` when they may not).
+    ///
+    /// ```ignore
+    /// let post = r.guarded.insert(Post::create().content("Hi")).await?;
+    /// ```
+    pub fn insert<I>(&self, create: I) -> GuardedRequest<Option<I::Model>>
+    where
+        I: IntoInsert,
+        I::Model: Send + 'static,
+    {
+        self.insert_many([create]).then(|rows| Ok(rows.into_iter().next()))
+    }
+
+    /// Inserts rows the caller may create; returns those the caller may read.
+    pub fn insert_many<I>(&self, creates: impl IntoIterator<Item = I>) -> GuardedRequest<Vec<I::Model>>
+    where
+        I: IntoInsert,
+        I::Model: Send + 'static,
+    {
+        let inserts: Vec<Statement> =
+            creates.into_iter().map(|c| toasty::Statement::from(c.into_insert()).into_untyped()).collect();
+
+        let model = <I::Model as Model>::id();
+
+        GuardedRequest::new(&self.session, "create", move |s, action| async move {
+            let mut rows = Vec::new();
+            for insert in inserts {
+                rows.extend(statement::insert_rows(s.meta(), model, insert)?);
+            }
+
+            let inserted = s.insert_rows(model, rows, &action).await?;
+            load_rows(s.meta(), &inserted)
+        })
+    }
+
+    /// Updates the rows of a query the caller may update; `set` gets the
+    /// model's update builder. Returns the rows as the caller may read them.
+    ///
+    /// ```ignore
+    /// let users = r.guarded.update(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// ```
+    pub fn update<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+        F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+    {
+        let args = page_of::<M>(query);
+        let builder = set(M::UpdateQuery::from(toasty::stmt::Query::<List<M>>::all()));
+        let set = statement::assignments(builder.into_statement().into_untyped());
+
+        GuardedRequest::new(&self.session, "update", move |s, action| async move {
+            let filter = args?.filter.unwrap_or_else(filter::always);
+            let rows = s.update_rows(M::id(), filter, set?, &action).await?;
+            load_rows(s.meta(), &rows)
+        })
+    }
+
+    /// Like [`update`](Self::update), but fails with `NOT_FOUND` when no
+    /// row the caller may update matches.
+    ///
+    /// ```ignore
+    /// let users = r.guarded.update_or_throw(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// ```
+    pub fn update_or_throw<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+        F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+    {
+        self.update(query, set).then(|rows| non_empty(rows, "update"))
+    }
+
+    /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
+    /// row the caller may delete matches.
+    pub fn delete_or_throw<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        self.delete(query).then(|rows| non_empty(rows, "delete"))
+    }
+
+    /// Deletes the rows of a query the caller may delete; returns them as
+    /// the caller could read them before.
+    ///
+    /// ```ignore
+    /// let deleted = r.guarded.delete(Post::filter_by_id(id)).await?;
+    /// ```
+    pub fn delete<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let args = page_of::<M>(query);
+
+        GuardedRequest::new(&self.session, "delete", move |s, action| async move {
+            let filter = args?.filter.unwrap_or_else(filter::always);
+            let rows = s.delete_rows(M::id(), filter, &action).await?;
+            load_rows(s.meta(), &rows)
+        })
+    }
+}
+
+/// The filter, order and page of a query on `M`.
+fn page_of<M: Model>(query: impl IntoStatement<Returning = List<M>>) -> Result<ListArgs, Error> {
+    statement::list_args(M::id(), query.into_statement().into_untyped())
+}
+
+/// The `NOT_FOUND` error of the `…_or_throw` calls.
+fn not_found<M: Model>(what: &str) -> Error {
+    let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("row");
+    Error::not_found(format!("No matching `{name}` row to {what}."))
+}
+
+/// `rows`, or `NOT_FOUND` when there are none.
+fn non_empty<M: Model>(rows: Vec<M>, what: &str) -> Result<Vec<M>, Error> {
+    if rows.is_empty() { Err(not_found::<M>(what)) } else { Ok(rows) }
+}

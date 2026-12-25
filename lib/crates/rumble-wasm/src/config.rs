@@ -1,39 +1,15 @@
 //! Reads the config objects of `r.queryField`, `r.inputType` and friends as
-//! users write them.
+//! users write them. `place` names the config in the errors.
 
-use super::*;
+use js_sys::{Array, Function};
+use wasm_bindgen::prelude::*;
 
-/// A property; `undefined` for values that are no objects.
-pub(crate) fn get(config: &JsValue, key: &str) -> Result<JsValue, JsValue> {
-    if !config.is_object() {
-        return Ok(JsValue::UNDEFINED);
-    }
-
-    Reflect::get(config, &JsValue::from_str(key))
-}
-
-pub(crate) fn text(config: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
-    Ok(get(config, key)?.as_string())
-}
-
-/// The entries of a plain object; none for other values.
-pub(crate) fn entries(object: &JsValue) -> Vec<(String, JsValue)> {
-    if !object.is_object() {
-        return vec![];
-    }
-
-    js_sys::Object::entries(object.unchecked_ref())
-        .iter()
-        .map(|entry| {
-            let entry: Array = entry.unchecked_into();
-            (entry.get(0).as_string().unwrap_or_default(), entry.get(1))
-        })
-        .collect()
-}
+use crate::errors::setup_error;
+use crate::js::{entries, get, json_text};
 
 /// The GraphQL type of a type definition, `"Int"`, `["Int"]` or
 /// `{ type, nullable }`: required unless `nullable`, list items too
-/// (`["Int"]` is `[Int!]!`). `place` names it in the error.
+/// (`["Int"]` is `[Int!]!`).
 pub(crate) fn graphql_type(def: &JsValue, place: &str) -> Result<String, JsValue> {
     let (ty, nullable) = if def.is_object() && !Array::is_array(def) {
         (get(def, "type")?, get(def, "nullable")?.is_truthy())
@@ -45,7 +21,7 @@ pub(crate) fn graphql_type(def: &JsValue, place: &str) -> Result<String, JsValue
         format!("[{}]", graphql_type(&item, place)?)
     } else {
         ty.as_string().filter(|name| is_name(name)).ok_or_else(|| {
-            refused(format!(
+            setup_error(format!(
                 "{place} has an invalid type {}: use a scalar name like \"String\", a type rumble returned, or [type] for a list",
                 json_text(&ty)
             ))
@@ -77,24 +53,24 @@ fn is_name(name: &str) -> bool {
         && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// A value for an error message.
-pub(crate) fn json_text(value: &JsValue) -> String {
-    js_sys::JSON::stringify(value).ok().and_then(|s| s.as_string()).unwrap_or_else(|| "undefined".into())
+/// The function `key` of a config, which has to be there.
+pub(crate) fn function(config: &JsValue, key: &str, place: &str) -> Result<Function, JsValue> {
+    optional_function(config, key, place)?.ok_or_else(|| setup_error(format!("{place} needs a `{key}` function")))
 }
 
-/// A mistake in the setup, as a `RumbleError`.
-pub(crate) fn refused(message: impl std::fmt::Display) -> JsValue {
-    rumble_err(rumble::Error::new(format!("rumble: {message}")))
+pub(crate) fn optional_function(config: &JsValue, key: &str, place: &str) -> Result<Option<Function>, JsValue> {
+    let value = get(config, key)?;
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+
+    let wrong = |value| setup_error(format!("`{key}` of {place} has to be a function, got {}", json_text(&value)));
+    value.dyn_into().map(Some).map_err(wrong)
 }
 
-/// An object that asks `get(target, name, object)` for the names it does not
-/// have: its prototype is a proxy, so names it has cost nothing extra.
-pub(crate) fn object_with_fallback(
-    get: impl Fn(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue> + 'static,
-) -> JsValue {
-    let get = Closure::<dyn Fn(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue>>::new(get);
-    let handler = js_sys::Object::new();
-    let _ = Reflect::set(&handler, &"get".into(), &get.into_js_value());
-    let prototype = js_sys::Proxy::new(&js_sys::Object::new(), &handler);
-    js_sys::Object::create(prototype.unchecked_ref::<js_sys::Object>()).into()
+/// The list of strings `key` of a config.
+pub(crate) fn strings(config: &JsValue, key: &str, place: &str) -> Result<Vec<String>, JsValue> {
+    let value = get(config, key)?;
+    let texts = value.dyn_ref::<Array>().and_then(|items| items.iter().map(|item| item.as_string()).collect());
+    texts.ok_or_else(|| setup_error(format!("{place} needs a list of strings as `{key}`, got {}", json_text(&value))))
 }

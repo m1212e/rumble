@@ -1,0 +1,157 @@
+//! Reads the JSON document a planned statement returns into rows.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::Value as Json;
+use toasty_core::stmt::Value;
+
+use super::{Layout, PlanError, Result};
+use crate::Error;
+use crate::loader::{Related, Row};
+use crate::meta::Meta;
+
+/// The rows of the text the statement returned, read straight into rows
+/// (no JSON tree in between).
+pub(super) fn decode(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row>> {
+    use serde::de::DeserializeSeed;
+
+    let mut de = serde_json::Deserializer::from_str(text);
+    let rows = Rows { meta, layout }
+        .deserialize(&mut de)
+        .map_err(|e| PlanError::Unsupported(format!("decoding the planned result: {e}")))?;
+
+    de.end().map_err(|e| PlanError::Failed(Error::new(e.to_string())))?;
+    Ok(rows)
+}
+
+struct Rows<'a> {
+    meta: &'a Meta,
+    layout: &'a Layout,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Rows<'_> {
+    type Value = Vec<Row>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Vec<Row>, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Rows<'_> {
+    type Value = Vec<Row>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list of rows")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<Row>, A::Error> {
+        let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(row) = seq.next_element_seed(OneRow { meta: self.meta, layout: self.layout })? {
+            rows.push(row);
+        }
+
+        Ok(rows)
+    }
+}
+
+/// A to-one relation: a row or null.
+struct MaybeRow<'a>(OneRow<'a>);
+
+impl<'de> serde::de::DeserializeSeed<'de> for MaybeRow<'_> {
+    type Value = Option<Row>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
+        d.deserialize_option(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for MaybeRow<'_> {
+    type Value = Option<Row>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a row or null")
+    }
+
+    fn visit_none<E>(self) -> std::result::Result<Option<Row>, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Option<Row>, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Option<Row>, D::Error> {
+        use serde::de::DeserializeSeed;
+
+        self.0.deserialize(d).map(Some)
+    }
+}
+
+struct OneRow<'a> {
+    meta: &'a Meta,
+    layout: &'a Layout,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for OneRow<'_> {
+    type Value = Row;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Row, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
+    type Value = Row;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a row")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Row, A::Error> {
+        use serde::de::Error as _;
+
+        let layout = self.layout;
+        let m = self.meta.model(layout.model);
+        let mut values = vec![Value::Null; m.field_count];
+        for index in &layout.columns {
+            let c = m.column_by_index(*index).expect("a column");
+            let json: Json = seq.next_element()?.unwrap_or(Json::Null);
+            values[*index] = crate::value::from_json_owned(&c.ty, json)
+                .map_err(|e| A::Error::custom(format!("`{}`: {}", c.name, e.message())))?;
+        }
+
+        let hidden = match &layout.mask {
+            None => None,
+            Some(mask) => {
+                let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|v| !v).collect();
+                for (_, cols) in &mask.groups {
+                    if seq.next_element::<Option<bool>>()?.flatten() == Some(true) {
+                        for c in cols {
+                            hidden[*c] = false;
+                        }
+                    }
+                }
+
+                Some(hidden)
+            }
+        };
+
+        let mut related = HashMap::with_capacity(layout.relations.len());
+        for child in &layout.relations {
+            let value = if child.relation.many {
+                let rows = seq.next_element_seed(Rows { meta: self.meta, layout: &child.layout })?.unwrap_or_default();
+                Related::Many(rows.into_iter().map(Arc::new).collect())
+            } else {
+                let row = seq.next_element_seed(MaybeRow(OneRow { meta: self.meta, layout: &child.layout }))?.flatten();
+                Related::One(row.map(Arc::new))
+            };
+
+            related.insert(child.key.clone(), value);
+        }
+
+        // nothing else is expected; drain anything left to stay in sync
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Row { model: layout.model, values, hidden, related })
+    }
+}

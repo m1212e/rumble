@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use rumble::async_graphql;
 use serde_json::json;
 use toasty_driver_postgresql::PostgreSQL;
 

@@ -1,308 +1,316 @@
 //! `#[derive(Output)]`, `#[derive(Input)]`, `#[derive(Args)]` and
-//! `#[derive(Enum)]` for rumble's custom fields: the GraphQL types come from the Rust types, so the
-//! compiler checks resolvers against the schema.
+//! `#[derive(Enum)]` for rumble's custom fields: the GraphQL types come from
+//! the Rust types, so the compiler checks resolvers against the schema.
 //!
-//! Field names become camelCase (`first_name` is `firstName`); rename one
-//! with `#[rumble(name = "...")]`. A type's name is the struct's name unless
-//! `#[rumble(name = "...")]` is on the struct. Enum values become
-//! SCREAMING_SNAKE_CASE (`InProgress` is `IN_PROGRESS`), also renamed with
-//! `#[rumble(name = "...")]`. Doc comments become descriptions.
+//! Field names become camelCase (`first_name` is `firstName`), enum values
+//! SCREAMING_SNAKE_CASE (`InProgress` is `IN_PROGRESS`), and a type is called
+//! as in Rust. `#[rumble(name = "...")]` renames any of them. The doc comments
+//! of types and of arguments become their descriptions.
+//!
+//! A GraphQL name stands for one type: adding a field panics when its types
+//! bring a second, different type of a name.
+//!
+//! The code names rumble as `::rumble`. Where it is called otherwise, e.g. in
+//! a crate that passes it on, say so with `#[rumble(crate = "my_api::rumble")]`
+//! on the type.
+
+mod attrs;
+mod names;
+mod parts;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{Attribute, Data, DeriveInput, Fields, LitStr, parse_macro_input};
+use syn::{Data, DeriveInput, Fields, parse_macro_input};
 
-struct Field {
-    ident: syn::Ident,
-    ty: syn::Type,
-    name: String,
-
-    /// The doc comment, if any.
-    doc: Option<String>,
-}
-
-fn camel(name: &str) -> String {
-    let mut out = String::new();
-    let mut upper = false;
-    for c in name.trim_start_matches("r#").chars() {
-        if c == '_' {
-            upper = !out.is_empty();
-        } else if upper {
-            out.extend(c.to_uppercase());
-            upper = false;
-        } else {
-            out.push(c);
-        }
-    }
-
-    out
-}
-
-/// `#[rumble(name = "...")]`, if any.
-fn rename(attrs: &[Attribute]) -> syn::Result<Option<String>> {
-    let mut name = None;
-    for attr in attrs.iter().filter(|a| a.path().is_ident("rumble")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("name") {
-                name = Some(meta.value()?.parse::<LitStr>()?.value());
-                Ok(())
-            } else {
-                Err(meta.error("expected `name = \"...\"`"))
-            }
-        })?;
-    }
-
-    Ok(name)
-}
-
-fn doc_text(attrs: &[Attribute]) -> Option<String> {
-    let lines: Vec<String> = attrs
-        .iter()
-        .filter(|a| a.path().is_ident("doc"))
-        .filter_map(|a| match &a.meta {
-            syn::Meta::NameValue(nv) => match &nv.value {
-                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value().trim().to_string()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-
-    (!lines.is_empty()).then(|| lines.join("\n"))
-}
-
-fn doc(attrs: &[Attribute]) -> Tokens {
-    match doc_text(attrs) {
-        Some(text) => quote!(::core::option::Option::Some(#text.to_string())),
-        None => quote!(::core::option::Option::None),
-    }
-}
-
-fn fields(input: &DeriveInput) -> syn::Result<Vec<Field>> {
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(&input.ident, "only structs can be derived"));
-    };
-
-    match &data.fields {
-        Fields::Named(named) => named
-            .named
-            .iter()
-            .map(|f| {
-                let ident = f.ident.clone().expect("named field");
-                let name = rename(&f.attrs)?.unwrap_or_else(|| camel(&ident.to_string()));
-                Ok(Field { ident, ty: f.ty.clone(), name, doc: doc_text(&f.attrs) })
-            })
-            .collect(),
-        Fields::Unit => Ok(vec![]),
-        Fields::Unnamed(_) => Err(syn::Error::new_spanned(&input.ident, "use a struct with named fields")),
-    }
-}
-
-fn expand(input: TokenStream, f: fn(&DeriveInput, Vec<Field>) -> syn::Result<Tokens>) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    fields(&input).and_then(|fields| f(&input, fields)).unwrap_or_else(|e| e.to_compile_error()).into()
-}
+use crate::attrs::{TypeAttrs, doc_text, rename};
+use crate::names::screaming_snake_case;
+use crate::parts::{Parts, refuse_generics, register_once, type_name};
 
 /// A GraphQL object type for values a custom field returns.
 #[proc_macro_derive(Output, attributes(rumble))]
 pub fn derive_output(input: TokenStream) -> TokenStream {
-    expand(input, |input, fields| {
-        let ident = &input.ident;
-        let name = rename(&input.attrs)?.unwrap_or_else(|| ident.to_string());
-        let description = doc(&input.attrs);
-        let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
-        let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
-        let idents: Vec<&syn::Ident> = fields.iter().map(|f| &f.ident).collect();
-        let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
-
-        Ok(quote! {
-            impl #impl_g ::rumble::OutputType for #ident #ty_g #where_g {
-                fn type_ref() -> ::std::string::String {
-                    ::std::format!("{}!", #name)
-                }
-                fn register(types: &mut ::rumble::types::Types) {
-                    if types.objects.contains_key(#name) {
-                        return;
-                    }
-                    types.objects.insert(#name.to_string(), ::rumble::types::ObjectType {
-                        name: #name.to_string(),
-                        description: #description,
-                        fields: ::std::vec![#((#names.to_string(), <#types as ::rumble::OutputType>::type_ref())),*],
-                    });
-                    #(<#types as ::rumble::OutputType>::register(types);)*
-                }
-                fn into_json(self) -> ::core::result::Result<::rumble::Json, ::rumble::Error> {
-                    let mut map = ::rumble::JsonMap::new();
-                    #(map.insert(#names.to_string(), ::rumble::OutputType::into_json(self.#idents)?);)*
-                    ::core::result::Result::Ok(::rumble::Json::Object(map))
-                }
-            }
-        })
-    })
-}
-
-/// The fields of a struct read from a JSON object, by GraphQL name.
-fn read_fields(fields: &[Field], trait_: Tokens) -> Tokens {
-    let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
-    let idents: Vec<&syn::Ident> = fields.iter().map(|f| &f.ident).collect();
-    let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
-    quote! {
-        let mut map = match value {
-            ::rumble::Json::Object(map) => map,
-            ::rumble::Json::Null => ::rumble::JsonMap::new(),
-            _ => return ::core::result::Result::Err(::rumble::Error::new("expected an object")),
-        };
-        ::core::result::Result::Ok(Self {
-            #(#idents: <#types as #trait_>::from_json(map.remove(#names).unwrap_or(::rumble::Json::Null))
-                .map_err(|e| ::rumble::Error::new(::std::format!("`{}`: {}", #names, e.message())))?,)*
-        })
-    }
+    expand(input, |input| output(Parts::read(input)?))
 }
 
 /// A GraphQL input object type for arguments.
 #[proc_macro_derive(Input, attributes(rumble))]
 pub fn derive_input(input: TokenStream) -> TokenStream {
-    expand(input, |input, fields| {
-        let ident = &input.ident;
-        let name = rename(&input.attrs)?.unwrap_or_else(|| ident.to_string());
-        let description = doc(&input.attrs);
-        let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
-        let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
-        let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
-        let read = read_fields(&fields, quote!(::rumble::InputType));
-
-        Ok(quote! {
-            impl #impl_g ::rumble::InputType for #ident #ty_g #where_g {
-                fn type_ref() -> ::std::string::String {
-                    ::std::format!("{}!", #name)
-                }
-                fn register(types: &mut ::rumble::types::Types) {
-                    if types.inputs.contains_key(#name) {
-                        return;
-                    }
-                    types.inputs.insert(#name.to_string(), ::rumble::types::InputType {
-                        name: #name.to_string(),
-                        description: #description,
-                        fields: ::std::vec![#((#names.to_string(), <#types as ::rumble::InputType>::type_ref())),*],
-                        validate: ::core::option::Option::None,
-                    });
-                    #(<#types as ::rumble::InputType>::register(types);)*
-                }
-                fn from_json(value: ::rumble::Json) -> ::core::result::Result<Self, ::rumble::Error> {
-                    #read
-                }
-            }
-        })
-    })
+    expand(input, |input| input_object(Parts::read(input)?))
 }
 
 /// The arguments of a custom field, one per struct field. Field doc
 /// comments become the arguments' descriptions.
 #[proc_macro_derive(Args, attributes(rumble))]
 pub fn derive_args(input: TokenStream) -> TokenStream {
-    expand(input, |input, fields| {
-        let ident = &input.ident;
-        let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
-        let names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
-        let types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
-        let read = read_fields(&fields, quote!(::rumble::InputType));
-        let (doc_names, docs): (Vec<&String>, Vec<&String>) =
-            fields.iter().filter_map(|f| Some((&f.name, f.doc.as_ref()?))).unzip();
-
-        Ok(quote! {
-            impl #impl_g ::rumble::Args for #ident #ty_g #where_g {
-                fn args() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
-                    ::std::vec![#((#names.to_string(), <#types as ::rumble::InputType>::type_ref())),*]
-                }
-                fn arg_descriptions() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
-                    ::std::vec![#((#doc_names.to_string(), #docs.to_string())),*]
-                }
-                fn register(types: &mut ::rumble::types::Types) {
-                    #(<#types as ::rumble::InputType>::register(types);)*
-                }
-                fn from_args(value: ::rumble::Json) -> ::core::result::Result<Self, ::rumble::Error> {
-                    #read
-                }
-            }
-        })
-    })
-}
-
-fn screaming_snake(name: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in name.trim_start_matches("r#").chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-
-        out.extend(c.to_uppercase());
-    }
-
-    out
+    expand(input, |input| args(Parts::read(input)?))
 }
 
 /// A GraphQL enum from a Rust enum with unit variants, usable as argument
 /// and as return value.
 #[proc_macro_derive(Enum, attributes(rumble))]
 pub fn derive_enum(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    derive_enum_impl(&input).unwrap_or_else(|e| e.to_compile_error()).into()
+    expand(input, enumeration)
 }
 
-fn derive_enum_impl(input: &DeriveInput) -> syn::Result<Tokens> {
+fn expand(input: TokenStream, derive: impl FnOnce(&DeriveInput) -> syn::Result<Tokens>) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive(&input).unwrap_or_else(|e| e.to_compile_error()).into()
+}
+
+fn output(parts: Parts) -> syn::Result<Tokens> {
+    let Parts { ident, generics, attrs: TypeAttrs { krate, .. }, idents, types, names, .. } = &parts;
+    let (impl_g, ty_g, where_g) = generics.split_for_impl();
+    let name = parts.type_name();
+    let description = description(parts.doc.clone());
+    let known = register_once("objects", &name, quote!(known.fields == fields));
+
+    Ok(quote! {
+        impl #impl_g #krate::OutputType for #ident #ty_g #where_g {
+            fn type_ref() -> ::std::string::String {
+                ::std::format!("{}!", #name)
+            }
+            fn register(types: &mut #krate::types::Types) {
+                let fields = ::std::vec![#((#names.to_string(), <#types as #krate::OutputType>::type_ref())),*];
+                #known
+                types.objects.insert(#name.to_string(), #krate::types::ObjectType {
+                    name: #name.to_string(),
+                    description: #description,
+                    fields,
+                });
+                #(<#types as #krate::OutputType>::register(types);)*
+            }
+            fn into_json(self) -> ::core::result::Result<#krate::Json, #krate::Error> {
+                let mut map = #krate::JsonMap::new();
+                #(map.insert(#names.to_string(), #krate::OutputType::into_json(self.#idents)?);)*
+                ::core::result::Result::Ok(#krate::Json::Object(map))
+            }
+        }
+    })
+}
+
+fn input_object(parts: Parts) -> syn::Result<Tokens> {
+    let Parts { ident, generics, attrs: TypeAttrs { krate, .. }, types, names, .. } = &parts;
+    let (impl_g, ty_g, where_g) = generics.split_for_impl();
+    let name = parts.type_name();
+    let description = description(parts.doc.clone());
+    let known = register_once("inputs", &name, quote!(known.fields == fields));
+    let read = parts.read_json();
+
+    Ok(quote! {
+        impl #impl_g #krate::InputType for #ident #ty_g #where_g {
+            fn type_ref() -> ::std::string::String {
+                ::std::format!("{}!", #name)
+            }
+            fn register(types: &mut #krate::types::Types) {
+                let fields = ::std::vec![#((#names.to_string(), <#types as #krate::InputType>::type_ref())),*];
+                #known
+                types.inputs.insert(#name.to_string(), #krate::types::InputType {
+                    name: #name.to_string(),
+                    description: #description,
+                    fields,
+                    validate: ::core::option::Option::None,
+                });
+                #(<#types as #krate::InputType>::register(types);)*
+            }
+            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
+                #read
+            }
+        }
+    })
+}
+
+fn args(parts: Parts) -> syn::Result<Tokens> {
+    let Parts { ident, generics, attrs: TypeAttrs { krate, name }, types, names, docs, .. } = &parts;
+    if let Some(name) = name {
+        return Err(syn::Error::new_spanned(name, "arguments are no GraphQL type and have no name of their own"));
+    }
+
+    let (impl_g, ty_g, where_g) = generics.split_for_impl();
+    let (described, docs): (Vec<_>, Vec<_>) =
+        names.iter().zip(docs).filter_map(|(name, doc)| Some((name, doc.as_ref()?))).unzip();
+    let read = parts.read_json();
+
+    Ok(quote! {
+        impl #impl_g #krate::Args for #ident #ty_g #where_g {
+            fn args() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
+                ::std::vec![#((#names.to_string(), <#types as #krate::InputType>::type_ref())),*]
+            }
+            fn arg_descriptions() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
+                ::std::vec![#((#described.to_string(), #docs.to_string())),*]
+            }
+            fn register(types: &mut #krate::types::Types) {
+                #(<#types as #krate::InputType>::register(types);)*
+            }
+            fn from_args(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
+                #read
+            }
+        }
+    })
+}
+
+fn enumeration(input: &DeriveInput) -> syn::Result<Tokens> {
     let Data::Enum(data) = &input.data else {
         return Err(syn::Error::new_spanned(&input.ident, "only enums can derive `Enum`"));
     };
 
-    let ident = &input.ident;
-    let name = rename(&input.attrs)?.unwrap_or_else(|| ident.to_string());
-    let description = doc(&input.attrs);
-    let mut variants = Vec::new();
-    let mut values = Vec::new();
+    refuse_generics(&input.generics)?;
+    let (mut variants, mut values) = (vec![], vec![]);
     for v in &data.variants {
         if !matches!(v.fields, Fields::Unit) {
             return Err(syn::Error::new_spanned(v, "enum values can't hold data"));
         }
 
+        let value = rename(&v.attrs)?.unwrap_or_else(|| screaming_snake_case(&v.ident.to_string()));
+        if values.contains(&value) {
+            return Err(syn::Error::new_spanned(v, format!("another value is called `{value}` in GraphQL")));
+        }
+
         variants.push(&v.ident);
-        values.push(rename(&v.attrs)?.unwrap_or_else(|| screaming_snake(&v.ident.to_string())));
+        values.push(value);
     }
 
+    let attrs = TypeAttrs::read(&input.attrs)?;
+    let (ident, krate, name) = (&input.ident, &attrs.krate, type_name(&attrs, &input.ident));
+    let description = description(doc_text(&input.attrs));
+    let known = register_once("enums", &name, quote!(known.values == values));
+
     Ok(quote! {
-        impl ::rumble::OutputType for #ident {
+        impl #krate::OutputType for #ident {
             fn type_ref() -> ::std::string::String {
                 ::std::format!("{}!", #name)
             }
-            fn register(types: &mut ::rumble::types::Types) {
-                if types.enums.contains_key(#name) {
-                    return;
-                }
-                types.enums.insert(#name.to_string(), ::rumble::types::EnumType {
+            fn register(types: &mut #krate::types::Types) {
+                let values: ::std::vec::Vec<::std::string::String> = ::std::vec![#(#values.to_string()),*];
+                #known
+                types.enums.insert(#name.to_string(), #krate::types::EnumType {
                     name: #name.to_string(),
                     description: #description,
-                    values: ::std::vec![#(#values.to_string()),*],
+                    values,
                 });
             }
-            fn into_json(self) -> ::core::result::Result<::rumble::Json, ::rumble::Error> {
-                ::core::result::Result::Ok(::rumble::Json::String(match self {
+            fn into_json(self) -> ::core::result::Result<#krate::Json, #krate::Error> {
+                ::core::result::Result::Ok(#krate::Json::String(match self {
                     #(Self::#variants => #values,)*
                 }.to_string()))
             }
         }
-        impl ::rumble::InputType for #ident {
+        impl #krate::InputType for #ident {
             fn type_ref() -> ::std::string::String {
-                <Self as ::rumble::OutputType>::type_ref()
+                <Self as #krate::OutputType>::type_ref()
             }
-            fn register(types: &mut ::rumble::types::Types) {
-                <Self as ::rumble::OutputType>::register(types)
+            fn register(types: &mut #krate::types::Types) {
+                <Self as #krate::OutputType>::register(types)
             }
-            fn from_json(value: ::rumble::Json) -> ::core::result::Result<Self, ::rumble::Error> {
+            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
                 match value.as_str() {
                     #(::core::option::Option::Some(#values) => ::core::result::Result::Ok(Self::#variants),)*
-                    _ => ::core::result::Result::Err(::rumble::Error::new(::std::format!("`{}` is not a value of `{}`", value, #name))),
+                    _ => ::core::result::Result::Err(#krate::Error::new(::std::format!("`{}` is not a value of `{}`", value, #name))),
                 }
             }
         }
     })
+}
+
+/// The `description` of a type.
+fn description(doc: Option<String>) -> Tokens {
+    match doc {
+        Some(text) => quote!(::core::option::Option::Some(#text.to_string())),
+        None => quote!(::core::option::Option::None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::parse_quote;
+
+    use super::*;
+
+    /// The error of a derive that is refused.
+    fn refused(derive: fn(&DeriveInput) -> syn::Result<Tokens>, input: DeriveInput) -> String {
+        derive(&input).expect_err("it is refused").to_string()
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        assert_eq!(
+            refused(
+                |i| output(Parts::read(i)?),
+                parse_quote!(
+                    struct Page<T> {
+                        items: Vec<T>,
+                    }
+                )
+            ),
+            "GraphQL types can't be generic: write a struct for each type you need"
+        );
+
+        assert_eq!(
+            refused(
+                |i| output(Parts::read(i)?),
+                parse_quote!(
+                    struct Twice {
+                        foo_bar: i32,
+                        fooBar: i32,
+                    }
+                )
+            ),
+            "another field is called `fooBar` in GraphQL"
+        );
+
+        assert_eq!(
+            refused(
+                |i| args(Parts::read(i)?),
+                parse_quote!(
+                    #[rumble(name = "Find")]
+                    struct Args {
+                        term: String,
+                    }
+                )
+            ),
+            "arguments are no GraphQL type and have no name of their own"
+        );
+
+        assert_eq!(
+            refused(
+                |i| input_object(Parts::read(i)?),
+                parse_quote!(
+                    #[rumble(rename = "x")]
+                    struct In {
+                        a: i32,
+                    }
+                )
+            ),
+            "expected `name = \"...\"` or `crate = \"...\"`"
+        );
+
+        assert_eq!(
+            refused(
+                enumeration,
+                parse_quote!(
+                    enum Status {
+                        OK,
+                        Ok,
+                    }
+                )
+            ),
+            "another value is called `OK` in GraphQL"
+        );
+    }
+
+    #[test]
+    fn rumble_can_be_called_otherwise() {
+        let derived = args(
+            Parts::read(&parse_quote!(
+                #[rumble(crate = "api::rumble")]
+                struct Find {
+                    term: String,
+                }
+            ))
+            .unwrap(),
+        );
+        let code = derived.unwrap().to_string();
+        assert!(code.contains("impl api :: rumble :: Args for Find"), "{code}");
+        assert_eq!(code.matches("rumble ::").count(), code.matches("api :: rumble ::").count(), "{code}");
+    }
 }

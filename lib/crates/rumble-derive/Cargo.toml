@@ -4,6 +4,7 @@ description = "Derive macros for rumble's typed custom fields"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lib]

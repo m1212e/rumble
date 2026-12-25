@@ -2,10 +2,14 @@
 
 use std::time::Duration;
 
-use wasm_bindgen::JsCast;
+use js_sys::{Array, Function, Promise};
+use rumble_core::{BoxFuture, Error};
+use wasm_bindgen::prelude::*;
 use web_sys::{Headers, RequestInit, Response};
 
-use super::*;
+use crate::call::boxed;
+use crate::errors::js_error;
+use crate::runtime;
 
 #[wasm_bindgen]
 extern "C" {
@@ -49,11 +53,11 @@ pub fn sleep(d: Duration) -> BoxFuture<()> {
 }
 
 /// POSTs `body` as JSON; fails unless the answer is a 2xx.
-pub async fn post_json(url: String, body: serde_json::Value) -> Result<(), rumble::Error> {
+pub async fn post_json(url: String, body: serde_json::Value) -> Result<(), Error> {
     let response = post(&url, &body.to_string()).await.map_err(js_error)?;
     if !response.ok() {
         let (status, text) = (response.status(), response.status_text());
-        return Err(rumble::Error::new(format!("Failed to send data to {url}: {status} {text}")));
+        return Err(Error::new(format!("Failed to send data to {url}: {status} {text}")));
     }
 
     Ok(())

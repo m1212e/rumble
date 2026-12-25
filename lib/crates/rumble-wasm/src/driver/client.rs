@@ -1,13 +1,15 @@
 //! The database client statements run on: node-postgres, or a `Driver` of the
 //! host.
 
-use js_sys::{Array, Function, Promise, Reflect};
+use js_sys::{Array, Promise, Reflect};
 use toasty_core::stmt::{Type, ValueRecord};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use super::values::{self, Oid};
-use crate::{config, runtime};
+use super::pg_text::Oid;
+use super::{js_err, values};
+use crate::errors::{err, setup_error};
+use crate::{js, runtime};
 
 #[wasm_bindgen(typescript_custom_section)]
 const DRIVER: &str = r#"
@@ -19,6 +21,9 @@ export type Driver = {
     /**
      * Runs one statement. Resolve to the rows as arrays when `returning` is
      * set, else to the number of affected rows.
+     *
+     * Give timestamps as `Date` and bytes as `Uint8Array`: rumble can't tell
+     * their text from other text.
      */
     query(
         sql: string,
@@ -60,10 +65,10 @@ extern "C" {
     pub(crate) type HostDriver;
 
     #[wasm_bindgen(method, structural, catch)]
-    fn query(this: &HostDriver, sql: &str, params: &Array, returning: bool) -> Result<Promise, JsValue>;
+    fn query(this: &HostDriver, sql: &str, params: &Array, returning: bool) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, structural, catch)]
-    fn begin(this: &HostDriver) -> Result<Promise, JsValue>;
+    fn begin(this: &HostDriver) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, structural, catch)]
     fn release(this: &HostDriver, failed: bool) -> Result<(), JsValue>;
@@ -72,10 +77,10 @@ extern "C" {
     pub(crate) type Pg;
 
     #[wasm_bindgen(method, structural, catch)]
-    fn query(this: &Pg, config: &JsValue) -> Result<Promise, JsValue>;
+    fn query(this: &Pg, config: &JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, structural, catch)]
-    fn connect(this: &Pg) -> Result<Promise, JsValue>;
+    fn connect(this: &Pg) -> Result<JsValue, JsValue>;
 
     /// `destroy` closes the connection.
     #[wasm_bindgen(method, structural, catch)]
@@ -84,13 +89,13 @@ extern "C" {
     type PgResult;
 
     #[wasm_bindgen(method, structural, getter)]
-    fn rows(this: &PgResult) -> Array;
+    fn rows(this: &PgResult) -> JsValue;
 
     #[wasm_bindgen(method, structural, getter, js_name = rowCount)]
     fn row_count(this: &PgResult) -> Option<f64>;
 
     #[wasm_bindgen(method, structural, getter)]
-    fn fields(this: &PgResult) -> Array;
+    fn fields(this: &PgResult) -> JsValue;
 
     type PgField;
 
@@ -106,13 +111,8 @@ fn pg_options() -> JsValue {
         static OPTIONS: JsValue = {
             let string = Reflect::get(&js_sys::global(), &"String".into()).unwrap_or_default();
             let parser = Closure::<dyn Fn() -> JsValue>::new(move || string.clone()).into_js_value();
-            let types = js_sys::Object::new();
-            let _ = Reflect::set(&types, &"getTypeParser".into(), &parser);
-
-            let options = js_sys::Object::new();
-            let _ = Reflect::set(&options, &"rowMode".into(), &"array".into());
-            let _ = Reflect::set(&options, &"types".into(), &types);
-            options.into()
+            let types = js::object(&[("getTypeParser", parser)]);
+            js::object(&[("rowMode", "array".into()), ("types", types.into())]).into()
         };
     }
 
@@ -122,10 +122,7 @@ fn pg_options() -> JsValue {
 /// Logs every statement when the host sets `RUMBLE_LOG_SQL`.
 fn log(sql: &str, params: &Array) {
     thread_local! {
-        static ENABLED: bool = config::get(&js_sys::global(), "process")
-            .and_then(|process| config::get(&process, "env"))
-            .and_then(|env| config::text(&env, "RUMBLE_LOG_SQL"))
-            .is_ok_and(|value| value.is_some_and(|v| !v.is_empty()));
+        static ENABLED: bool = js::env("RUMBLE_LOG_SQL").is_some_and(|value| !value.is_empty());
     }
 
     if ENABLED.with(|on| *on) {
@@ -133,26 +130,22 @@ fn log(sql: &str, params: &Array) {
     }
 }
 
-fn method(object: &JsValue, name: &str) -> Option<Function> {
-    config::get(object, name).ok()?.dyn_into().ok()
-}
-
 impl Client {
     /// The client of a drizzle instance, a node-postgres pool or connection,
     /// or a `Driver`.
     pub fn new(db: JsValue) -> Result<Self, JsValue> {
-        // pg's `query` takes three parameters too, but its clients emit events
-        if method(&db, "query").is_some_and(|query| query.length() >= 3) && method(&db, "on").is_none() {
+        // the clients of pg have a `query` too, but they also emit events
+        if js::method(&db, "query").is_some() && js::method(&db, "on").is_none() {
             return Ok(Self::Host(db.unchecked_into()));
         }
 
-        let inner = config::get(&db, "$client")?;
+        let inner = js::get(&db, "$client")?;
         let client = if inner.is_null() || inner.is_undefined() { db } else { inner };
-        if method(&client, "query").is_none() {
-            return Err(config::refused("pass a drizzle instance, a pg Pool/Client or a driver as `db`"));
+        if js::method(&client, "query").is_none() {
+            return Err(setup_error("pass a drizzle instance, a pg Pool/Client or a driver as `db`"));
         }
 
-        let pool = config::get(&client, "totalCount")?.as_f64().is_some() && method(&client, "connect").is_some();
+        let pool = js::get(&client, "totalCount")?.as_f64().is_some() && js::method(&client, "connect").is_some();
         let client = client.unchecked_into();
         Ok(if pool { Self::Pool(client) } else { Self::Connection(client) })
     }
@@ -160,22 +153,23 @@ impl Client {
     /// Whether a transaction gets a connection of its own.
     pub fn has_transactions(&self) -> bool {
         match self {
-            Self::Host(driver) => method(driver, "begin").is_some(),
+            Self::Host(driver) => js::method(driver, "begin").is_some(),
             Self::Pool(_) => true,
             Self::Connection(_) => false,
         }
     }
 
-    /// How many statements may run at once.
+    /// How many statements may run at once: 10 when not said, as in pg.
     pub fn max_connections(&self) -> usize {
         let (object, key) = match self {
             Self::Host(driver) => (driver.into(), "maxConnections"),
-            Self::Pool(pool) => (config::get(pool, "options").unwrap_or_default(), "max"),
+            Self::Pool(pool) => (js::get(pool, "options").unwrap_or_default(), "max"),
             Self::Connection(_) => return 1,
         };
 
-        let max = config::get(&object, key).ok().and_then(|n| n.as_f64());
-        max.map_or(10, |n| (n as usize).max(1))
+        let max = js::get(&object, key).ok().and_then(|n| n.as_f64()).filter(|n| !n.is_nan());
+        // no database serves more; the pool can't count to `Infinity`
+        max.unwrap_or(10.0).clamp(1.0, 1000.0) as usize
     }
 
     /// Asks for the connection of a transaction, see [`Self::connection`].
@@ -189,7 +183,7 @@ impl Client {
             Self::Pool(pg) | Self::Connection(pg) => pg.connect()?,
         };
 
-        Ok(Some(runtime::await_js(begun)))
+        Ok(Some(awaited(&begun)))
     }
 
     /// The client for what [`Self::begin`] resolved to.
@@ -214,14 +208,12 @@ impl Client {
         let answer = match self {
             Self::Host(driver) => driver.query(sql, params, returning)?,
             Self::Pool(pg) | Self::Connection(pg) => {
-                let query = js_sys::Object::assign(&js_sys::Object::new(), pg_options().unchecked_ref());
-                Reflect::set(&query, &"text".into(), &sql.into())?;
-                Reflect::set(&query, &"values".into(), params)?;
-                pg.query(&query)?
+                let query = js::object(&[("text", sql.into()), ("values", params.into())]);
+                pg.query(&js_sys::Object::assign(&query, pg_options().unchecked_ref()))?
             }
         };
 
-        Ok(runtime::await_js(answer))
+        Ok(awaited(&answer))
     }
 
     /// The number of rows a statement without results changed.
@@ -237,20 +229,30 @@ impl Client {
     /// The rows of an answer, with the type of each column where known.
     pub fn rows(&self, answer: &JsValue, types: &[Type]) -> toasty_core::Result<Vec<ValueRecord>> {
         let (rows, oids) = match self {
-            Self::Host(_) => (answer.clone().dyn_into().map_err(super::js_err)?, vec![]),
+            Self::Host(_) => (answer.clone(), vec![]),
             Self::Pool(_) | Self::Connection(_) => {
                 let result: &PgResult = answer.unchecked_ref();
-                let oids = result.fields().iter().map(|f| f.unchecked_into::<PgField>().oid()).collect();
-                (result.rows(), oids)
+                let fields = list(result.fields())?;
+                (result.rows(), fields.iter().map(|f| f.unchecked_into::<PgField>().oid()).collect())
             }
         };
 
-        rows.iter()
+        list(rows)?
+            .iter()
             .map(|row| {
-                let row: Array = row.dyn_into().map_err(super::js_err)?;
                 let cell = |(i, value)| values::cell(value, types.get(i), oids.get(i).copied().unwrap_or_default());
-                Ok(ValueRecord::from_vec(row.iter().enumerate().map(cell).collect::<Result<_, _>>()?))
+                Ok(ValueRecord::from_vec(list(row)?.iter().enumerate().map(cell).collect::<Result<_, _>>()?))
             })
             .collect()
     }
+}
+
+/// Waits for what a client returned: a promise, or right away the answer.
+fn awaited(answer: &JsValue) -> JsFuture {
+    runtime::await_js(Promise::resolve(answer))
+}
+
+fn list(value: JsValue) -> toasty_core::Result<Array> {
+    let wrong = |value| err(format!("the database client has to return rows as arrays, got {}", js::json_text(&value)));
+    value.dyn_into().map_err(|value| js_err(wrong(value)))
 }

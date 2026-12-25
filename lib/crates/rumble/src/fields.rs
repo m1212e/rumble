@@ -1,221 +1,292 @@
-//! Rust types as GraphQL types, for typed custom fields.
-//!
-//! Resolver arguments implement [`Args`] and return values [`OutputType`],
-//! so a field's GraphQL signature comes from its resolver:
-//!
-//! ```ignore
-//! #[derive(rumble::Args)]
-//! struct Greet { name: String, times: Option<i32> }
-//!
-//! /// A greeting.
-//! #[derive(rumble::Output)]
-//! struct Greeting { text: String, loud: bool }
-//!
-//! // greet(name: String!, times: Int): Greeting!
-//! b.query_field("greet").resolve(|r: rumble::Resolve<Me, Greet>| async move {
-//!     Ok(Greeting { text: format!("hi {}", r.args.name), loud: false })
-//! });
-//! ```
-//!
-//! `String`, `bool`, `i32` (`Int`), `i64` (`BigInt`), `f64` (`Float`),
-//! [`Id`] (`ID`), `serde_json::Value` (`JSON`), `Option<T>` (nullable) and
-//! `Vec<T>` (lists) are built in; `#[derive(rumble::Input)]` makes input
-//! objects, `#[derive(rumble::Enum)]` enums. Without arguments use `()`; for hand-written signatures
-//! (`.arg(...)`, `.returns(...)`) use [`Raw`].
+//! Your own query, mutation, subscription and object fields.
 
-use serde_json::Value as Json;
+use std::marker::PhantomData;
+use std::sync::Arc;
 
-use crate::Error;
-use crate::types::Types;
+use futures_util::{Stream, StreamExt, stream};
+use rumble_core::loader::Row;
+use rumble_core::{Builder, CustomField, Output, ResolveParams, Resolver, Subscriber, SubscriptionDef};
+use toasty::schema::Model;
 
-/// A type custom fields can return.
-pub trait OutputType {
-    /// The GraphQL type, e.g. `String!`.
-    fn type_ref() -> String;
+use crate::output::IntoOutput;
+use crate::rows::load_row;
+use crate::{Args, Error, Resolve, Rumble, Session, context};
 
-    /// Adds the object types it needs.
-    fn register(_types: &mut Types) {}
-
-    fn into_json(self) -> Result<Json, Error>;
-}
-
-/// A type arguments can have.
-pub trait InputType: Sized {
-    fn type_ref() -> String;
-
-    /// Adds the input types it needs.
-    fn register(_types: &mut Types) {}
-
-    fn from_json(value: Json) -> Result<Self, Error>;
-}
-
-/// A custom field's arguments.
-pub trait Args: Sized {
-    /// Name and GraphQL type of each argument.
-    fn args() -> Vec<(String, String)>;
-
-    /// Name and description of the arguments that have one.
-    fn arg_descriptions() -> Vec<(String, String)> {
-        Vec::new()
+impl Rumble {
+    /// Adds a query field.
+    ///
+    /// ```ignore
+    /// r.query_field("hello").resolve(|_: Resolve<Me>| async { Ok("hi".to_string()) });
+    /// ```
+    pub fn query_field(&self, name: &str) -> FieldBuilder<'_, QueryField> {
+        FieldBuilder::new(self, Place::Query, name)
     }
 
-    fn register(_types: &mut Types) {}
-    fn from_args(value: Json) -> Result<Self, Error>;
-}
+    /// Adds a mutation field.
+    ///
+    /// ```ignore
+    /// r.mutation_field("archive").resolve(|r: Resolve<Me, ArchiveArgs>| async move { ... });
+    /// ```
+    pub fn mutation_field(&self, name: &str) -> FieldBuilder<'_, MutationField> {
+        FieldBuilder::new(self, Place::Mutation, name)
+    }
 
-/// A GraphQL `ID`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct Id(pub String);
-
-impl std::fmt::Display for Id {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+    /// Adds a subscription field with its own stream of events.
+    pub fn subscription_field(&self, name: &str) -> SubscriptionBuilder<'_> {
+        self.configure("subscription_field()", |_| ());
+        SubscriptionBuilder(FieldBuilder::new(self, Place::Query, name))
     }
 }
 
-impl From<String> for Id {
-    fn from(s: String) -> Self {
-        Id(s)
-    }
+/// Where a field lives, and what its resolver gets as `parent`.
+pub trait FieldKind: 'static {
+    /// The `parent` of the resolver: the row on object fields, `()` elsewhere.
+    type Parent: Send + 'static;
+
+    #[doc(hidden)]
+    fn parent(session: &Session, row: Option<&Row>) -> Result<Self::Parent, Error>;
 }
 
-impl From<&str> for Id {
-    fn from(s: &str) -> Self {
-        Id(s.into())
-    }
-}
+/// A field of the query type.
+pub struct QueryField;
 
-/// Untyped arguments or results: the JSON as is, with the signature given by
-/// `.arg(...)` and `.returns(...)`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Raw(pub Json);
+/// A field of the mutation type.
+pub struct MutationField;
 
-impl Raw {
-    /// Reads the arguments into any `Deserialize` type.
-    pub fn parse<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
-        serde_json::from_value(self.0).map_err(|e| Error::new(format!("invalid arguments: {e}")))
-    }
-}
+/// A field of the object type of `M`.
+pub struct ObjectField<M>(PhantomData<fn() -> M>);
 
-impl Args for Raw {
-    fn args() -> Vec<(String, String)> {
-        vec![]
-    }
+impl FieldKind for QueryField {
+    type Parent = ();
 
-    fn from_args(value: Json) -> Result<Self, Error> {
-        Ok(Raw(value))
-    }
-}
-
-impl OutputType for Raw {
-    fn type_ref() -> String {
-        "JSON!".into()
-    }
-
-    fn into_json(self) -> Result<Json, Error> {
-        Ok(self.0)
-    }
-}
-
-impl Args for () {
-    fn args() -> Vec<(String, String)> {
-        vec![]
-    }
-
-    fn from_args(_: Json) -> Result<Self, Error> {
+    fn parent(_: &Session, _: Option<&Row>) -> Result<(), Error> {
         Ok(())
     }
 }
 
-macro_rules! scalar {
-    ($($ty:ty => $name:literal),* $(,)?) => {$(
-        impl OutputType for $ty {
-            fn type_ref() -> String {
-                concat!($name, "!").into()
-            }
-            fn into_json(self) -> Result<Json, Error> {
-                serde_json::to_value(self).map_err(|e| Error::internal(e.to_string()))
-            }
+impl FieldKind for MutationField {
+    type Parent = ();
+
+    fn parent(_: &Session, _: Option<&Row>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl<M: Model + Send + 'static> FieldKind for ObjectField<M> {
+    type Parent = M;
+
+    fn parent(session: &Session, row: Option<&Row>) -> Result<M, Error> {
+        let row = row.ok_or_else(|| Error::internal("an object field resolved without its row"))?;
+        load_row::<M>(session.meta(), row)
+    }
+}
+
+pub(crate) enum Place {
+    Query,
+    Mutation,
+    Object(usize),
+}
+
+impl Place {
+    fn what(&self) -> &'static str {
+        match self {
+            Place::Query => "query_field()",
+            Place::Mutation => "mutation_field()",
+            Place::Object(_) => "field()",
         }
-        impl InputType for $ty {
-            fn type_ref() -> String {
-                concat!($name, "!").into()
-            }
-            fn from_json(value: Json) -> Result<Self, Error> {
-                serde_json::from_value(value).map_err(|e| Error::new(e.to_string()))
-            }
+    }
+}
+
+/// A custom field; finish it with [`resolve`](Self::resolve). Its arguments
+/// and GraphQL type come from the resolver's types.
+pub struct FieldBuilder<'r, K> {
+    r: &'r Rumble,
+    place: Place,
+    name: String,
+    output: Option<Output>,
+    args: Vec<(String, String)>,
+    description: Option<String>,
+    mcp: bool,
+    _kind: PhantomData<fn() -> K>,
+}
+
+impl FieldBuilder<'_, MutationField> {
+    /// Offers this mutation to AI agents as an MCP tool.
+    ///
+    /// ```ignore
+    /// r.mutation_field("deleteOwnPosts").mcp().resolve(...);
+    /// ```
+    pub fn mcp(mut self) -> Self {
+        self.mcp = true;
+        self
+    }
+}
+
+impl<'r, K: FieldKind> FieldBuilder<'r, K> {
+    pub(crate) fn new(r: &'r Rumble, place: Place, name: &str) -> Self {
+        r.configure(place.what(), |_| ());
+
+        Self {
+            r,
+            place,
+            name: name.into(),
+            output: None,
+            args: vec![],
+            description: None,
+            mcp: false,
+            _kind: PhantomData,
         }
-    )*};
+    }
+
+    /// Adds an argument by its GraphQL type, for [`Raw`](crate::Raw)
+    /// arguments.
+    ///
+    /// ```ignore
+    /// r.query_field("post").arg("id", "ID!").resolve(|r: Resolve<Me, Raw>| ...);
+    /// ```
+    pub fn arg(mut self, name: &str, ty: &str) -> Self {
+        self.args.push((name.into(), ty.into()));
+        self
+    }
+
+    /// Describes the field in the schema.
+    pub fn description(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Sets the GraphQL type by name instead of the resolver's type, for
+    /// [`Raw`](crate::Raw) results.
+    ///
+    /// ```ignore
+    /// r.query_field("ids").returns("[Int!]!").resolve(|_: Resolve<Me>| async { Ok(Raw(json!([1]))) });
+    /// ```
+    pub fn returns(mut self, ty: &str) -> Self {
+        self.output = Some(Output::Type(ty.into()));
+        self
+    }
+
+    /// Resolves the field. The resolver gets a [`Resolve`] and returns the
+    /// field's value; returning `Post`, `Option<Post>` or `Vec<Post>` makes
+    /// a field of those rows, read through the caller's abilities.
+    ///
+    /// ```ignore
+    /// r.query_field("postsOfAuthor").resolve(|r: Resolve<Me, AuthorArgs>| async move {
+    ///     r.guarded.find_many(Post::filter_by_author_id(r.args.author_id)).await
+    /// });
+    /// ```
+    pub fn resolve<C, A, O, OK, Fut>(self, f: impl Fn(Resolve<C, A, K::Parent>) -> Fut + Send + Sync + 'static)
+    where
+        C: Send + Sync + 'static,
+        A: Args + Send + 'static,
+        O: IntoOutput<OK>,
+        Fut: Future<Output = Result<O, Error>> + Send + 'static,
+    {
+        let f = Arc::new(f);
+        let resolve: Resolver = Arc::new(move |p: ResolveParams| {
+            let f = f.clone();
+
+            Box::pin(async move {
+                let parent = K::parent(&p.session, p.row.as_deref())?;
+                f(resolve_with(p, parent)?).await?.into_json()
+            })
+        });
+
+        let Self { r, place, name, output, args, description, mcp, .. } = self;
+        r.configure(place.what(), move |b| {
+            let (output, args) = signature::<A, O, OK>(b, output, args);
+            let arg_descriptions = A::arg_descriptions();
+            let field = CustomField { name, output, args, arg_descriptions, description, resolve, mcp };
+
+            match place {
+                Place::Query => b.schema.query_fields.push(field),
+                Place::Mutation => b.schema.mutation_fields.push(field),
+                Place::Object(i) => b.schema.objects[i].fields.push(field),
+            }
+        });
+    }
 }
 
-scalar! {
-    String => "String",
-    bool => "Boolean",
-    i32 => "Int",
-    i64 => "BigInt",
-    f64 => "Float",
-    Id => "ID",
-    Json => "JSON",
-}
+/// The type and arguments of a field: those set by hand first, the rest from
+/// the resolver's types, which are registered.
+fn signature<A: Args, O: IntoOutput<OK>, OK>(
+    b: &mut Builder,
+    output: Option<Output>,
+    mut args: Vec<(String, String)>,
+) -> (Output, Vec<(String, String)>) {
+    let output = output.unwrap_or_else(|| O::output(&mut b.schema.types));
+    A::register(&mut b.schema.types);
 
-impl<T: OutputType> OutputType for Option<T> {
-    fn type_ref() -> String {
-        T::type_ref().trim_end_matches('!').to_string()
-    }
-
-    fn register(types: &mut Types) {
-        T::register(types)
-    }
-
-    fn into_json(self) -> Result<Json, Error> {
-        self.map_or(Ok(Json::Null), T::into_json)
-    }
-}
-
-impl<T: InputType> InputType for Option<T> {
-    fn type_ref() -> String {
-        T::type_ref().trim_end_matches('!').to_string()
-    }
-
-    fn register(types: &mut Types) {
-        T::register(types)
-    }
-
-    fn from_json(value: Json) -> Result<Self, Error> {
-        if value.is_null() { Ok(None) } else { T::from_json(value).map(Some) }
-    }
-}
-
-impl<T: OutputType> OutputType for Vec<T> {
-    fn type_ref() -> String {
-        format!("[{}]!", T::type_ref())
-    }
-
-    fn register(types: &mut Types) {
-        T::register(types)
-    }
-
-    fn into_json(self) -> Result<Json, Error> {
-        self.into_iter().map(T::into_json).collect::<Result<_, _>>().map(Json::Array)
-    }
-}
-
-impl<T: InputType> InputType for Vec<T> {
-    fn type_ref() -> String {
-        format!("[{}]!", T::type_ref())
-    }
-
-    fn register(types: &mut Types) {
-        T::register(types)
-    }
-
-    fn from_json(value: Json) -> Result<Self, Error> {
-        match value {
-            Json::Array(items) => items.into_iter().map(T::from_json).collect(),
-            Json::Null => Err(Error::new("expected a list")),
-            // GraphQL coerces a single value to a list
-            other => Ok(vec![T::from_json(other)?]),
+    for (name, ty) in A::args() {
+        if !args.iter().any(|(n, _)| *n == name) {
+            args.push((name, ty));
         }
+    }
+
+    (output, args)
+}
+
+/// What a resolver gets for a request.
+fn resolve_with<C, A, P>(params: ResolveParams, parent: P) -> Result<Resolve<C, A, P>, Error>
+where
+    C: Send + Sync + 'static,
+    A: Args,
+{
+    let context = context::downcast::<C>(params.session.ctx())?;
+    let args = A::from_args(params.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
+
+    Ok(Resolve::new(context, args, parent, params.session))
+}
+
+/// A custom subscription field; finish it with [`stream`](Self::stream).
+/// Arguments and type come from the stream's types.
+pub struct SubscriptionBuilder<'r>(FieldBuilder<'r, QueryField>);
+
+impl SubscriptionBuilder<'_> {
+    /// Adds an argument by its GraphQL type, for [`Raw`](crate::Raw)
+    /// arguments.
+    pub fn arg(self, name: &str, ty: &str) -> Self {
+        Self(self.0.arg(name, ty))
+    }
+
+    /// Describes the field in the schema.
+    pub fn description(self, text: &str) -> Self {
+        Self(self.0.description(text))
+    }
+
+    /// Sets the GraphQL type by name, for [`Raw`](crate::Raw) events.
+    pub fn returns(self, ty: &str) -> Self {
+        Self(self.0.returns(ty))
+    }
+
+    /// Streams the field's events. Rows of a model are read through the
+    /// caller's abilities as they are at each event; an error ends the
+    /// subscription.
+    ///
+    /// ```ignore
+    /// r.subscription_field("ticks").stream(|_: Resolve<Me>| {
+    ///     futures_util::stream::iter([Ok(1), Ok(2)])
+    /// });
+    /// ```
+    pub fn stream<C, A, O, OK, S>(self, f: impl Fn(Resolve<C, A>) -> S + Send + Sync + 'static)
+    where
+        C: Send + Sync + 'static,
+        A: Args + Send + 'static,
+        O: IntoOutput<OK>,
+        S: Stream<Item = Result<O, Error>> + Send + 'static,
+    {
+        let f = Arc::new(f);
+        let subscribe: Subscriber = Arc::new(move |p: ResolveParams| match resolve_with(p, ()) {
+            Ok(resolve) => f(resolve).map(|event| event.and_then(O::into_json)).boxed(),
+            Err(e) => stream::once(async move { Err(e) }).boxed(),
+        });
+
+        let FieldBuilder { r, name, output, args, description, .. } = self.0;
+        r.configure("subscription_field()", move |b| {
+            let (output, args) = signature::<A, O, OK>(b, output, args);
+            let arg_descriptions = A::arg_descriptions();
+            let field = SubscriptionDef { name, output, args, arg_descriptions, description, subscribe };
+            b.schema.subscription_fields.push(field);
+        });
     }
 }

@@ -1,0 +1,114 @@
+//! The options `otel` and `logger`.
+
+use serde::Deserialize;
+use tsify::Tsify;
+use wasm_bindgen::prelude::*;
+
+use super::otel::Tracer;
+use crate::js::Js;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TYPES: &str = r#"
+/**
+ * A logger rumble writes one line per operation to. pino fits as is.
+ */
+export type RumbleLogger = {
+    info(fields: Record<string, unknown>, message: string): void;
+    error(fields: Record<string, unknown>, message: string): void;
+};
+
+/**
+ * Records operation variables. Pass a function to redact them. If it throws,
+ * the variables are left out and `onError` gets the error.
+ *
+ * @example
+ * ```ts
+ * const r = await rumble({
+ *   db,
+ *   logger: { logger, includeVariables: ({ password, ...rest }) => rest },
+ * });
+ * ```
+ */
+export type IncludeVariables =
+    | boolean
+    | ((variables: Record<string, unknown>) => Record<string, unknown> | undefined);
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(is_type_of = JsValue::is_object)]
+    pub type Logger;
+
+    #[wasm_bindgen(method, catch)]
+    pub(super) fn info(this: &Logger, fields: &JsValue, message: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    pub(super) fn error(this: &Logger, fields: &JsValue, message: &str) -> Result<(), JsValue>;
+}
+
+/// Traces every operation with OpenTelemetry.
+///
+/// @example
+/// ```ts
+/// const r = await rumble({ db, otel: { tracer: trace.getTracer("api") } });
+/// ```
+#[derive(Deserialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct OtelOptions {
+    /// Turns tracing on or off without removing the options.
+    ///
+    /// @default true
+    #[tsify(optional)]
+    pub enabled: Option<bool>,
+
+    /// The tracer to use. Leave it out to use the global tracer provider.
+    #[tsify(optional, type = "import('@opentelemetry/api').Tracer")]
+    pub tracer: Option<Js<Tracer>>,
+
+    /// Adds the GraphQL document to each span. Turn it off if documents may
+    /// hold user data.
+    ///
+    /// @default true
+    #[tsify(optional)]
+    pub include_document: Option<bool>,
+
+    /// Adds the operation variables to each span. Pass a function to redact
+    /// them.
+    ///
+    /// @default true
+    #[tsify(optional, type = "IncludeVariables")]
+    pub include_variables: Option<Js<JsValue>>,
+}
+
+/// Logs one line per finished operation.
+///
+/// @example
+/// ```ts
+/// const r = await rumble({ db, logger: { logger: pino() } });
+/// ```
+#[derive(Deserialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggerOptions {
+    /// Turns logging on or off without removing the options.
+    ///
+    /// @default true
+    #[tsify(optional)]
+    pub enabled: Option<bool>,
+
+    /// The logger to write to.
+    #[tsify(type = "RumbleLogger")]
+    pub logger: Js<Logger>,
+
+    /// Adds the trace id to each line, so logs and traces link up. Needs `otel`.
+    ///
+    /// @default true
+    #[tsify(optional)]
+    pub inject_trace_id: Option<bool>,
+
+    /// Adds the operation variables to each line. Pass a function to redact
+    /// them.
+    ///
+    /// @default true
+    #[tsify(optional, type = "IncludeVariables")]
+    pub include_variables: Option<Js<JsValue>>,
+}

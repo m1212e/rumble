@@ -1,14 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["lib/crates/*"]
+members = ["lib/crates/*", "example/rust"]
 
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
 version = "0.0.0"
+repository = "https://github.com/m1212e/rumble"
 publish = false
 
 [workspace.dependencies]
+rumble-core = { path = "lib/crates/rumble-core", version = "0.0.0" }
+rumble-derive = { path = "lib/crates/rumble-derive", version = "0.0.0" }
 toasty = { version = "0.12.0", default-features = false }
 toasty-core = "0.12.0"
 toasty-sql = "0.12.0"
@@ -17,6 +20,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.50", default-features = false, features = ["rt", "sync", "macros"] }
 async-trait = "0.1"
+async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 [profile.release]
 opt-level = "s"

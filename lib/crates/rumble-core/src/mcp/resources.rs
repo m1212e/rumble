@@ -1,0 +1,158 @@
+//! Rows as resources (`rumble://post/{id}`), read and followed by agents.
+
+use async_graphql::{Request, Response, Variables};
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
+use rmcp::model::{
+    CacheScope, ErrorCode, NotificationMetaObject, ReadResourceRequestParams, ReadResourceResult, RequestId,
+    ResourceContents, ResourceTemplate, ResourceUpdatedNotification, ResourceUpdatedNotificationParam,
+    ServerJsonRpcMessage, SubscriptionFilter, SubscriptionsAcknowledgedNotification,
+    SubscriptionsAcknowledgedNotificationParams, SubscriptionsListenRequestParams, SubscriptionsListenResult,
+};
+use serde_json::{Map, Value as Json};
+
+use super::McpConfig;
+use super::protocol::{Call, Fail, to_json};
+use crate::http::url::decode;
+use crate::http::{HttpResponse, error_code};
+use crate::rest::{Kind, Route, named};
+use crate::session::Refresh;
+use crate::{Ctx, Engine};
+
+/// Resources one `subscriptions/listen` request may follow.
+const MAX_LISTENED: usize = 100;
+
+/// The scheme of resource URIs.
+const SCHEME: &str = "rumble://";
+
+impl Engine {
+    /// Single-row queries (with keys in their path), offered as resources.
+    fn resource_routes(&self) -> impl Iterator<Item = &Route> {
+        self.routes
+            .iter()
+            .filter(|r| r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty)))
+    }
+
+    pub(super) fn resource_templates(&self) -> Vec<ResourceTemplate> {
+        self.resource_routes()
+            .map(|r| {
+                let keys: Vec<String> = r.path_args.iter().map(|a| format!("{{{a}}}")).collect();
+                let description = r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty)));
+
+                ResourceTemplate::new(format!("{SCHEME}{}/{}", r.field, keys.join("/")), &r.field)
+                    .with_description(description)
+                    .with_mime_type("application/json")
+            })
+            .collect()
+    }
+
+    /// The route and arguments a resource URI names.
+    fn resource(&self, uri: &str) -> Option<(&Route, Map<String, Json>)> {
+        let (field, keys) = uri.strip_prefix(SCHEME)?.split_once('/')?;
+        let route = self.resource_routes().find(|r| r.field == field)?;
+        let values: Vec<String> = keys.split('/').map(decode).collect();
+        if values.len() != route.path_args.len() {
+            return None;
+        }
+
+        let args = route.path_args.iter().cloned().zip(values.into_iter().map(Json::String)).collect();
+        Some((route, args))
+    }
+
+    pub(super) async fn read_resource(
+        &self,
+        config: &McpConfig,
+        params: ReadResourceRequestParams,
+        context: Refresh,
+    ) -> Result<ReadResourceResult, Fail> {
+        let uri = params.uri.as_str();
+        let not_found = || Fail::new(200, ErrorCode::INVALID_PARAMS, format!("Resource not found: {uri}"));
+        let (route, args) = self.resource(uri).ok_or_else(not_found)?;
+        let ctx = self.mcp_context(&context).await?;
+        let (value, errors) = self.read_route(config, route, args, ctx).await;
+        if value.is_null() {
+            let failed = errors.iter().find(|e| error_code(e) != Some(crate::ErrorCode::NotFound.name()));
+            return Err(match failed {
+                Some(e) => Fail::new(200, ErrorCode::INTERNAL_ERROR, e.message.clone()),
+                None => not_found(),
+            });
+        }
+
+        let contents = ResourceContents::text(value.to_string(), uri).with_mime_type("application/json");
+        Ok(ReadResourceResult::new(vec![contents]).with_ttl_ms(0).with_cache_scope(CacheScope::Private))
+    }
+
+    /// `subscriptions/listen`: acknowledges the resources it can follow,
+    /// then streams `notifications/resources/updated` for each change, as
+    /// server-sent events, until the client goes away or the query subscriptions
+    /// end (e.g. at the subscription lifetime).
+    pub(super) async fn listen(
+        &self,
+        config: &McpConfig,
+        id: &RequestId,
+        call: &Call<'_>,
+        context: Refresh,
+    ) -> Result<HttpResponse, Fail> {
+        let asked = call.params::<SubscriptionsListenRequestParams>()?.notifications.resource_subscriptions;
+        let asked = asked.unwrap_or_default();
+        if asked.len() > MAX_LISTENED {
+            return Err(Fail::new(
+                400,
+                ErrorCode::INVALID_PARAMS,
+                format!("listen to at most {MAX_LISTENED} resources per request (each is a query subscription)"),
+            ));
+        }
+
+        let followed: Vec<String> = asked.into_iter().filter(|u| self.resource(u).is_some()).collect();
+        let ctx = self.mcp_context(&context).await?;
+        let mut tag = NotificationMetaObject::new();
+        tag.set_subscription_id(id.clone());
+
+        let mut accepted = SubscriptionFilter::new();
+        accepted.resource_subscriptions = Some(followed.clone());
+
+        let ack = SubscriptionsAcknowledgedNotificationParams::new(accepted).with_meta(tag.clone());
+        let ack = ServerJsonRpcMessage::notification(SubscriptionsAcknowledgedNotification::new(ack).into());
+        let updates = followed.into_iter().map(|uri| self.resource_updates(config, uri, &tag, &ctx, &context));
+        let closed = ServerJsonRpcMessage::response(SubscriptionsListenResult::complete(id.clone()).into(), id.clone());
+        let messages = stream::once(async move { ack })
+            .chain(stream::select_all(updates))
+            .chain(stream::once(async move { closed }));
+
+        Ok(HttpResponse::event_stream(messages.map(|message| format!("data: {}\n\n", to_json(&message)).into_bytes())))
+    }
+
+    /// A notification for each change of a resource, tagged with the
+    /// subscription they belong to.
+    fn resource_updates(
+        &self,
+        config: &McpConfig,
+        uri: String,
+        tag: &NotificationMetaObject,
+        ctx: &Ctx,
+        context: &Refresh,
+    ) -> BoxStream<'static, ServerJsonRpcMessage> {
+        let Some((route, args)) = self.resource(&uri) else { return stream::empty().boxed() };
+        let query = self.route_operation(config, route, &args).replacen("query", "subscription", 1);
+        let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
+        let mut params = ResourceUpdatedNotificationParam::new(&uri);
+        params.meta = Some(tag.clone());
+
+        // the first result is the row as it is now: only later ones are updates
+        let session = self.session_refreshing(ctx.clone(), "mcp", context.clone());
+        let results = self.execute_stream(session, request).skip(1);
+        let updated = move |response: Response| {
+            let notification = ResourceUpdatedNotification::new(params.clone());
+            is_update(&response).then(|| ServerJsonRpcMessage::notification(notification.into()))
+        };
+
+        results.filter_map(move |response| std::future::ready(updated(response))).boxed()
+    }
+}
+
+/// Whether a result says something about the row: it changed or is gone. Other
+/// failures, such as a caller who lost their rights, only end the subscription.
+fn is_update(response: &Response) -> bool {
+    let not_found = Some(crate::ErrorCode::NotFound.name());
+    response.data != async_graphql::Value::Null || response.errors.iter().any(|e| error_code(e) == not_found)
+}

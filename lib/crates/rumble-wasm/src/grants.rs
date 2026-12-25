@@ -2,9 +2,15 @@
 //! a filter, or `{ where, columns, limit }`. A value that is none of these is
 //! refused, so a mistake never grants more than intended.
 
-use super::config::{get, json_text};
-use super::*;
+use js_sys::{Array, Function};
+use rumble_core::{Grant, Outcome};
+use wasm_bindgen::prelude::*;
+
+use crate::errors::err;
+use crate::filters::Filter;
+use crate::js::{self, get, json_text};
 use crate::setup::Schema;
+use crate::where_object;
 
 /// The answer of a dynamic rule. `null` and `undefined` grant nothing.
 pub(crate) fn outcome(schema: Schema<'_>, table: &str, answer: &JsValue, fields: &JsValue) -> Result<Outcome, JsValue> {
@@ -27,8 +33,8 @@ pub(crate) fn grant(schema: Schema<'_>, table: &str, value: &JsValue, fields: &J
     }
 
     if !value.is_object() || Array::is_array(value) {
-        return Err(err(format!(
-            "rumble: an ability of \"{table}\" needs a filter or `{{ where, columns, limit }}`, got {}",
+        return Err(rule_error(format!(
+            "an ability of \"{table}\" needs a filter or `{{ where, columns, limit }}`, got {}",
             json_text(value)
         )));
     }
@@ -52,28 +58,28 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
         return Ok(None);
     }
 
-    let refused = || {
-        err(format!(
-            "rumble: `columns` in an ability of \"{table}\" needs a list of names or a map of booleans, got {}",
+    let wrong = || {
+        rule_error(format!(
+            "`columns` in an ability of \"{table}\" needs a list of names or a map of booleans, got {}",
             json_text(value)
         ))
     };
 
     if let Some(names) = value.dyn_ref::<Array>() {
-        return names.iter().map(|name| name.as_string().ok_or_else(refused)).collect::<Result<_, _>>().map(Some);
+        return names.iter().map(|name| name.as_string().ok_or_else(wrong)).collect::<Result<_, _>>().map(Some);
     }
 
     if !value.is_object() {
-        return Err(refused());
+        return Err(wrong());
     }
 
     let (mut shown, mut hidden) = (Vec::new(), Vec::new());
-    for (name, flag) in config::entries(value) {
+    for (name, flag) in js::entries(value) {
         if flag.is_undefined() {
             continue;
         }
 
-        if flag.as_bool().ok_or_else(refused)? { shown.push(name) } else { hidden.push(name) }
+        if flag.as_bool().ok_or_else(wrong)? { shown.push(name) } else { hidden.push(name) }
     }
 
     if !shown.is_empty() || hidden.is_empty() {
@@ -90,6 +96,12 @@ fn limit(table: &str, value: &JsValue) -> Result<Option<i64>, JsValue> {
     }
 
     value.as_f64().map(|limit| Some(limit as i64)).ok_or_else(|| {
-        err(format!("rumble: `limit` in an ability of \"{table}\" needs a number, got {}", json_text(value)))
+        rule_error(format!("`limit` in an ability of \"{table}\" needs a number, got {}", json_text(value)))
     })
+}
+
+/// A mistake in a rule. No `RumbleError`: a client whose request ran into it
+/// must not learn about the rules.
+fn rule_error(message: String) -> JsValue {
+    err(format!("rumble: {message}"))
 }

@@ -118,12 +118,15 @@ export async function rumble<
    * `config` as the engine calls it; resolvers get their parameters by name.
    *
    * Runs for every row. It is no `async` function, so the engine only waits
-   * for resolvers that return a promise.
+   * for resolvers that return a promise. A missing `resolve` stays missing,
+   * so the engine refuses the field.
    */
   const field = (config: any) => ({
     ...config,
-    resolve: (parent: unknown, args: unknown, context: Ctx, session: Session) =>
-      config.resolve({ ...requestTools(session), parent, args, context }),
+    resolve:
+      config.resolve &&
+      ((parent: unknown, args: unknown, context: Ctx, session: Session) =>
+        config.resolve({ ...requestTools(session), parent, args, context })),
   });
 
   let engine: Engine | undefined;
@@ -266,13 +269,15 @@ export async function rumble<
     subscriptionField: ((name, config) =>
       setup.subscriptionField(name, {
         ...config,
-        subscribe: (
-          args: any,
-          context: Ctx,
-          session: Session,
-          signal: AbortSignal,
-        ) =>
-          config.subscribe({ ...requestTools(session), args, context, signal }),
+        subscribe:
+          config.subscribe &&
+          ((args: any, context: Ctx, session: Session, signal: AbortSignal) =>
+            config.subscribe({
+              ...requestTools(session),
+              args,
+              context,
+              signal,
+            })),
       })) as AddSubscriptionField<App>,
 
     ...({

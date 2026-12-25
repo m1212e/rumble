@@ -1,12 +1,18 @@
 //! The `pubsub` option: a JS object that carries changes between instances.
 //! The engine batches, packs and filters the messages itself.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-use rumble::pubsub::{Deliver, Listening, PubSubBackend};
+use js_sys::{Function, Promise};
+use rumble_core::Error;
+use rumble_core::pubsub::{Deliver, Listening, PubSubBackend};
+use send_wrapper::SendWrapper;
 use tokio::sync::oneshot;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
-use super::*;
+use crate::js::Js;
+use crate::{host, runtime};
 
 #[wasm_bindgen(typescript_custom_section)]
 const PUBSUB: &str = r#"
@@ -62,14 +68,14 @@ impl JsPubSub {
         self.closed.set(true);
         let stop = self.stop.borrow().clone();
 
-        wasm_bindgen_futures::future_to_promise(async move {
+        future_to_promise(async move {
             if let Some(stop) = stop
                 // a failed subscribe was reported already
-                && let Ok(stop) = wasm_bindgen_futures::JsFuture::from(stop).await
+                && let Ok(stop) = JsFuture::from(stop).await
                 && let Ok(stop) = stop.dyn_into::<Function>()
             {
                 let stopped = Promise::resolve(&stop.call0(&JsValue::UNDEFINED)?);
-                wasm_bindgen_futures::JsFuture::from(stopped).await?;
+                JsFuture::from(stopped).await?;
             }
 
             Ok(JsValue::UNDEFINED)
@@ -87,7 +93,7 @@ impl PubSubBackend for JsPubSub {
         .await
     }
 
-    async fn publish(&self, message: String) -> Result<(), rumble::Error> {
+    async fn publish(&self, message: String) -> Result<(), Error> {
         SendWrapper::new(async {
             // a broker may take long to answer: not work the pump waits on
             let sent = match self.pubsub.publish(&message) {
@@ -100,7 +106,7 @@ impl PubSubBackend for JsPubSub {
         .await
     }
 
-    async fn subscribe(&self, deliver: Deliver) -> Result<Listening, rumble::Error> {
+    async fn subscribe(&self, deliver: Deliver) -> Result<Listening, Error> {
         SendWrapper::new(async {
             if self.closed.get() {
                 let closed: Listening = Box::pin(async { Ok(()) });
@@ -141,7 +147,7 @@ impl PubSubBackend for JsPubSub {
     }
 }
 
-fn failed(what: &str, e: &JsValue) -> rumble::Error {
+fn failed(what: &str, e: &JsValue) -> Error {
     let e = host::js_text(e).unwrap_or_else(|_| format!("{e:?}"));
-    rumble::Error::new(format!("pubsub {what} failed: {e}"))
+    Error::new(format!("pubsub {what} failed: {e}"))
 }

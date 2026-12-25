@@ -1,0 +1,80 @@
+//! What resolvers get.
+
+use std::sync::Arc;
+
+use crate::{Error, Guarded, Session};
+
+/// What a resolver gets.
+///
+/// ```ignore
+/// r.query_field("mine").resolve(|r: Resolve<Me>| async move {
+///     r.guarded.find_many(Post::filter_by_author_id(r.context.user_id)).await
+/// });
+/// ```
+pub struct Resolve<C, A = (), P = ()> {
+    /// The request context.
+    pub context: Arc<C>,
+
+    /// The arguments.
+    pub args: A,
+
+    /// The row of the object the field is on (`()` on queries and mutations).
+    pub parent: P,
+
+    /// Typed reads and writes, guarded by the caller's abilities.
+    pub guarded: Guarded,
+
+    /// The engine's request, the low-level way to read and write.
+    pub session: Arc<Session>,
+}
+
+impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
+    pub(crate) fn new(context: Arc<C>, args: A, parent: P, session: Arc<Session>) -> Self {
+        Self { context, args, parent, guarded: Guarded::new(session.clone()), session }
+    }
+
+    /// Runs `f` in a transaction: rumble's reads and writes through `tx.guarded`
+    /// and your own Toasty queries on `tx.toasty` share it. An `Err` rolls
+    /// back, `Ok` commits.
+    ///
+    /// ```ignore
+    /// r.transaction(|tx| async move {
+    ///     tx.guarded.delete(Post::filter_by_author_id(tx.context.user_id)).await
+    /// })
+    /// .await
+    /// ```
+    pub async fn transaction<T, F, Fut>(&self, f: F) -> Result<T, Error>
+    where
+        F: FnOnce(Tx<C>) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        let tx = self.session.begin().await?;
+        let tools = Tx { context: self.context.clone(), guarded: Guarded::new(tx.session().clone()), toasty: tx.db() };
+
+        match f(tools).await {
+            Ok(value) => {
+                tx.commit().await?;
+                Ok(value)
+            }
+            Err(e) => {
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::error!(error = %rollback, "rolling back a transaction failed");
+                }
+
+                Err(e)
+            }
+        }
+    }
+}
+
+/// What [`Resolve::transaction`] hands its function.
+pub struct Tx<C> {
+    /// The request context.
+    pub context: Arc<C>,
+
+    /// Typed reads and writes, guarded by the caller's abilities.
+    pub guarded: Guarded,
+
+    /// Toasty in the transaction, for your own queries: it checks no abilities.
+    pub toasty: toasty::Db,
+}

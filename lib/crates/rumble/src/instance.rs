@@ -3,31 +3,12 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use http::{Extensions, HeaderMap, Method, Uri};
+use futures_util::stream::BoxStream;
+use rumble_core::async_graphql::{Request, Response, ServerError};
+use rumble_core::{Builder, Engine};
 
-use crate::{BoxFuture, Builder, Ctx, Engine, Error, Json, Session};
-
-/// What the `context` option sees of a request. For a WebSocket it is the
-/// upgrade request, with what the client sent on connecting.
-#[derive(Debug, Clone)]
-pub struct RequestHead {
-    pub method: Method,
-    pub uri: Uri,
-    pub headers: HeaderMap,
-
-    /// What middleware put on the request (e.g. the signed-in user).
-    pub extensions: Extensions,
-
-    /// The payload of the WebSocket `connection_init` message.
-    pub connection_params: Option<Json>,
-
-    /// The request came over MCP: an AI agent calls. Put it into your
-    /// context if your rules should treat agents differently.
-    pub mcp: bool,
-}
-
-/// Builds the request context from a request.
-pub(crate) type ContextFn = Arc<dyn Fn(RequestHead) -> BoxFuture<Result<Ctx, Error>> + Send + Sync>;
+use crate::context::{ContextFn, unit_context};
+use crate::{Ctx, Error, Json, Session};
 
 /// A rumble instance. Configure it (abilities, objects, queries, fields),
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
@@ -50,23 +31,6 @@ struct Shared {
     engine: OnceLock<Result<Engine, Error>>,
     #[cfg_attr(not(feature = "tower"), allow(dead_code))]
     context: ContextFn,
-}
-
-/// A typed context function, type-erased.
-pub(crate) fn context_fn<C, F, Fut>(context: F) -> ContextFn
-where
-    C: Send + Sync + 'static,
-    F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = Result<C, Error>> + Send + 'static,
-{
-    Arc::new(move |head| {
-        let fut = context(head);
-        Box::pin(async move { fut.await.map(|c| Arc::new(c) as Ctx) })
-    })
-}
-
-fn unit_context() -> ContextFn {
-    Arc::new(|_| Box::pin(async { Ok(Arc::new(()) as Ctx) }))
 }
 
 impl Rumble {
@@ -131,24 +95,16 @@ impl Rumble {
     /// ```ignore
     /// let res = r.execute(r.session(Arc::new(me)), "{ posts { id } }").await;
     /// ```
-    pub async fn execute(
-        &self,
-        session: Arc<Session>,
-        request: impl Into<async_graphql::Request>,
-    ) -> async_graphql::Response {
+    pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         match self.try_engine() {
             Ok(engine) => engine.execute(session, request).await,
-            Err(e) => async_graphql::Response::from_errors(vec![async_graphql::ServerError::new(e.message(), None)]),
+            Err(e) => Response::from_errors(vec![ServerError::new(e.message(), None)]),
         }
     }
 
     /// Runs a GraphQL request that may be a subscription: one response per
     /// change.
-    pub fn execute_stream(
-        &self,
-        session: Arc<Session>,
-        request: impl Into<async_graphql::Request>,
-    ) -> futures_util::stream::BoxStream<'static, async_graphql::Response> {
+    pub fn execute_stream(&self, session: Arc<Session>, request: impl Into<Request>) -> BoxStream<'static, Response> {
         self.engine().execute_stream(session, request)
     }
 

@@ -10,7 +10,7 @@ pre-commit:
       glob: "*.{js,ts,cjs,mjs,jsx,tsx,svelte}"
       run: bunx fallow audit
     rustfmt:
-      glob: "lib/crates/**/*.rs"
+      glob: "**/*.rs"
       run: cargo fmt --all
       stage_fixed: true
 

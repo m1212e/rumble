@@ -2,14 +2,23 @@
 //! what Drizzle's types promise: a `Date` for a timestamp, a bigint, the text
 //! of a numeric, or what the `fromDriver` of a custom type makes of it.
 
+use std::collections::HashMap;
 use std::io::Write;
+use std::rc::Rc;
 
-use js_sys::{BigInt, Date, JsString, Uint8Array};
-use rumble::loader::{Assignments, Row};
-use rumble::meta::{ColumnMeta, ScalarKind};
-use toasty_core::stmt::{Type, Value};
+use js_sys::{Array, BigInt, Date, Function, JsString, Reflect, Uint8Array};
+use rumble_core::Catalog;
+use rumble_core::loader::{Assignments, Row};
+use rumble_core::meta::{ColumnMeta, Meta, ScalarKind};
+use serde::Deserialize;
+use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::{Expr, Type, Value};
+use wasm_bindgen::prelude::*;
 
-use super::*;
+use crate::convert::{js_to_json, js_to_text};
+use crate::driver::pg_text::postgres_time;
+use crate::errors::{err, rumble_err, setup_error};
+use crate::js::{self, Js};
 
 /// What the engine needs to know about a column besides the catalog.
 #[derive(Deserialize, tsify::Tsify)]
@@ -170,19 +179,16 @@ impl Columns {
     /// The columns a JS object sets, by field index.
     pub(crate) fn assignments(&self, model: ModelId, table: &str, row: &JsValue) -> Result<Assignments, JsValue> {
         if !row.is_object() || Array::is_array(row) {
-            return Err(config::refused(format!(
-                "expected the values of a `{table}` row, got {}",
-                config::json_text(row)
-            )));
+            return Err(setup_error(format!("expected the values of a `{table}` row, got {}", js::json_text(row))));
         }
 
-        let given = config::entries(row).into_iter().filter(|(_, value)| !value.is_undefined());
+        let given = js::entries(row).into_iter().filter(|(_, value)| !value.is_undefined());
 
         given
             .map(|(name, value)| {
-                let column = self
-                    .get(model, &name)
-                    .ok_or_else(|| rumble_err(rumble::Error::new(format!("unknown column `{name}` on `{table}`"))))?;
+                let column = self.get(model, &name).ok_or_else(|| {
+                    rumble_err(rumble_core::Error::new(format!("unknown column `{name}` on `{table}`")))
+                })?;
 
                 Ok((column.meta.index, Expr::Value(column.value(&value)?)))
             })
@@ -204,7 +210,7 @@ impl Columns {
 
     fn key(&self, model: ModelId, row: &JsValue) -> Result<serde_json::Value, JsValue> {
         let columns: Vec<_> = self.of(model).iter().filter(|c| c.meta.primary_key).collect();
-        let json = |column: &Column, value: &JsValue| Ok(rumble::value::to_json(&column.value(value)?));
+        let json = |column: &Column, value: &JsValue| Ok(rumble_core::value::to_json(&column.value(value)?));
 
         if row.is_object() && !Array::is_array(row) && !row.is_instance_of::<Date>() {
             let mut key = serde_json::Map::new();
@@ -230,7 +236,7 @@ impl Columns {
         let columns = self.of(model).iter().filter(|c| c.meta.primary_key);
         let given = key.dyn_ref::<Array>().cloned().unwrap_or_else(|| Array::of1(key));
         let values = columns.zip(given.iter());
-        values.map(|(column, value)| Ok(rumble::value::to_json(&column.value(&value)?))).collect()
+        values.map(|(column, value)| Ok(rumble_core::value::to_json(&column.value(&value)?))).collect()
     }
 }
 
@@ -334,7 +340,7 @@ impl Column {
             (Value::F32(n), _) => return self.write_number(out, (*n).into(), n),
             (Value::F64(n), _) => return self.write_number(out, *n, n),
             (other, _) => {
-                let _ = write!(out, "{}", rumble::value::to_json(other));
+                let _ = write!(out, "{}", rumble_core::value::to_json(other));
             }
         }
 
@@ -374,7 +380,7 @@ impl Column {
         Ok(match &self.convert {
             Convert::Date => Date::new(&value).into(),
             Convert::BigInt => BigInt::new(&value)?.into(),
-            Convert::Bytes => bytes(&config::get(&value, "data")?)?,
+            Convert::Bytes => self.bytes(&value)?,
             Convert::Call(function) => function.call1(&JsValue::UNDEFINED, &value)?,
             // `NaN` of a column of numbers
             Convert::None if self.form == Form::Number || self.is_float() => {
@@ -386,6 +392,17 @@ impl Column {
             }
             Convert::None => value,
         })
+    }
+
+    /// The bytes of a `Buffer` that went through JSON.
+    fn bytes(&self, json: &JsValue) -> Result<JsValue, JsValue> {
+        let data = js::get(json, "data")?;
+        if !Array::is_array(&data) {
+            let name = &self.meta.name;
+            return Err(err(format!("rumble: the driver has to return the bytes of `{name}` as a `Uint8Array`")));
+        }
+
+        buffer(Uint8Array::new(&data))
     }
 
     fn is_float(&self) -> bool {
@@ -433,21 +450,12 @@ impl Column {
 
         // only JSON columns hold JSON, though others are read as such
         let kind = if self.meta.kind == ScalarKind::Json { ScalarKind::String } else { self.meta.kind };
-        rumble::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
+        rumble_core::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
     }
 }
 
-fn is_json(text: &str) -> bool {
-    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
-}
-
-fn string(out: &mut Vec<u8>, text: &str) {
-    let _ = serde_json::to_writer(out, text);
-}
-
-/// A `Buffer`, as node-postgres gives, where the runtime has them.
-fn bytes(data: &JsValue) -> Result<JsValue, JsValue> {
-    let bytes = Uint8Array::new(data);
+/// `bytes` as a `Buffer`, as node-postgres gives, where the runtime has them.
+fn buffer(bytes: Uint8Array) -> Result<JsValue, JsValue> {
     let buffer = Reflect::get(&js_sys::global(), &"Buffer".into())?;
     if !buffer.is_function() {
         return Ok(bytes.into());
@@ -457,44 +465,10 @@ fn bytes(data: &JsValue) -> Result<JsValue, JsValue> {
     from.call1(&buffer, &bytes)
 }
 
-/// The engine's `2024-03-01T12:30:00.500Z` as Postgres' `2024-03-01
-/// 12:30:00.5`, with `+00` for a time zone; `infinity` as it is.
-fn postgres_time(iso: &str, zone: bool) -> String {
-    let Some((date, time)) = iso.strip_suffix('Z').and_then(|text| text.split_once('T')) else {
-        return iso.into();
-    };
-
-    let time = time.trim_end_matches('0');
-    // the zeros of `10:00:00.000` before the dot belong to the time
-    let time = if time.ends_with('.') { &iso[date.len() + 1..][..time.len() - 1] } else { time };
-    let zone = if zone { "+00" } else { "" };
-
-    // years outside 1 to 9999 have a sign and six digits, year 0 is 1 BC
-    let (year, day) = date.split_at(date.len() - "-MM-DD".len());
-    match year.parse::<i64>() {
-        Ok(year) if year < 1 => format!("{:04}{day} {time}{zone} BC", 1 - year),
-        Ok(year) => format!("{year:04}{day} {time}{zone}"),
-        Err(_) => iso.into(),
-    }
+fn is_json(text: &str) -> bool {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timestamps_read_as_postgres_writes_them() {
-        for (iso, postgres) in [
-            ("2024-03-01T12:30:00.000Z", "2024-03-01 12:30:00"),
-            ("2024-03-01T12:30:00.500Z", "2024-03-01 12:30:00.5"),
-            ("2024-03-01T12:30:10.123450Z", "2024-03-01 12:30:10.12345"),
-            ("-000043-03-15T12:00:00.000Z", "0044-03-15 12:00:00 BC"),
-            ("+010000-01-01T00:00:00.000Z", "10000-01-01 00:00:00"),
-            ("infinity", "infinity"),
-        ] {
-            assert_eq!(postgres_time(iso, false), postgres, "{iso}");
-        }
-
-        assert_eq!(postgres_time("2024-03-01T12:30:00.500Z", true), "2024-03-01 12:30:00.5+00");
-    }
+fn string(out: &mut Vec<u8>, text: &str) {
+    let _ = serde_json::to_writer(out, text);
 }

@@ -1,0 +1,36 @@
+//! What the engine needs from the async runtime it runs on: background tasks
+//! and timers. Hosts bring their own, as tokio's timers don't work everywhere.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::BoxFuture;
+
+/// Runs a future in the background.
+pub type Spawn = Arc<dyn Fn(BoxFuture<()>) + Send + Sync>;
+
+/// Resolves after a time.
+pub type Sleep = Arc<dyn Fn(Duration) -> BoxFuture<()> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Runtime {
+    pub spawn: Spawn,
+    pub sleep: Sleep,
+}
+
+impl Runtime {
+    pub fn new(
+        spawn: impl Fn(BoxFuture<()>) + Send + Sync + 'static,
+        sleep: impl Fn(Duration) -> BoxFuture<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self { spawn: Arc::new(spawn), sleep: Arc::new(sleep) }
+    }
+
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        (self.spawn)(Box::pin(task));
+    }
+
+    pub(crate) fn sleep(&self, time: Duration) -> BoxFuture<()> {
+        (self.sleep)(time)
+    }
+}

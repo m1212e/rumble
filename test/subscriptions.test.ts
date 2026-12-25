@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
-import { type PubSub, postgresPubSub, rumble } from "../lib/ts";
+import { type PubSub, postgresPubSub, RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 import { openSocket } from "./openSocket";
@@ -425,6 +425,51 @@ describe("query subscriptions", async () => {
     expect(stopped).toBe(true);
   });
 
+  test("a subscription field takes its events from any async iterable", async () => {
+    const { r } = await setup();
+    let calls = 0;
+    const add = (name: string, subscribe: () => unknown) =>
+      r.subscriptionField(name, { type: "Int", subscribe: subscribe as any });
+
+    // connects first
+    add("later", async () =>
+      (async function* () {
+        yield 1;
+      })(),
+    );
+
+    // `next` returns no promise, but something to `await`
+    add("thenable", () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => ({
+          // biome-ignore lint/suspicious/noThenProperty: that is the point
+          then: (resolve: (result: unknown) => void) =>
+            setTimeout(resolve, 5, { value: ++calls, done: calls > 2 }),
+        }),
+      }),
+    }));
+
+    add("list", () => [1, 2]);
+    add("badNext", () => ({
+      [Symbol.asyncIterator]: () => ({ next: () => 1 }),
+    }));
+
+    const events = async (name: string) => {
+      const out: unknown[] = [];
+      const query = `subscription { ${name} }`;
+      for await (const { data, errors } of r.subscribe({ query }, {} as any)) {
+        out.push(errors ? errors[0]!.extensions!.code : data[name]);
+      }
+
+      return out;
+    };
+
+    expect(await events("later")).toEqual([1]);
+    expect(await events("thenable")).toEqual([1, 2]);
+    expect(await events("list")).toEqual(["INTERNAL_SERVER_ERROR"]);
+    expect(await events("badNext")).toEqual(["INTERNAL_SERVER_ERROR"]);
+  });
+
   test("abilities apply to every result, and relations are watched too", async () => {
     const { r, db, data, me } = await setup();
     const sub = r.subscribe(
@@ -497,8 +542,12 @@ describe("query subscriptions", async () => {
     const r = await rumble({
       db: seeded.db,
       context: (_request, { connectionParams }) => {
+        if (connectionParams?.token === "broken") {
+          throw new Error("the session store is down");
+        }
+
         if (connectionParams?.token !== "secret" || revoked) {
-          throw new Error("who are you?");
+          throw new RumbleError("who are you?", { code: "UNAUTHENTICATED" });
         }
 
         return { userId: me.id };
@@ -585,14 +634,21 @@ describe("query subscriptions", async () => {
     expect(sent[4]).toEqual({ type: "pong" });
     conn.close();
 
-    // a refused connection is closed with 4403
-    const refused = openSocket(r, { ...socket });
-    refused.message(
-      JSON.stringify({ type: "connection_init", payload: { token: "nope" } }),
-    );
+    // a refused connection is closed with 4403; when the server failed, the
+    // client may try again
+    for (const [token, code, reason] of [
+      ["nope", 4403, "Forbidden"],
+      ["broken", 1013, "Try again later"],
+    ] as const) {
+      closed = undefined;
+      const refused = openSocket(r, { ...socket });
+      refused.message(
+        JSON.stringify({ type: "connection_init", payload: { token } }),
+      );
 
-    await until(99);
-    expect(closed).toEqual([4403, "Forbidden"]);
+      await until(99);
+      expect(closed!).toEqual([code, reason]);
+    }
   });
 
   test("changes reach other instances through a pubsub", async () => {

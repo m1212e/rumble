@@ -1,0 +1,120 @@
+//! The object types of the exposed models.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use async_graphql::Value as Gql;
+use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
+
+use super::custom::custom_field;
+use super::inputs::list_inputs;
+use super::{Names, ObjectConfig, RowRef, gql_err, row, rows_value, session, singular};
+use crate::Error;
+use crate::loader::Related;
+use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta};
+
+pub(super) fn object_type(meta: &Meta, m: &ModelMeta, config: &ObjectConfig, names: &Names) -> Result<Object, Error> {
+    let custom: BTreeSet<&str> = config.fields.iter().map(|f| f.name.as_str()).collect();
+    // a custom field replaces the generated one, and `__` is reserved
+    let generated = |name: &str| !custom.contains(name) && !name.starts_with("__");
+
+    let mut object = Object::new(&config.type_name);
+    for column in m.columns.iter().filter(|c| generated(&c.name)) {
+        object = object.field(column_field(meta, column, &config.type_name));
+    }
+
+    for relation in m.relations.iter().filter(|r| generated(&r.name)) {
+        if let Some(target) = names.ty(relation.target) {
+            object = object.field(relation_field(m, relation, target, names));
+        }
+    }
+
+    for def in &config.fields {
+        object = object.field(custom_field(def, names, true)?);
+    }
+
+    Ok(object)
+}
+
+fn column_field(meta: &Meta, column: &ColumnMeta, type_name: &str) -> Field {
+    let (index, kind, nullable) = (column.index, column.kind, column.nullable);
+    let denied: Arc<str> = format!("Not allowed to read `{}` of this {type_name}", column.name).into();
+
+    // synchronous: column values are already in the row
+    Field::new(column.name.clone(), column_type(meta, column), move |ctx| {
+        let row = match row(&ctx) {
+            Ok(r) => &r.0,
+            Err(e) => return failed(e),
+        };
+
+        if row.is_hidden(index) {
+            return if nullable { FieldFuture::Value(None) } else { failed(gql_err(Error::forbidden(&*denied))) };
+        }
+
+        // no value rather than a null one, which lists refuse
+        FieldFuture::Value(match crate::value::to_gql_as(&row.values[index], kind) {
+            Gql::Null => None,
+            value => Some(FieldValue::value(value)),
+        })
+    })
+}
+
+fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, names: &Names) -> Field {
+    let rel = relation.clone();
+    let mut field = Field::new(relation.name.clone(), relation_type(target, relation), move |ctx| {
+        let rel = rel.clone();
+
+        FieldFuture::new(async move {
+            let parent = &row(&ctx)?.0;
+            let field = ctx.field();
+            let key = field.alias().unwrap_or(field.name());
+            let related = match parent.related.get(key) {
+                Some(r) => r.clone(),
+                None => {
+                    // not planned ahead (e.g. a row from a custom field): load it alone
+                    let session = session(&ctx)?;
+                    let args = session.list_args(rel.target, &field.arguments()?, None).await.map_err(gql_err)?;
+                    let mut rows = [(**parent).clone()];
+                    session.load_relation(&rel, &mut rows, key, args, &field).await.map_err(gql_err)?;
+                    let [mut row] = rows;
+                    row.related.remove(key).expect("the relation was loaded")
+                }
+            };
+
+            Ok(match related {
+                Related::Many(rows) => Some(rows_value(rows)),
+                Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
+            })
+        })
+    });
+
+    for input in list_inputs(target, relation.many, names.search.contains_key(&relation.target)) {
+        field = field.argument(input);
+    }
+
+    field.description(format!("Get the {} related to this {}", relation.name, singular(&m.name)))
+}
+
+fn column_type(meta: &Meta, c: &ColumnMeta) -> TypeRef {
+    let t = meta.type_name(c.kind);
+    match (c.list, c.nullable) {
+        (true, true) => TypeRef::named_nn_list(t),
+        (true, false) => TypeRef::named_nn_list_nn(t),
+        (false, true) => TypeRef::named(t),
+        (false, false) => TypeRef::named_nn(t),
+    }
+}
+
+fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
+    if relation.many {
+        TypeRef::named_nn_list_nn(target)
+    } else if relation.nullable {
+        TypeRef::named(target)
+    } else {
+        TypeRef::named_nn(target)
+    }
+}
+
+fn failed<'a>(e: async_graphql::Error) -> FieldFuture<'a> {
+    FieldFuture::new(async move { Err::<Option<FieldValue>, _>(e) })
+}

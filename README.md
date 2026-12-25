@@ -29,11 +29,14 @@ wasm boundary. Toasty keeps the schema, the writes and your own queries.
 Should the planner meet an expression it can't compile, that read falls back
 to one query per relation level and records a `rumble.plan.fallback` span.
 
-| Path                     | What it is                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `lib/crates/rumble`      | The engine (crate `rumble-rs`, imported as `rumble`), with the typed Rust API and an axum router |
-| `lib/crates/rumble-wasm` | wasm bindings, a Toasty driver backed by a JS database client                                    |
-| `lib/ts`                 | The TypeScript package (`@m1212e/rumble`) on top of the wasm build                               |
+| Path                       | What it is                                                                                     |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `lib/crates/rumble-core`   | The engine: abilities, reads and writes, the schema and the transports                         |
+| `lib/crates/rumble`        | The Rust API (crate `rumble-rs`, imported as `rumble`): typed setup and fields, axum and tower |
+| `lib/crates/rumble-derive` | The derives of the Rust API                                                                    |
+| `lib/crates/rumble-wasm`   | The engine for JavaScript: wasm bindings, a Toasty driver on top of a JS database client       |
+| `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build                             |
+| `example`                  | An example project each in TypeScript (`example/src`) and Rust (`example/rust`)                |
 
 ## TypeScript
 
@@ -47,7 +50,7 @@ const r = await rumble({
   db,
   context: async (request) => ({ userId: await userFrom(request) }),
   search: true, // pg_trgm fuzzy search on list queries
-  rest: true, // QUERY or GET /api/users, GET /api/user/{id}, /api/openapi.json
+  rest: true, // QUERY or GET /api/users, GET /api/user/{id}
 });
 
 r.abilities.users.allow("read");
@@ -55,7 +58,7 @@ r.abilities.posts.allow("read").when(({ userId }) => ({
   where: { OR: [{ published: true }, { ownerId: userId }] }, // drizzle's filter object
   columns: ["id", "title", "ownerId"],
 }));
-r.abilities.posts.filter("read").by(({ entities }) => entities); // app level checks
+r.abilities.posts.filter("read").by(({ entities }) => entities); // app level checks, see below
 
 const User = r.implementObject({
   table: "users",
@@ -158,10 +161,17 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `{ slot, intervalMs, schema }`) follows writes made outside rumble
   through Postgres logical decoding (needs `wal_level = logical`; drop the
   slot when you turn it off).
-- **Context that follows the caller:** over WebSocket and SSE, query
-  subscriptions and subscription fields build the context again (and re-resolve
-  abilities) before each run, so revoked rights apply at the next change
-  and a context that throws ends the subscription.
+- **Context that follows the caller:** query subscriptions and subscription
+  fields build the context again (and re-resolve abilities) before each run,
+  so revoked rights apply at the next change and a context that throws ends
+  the subscription. Webhooks and MCP's `subscriptions/listen` do so from the
+  request that started them, so a webhook ends once that request's token
+  expires: start webhooks with a long-lived key.
+- **App level filters:** `abilities.posts.filter("read").by(...)` runs after
+  the database, and limits, offsets and counts still only count the rows it
+  keeps. That has a price: a page reads on until it is full, and a count reads
+  every row. Use `allow` conditions where the database can decide, and
+  filters for the rest.
 - **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).
   [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
   `serve({ fetch: r.handle })`. In Express, mount it before body parsers:
@@ -182,7 +192,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   subscriptions to URLs like SOFA did (`POST /api/webhook`,
   `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
   `terminationMessage`; stopping twice is fine, and the routes exist only
-  with subscriptions). OpenAPI 3.2 at `/api/openapi.json`, grouped by
+  with subscriptions). At most `maxActive` (default 1000) run at once on an
+  instance, more are refused with 429. OpenAPI 3.2 comes from `r.openapi()`
+  and, where introspection is on, from `/api/openapi.json`. It is grouped by
   entity (one tag per object type, described by its docs; counts and other
   scalar fields join the query their name starts with). With `apiDocs`
   (development by default, like GraphiQL) `GET /api` in a browser serves a
@@ -192,7 +204,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   from `<page>/_assets/`, with Scalar's telemetry, proxy and web fonts off.
   Rust compiles them in (feature `ui`, on by default, about 2 MB); the TS
   package reads them from its files on Node, Bun and Deno, so the wasm
-  stays small. Edge runtimes serve the OpenAPI JSON but not the pages.
+  stays small. Edge runtimes serve the OpenAPI JSON (with `apiDocs`) but not
+  the pages.
 - **Status codes:** errors carry a code that REST and MCP answer with:
   `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
   `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
@@ -223,7 +236,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   hides columns from AI callers on every row, whatever their rules grant;
   `hideFromAI()` without columns hides the table. Callers over MCP are AI
   callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
-  GraphQL). MCP offers no tools or fields for what is hidden, and AI callers
+  GraphQL). MCP offers no tools, fields or arguments for what is hidden, and AI callers
   can't filter or sort by a hidden column.
 - **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
   `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
@@ -357,8 +370,8 @@ This might become handy in separate code bases for api and client.
 ## Rust
 
 The `rumble-rs` crate serves the same API from Rust, with Toasty models in
-place of a Drizzle schema. A full example is in
-[`lib/crates/rumble/examples/main.rs`](lib/crates/rumble/examples/main.rs).
+place of a Drizzle schema. [`example/rust`](example/rust) is a complete
+project: `cargo run -p rumble-example`.
 
 ```rust
 let r = rumble::rumble()
@@ -383,6 +396,9 @@ let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
 
 Configure everything before the first request: the schema is built then, and
 later configuration panics. Call `r.build()?` to fail early instead.
+
+The API's names are camelCase: `author_id` is `authorId`, and the model
+`ReadingList` has the queries `readingLists` and `readingList`.
 
 Field signatures come from the Rust types. Derive `rumble::Args` for
 arguments (doc comments become their descriptions), `rumble::Output`,
@@ -420,7 +436,7 @@ the TS package's message format, so Rust and TS servers can mix.
 bun install
 bun run build:wasm                     # the engine as wasm into lib/wasm, with wasm-pack (needs rustup)
 bun test                               # needs Postgres (DATABASE_URL or localhost, `bun run dev:docker`)
-bun run test:rust                      # cargo test -p rumble-rs --all-features, needs Postgres (DATABASE_URL or localhost)
+bun run test:rust                      # all Rust tests, needs Postgres (DATABASE_URL or localhost)
 bun run typecheck && bun run test:workerd
 bun run test:pack                      # packed tarball in plain Node
 bun run bench                          # request benchmarks against Postgres
@@ -437,22 +453,24 @@ the npm package. Both take the files listed in
 `lib/crates/rumble/ui-assets.json`; to update a UI, bump its version in
 `package.json` and build again.
 
+To publish the Rust crates, set `publish = true` and the version in
+`Cargo.toml`, and run `bun run ui-assets:rust`, which puts the gzipped UI files
+into the `rumble-rs` package so it builds without npm.
+
 Where things live (every Rust module starts with a comment saying what it does):
 
-| Part                  | Rust (`lib/crates/rumble/src`)                                       | TypeScript (`lib/ts`)                   |
-| --------------------- | -------------------------------------------------------------------- | --------------------------------------- |
-| Setup and options     | `setup.rs`, `options.rs`, `lib.rs`                                   | `index.ts` (the API), `options.ts`      |
-| Models                | `catalog.rs`, `meta.rs`                                              | `catalog.ts` (from Drizzle)             |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                        | `types/abilities.ts`, `types/schema.ts` |
-| GraphQL schema        | `graphql/` (config, queries, subscriptions), `types.rs`, `fields.rs` | `types/graphql.ts`, `types/fields.ts`   |
-| Reading and writing   | `plan.rs` (one statement per read), `loader.rs`, `batch.rs`, `tx.rs` | `tools.ts` (transactions)               |
-| Transports            | `http.rs`, `rest.rs`, `ws.rs`, `mcp.rs`, `webhook.rs`, `ui.rs`       | `transport.ts`                          |
-| Query subscriptions   | `pubsub.rs`, `multiplex.rs`, `change_feed.rs`                        | `pubsub.ts`                             |
+| Part                  | Engine (`lib/crates/rumble-core/src`)                                  | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
+| --------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
+| Setup and options     | `builder.rs`, `engine.rs`                                              | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
+| Models                | `catalog.rs`, `meta.rs`                                                | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                          | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                     | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx.rs`       | `guarded.rs`, `resolve.rs`               | `tools.ts` (transactions)               |
+| Transports            | `http/`, `rest/`, `mcp/`, `ws.rs`, `webhook.rs`, `ui.rs`               | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
+| Query subscriptions   | `graphql/subscription.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 
-The wasm bindings (`lib/crates/rumble-wasm/src`) mirror the TS side: `setup.rs`,
-`abilities.rs`, `engine.rs`, `filters.rs`, `tools.rs`, `transport.rs`. `columns.rs` turns column
-values into Drizzle's and back. `config.rs` and `grants.rs` read the configs and
-ability answers as users write them.
+Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
+mirror the TypeScript side. The other crates know nothing about wasm.
 
 ## Waiting on Toasty
 
@@ -465,6 +483,6 @@ The engine works around these until they are fixed upstream:
   `@>`/`<@` instead.
 - Text array parameters are typed by their element.
 - Deleting a row deletes its has-many rows too, and never ends when a table has
-  a relation to itself: for Drizzle schemas `loader.rs` writes the `DELETE`.
+  a relation to itself: for Drizzle schemas `loader/write.rs` writes the `DELETE`.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

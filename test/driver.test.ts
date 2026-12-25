@@ -37,11 +37,26 @@ const DDL = `create table things (
   flags boolean[], nums integer[], bytes bytea
 );`;
 
+/**
+ * Names that look like the end of a string or a parameter in SQL.
+ */
+const oddities = pg.pgTable("oddities", {
+  id: pg.integer().primaryKey(),
+  quoted: pg.integer("it's"),
+  price: pg.integer("price$1"),
+});
+
 const FIELDS =
   "id at atz day clock span doc docb flag big double spot stamps days docs flags nums";
 
 const openDB = (rows = "") => makeDBForTest(DDL + rows, relations);
 type DB = Awaited<ReturnType<typeof openDB>>;
+
+/**
+ * `db` with `driver` in place of its client.
+ */
+const withDriver = (db: object, driver: object) =>
+  Object.assign(Object.create(db), driver) as DB;
 
 async function instance(db: DB) {
   const r = await rumble({ db });
@@ -151,6 +166,34 @@ describe("node-postgres", () => {
     expect(db.$client.idleCount).toBe(db.$client.totalCount);
   });
 
+  test("column names may hold quotes and dollar signs", async () => {
+    const relations = defineRelations({ oddities }, () => ({}));
+    const db = await makeDBForTest(
+      `create table oddities (id int primary key, "it's" int, "price$1" int);`,
+      relations,
+    );
+
+    const r = await rumble({ db });
+    r.abilities.oddities.allow(["read", "create", "update"]);
+    r.implementObject({ table: "oddities" });
+    r.queryField("write", {
+      type: { table: "oddities", name: "Oddity" },
+      resolve: async ({ guarded: { oddities } }) => {
+        await oddities.insert({ id: 1, quoted: 2, price: 3 });
+        return oddities
+          .updateOrThrow({
+            where: { quoted: 2, price: { gt: 1 } },
+            set: { price: 4 },
+          })
+          .then(([row]) => row!);
+      },
+    });
+
+    expect(
+      await r.execute({ query: "{ write { quoted price } }" }, {}),
+    ).toEqual({ data: { write: { quoted: 2, price: 4 } } });
+  });
+
   test("a single client is enough", async () => {
     const pool = (await openDB()).$client;
     const client = new Client(pool.options as object);
@@ -203,11 +246,7 @@ describe("a driver of the host", () => {
       },
     };
 
-    const run = await instance(
-      Object.assign(Object.create(db), driver) as typeof db,
-    );
-
-    return { run, log };
+    return { run: await instance(withDriver(db, driver)), log };
   }
 
   test("runs the statements, those of a write on what `begin` gives", async () => {
@@ -223,6 +262,77 @@ describe("a driver of the host", () => {
     expect(log[0]).toBe("tx: BEGIN;");
     expect(log.slice(-2)).toEqual(["tx: COMMIT;", "release false"]);
   });
+
+  test("may ignore parameters, answer right away and have no limit", async () => {
+    const db = await openDB();
+    const run = await instance(
+      withDriver(db, {
+        query: (sql: string) => (sql.startsWith("SELECT") ? [["[[7]]"]] : 0),
+        maxConnections: Number.POSITIVE_INFINITY,
+      }),
+    );
+
+    expect(await run("{ things { id } }")).toEqual({ things: [{ id: "7" }] });
+  });
+
+  test("gives timestamps as dates and bytes as arrays", async () => {
+    const at = new Date("2024-03-01T12:30:00.500Z");
+    const read = async (bytes: unknown) => {
+      const query = async () => [[1, at, bytes]];
+      const stamped = pg.pgTable("stamped", {
+        id: pg.integer().primaryKey(),
+        at: pg.timestamp(),
+        bytes: pg.bytea(),
+      });
+
+      const db = drizzle({
+        client: new Client(),
+        relations: defineRelations({ stamped }, () => ({})),
+      });
+
+      const seen: unknown[] = [];
+      const r = await rumble({
+        db: Object.assign(Object.create(db), { query }) as typeof db,
+        onError: (message) => seen.push(message),
+      });
+
+      r.abilities.stamped.allow("read");
+      r.queryField("read", {
+        type: "Boolean",
+        resolve: async ({ guarded }) => {
+          seen.push(await guarded.stamped.findMany());
+          return true;
+        },
+      });
+
+      await r.execute({ query: "{ read }" }, {});
+      return seen;
+    };
+
+    expect(await read(new Uint8Array([1, 255]))).toEqual([
+      [{ id: 1, at, bytes: Buffer.from([1, 255]) }],
+    ]);
+
+    // text of bytes looks like any other
+    expect(await read("\\x01ff")).toEqual([
+      "rumble: the driver has to return the bytes of `bytes` as a `Uint8Array`",
+    ]);
+  });
+});
+
+test("a crash of the engine fails all requests instead of leaving them open", async () => {
+  // the engine is of no use afterwards: in a process of its own
+  const process = Bun.spawn(["bun", `${import.meta.dir}/fixtures/crash.ts`], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+
+  const answers = JSON.parse(await new Response(process.stdout).text());
+  expect(answers).toEqual(
+    Array(3).fill(
+      expect.stringContaining("the engine crashed, restart the process"),
+    ),
+  );
 });
 
 test("anything else is refused", async () => {

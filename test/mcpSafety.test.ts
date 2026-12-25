@@ -160,7 +160,7 @@ describe("mcp safety", () => {
         mcp: "confirm" as never,
         resolve: () => true,
       }),
-    ).toThrow("`mcp` of a field is true or false");
+    ).toThrow('`mcp` of field "old" is true or false, got "confirm"');
   });
 
   test("failed calls are logged with their error", async () => {

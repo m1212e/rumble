@@ -1,0 +1,37 @@
+[package]
+name = "rumble-core"
+description = "The engine behind rumble-rs and the rumble TypeScript package. Use rumble-rs instead"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+toasty.workspace = true
+toasty-core.workspace = true
+toasty-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-graphql.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+indexmap = "2"
+pluralizer = "0.6"
+flate2.workspace = true
+phonenumber = { version = "0.3.10", default-features = false }
+unicode-general-category = "1.1"
+unicode-normalization = "0.1"
+regex-lite = "0.1"
+nanoid = "0.5"
+# only the protocol's types (`rmcp::model`); its server needs a tokio runtime
+rmcp = { version = "3.17", default-features = false }
+
+[dev-dependencies]
+toasty-driver-postgresql.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+futures-util = { workspace = true, features = ["std"] }
+futures-channel.workspace = true
+tracing-subscriber.workspace = true

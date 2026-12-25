@@ -83,7 +83,8 @@ export type Abilities<DB, Ctx, Action extends string> = {
 
     /**
      * Filters rows in your own code after they are read, for checks the
-     * database can't do.
+     * database can't do. A page is read until enough rows are kept, and a
+     * count reads every row, so prefer `allow` for tables with many rows.
      *
      * @example
      * ```ts

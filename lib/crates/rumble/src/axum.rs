@@ -5,18 +5,27 @@
 //! let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
 //! ```
 
+use std::pin::pin;
+
 use axum::Router;
 use axum::body::Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures_channel::mpsc;
+use futures_util::future::select;
 use futures_util::{SinkExt, StreamExt};
+use rumble_core::{Engine, ws};
 
+use crate::Rumble;
 use crate::tower::Service;
-use crate::{Engine, Rumble, ws};
 
 pub use crate::RequestHead;
+
+/// Messages of a client that wait for the engine; the socket reads no more
+/// until it takes one.
+const WAITING_MESSAGES: usize = 16;
 
 /// A router answering every path below where it is mounted: the
 /// [`crate::tower::Service`] plus WebSockets. The request context comes
@@ -55,9 +64,9 @@ async fn handle(State(service): State<Service>, request: Request<Body>) -> Respo
 
 async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket: WebSocket) {
     let (mut sink, mut source) = socket.split();
-    let (tx, rx) = futures_channel::mpsc::unbounded::<String>();
+    let (mut messages, incoming) = mpsc::channel::<String>(WAITING_MESSAGES);
     let context = state.rumble.context_fn();
-    let mut out = engine.websocket(rx, move |params| {
+    let mut out = engine.websocket(incoming, move |params| {
         let mut head = head.clone();
         head.connection_params = Some(params);
         context(head)
@@ -67,7 +76,7 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
         while let Some(Ok(message)) = source.next().await {
             match message {
                 Message::Text(text) => {
-                    if tx.unbounded_send(text.to_string()).is_err() {
+                    if messages.send(text.to_string()).await.is_err() {
                         break;
                     }
                 }
@@ -82,10 +91,7 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
             let message = match message {
                 ws::WsOutput::Text(text) => Message::Text(text.into()),
                 ws::WsOutput::Close(code, reason) => {
-                    let _ = sink
-                        .send(Message::Close(Some(axum::extract::ws::CloseFrame { code, reason: reason.into() })))
-                        .await;
-
+                    let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
                     break;
                 }
             };
@@ -97,5 +103,5 @@ async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket:
     };
 
     // the socket ends when either side does
-    futures_util::future::select(Box::pin(reader), Box::pin(writer)).await;
+    select(pin!(reader), pin!(writer)).await;
 }

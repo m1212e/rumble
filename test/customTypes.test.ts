@@ -75,6 +75,42 @@ describe("own types", async () => {
     );
   });
 
+  test("mistakes are refused where they are made", async () => {
+    const { db } = await makeSeededDBInstanceForTest();
+    const fresh = (await rumble({ db })) as any;
+    const parse = (value: unknown) => value;
+
+    for (const [make, message] of [
+      [
+        () => fresh.enumType("Level", { values: [1, "HIGH"] }),
+        'enum "Level" needs a list of strings as `values`, got [1,"HIGH"]',
+      ],
+      [
+        () => fresh.scalar("Loose", { parse, serialize: "text" }),
+        '`serialize` of scalar "Loose" has to be a function, got "text"',
+      ],
+      [
+        () => fresh.inputType("In", { fields: { a: "Int" }, validate: true }),
+        '`validate` of input type "In" has to be a function, got true',
+      ],
+      [
+        () => fresh.queryField("empty", { type: "Int" }),
+        'field "empty" needs a `resolve` function',
+      ],
+      [
+        () => fresh.subscriptionField("silent", { type: "Int" }),
+        'subscription field "silent" needs a `subscribe` function',
+      ],
+      [
+        () =>
+          fresh.implementObject({ table: "users", search: { columns: [1] } }),
+        'the `search` of table "users" needs a list of strings as `columns`, got [1]',
+      ],
+    ] as const) {
+      expect(make).toThrow(new RumbleError(`rumble: ${message}`));
+    }
+  });
+
   test("show up in the schema", () => {
     const sdl = r.sdl();
     expect(sdl).toContain('"""\nHow someone feels\n"""\nenum Mood');

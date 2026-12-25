@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { RumbleError, rumble } from "../lib/ts";
@@ -349,7 +349,12 @@ describe("REST", () => {
   });
 
   test("describes the routes as OpenAPI", async () => {
-    const r = await makeInstance();
+    // the API's structure is only public with the API docs
+    const production = await makeInstance();
+    expect((await get(production, "/api/openapi.json")).status).toBe(404);
+    expect(production.openapi().openapi).toBe("3.2.0");
+
+    const r = await makeInstance(true, true);
     const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
     expect(doc.openapi).toBe("3.2.0");
 
@@ -401,7 +406,7 @@ describe("REST", () => {
   });
 
   test("groups the docs by entity", async () => {
-    const r = await makeInstance();
+    const r = await makeInstance(true, true);
     const doc = (await (await get(r, "/api/openapi.json")).json()) as any;
     expect(doc.tags.map((t: any) => t.name)).toEqual([
       "Author",
@@ -580,6 +585,57 @@ describe("webhooks", () => {
 
     hook.stop();
     r.close();
+  });
+
+  test("the end is announced even when terminationMessage throws", async () => {
+    const hook = await receiver();
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const r = await makeInstance({
+      webhooks: {
+        terminationMessage: () => {
+          throw new Error("no message");
+        },
+        maxSubscriptionWebhookLifetimeSeconds: 0.1,
+      },
+    });
+
+    await json(r, "POST", "/api/webhook", {
+      subscription: "books",
+      url: hook.url("/end"),
+    });
+
+    await hook.next();
+    expect((await hook.next()).body.extensions.webhook.termination).toEqual({
+      reason: "Max subscription lifetime reached",
+    });
+
+    expect(log).toHaveBeenCalledWith(
+      "rumble:",
+      "`terminationMessage` failed: no message",
+    );
+
+    log.mockRestore();
+    hook.stop();
+    r.close();
+  });
+
+  test("limits how many webhooks run at once", async () => {
+    const hook = await receiver();
+    const r = await makeInstance({ webhooks: { maxActive: 1 } });
+    const start = () =>
+      json(r, "POST", "/api/webhook", {
+        subscription: "books",
+        url: hook.url("/limit"),
+      });
+
+    const first = await start();
+    expect(first.status).toBe(200);
+    expect((await start()).status).toBe(429);
+
+    const { id } = (await first.json()) as { id: string };
+    await json(r, "DELETE", `/api/webhook/${id}`);
+    expect((await start()).status).toBe(200);
+    await hook.stop();
   });
 
   test("documents the webhook routes and rejects unknown subscriptions", async () => {

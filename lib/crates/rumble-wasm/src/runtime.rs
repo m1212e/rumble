@@ -9,44 +9,72 @@
 use std::cell::Cell;
 use std::future::Future;
 
-use js_sys::Promise;
+use js_sys::{Function, Promise};
+use send_wrapper::SendWrapper;
+use tokio::sync::{oneshot, watch};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
+
+use crate::errors::{err, error_text};
+use crate::host;
 
 thread_local! {
     static RT: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("tokio runtime");
+
     /// Top-level operations started from JS and not finished yet.
     static PENDING: Cell<usize> = const { Cell::new(0) };
+
     /// JS promises Rust is waiting on.
     static IN_FLIGHT: Cell<usize> = const { Cell::new(0) };
+
     static PUMPING: Cell<bool> = const { Cell::new(false) };
+
+    /// What went wrong when the runtime broke, see [`pump`].
+    static CRASH: watch::Sender<Option<String>> = watch::Sender::new(None);
+
+    static RUN_READY: Closure<dyn Fn()> = Closure::new(run_ready);
+
     static ON_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| {
         IN_FLIGHT.with(|n| n.set(n.get() - 1));
         pump();
     });
+
     static ON_IDLE_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| pump());
 }
 
 /// Runs ready tasks until nothing can progress without JS.
+///
+/// Wasm doesn't unwind, so a panic of a task leaves the runtime in the middle of
+/// it, as does an exception of a JS function that shouldn't throw. The runtime
+/// is of no use after that. The tasks therefore run in a function that JS
+/// calls: JS catches both, and all operations fail with what happened. They
+/// would never settle otherwise.
 pub fn pump() {
-    if PUMPING.with(|p| p.replace(true)) {
+    if has_crashed() || PUMPING.replace(true) {
         return;
     }
 
+    let run = RUN_READY.with(|run| run.as_ref().unchecked_ref::<Function>().call0(&JsValue::UNDEFINED));
+    PUMPING.set(false);
+
+    if let Err(e) = run {
+        CRASH.with(|crash| crash.send_replace(Some(error_text(&e))));
+    }
+}
+
+fn run_ready() {
     RT.with(|rt| {
         rt.block_on(async {
             let mut idle = 0;
             for _ in 0..1_000_000 {
                 tokio::task::yield_now().await;
 
-                let pending = PENDING.with(Cell::get);
-                let in_flight = IN_FLIGHT.with(Cell::get);
                 // Tasks that wait on JS cannot progress until a promise
                 // settles, and detached tasks (query subscriptions) may be woken by
                 // channels: a few extra rounds let those run first.
-                if pending == 0 || in_flight > 0 {
+                if PENDING.get() == 0 || IN_FLIGHT.get() > 0 {
                     idle += 1;
 
                     if idle > 16 {
@@ -58,8 +86,17 @@ pub fn pump() {
             }
         })
     });
+}
 
-    PUMPING.with(|p| p.set(false));
+fn has_crashed() -> bool {
+    CRASH.with(|crash| crash.borrow().is_some())
+}
+
+/// Resolves once the runtime has crashed, to the error of every operation.
+async fn crashed() -> JsValue {
+    let mut crash = CRASH.with(watch::Sender::subscribe);
+    let reason = crash.wait_for(Option::is_some).await.ok().and_then(|reason| reason.clone());
+    err(format!("rumble: the engine crashed, restart the process: {}", reason.unwrap_or_default()))
 }
 
 /// Calls `f` where tokio can spawn, then runs what it spawned.
@@ -92,10 +129,7 @@ pub fn await_js(promise: Promise) -> JsFuture {
 /// nothing behind.
 pub fn await_js_idle(promise: Promise) -> JsFuture {
     let future = JsFuture::from(promise.clone());
-    ON_IDLE_SETTLE.with(|cb| {
-        let _ = promise.then2(cb, cb);
-    });
-
+    ignore(promise);
     future
 }
 
@@ -111,14 +145,18 @@ pub fn spawn<F>(future: F) -> Promise
 where
     F: Future<Output = Result<JsValue, JsValue>> + 'static,
 {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    if has_crashed() {
+        return future_to_promise(async { Err(crashed().await) });
+    }
+
+    let (tx, rx) = oneshot::channel();
     PENDING.with(|n| n.set(n.get() + 1));
 
-    let task = send_wrapper::SendWrapper::new(async move {
+    let task = SendWrapper::new(async move {
         let result = future.await;
         PENDING.with(|n| n.set(n.get() - 1));
 
-        let _ = tx.send(send_wrapper::SendWrapper::new(result));
+        let _ = tx.send(SendWrapper::new(result));
     });
 
     RT.with(|rt| {
@@ -127,10 +165,11 @@ where
 
     pump();
 
-    wasm_bindgen_futures::future_to_promise(async move {
-        match rx.await {
-            Ok(result) => result.take(),
-            Err(_) => Err(JsValue::from_str("rumble engine task was dropped")),
+    future_to_promise(async move {
+        tokio::select! {
+            biased;
+            result = rx => result.map_or_else(|_| Err(err("rumble engine task was dropped")), SendWrapper::take),
+            e = crashed() => Err(e),
         }
     })
 }
@@ -142,9 +181,18 @@ pub fn spawn_detached<F>(future: F)
 where
     F: Future<Output = ()> + 'static,
 {
+    if has_crashed() {
+        return;
+    }
+
     RT.with(|rt| {
-        rt.spawn(send_wrapper::SendWrapper::new(future));
+        rt.spawn(SendWrapper::new(future));
     });
 
     pump();
+}
+
+/// The runtime as the engine uses it, with the timers of JS.
+pub fn js_runtime() -> rumble_core::Runtime {
+    rumble_core::Runtime::new(spawn_detached, host::sleep)
 }

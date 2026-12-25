@@ -1,0 +1,116 @@
+//! Root fields as tools.
+
+use async_graphql::registry::Registry;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorCode, Tool, ToolAnnotations};
+use serde_json::{Map, Value as Json, json};
+
+use super::protocol::Fail;
+use super::{McpCall, McpConfig};
+use crate::rest::{Hide, Kind, Route, named, named_schemas, type_schema};
+use crate::session::Refresh;
+use crate::{Ctx, Engine};
+
+impl Engine {
+    /// The routes offered as tools.
+    fn tool_routes<'a>(&'a self, config: &'a McpConfig) -> impl Iterator<Item = &'a Route> {
+        self.routes.iter().filter(move |r| match r.kind {
+            Kind::Query => true,
+            Kind::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
+            Kind::Subscription => false,
+        } && !self.ai_hide.types.contains(named(&r.ty))
+            && !(r.kind == Kind::Query && self.ai_hide.counts.contains(&r.field)))
+    }
+
+    pub(super) fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {
+        self.tool_routes(config).map(|route| tool(self.schema.registry(), route, &self.ai_hide)).collect()
+    }
+
+    pub(super) async fn call_tool(
+        &self,
+        config: &McpConfig,
+        params: CallToolRequestParams,
+        context: Refresh,
+    ) -> Result<CallToolResult, Fail> {
+        let name = &params.name;
+        let Some(route) = self.tool_routes(config).find(|r| r.field == *name) else {
+            return Err(Fail::new(200, ErrorCode::INVALID_PARAMS, format!("unknown tool `{name}`")));
+        };
+
+        let ctx = self.mcp_context(&context).await?;
+        let sent = params.arguments.clone().map_or(Json::Null, Json::Object);
+        let args = params.arguments.unwrap_or_default();
+        let (result, error) = self.run_tool(config, route, args, ctx.clone()).await;
+        if let Some(hook) = &self.mcp_call_hook {
+            hook(McpCall { tool: route.field.clone(), arguments: sent, error }, &ctx);
+        }
+
+        Ok(result)
+    }
+
+    /// A tool's result and what failed.
+    async fn run_tool(
+        &self,
+        config: &McpConfig,
+        route: &Route,
+        args: Map<String, Json>,
+        ctx: Ctx,
+    ) -> (CallToolResult, Option<String>) {
+        let failed =
+            |message: String| (CallToolResult::error(vec![ContentBlock::text(message.clone())]), Some(message));
+
+        if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+            return failed(format!("unknown argument `{k}`"));
+        }
+
+        let (value, errors) = self.read_route(config, route, args, ctx).await;
+        let errors: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
+        if !errors.is_empty() && value.is_null() {
+            return failed(errors.join("\n"));
+        }
+
+        let mut text = serde_json::to_string(&value).unwrap_or_default();
+        if !errors.is_empty() {
+            text.push_str(&format!("\n\nSome fields could not be read: {}", errors.join("; ")));
+        }
+
+        let mut result = CallToolResult::structured(json!({ "result": value }));
+        result.content = vec![ContentBlock::text(text)];
+        (result, None)
+    }
+}
+
+fn tool(registry: &Registry, route: &Route, hide: &Hide) -> Tool {
+    let query = route.kind == Kind::Query;
+    let description = route.description.clone().unwrap_or_else(|| {
+        let does = if query { "Reads" } else { "Runs the mutation" };
+        format!("{does} `{}`, returning {}.", route.field, route.ty)
+    });
+
+    // clients may ask the user before they run a destructive one
+    let annotations = ToolAnnotations::new().read_only(query).idempotent(query).destructive(!query).open_world(false);
+    Tool::new(route.field.clone(), description, input_schema(registry, route, hide)).with_annotations(annotations)
+}
+
+/// The arguments of a route as JSON Schema, without what is hidden from AI.
+fn input_schema(registry: &Registry, route: &Route, hide: &Hide) -> Map<String, Json> {
+    let mut used = Vec::new();
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for (name, ty) in &route.args {
+        properties.insert(name.clone(), type_schema(registry, ty, &mut used));
+
+        if ty.ends_with('!') {
+            required.push(name);
+        }
+    }
+
+    let mut input = json!({ "type": "object", "properties": properties, "required": required });
+    let definitions = named_schemas(registry, used, hide);
+    if !definitions.is_empty() {
+        input["$defs"] = Json::Object(definitions);
+    }
+
+    // the schemas refer to the components of OpenAPI; a tool brings its own
+    let input = input.to_string().replace("#/components/schemas/", "#/$defs/");
+    serde_json::from_str(&input).unwrap_or_default()
+}

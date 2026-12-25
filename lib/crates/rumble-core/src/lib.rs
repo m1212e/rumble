@@ -1,0 +1,69 @@
+//! The engine behind [`rumble-rs`](https://docs.rs/rumble-rs) and the rumble
+//! TypeScript package.
+//!
+//! It knows neither Rust model types nor JavaScript: a host fills a
+//! [`Builder`] with rules, objects and resolvers, and gets an [`Engine`] that
+//! serves GraphQL, REST, MCP, WebSockets and webhooks from plain requests.
+//!
+//! **Applications use `rumble-rs`.** This crate is public because its hosts
+//! are crates of their own; its API changes in any release.
+
+pub mod abilities;
+mod batch;
+mod builder;
+pub mod catalog;
+pub mod change_feed;
+mod engine;
+mod error;
+mod errors_ext;
+pub mod filter;
+pub mod graphql;
+mod guard;
+pub mod http;
+mod id;
+pub mod loader;
+pub mod mcp;
+pub mod meta;
+mod multiplex;
+mod plan;
+pub mod pubsub;
+pub mod rest;
+mod retry;
+mod runtime;
+pub mod scalars;
+mod session;
+pub mod sql_bridge;
+pub mod telemetry;
+mod tx;
+pub mod types;
+pub mod ui;
+pub mod value;
+pub mod webhook;
+pub mod where_input;
+pub mod ws;
+
+pub use async_graphql;
+pub use serde_json::Value as Json;
+
+pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
+pub use abilities::{AppFilter, BoxFuture, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
+pub use builder::{AiDetect, Builder};
+pub use catalog::Catalog;
+pub use engine::{Engine, SUBSCRIPTION_EXPIRED};
+pub(crate) use engine::{Operation, clone_response};
+pub use error::{Error, ErrorCode, ErrorReport};
+pub use graphql::{
+    CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
+    SchemaConfig, Search, SearchColumns, Subscriber, SubscriptionDef,
+};
+pub use id::random_id;
+pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
+pub use meta::Meta;
+pub use pubsub::PubSubBackend;
+pub use rest::RestConfig;
+pub use runtime::{Runtime, Sleep, Spawn};
+pub use session::Session;
+pub use telemetry::TelemetryConfig;
+pub use tx::Transaction;
+pub use webhook::{Termination, WebhookConfig};
+pub use ws::WsOutput;

@@ -114,6 +114,39 @@ describe("test rumble abilities and filters", async () => {
     expect((r as any).data.users.length).toEqual(197);
   });
 
+  test("limits and counts follow application level filters", async () => {
+    const hidden = new Set(data.users.slice(0, 150).map((u) => u.id));
+    rumble.abilities.users.allow(["read"]);
+
+    rumble.abilities.users
+      .filter("read")
+      .by(({ entities }) => entities.filter((u) => !hidden.has(u.id)));
+
+    const { executor } = build();
+    const r = await executor({
+      document: parse(/* GraphQL */ `
+        query {
+          usersCount
+          users(limit: 30) {
+            id
+          }
+          rest: users(limit: 30, offset: 30) {
+            id
+          }
+        }
+      `),
+    });
+
+    const { usersCount, users, rest } = (r as any).data;
+    expect(usersCount).toBe(50);
+    expect(users.length).toBe(30);
+    expect(rest.length).toBe(20);
+
+    const ids = [...users, ...rest].map((u) => u.id);
+    expect(new Set(ids).size).toBe(50);
+    expect(ids.some((id) => hidden.has(id))).toBe(false);
+  });
+
   test("filter out related on application level filters", async () => {
     rumble.abilities.users.allow(["read"]);
     rumble.abilities.posts.allow(["read"]);

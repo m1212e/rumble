@@ -1,9 +1,17 @@
 //! Filters and field paths: expressions held in Rust, JS holds handles.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
-use super::*;
+use js_sys::{Array, Function, Reflect};
+use rumble_core::filter::{self, Op, Target};
+use toasty_core::stmt::{Expr, Path, Value};
+use wasm_bindgen::prelude::*;
+
+use crate::columns::Column;
+use crate::errors::{err, setup_error};
+use crate::js;
 use crate::setup::{Schema, Tables};
 
 /// A filter expression held in Rust.
@@ -55,7 +63,7 @@ impl Filter {
             return Ok(None);
         }
 
-        let Ok(hand_over) = Reflect::get(value, &JsValue::from_str("__handOver"))?.dyn_into::<Function>() else {
+        let Ok(hand_over) = js::get(value, "__handOver")?.dyn_into::<Function>() else {
             return Ok(None);
         };
 
@@ -78,7 +86,7 @@ fn exprs(filters: &[ListedFilter]) -> Result<Vec<Expr>, JsValue> {
 }
 
 fn wrong_filter(got: &JsValue) -> JsValue {
-    config::refused(format!("`and` and `or` take filters, got {}", config::json_text(got)))
+    setup_error(format!("`and` and `or` take filters, got {}", js::json_text(got)))
 }
 
 /// Matches when all filters match. `undefined` entries are skipped.
@@ -160,11 +168,11 @@ impl FieldPath {
         Filter { expr: self.target.reaches(f.expr.clone()) }
     }
 
-    fn value(&self, v: &JsValue) -> Result<toasty_core::stmt::Value, JsValue> {
+    fn value(&self, v: &JsValue) -> Result<Value, JsValue> {
         self.column.as_ref().ok_or_else(|| err("a relation cannot be compared with a value"))?.value(v)
     }
 
-    fn values(&self, v: &Array) -> Result<Vec<toasty_core::stmt::Value>, JsValue> {
+    fn values(&self, v: &Array) -> Result<Vec<Value>, JsValue> {
         v.iter().map(|v| self.value(&v)).collect()
     }
 
@@ -299,7 +307,7 @@ impl FieldSource {
             Ok(field)
         };
 
-        config::object_with_fallback(look_up)
+        js::object_with_fallback(look_up)
     }
 }
 
@@ -335,7 +343,7 @@ impl RelatedRows {
 
         let table = self.path.table();
         let wrong = |what: &str, got: &JsValue| {
-            config::refused(format!("`{method}` on \"{table}\" needs {what}, got {}", config::json_text(got)))
+            setup_error(format!("`{method}` on \"{table}\" needs {what}, got {}", js::json_text(got)))
         };
 
         let Some(function) = filter.dyn_ref::<Function>() else {

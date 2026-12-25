@@ -10,18 +10,20 @@
 //!     .await?;
 //! ```
 
-use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
+use rumble_core::sql_bridge::Bridge;
+use rumble_core::{AiDetect, Builder, Runtime};
 use toasty_core::driver::Driver;
+use tokio::runtime::Handle;
 
-use crate::instance::ContextFn;
-use crate::pubsub::PubSubBackend;
-use crate::telemetry::TelemetryConfig;
-use crate::{Builder, Cors, Ctx, Error, Limits, Options, RequestHead, RestConfig, Rumble, Search, Toggle};
-
-/// Sees internal errors (see [`Setup::on_error`]).
-pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
+use crate::change_feed::ChangeFeed;
+use crate::context::{ContextFn, context_fn};
+use crate::{
+    Cors, Ctx, Error, ErrorReport, Limits, McpCall, McpCallHook, McpConfig, PubSubBackend, RequestHead, RestConfig,
+    Rumble, Search, TelemetryConfig, ui,
+};
 
 /// Creates a rumble instance: connects to your models and sets the
 /// engine-wide options. Configure abilities, objects and fields on the
@@ -37,7 +39,7 @@ pub async fn rumble<D: Driver>(
     context: Option<ContextFn>,
     /// Set with [`Setup::is_ai`].
     #[builder(field)]
-    is_ai: Option<crate::AiDetect>,
+    is_ai: Option<AiDetect>,
     /// The models to serve: `toasty::models!(User, Post)`.
     models: toasty::ModelSet,
     /// How to reach the database, e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`.
@@ -46,8 +48,8 @@ pub async fn rumble<D: Driver>(
     default_limit: Option<i64>,
     /// Fuzzy search (pg_trgm) on list queries and relations.
     search: Option<Search>,
-    /// Discloses the API's structure: introspection, GraphiQL, unmasked
-    /// internal errors, and no `limits`. Off by default.
+    /// Discloses the API's structure: introspection, the OpenAPI
+    /// document, GraphiQL, unmasked internal errors, and no `limits`. Off by default.
     #[builder(default)]
     api_docs: bool,
     /// Request limits while `api_docs` is off. Defaults: depth 6, complexity
@@ -62,16 +64,17 @@ pub async fn rumble<D: Driver>(
     cors: Option<Cors>,
     /// Compresses responses over 1 KiB with gzip for clients that accept
     /// it (default true; turn it off when a proxy in front compresses).
-    compression: Option<bool>,
+    #[builder(default = true)]
+    compression: bool,
     /// REST routes next to GraphQL, one per root field.
     rest: Option<RestConfig>,
     /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
     /// are AI callers (see [`crate::ModelAbilities::hide_from_ai`]).
-    mcp: Option<crate::McpConfig>,
+    mcp: Option<McpConfig>,
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
-    #[builder(with = |f: impl Fn(crate::McpCall, &crate::Ctx) + Send + Sync + 'static| Arc::new(f) as crate::McpCallHook)]
-    on_mcp_call: Option<crate::McpCallHook>,
+    #[builder(with = |f: impl Fn(McpCall, &Ctx) + Send + Sync + 'static| Arc::new(f) as McpCallHook)]
+    on_mcp_call: Option<McpCallHook>,
     /// Shares changes with other instances so their query subscriptions see them:
     /// [`crate::pubsub::PostgresPubSub`], [`crate::pubsub::RedisPubSub`] or your own.
     #[builder(with = |p: impl PubSubBackend| Arc::new(p) as Arc<dyn PubSubBackend>)]
@@ -84,47 +87,61 @@ pub async fn rumble<D: Driver>(
     instance: Option<String>,
     /// Ends every subscription after this long with the error code
     /// `SUBSCRIPTION_EXPIRED`, so clients resubscribe. Off by default.
-    max_subscription_lifetime: Option<std::time::Duration>,
+    max_subscription_lifetime: Option<Duration>,
     /// Collects the changes arriving within this window into one query
     /// subscription run (default 100 ms; zero runs at once).
-    subscription_debounce: Option<std::time::Duration>,
+    #[builder(default = Duration::from_millis(100))]
+    subscription_debounce: Duration,
     /// Lets equal query subscriptions share their runs (default true).
-    multiplex_subscriptions: Option<bool>,
+    #[builder(default = true)]
+    multiplex_subscriptions: bool,
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`).
-    change_feed: Option<crate::change_feed::ChangeFeed>,
+    change_feed: Option<ChangeFeed>,
 ) -> Result<Rumble, Error> {
+    let runtime = tokio_runtime()?;
     let mut db = toasty::Db::builder();
     db.models(models);
 
-    let db = db.build(crate::sql_bridge::Bridge(driver)).await?;
-    let mut b = Builder::new(db, &Default::default())?;
-    b.configure(Options {
-        default_limit,
-        search: search.map(Toggle::With),
-        api_docs: Some(api_docs),
-        limits,
-        cors,
-        compression,
-        rest: rest.map(Toggle::With),
-        mcp: mcp.map(Toggle::With),
-        max_subscription_lifetime_seconds: max_subscription_lifetime.map(|d| d.as_secs_f64()),
-        subscription_debounce_ms: subscription_debounce.map(|d| d.as_secs_f64() * 1000.0),
-        multiplex_subscriptions,
-        change_feed: change_feed.map(Toggle::With),
-    });
-
+    let mut b = Builder::new(db.build(Bridge(driver)).await?, runtime)?;
+    b.default_limit = default_limit;
+    b.schema.search = search;
+    b.schema.limits = limits.unwrap_or_default();
     b.schema.errors.report = on_error;
+    b.http.cors = cors;
+    b.http.compression = compression;
+    b.http.rest = rest;
+    b.http.mcp = mcp;
     b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
     b.telemetry = telemetry.unwrap_or_default();
+    b.instance = instance.unwrap_or(b.instance);
+    b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
+    b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
+    b.multiplex_subscriptions = multiplex_subscriptions;
+    b.change_feed = change_feed;
+    b.ai_detect = is_ai;
+    b.ui_assets = ui::assets();
 
-    if let Some(instance) = instance {
-        b.instance = instance;
+    if api_docs {
+        b.disclose_api();
     }
 
-    b.ai_detect = is_ai;
     Ok(Rumble::new(b, context))
+}
+
+/// Background tasks and timers on the tokio runtime the setup runs in.
+fn tokio_runtime() -> Result<Runtime, Error> {
+    let handle = Handle::try_current().map_err(|_| Error::new("rumble needs a tokio runtime: set it up inside one"))?;
+    let timers = handle.clone();
+
+    Ok(Runtime::new(
+        move |task| drop(handle.spawn(task)),
+        move |time| {
+            let _inside = timers.enter();
+            Box::pin(tokio::time::sleep(time))
+        },
+    ))
 }
 
 impl<D: Driver, S: setup_state::State> Setup<D, S> {
@@ -140,7 +157,7 @@ impl<D: Driver, S: setup_state::State> Setup<D, S> {
         F: Fn(RequestHead) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<C, Error>> + Send + 'static,
     {
-        self.context = Some(crate::instance::context_fn(context));
+        self.context = Some(context_fn(context));
         self
     }
 
@@ -152,64 +169,6 @@ impl<D: Driver, S: setup_state::State> Setup<D, S> {
     /// ```
     pub fn is_ai<C: Send + Sync + 'static>(mut self, is_ai: impl Fn(&C) -> bool + Send + Sync + 'static) -> Self {
         self.is_ai = Some(Arc::new(move |ctx: &Ctx| ctx.downcast_ref::<C>().is_some_and(&is_ai)));
-        self
-    }
-}
-
-impl Search {
-    /// Search with the similarity (0 to 1) a row needs to match.
-    pub fn threshold(threshold: f64) -> Self {
-        Self { threshold: Some(threshold) }
-    }
-}
-
-impl Cors {
-    /// Lets these origins call the API.
-    pub fn origins<S: Into<String>>(origins: impl IntoIterator<Item = S>) -> Self {
-        Self { origins: origins.into_iter().map(Into::into).collect(), ..Default::default() }
-    }
-
-    /// Lets any origin call the API (without credentials).
-    pub fn any() -> Self {
-        Self::origins(["*"])
-    }
-
-    /// Lets the browser send cookies and authorization headers.
-    pub fn credentials(mut self) -> Self {
-        self.credentials = true;
-        self
-    }
-
-    /// Request headers the browser may send (default: whatever it asks for).
-    pub fn allowed_headers<S: Into<String>>(mut self, headers: impl IntoIterator<Item = S>) -> Self {
-        self.allowed_headers = Some(headers.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Seconds a preflight answer may be cached.
-    pub fn max_age(mut self, seconds: u32) -> Self {
-        self.max_age = Some(seconds);
-        self
-    }
-}
-
-impl RestConfig {
-    /// Where the routes live (default `/api`).
-    pub fn base_path(mut self, path: impl Into<String>) -> Self {
-        self.base_path = path.into();
-        self
-    }
-
-    /// Levels of relations returned in full before related rows come as
-    /// their primary key only (default 0, as in SOFA).
-    pub fn relation_depth(mut self, depth: usize) -> Self {
-        self.relation_depth = depth;
-        self
-    }
-
-    /// Delivers subscriptions to webhooks under `{base_path}/webhook`.
-    pub fn webhooks(mut self, webhooks: crate::WebhookConfig) -> Self {
-        self.webhooks = Some(webhooks);
         self
     }
 }

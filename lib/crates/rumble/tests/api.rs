@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use rumble::async_graphql;
 use rumble::{Error, ErrorCode, Grant, Outcome, Rumble};
 use serde_json::json;
 use toasty_driver_postgresql::PostgreSQL;
@@ -155,8 +156,6 @@ fn errors_carry_codes_and_http_statuses() {
     ] {
         assert_eq!(code.name(), name);
         assert_eq!(ErrorCode::from_name(name), Some(code));
-        // the TypeScript type is made of the serde names
-        assert_eq!(json!(code), name);
     }
 
     assert_eq!(ErrorCode::from_name("INTERNAL_SERVER_ERROR"), None, "not one a host may set");
@@ -859,6 +858,76 @@ async fn object_query_and_count_configuration_shapes_the_schema() {
     assert_eq!(res["data"]["person"]["name"], "BOB");
 }
 
+#[derive(Debug, toasty::Model)]
+struct ReadingList {
+    #[key]
+    id: String,
+    list_title: String,
+    #[index]
+    last_reader_id: String,
+    #[belongs_to(key = last_reader_id, references = id)]
+    last_reader: toasty::Deferred<User>,
+}
+
+/// Rust names in the API are in the case GraphQL uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_of_models_and_fields_are_camel_case() {
+    let url = database("camel_case");
+    let sql = "create table reading_lists
+            (id text primary key, list_title text not null, last_reader_id text not null references users(id));
+        insert into reading_lists values ('l1','Rust','u1'), ('l2','SQL','u2');";
+
+    let out = std::process::Command::new("psql").arg(&url).arg("-c").arg(sql).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let b = rumble::rumble()
+        .models(toasty::models!(User, Post, ReadingList))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .search(rumble::Search::default())
+        .is_ai(|me: &Me| me.id == "ai")
+        .build()
+        .await
+        .unwrap();
+
+    b.abilities::<User>().allow("read");
+    b.abilities::<ReadingList>().allow("read");
+    // options name columns like the model does
+    b.abilities::<ReadingList>().hide_columns_from_ai(["list_title"]);
+    b.implement_object::<User>();
+    b.implement_object::<ReadingList>().search(["list_title"]);
+    b.implement_query::<ReadingList>();
+    b.implement_count::<ReadingList>();
+
+    let rumble = built(b);
+    let sdl = rumble.sdl();
+    for line in ["listTitle: String!", "lastReaderId: ID!", "readingList(id: ID!): ReadingList!", "readingListsCount("]
+    {
+        assert!(sdl.contains(line), "`{line}` missing in {sdl}");
+    }
+
+    let query = r#"{
+        readingLists(where: { lastReader: { name: { eq: "Ada" } } }, orderBy: { lastReaderId: asc }) {
+            id listTitle lastReader { name }
+        }
+        readingList(id: "l2") { lastReaderId }
+        readingListsCount
+    }"#;
+
+    let res = run(&rumble, me("u1"), query).await;
+    assert_eq!(
+        res["data"],
+        json!({
+            "readingLists": [{ "id": "l1", "listTitle": "Rust", "lastReader": { "name": "Ada" } }],
+            "readingList": { "lastReaderId": "u2" },
+            "readingListsCount": 2,
+        }),
+        "{res}"
+    );
+
+    let hidden = run(&rumble, me("ai"), "{ readingLists { listTitle } }").await.to_string();
+    assert!(!hidden.contains("Rust"), "{hidden}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn relations_to_models_without_object_type_are_left_out() {
     let url = database("hidden_relation");
@@ -872,7 +941,7 @@ async fn relations_to_models_without_object_type_are_left_out() {
     let rumble = built(b);
     let sdl = rumble.sdl();
     assert!(
-        sdl.contains("type Post {\n\tid: ID!\n\ttitle: String!\n\tpublished: Boolean!\n\towner_id: ID!\n}"),
+        sdl.contains("type Post {\n\tid: ID!\n\ttitle: String!\n\tpublished: Boolean!\n\townerId: ID!\n}"),
         "no field for the user: {sdl}"
     );
 
@@ -881,21 +950,6 @@ async fn relations_to_models_without_object_type_are_left_out() {
 
     let res = run(&rumble, Arc::new(()), "{ usersCount }").await;
     assert_eq!(res["data"]["usersCount"], 0, "no rule grants reading users: {res}");
-}
-
-#[test]
-fn names_and_type_references() {
-    use async_graphql::dynamic::TypeRef;
-    use rumble::graphql::{plural, singular, type_ref, upper_first};
-
-    assert_eq!(plural("post"), "posts");
-    assert_eq!(singular("posts"), "post");
-    assert_eq!(upper_first("post"), "Post");
-    assert_eq!(upper_first("ärger"), "Ärger");
-    assert_eq!(upper_first(""), "");
-    assert_eq!(type_ref(" [String!]! ").to_string(), "[String!]!");
-    assert_eq!(type_ref("[[Int]!]").to_string(), "[[Int]!]");
-    assert!(matches!(type_ref("Post"), TypeRef::Named(n) if n == "Post"));
 }
 
 #[test]
@@ -909,8 +963,8 @@ fn limits_for_development_lift_document_limits_only() {
 
     assert!(dev.introspection && !prod.introspection);
     assert_eq!(dev.max_body_bytes, prod.max_body_bytes);
-    assert_eq!(dev.query_timeout_ms, Some(30_000));
-    assert_eq!(dev.connection_init_timeout_ms, Some(3_000));
+    assert_eq!(dev.query_timeout, Some(Duration::from_secs(30)));
+    assert_eq!(dev.connection_init_timeout, Some(Duration::from_secs(3)));
 }
 
 // ------------------------------------------------------ custom outputs
@@ -1026,7 +1080,7 @@ async fn document_limits_count_aliases_tokens_and_depth() {
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_queries_time_out_but_mutations_do_not() {
     let url = database("timeout");
-    let limits = rumble::Limits { query_timeout_ms: Some(100), ..Default::default() };
+    let limits = rumble::Limits { query_timeout: Some(Duration::from_millis(100)), ..Default::default() };
     let b = setup!(&url).limits(limits).build().await.unwrap();
     b.abilities::<User>().allow("read");
     expose(&b);
@@ -1236,81 +1290,6 @@ async fn operation_spans_follow_the_telemetry_config() {
     assert_eq!(failed[0].fields["otel.status_code"], "ERROR", "{failed:?}");
     assert!(failed[0].fields["otel.status_message"].contains("nowhere"), "{failed:?}");
     assert!(!spans::named("rumble.abilities.prepare").is_empty());
-}
-
-// ---------------------------------------------------- the search bridge
-
-#[test]
-fn trigram_markers_and_table_names() {
-    use rumble::sql_bridge::{rewrite, split_table_name, table_name, trigram_distance};
-    use toasty_core::driver::operation::TypedValue;
-    use toasty_core::schema::db::Type;
-
-    let text = |s: &str| TypedValue { value: rumble::Value::String(s.into()), ty: Type::Text };
-    // twelve parameters: the marker in $1 must not take $12's place
-    let mut params: Vec<TypedValue> = (0..12).map(|i| text(&format!("v{i}"))).collect();
-    params[0] = text("\u{1}trgm-match:ada");
-
-    let sql = r#"SELECT 1 FROM t WHERE t."note" LIKE $12 AND t."name" LIKE $1"#;
-    assert_eq!(rewrite(sql, &mut params), r#"SELECT 1 FROM t WHERE t."note" LIKE $12 AND t."name" % $1"#);
-    assert!(matches!(&params[0].value, rumble::Value::String(s) if s == "ada"), "the plain term is bound");
-    assert!(matches!(&params[11].value, rumble::Value::String(s) if s == "v11"), "other parameters stay");
-
-    // a single distance marker is no sum
-    let mut params = vec![text("\u{1}trgm-distance:ada")];
-    assert_eq!(
-        rewrite(r#"ORDER BY (t."name" ^@ $1) ASC"#, &mut params),
-        r#"ORDER BY (COALESCE(t."name"::text <-> $1, 1)) ASC"#
-    );
-
-    // nothing to rewrite
-    let mut params = vec![text("plain")];
-    assert_eq!(rewrite("SELECT $1", &mut params), "SELECT $1");
-    assert!(trigram_distance(vec![], "x").is_none(), "no columns, no distance");
-
-    assert_eq!(table_name(Some("app"), "posts"), "app\".\"posts");
-    assert_eq!(table_name(None, "posts"), "posts");
-    assert_eq!(split_table_name(&table_name(Some("app"), "posts")), (Some("app"), "posts"));
-    assert_eq!(split_table_name("posts"), (None, "posts"));
-}
-
-#[test]
-fn the_bridge_passes_the_driver_through() {
-    use toasty_core::driver::Driver;
-
-    let url = "postgresql://postgres:postgres@localhost:5432/rumble_rs_test_api_bridge";
-    let bridge = rumble::sql_bridge::Bridge(PostgreSQL::new(url).unwrap());
-    let plain = PostgreSQL::new(url).unwrap();
-    assert_eq!(bridge.url(), plain.url());
-    assert_eq!(bridge.max_connections(), plain.max_connections());
-    assert!(std::ptr::eq(bridge.capability(), plain.capability()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_bridge_connects_and_resets_through_the_driver() {
-    use toasty_core::driver::{ConnectContext, Driver};
-
-    let url = database("bridge_reset");
-    let bridge = rumble::sql_bridge::Bridge(PostgreSQL::new(&url).unwrap());
-    let mut conn = bridge.connect(&ConnectContext::default()).await.unwrap();
-    assert!(conn.is_valid());
-    conn.ping().await.unwrap();
-    drop(conn);
-
-    let tables = || {
-        let out = std::process::Command::new("psql")
-            .arg(&url)
-            .arg("-tAc")
-            .arg("select count(*) from information_schema.tables where table_schema = 'public'")
-            .output()
-            .unwrap();
-
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
-
-    assert_eq!(tables(), "2");
-    bridge.reset_db().await.unwrap();
-    assert_eq!(tables(), "0", "the driver's reset ran");
 }
 
 /// The instance with its schema built (configuration errors fail the test).

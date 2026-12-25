@@ -1,0 +1,17 @@
+[package]
+name = "rumble-example"
+description = "A small blog API built with rumble"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+# outside this repository: rumble = { package = "rumble-rs", version = "…", features = ["axum"] }
+rumble = { package = "rumble-rs", path = "../../lib/crates/rumble", features = ["axum"] }
+toasty.workspace = true
+toasty-driver-postgresql.workspace = true
+axum = "0.8"
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

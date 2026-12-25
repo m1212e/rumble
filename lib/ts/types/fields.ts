@@ -331,7 +331,8 @@ export type AddSubscriptionField<A extends App> = <
   config: FieldOptions<Args, S, N> & {
     /**
      * Yields the field's events, e.g. from an async generator. Each value is
-     * resolved like a resolver's result.
+     * resolved like a resolver's result. It may be `async` itself, to connect
+     * to the source of the events first.
      *
      * @example
      * ```ts
@@ -350,7 +351,9 @@ export type AddSubscriptionField<A extends App> = <
          */
         signal: AbortSignal;
       },
-    ) => AsyncIterable<ReadonlyDeep<FieldValue<A["db"], S, N>>>;
+    ) =>
+      | AsyncIterable<ReadonlyDeep<FieldValue<A["db"], S, N>>>
+      | Promise<AsyncIterable<ReadonlyDeep<FieldValue<A["db"], S, N>>>>;
   },
 ) => void;
 

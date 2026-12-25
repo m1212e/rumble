@@ -1,7 +1,16 @@
 //! `r.abilities.<table>`: the rules of who may do what.
 
-use super::*;
-use crate::setup::{Schema, Tables};
+use std::sync::Arc;
+
+use js_sys::{Array, Function, Map};
+use rumble_core::Rule;
+use send_wrapper::SendWrapper;
+use wasm_bindgen::prelude::*;
+
+use crate::call::{boxed, call_js, ctx_js};
+use crate::errors::{err, js_error, setup_error};
+use crate::setup::{Schema, Setup, Tables};
+use crate::{grants, js};
 
 /// The abilities of one table.
 #[wasm_bindgen]
@@ -51,7 +60,7 @@ pub struct AbilityRule {
     setup: Setup,
     table: String,
     fields: JsValue,
-    rule: rumble::RuleId,
+    rule: rumble_core::RuleId,
 }
 
 #[wasm_bindgen]
@@ -82,13 +91,13 @@ impl AbilityRule {
         let js = SendWrapper::new((f, self.fields.clone(), built.clone(), columns.clone()));
         let table = self.table.clone();
 
-        Rule::Dynamic(Arc::new(move |ctx: rumble::Ctx| {
+        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
             let (js, table) = (js.clone(), table.clone());
 
             boxed(async move {
                 let (f, fields, built, columns) = &*js;
                 let answer = call_js(f, &Array::of2(&ctx_js(&ctx), fields)).await.map_err(js_error)?;
-                let meta = built.get().ok_or_else(|| rumble::Error::new("the engine is not built yet"))?;
+                let meta = built.get().ok_or_else(|| rumble_core::Error::new("the engine is not built yet"))?;
                 grants::outcome(Schema { meta, columns }, &table, &answer, fields).map_err(js_error)
             })
         }))
@@ -122,7 +131,7 @@ impl RowFilter {
         let id = b.model(&self.table).map_err(err)?;
         let functions = SendWrapper::new((self.prefetch.clone(), by, self.setup.shared.tables.columns.clone()));
 
-        let filter = move |ctx: rumble::Ctx, rows: rumble::FilterRows| {
+        let filter = move |ctx: rumble_core::Ctx, rows: rumble_core::FilterRows| {
             let functions = functions.clone();
 
             boxed(async move {
@@ -143,8 +152,7 @@ fn actions(action: &JsValue) -> Result<Vec<String>, JsValue> {
 
     list.iter()
         .map(|a| {
-            a.as_string()
-                .ok_or_else(|| config::refused(format!("an action has to be a string, got {}", config::json_text(&a))))
+            a.as_string().ok_or_else(|| setup_error(format!("an action has to be a string, got {}", js::json_text(&a))))
         })
         .collect()
 }
@@ -156,9 +164,7 @@ async fn kept_rows(
     context: &JsValue,
     entities: Array,
 ) -> Result<Vec<usize>, JsValue> {
-    let params = js_sys::Object::new();
-    Reflect::set(&params, &"context".into(), context)?;
-
+    let params = js::object(&[("context", context.clone())]);
     let prefetched = match prefetch {
         Some(prefetch) => call_js(prefetch, &Array::of1(&params)).await,
         None => Ok(JsValue::UNDEFINED),
@@ -169,15 +175,13 @@ async fn kept_rows(
         return Ok(vec![]);
     }
 
-    let indexes = js_sys::Map::new();
+    let indexes = Map::new();
     for (i, entity) in entities.iter().enumerate() {
         indexes.set(&entity, &JsValue::from_f64(i as f64));
     }
 
-    let params = js_sys::Object::new();
-    Reflect::set(&params, &"context".into(), context)?;
-    Reflect::set(&params, &"entities".into(), &entities)?;
-    Reflect::set(&params, &"prefetched".into(), &prefetched?)?;
+    let params = [("context", context.clone()), ("entities", entities.into()), ("prefetched", prefetched?)];
+    let params = js::object(&params);
 
     let kept = call_js(by, &Array::of1(&params)).await?;
     let kept: Array = kept.dyn_into().map_err(|_| err("an ability's `by` has to return the list of rows to keep"))?;

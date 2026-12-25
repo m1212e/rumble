@@ -17,9 +17,10 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body as HttpBody, Frame};
-use http_body_util::{BodyExt, Full, Limited, StreamBody};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody};
+use rumble_core::{Body, Engine, HttpRequest, HttpResponse};
 
-use crate::{Engine, Error, HttpRequest, Rumble};
+use crate::{Error, Rumble};
 
 pub use crate::RequestHead;
 
@@ -59,7 +60,7 @@ impl Service {
             headers: parts.headers.clone(),
             extensions: parts.extensions.clone(),
             connection_params: None,
-            mcp: mcp.is_some_and(|m| crate::mcp::is_mcp_path(m, &parts.uri.to_string())),
+            mcp: mcp.is_some_and(|m| m.at(&parts.uri.to_string())),
         }
     }
 
@@ -82,7 +83,10 @@ impl Service {
         let limit = engine.limits().max_body_bytes.unwrap_or(usize::MAX);
         let body = match Limited::new(body, limit).collect().await {
             Ok(b) => b.to_bytes(),
-            Err(_) => return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+            Err(e) if e.is::<LengthLimitError>() => {
+                return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+            }
+            Err(_) => return plain(StatusCode::BAD_REQUEST, "the request body could not be read"),
         };
 
         let request = HttpRequest {
@@ -128,12 +132,10 @@ fn plain(status: StatusCode, text: &'static str) -> Response<ResponseBody> {
     out
 }
 
-pub(crate) fn into_http(response: crate::HttpResponse) -> Response<ResponseBody> {
+pub(crate) fn into_http(response: HttpResponse) -> Response<ResponseBody> {
     let body = match response.body {
-        crate::Body::Bytes(bytes) => Full::new(Bytes::from(bytes)).boxed_unsync(),
-        crate::Body::Stream(stream) => {
-            StreamBody::new(stream.map(|chunk| Ok(Frame::data(Bytes::from(chunk))))).boxed_unsync()
-        }
+        Body::Bytes(bytes) => Full::new(Bytes::from(bytes)).boxed_unsync(),
+        Body::Stream(stream) => StreamBody::new(stream.map(|chunk| Ok(Frame::data(Bytes::from(chunk))))).boxed_unsync(),
     };
 
     let mut out = Response::new(body);

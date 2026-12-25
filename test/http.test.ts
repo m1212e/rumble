@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
@@ -243,6 +243,46 @@ describe("error masking", () => {
     ]);
 
     expect(seen).toEqual(["db password is hunter2"]);
+  });
+
+  test("a watcher that fails is logged and costs no answer", async () => {
+    const logged: unknown[][] = [];
+    const log = spyOn(console, "error").mockImplementation((...args) => {
+      logged.push(args);
+    });
+
+    try {
+      for (const onError of [
+        () => {
+          throw new Error("tracker down");
+        },
+        async () => {
+          throw new Error("tracker down");
+        },
+      ]) {
+        const { r } = await instance({ apiDocs: false, onError });
+        r.queryField("boom", {
+          type: "String",
+          nullable: true,
+          resolve: () => {
+            throw new Error("no luck");
+          },
+        });
+
+        const { errors } = await r.execute({ query: "{ boom }" }, {});
+        expect(errors?.[0]?.message).toBe("Unexpected error.");
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+    } finally {
+      log.mockRestore();
+    }
+
+    const failure = [
+      'rumble: `onError` for "no luck" failed:',
+      new Error("tracker down"),
+    ];
+
+    expect(logged).toEqual([failure, failure]);
   });
 
   test("api docs show them", async () => {
@@ -574,6 +614,15 @@ describe("request bodies", () => {
       headers: { "content-type": "application/json" },
       body,
     });
+
+  test("one that was read before is refused", async () => {
+    const { r } = await instance();
+    const request = post('{"query":"{ __typename }"}');
+    await request.json();
+    await expect(r.handle(request)).rejects.toThrow(
+      "the body of the request was already read",
+    );
+  });
 
   test("waiting for one leaves the event loop free", async () => {
     const { r } = await instance();

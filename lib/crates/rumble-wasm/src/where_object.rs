@@ -3,8 +3,14 @@
 //! filter means "some related row matches" and `EmptyFilter` is skipped.
 //! `None` stands for no condition.
 
-use super::config::json_text;
-use super::*;
+use js_sys::{Array, Date, Symbol};
+use rumble_core::filter;
+use toasty_core::stmt::Expr;
+use wasm_bindgen::prelude::*;
+
+use crate::errors::rumble_err;
+use crate::filters::{FieldPath, Filter};
+use crate::js::{self, json_text};
 use crate::setup::Schema;
 
 /// What users write as `where`: a filter or one of Drizzle's filter objects.
@@ -18,26 +24,26 @@ pub fn read(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<F
     }
 
     if !value.is_object() && !is_empty_filter(value) {
-        return Err(refused(format!("expected a filter for \"{table}\", got {}", json_text(value))));
+        return Err(filter_error(format!("expected a filter for \"{table}\", got {}", json_text(value))));
     }
 
-    filter(schema, table, value)
+    conditions(schema, table, value)
 }
 
-fn filter(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn conditions(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     all(entries(value)?, |key, value| {
-        if let Some(logic) = logic(key, value, |sub| filter(schema, table, sub)) {
+        if let Some(logic) = logic(key, value, |sub| conditions(schema, table, sub)) {
             return logic;
         }
 
         if key == "RAW" {
-            return Err(refused(format!(
+            return Err(filter_error(format!(
                 "`RAW` filters are not supported on \"{table}\": use rumble's filter builder or a Drizzle query"
             )));
         }
 
         let Some(path) = FieldPath::resolve(schema, table, &[key])? else {
-            return Err(refused(format!("unknown filter field \"{key}\" on \"{table}\"")));
+            return Err(filter_error(format!("unknown filter field \"{key}\" on \"{table}\"")));
         };
 
         if path.is_column() { column(&path, &format!("{table}.{key}"), value) } else { relation(schema, &path, value) }
@@ -52,16 +58,16 @@ fn relation(schema: Schema<'_>, path: &FieldPath, value: &JsValue) -> Result<Opt
     }
 
     // Drizzle skips a relation filter that filters nothing
-    Ok(filter(schema, path.table(), value)?.map(|inner| path.some(&inner)))
+    Ok(conditions(schema, path.table(), value)?.map(|inner| path.some(&inner)))
 }
 
 /// A column's filter object (`{ gt: 1, lt: 9 }`) or value (`1`).
 fn column(path: &FieldPath, name: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if value.is_null() {
-        return Err(refused(format!("`null` is no value to filter \"{name}\" by: use `{{ isNull: true }}`")));
+        return Err(filter_error(format!("`null` is no value to filter \"{name}\" by: use `{{ isNull: true }}`")));
     }
 
-    if !is_empty_filter(value) && (!value.is_object() || value.is_instance_of::<js_sys::Date>()) {
+    if !is_empty_filter(value) && (!value.is_object() || value.is_instance_of::<Date>()) {
         return path.eq(value.clone()).map(Some);
     }
 
@@ -76,12 +82,12 @@ fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Opt
     let list = || {
         value()
             .dyn_into::<Array>()
-            .map_err(|arg| refused(format!("`{op}` on \"{name}\" needs a list, got {}", json_text(&arg))))
+            .map_err(|arg| filter_error(format!("`{op}` on \"{name}\" needs a list, got {}", json_text(&arg))))
     };
 
     let pattern = || {
         arg.as_string()
-            .ok_or_else(|| refused(format!("`{op}` on \"{name}\" needs a string pattern, got {}", json_text(arg))))
+            .ok_or_else(|| filter_error(format!("`{op}` on \"{name}\" needs a string pattern, got {}", json_text(arg))))
     };
 
     let filter = match op {
@@ -102,9 +108,9 @@ fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Opt
         "isNull" => path.is_null(),
         "isNotNull" => path.is_not_null(),
         "arrayContains" | "arrayContained" | "arrayOverlaps" => {
-            return Err(refused(format!("`{op}` is not supported in filters yet (\"{name}\")")));
+            return Err(filter_error(format!("`{op}` is not supported in filters yet (\"{name}\")")));
         }
-        _ => return Err(refused(format!("unknown filter operator \"{op}\" on \"{name}\""))),
+        _ => return Err(filter_error(format!("unknown filter operator \"{op}\" on \"{name}\""))),
     };
 
     Ok(Some(filter))
@@ -124,7 +130,7 @@ fn logic(
     };
 
     let Some(items) = value.dyn_ref::<Array>().filter(|items| items.length() > 0) else {
-        return Some(Err(refused(format!(
+        return Some(Err(filter_error(format!(
             "`{key}` in a filter needs a non-empty list (leave it out or use `EmptyFilter` to skip it)"
         ))));
     };
@@ -154,17 +160,17 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
     }
 
     if value.is_undefined() {
-        return Err(refused("unexpected `undefined` in a filter: use `EmptyFilter` to skip a field"));
+        return Err(filter_error("unexpected `undefined` in a filter: use `EmptyFilter` to skip a field"));
     }
 
     if !value.is_object() || Array::is_array(value) {
-        return Err(refused(format!("expected a filter object, got {}", json_text(value))));
+        return Err(filter_error(format!("expected a filter object, got {}", json_text(value))));
     }
 
     let mut out = Vec::new();
-    for (key, value) in config::entries(value) {
+    for (key, value) in js::entries(value) {
         if value.is_undefined() {
-            return Err(refused(format!(
+            return Err(filter_error(format!(
                 "unexpected `undefined` for \"{key}\" in a filter: use `EmptyFilter` to skip it"
             )));
         }
@@ -179,9 +185,11 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
 
 /// Drizzle's `EmptyFilter`, a registered symbol.
 fn is_empty_filter(value: &JsValue) -> bool {
-    value.is_symbol() && *value == JsValue::from(js_sys::Symbol::for_("drizzle:EmptyFilter"))
+    value.is_symbol() && *value == JsValue::from(Symbol::for_("drizzle:EmptyFilter"))
 }
 
-fn refused(message: impl std::fmt::Display) -> JsValue {
-    rumble_err(rumble::Error::bad_request(format!("rumble: {message}")))
+/// A filter nobody can run. Like a bad request, as filters are often made of
+/// what the client sent.
+fn filter_error(message: impl std::fmt::Display) -> JsValue {
+    rumble_err(rumble_core::Error::bad_request(format!("rumble: {message}")))
 }

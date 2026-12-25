@@ -1,0 +1,241 @@
+//! REST endpoints derived from the GraphQL schema, in the style of SOFA.
+//!
+//! Every root field is a route named after it under the base path:
+//!
+//! - Queries answer `QUERY` (RFC 9110 extension, arguments as a JSON body)
+//!   and `GET` (arguments in the query string, JSON for input objects and
+//!   lists): `QUERY /api/users`, `GET /api/user/{id}`. Required `ID!`
+//!   arguments are path segments.
+//! - Mutations answer `POST`, or the HTTP verb their name starts with:
+//!   `deleteBook(id: ID!)` is `DELETE /api/deleteBook/{id}`, `putBook` is
+//!   `PUT`, and so on for `patch` and `post`. Arguments come as a JSON body;
+//!   required `ID!` arguments are path segments except for `POST`.
+//! - Subscriptions are delivered to webhooks (see [`crate::webhook`]).
+//!
+//! A route answers with the field's value. Objects carry their scalar
+//! fields and embedded objects; related rows come as their primary key
+//! (`"author": { "id": "a1" }`, `"books": [{ "id": "b1" }]`), as SOFA does.
+//! [`RestConfig::relation_depth`] expands that many levels of relations in
+//! full first. `GET {base}/openapi.json` describes all routes where
+//! introspection is on; elsewhere [`Engine::openapi`](crate::Engine::openapi)
+//! still has the description.
+
+mod openapi;
+mod routes;
+mod schema;
+
+use async_graphql::registry::{MetaType, Registry};
+use async_graphql::{Request, Variables};
+use serde_json::{Map, Value as Json, json};
+
+use crate::error::INTERNAL_SERVER_ERROR;
+use crate::http::url::{path, query_params, segments};
+use crate::http::{HttpRequest, HttpResponse, error_code};
+use crate::session::Refresh;
+use crate::webhook::WebhookConfig;
+use crate::{Engine, ErrorCode, ui};
+
+pub(crate) use routes::{Hide, Keys, Kind, Route, keys, named, routes};
+pub(crate) use schema::{named_schemas, type_schema};
+
+/// REST routes next to GraphQL, one per root field.
+#[derive(Clone, Debug)]
+pub struct RestConfig {
+    /// Where the routes live (default `/api`).
+    pub base_path: String,
+
+    /// How many levels of relations are returned in full before related
+    /// rows come as their primary key only. `0` (the default, as in SOFA):
+    /// `{ "id": "b1", "author": { "id": "a1" } }`; `1`: the author in full,
+    /// with its own relations as keys.
+    pub relation_depth: usize,
+
+    /// Subscriptions delivered to webhooks (`{base}/webhook`).
+    pub webhooks: Option<WebhookConfig>,
+}
+
+impl Default for RestConfig {
+    fn default() -> Self {
+        Self { base_path: "/api".into(), relation_depth: 0, webhooks: None }
+    }
+}
+
+impl RestConfig {
+    /// Where the routes live (default `/api`).
+    pub fn base_path(mut self, path: impl Into<String>) -> Self {
+        self.base_path = path.into();
+        self
+    }
+
+    /// Levels of relations returned in full before related rows come as
+    /// their primary key only (default 0, as in SOFA).
+    pub fn relation_depth(mut self, depth: usize) -> Self {
+        self.relation_depth = depth;
+        self
+    }
+
+    /// Delivers subscriptions to webhooks under `{base_path}/webhook`.
+    pub fn webhooks(mut self, webhooks: WebhookConfig) -> Self {
+        self.webhooks = Some(webhooks);
+        self
+    }
+
+    /// The part of `url`'s path below the base path, if it is under it.
+    pub(crate) fn path_below<'u>(&self, url: &'u str) -> Option<&'u str> {
+        let below = path(url).strip_prefix(self.base_path.trim_end_matches('/'))?;
+        (below.is_empty() || below.starts_with('/')).then_some(below)
+    }
+}
+
+impl Engine {
+    /// Answers a request for `path` below the base path.
+    pub(crate) async fn rest(
+        &self,
+        config: &RestConfig,
+        path: &str,
+        request: &HttpRequest,
+        context: Refresh,
+    ) -> HttpResponse {
+        let segments = segments(path);
+        if request.is("GET")
+            && let Some(docs) = self.rest_docs(config, &segments, request).await
+        {
+            return docs;
+        }
+
+        let Some((name, args)) = segments.split_first() else {
+            return HttpResponse::error(404, "no such route");
+        };
+
+        if let Some(webhooks) = &config.webhooks
+            && name == "webhook"
+            && self.has_subscriptions()
+        {
+            return self.webhook(config, webhooks, args, request, context).await;
+        }
+
+        match self.routes.iter().find(|r| r.kind != Kind::Subscription && r.serves(name, args)) {
+            Some(route) => {
+                self.run_route(config, route, args, request, context).await.unwrap_or_else(|refused| refused)
+            }
+            None => HttpResponse::error(404, format!("no route `{name}`")),
+        }
+    }
+
+    pub(crate) fn has_subscriptions(&self) -> bool {
+        self.routes.iter().any(|r| r.kind == Kind::Subscription)
+    }
+
+    /// The description of the routes, which tells as much as introspection and
+    /// is served along with it, and the page showing it with the API docs.
+    async fn rest_docs(&self, config: &RestConfig, segments: &[String], request: &HttpRequest) -> Option<HttpResponse> {
+        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        if segments == ["openapi.json"] && self.inner.limits.introspection {
+            return Some(HttpResponse::json(200, &self.openapi_for(config)));
+        }
+
+        let assets = self.ui.as_ref().filter(|_| self.http.graphiql)?;
+        match segments.as_slice() {
+            [] | ["docs"] if request.accepts("text/html") => Some(HttpResponse::html(ui::explorer(&config.base_path))),
+            ["_assets", name] => Some(ui::serve(assets, name).await),
+            _ => None,
+        }
+    }
+
+    /// Runs the root field of a route; an error is the answer to a request
+    /// that did not run.
+    async fn run_route(
+        &self,
+        config: &RestConfig,
+        route: &Route,
+        path_args: &[String],
+        request: &HttpRequest,
+        context: Refresh,
+    ) -> Result<HttpResponse, HttpResponse> {
+        let methods = route.methods();
+        if !methods.iter().any(|method| request.is(method)) {
+            let allow = methods.join(", ");
+            return Err(HttpResponse::method_not_allowed(format!("use {allow}"), &allow));
+        }
+
+        let registry = self.schema.registry();
+        let variables = route_variables(registry, route, request, path_args)?;
+        let query = route.operation(registry, &self.keys, config.relation_depth, &variables);
+        let ctx = context().await.map_err(|e| self.context_failed(&e))?;
+        let gql = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
+        let response = self.execute(self.session_via(ctx, "rest"), gql).await;
+        if !response.errors.is_empty() {
+            return Ok(HttpResponse::json(status_of(&response.errors), &json!({ "errors": response.errors })));
+        }
+
+        let data = response.data.into_json().unwrap_or(Json::Null);
+        Ok(HttpResponse::json(200, data.get(&route.field).unwrap_or(&Json::Null)))
+    }
+}
+
+/// The status of a failed request: that of its worst error.
+fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
+    let status = |e| match error_code(e)? {
+        INTERNAL_SERVER_ERROR => Some(500),
+        code => ErrorCode::from_name(code).map(ErrorCode::status),
+    };
+
+    errors.iter().map(|e| status(e).unwrap_or(400)).max().unwrap_or(400)
+}
+
+/// The route's arguments from the query string, the JSON body (not on
+/// GET) and the path.
+fn route_variables(
+    registry: &Registry,
+    route: &Route,
+    request: &HttpRequest,
+    path: &[String],
+) -> Result<Map<String, Json>, HttpResponse> {
+    let unknown = |k: &str| HttpResponse::error(400, format!("unknown argument `{k}`"));
+    let mut variables = Map::new();
+    for (k, v) in query_params(&request.url) {
+        let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
+            return Err(unknown(&k));
+        };
+
+        let value =
+            arg_value(registry, ty, &v).map_err(|e| HttpResponse::error(400, format!("argument `{k}`: {e}")))?;
+
+        variables.insert(k, value);
+    }
+
+    if !request.is("GET") && !request.body.is_empty() {
+        let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
+            return Err(HttpResponse::error(400, "send the arguments as a JSON object"));
+        };
+
+        if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+            return Err(unknown(k));
+        }
+
+        variables.extend(body);
+    }
+
+    for (name, value) in route.path_args.iter().zip(path) {
+        variables.insert(name.clone(), Json::String(value.clone()));
+    }
+
+    Ok(variables)
+}
+
+/// Reads a query string argument as the GraphQL type `ty` expects.
+fn arg_value(registry: &Registry, ty: &str, raw: &str) -> Result<Json, String> {
+    let list = ty.starts_with('[');
+    let parse_json = || serde_json::from_str::<Json>(raw).map_err(|e| format!("not valid JSON: {e}"));
+    if list {
+        return parse_json();
+    }
+
+    match (named(ty), registry.types.get(named(ty))) {
+        ("Int", _) => raw.parse::<i64>().map(Json::from).map_err(|_| "not an integer".into()),
+        ("Float", _) => raw.parse::<f64>().map(Json::from).map_err(|_| "not a number".into()),
+        ("Boolean", _) => raw.parse::<bool>().map(Json::from).map_err(|_| "not true or false".into()),
+        ("JSON", _) | (_, Some(MetaType::InputObject { .. })) => parse_json(),
+        _ => Ok(Json::String(raw.to_string())),
+    }
+}

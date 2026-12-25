@@ -1,121 +1,109 @@
 //! rumble: a GraphQL API with row and column level abilities, generated from
-//! your Toasty models.
+//! your [Toasty](https://docs.rs/toasty) models.
 //!
-//! One engine serves the Rust crate and, compiled to wasm, the TypeScript
-//! package. Hosts supply the database driver, the request context and their
-//! own resolvers; rumble builds the schema, resolves abilities and runs every
-//! query through Toasty.
+//! You say who may do what on which rows. rumble builds the schema from your
+//! models and runs every query through those rules, over HTTP, WebSockets,
+//! REST and MCP.
+//!
+//! ```no_run
+//! use rumble::RequestHead;
+//! use toasty_driver_postgresql::PostgreSQL;
+//!
+//! #[derive(Debug, toasty::Model)]
+//! struct Post {
+//!     #[key]
+//!     #[auto]
+//!     id: i32,
+//!     title: String,
+//!     #[index]
+//!     author_id: i32,
+//! }
+//!
+//! /// What your rules and resolvers know about the caller.
+//! struct Me {
+//!     user_id: i32,
+//! }
+//!
+//! # fn user_from(_: &RequestHead) -> Result<i32, rumble::Error> { Ok(1) }
+//! # async fn setup() -> Result<(), Box<dyn std::error::Error>> {
+//! let r = rumble::rumble()
+//!     .models(toasty::models!(Post))
+//!     .driver(PostgreSQL::new("postgresql://localhost/blog")?)
+//!     // check a session or token here; an `Err` refuses the request
+//!     .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req)? }) })
+//!     .build()
+//!     .await?;
+//!
+//! r.abilities::<Post>().allow("read");
+//! r.abilities::<Post>().allow("update").when(|me: &Me| Post::fields().author_id().eq(me.user_id));
+//! r.implement_object::<Post>();
+//! r.implement_query::<Post>();
+//!
+//! # #[cfg(feature = "axum")]
+//! let app: axum::Router = rumble::axum::router(r);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The repository has a [complete example](https://github.com/m1212e/rumble/tree/main/example/rust).
+//!
+//! # Where to find what
+//!
+//! - [`rumble()`] sets up an instance, [`Rumble`] configures and runs it.
+//! - [`Rumble::abilities`] holds the rules, [`Rumble::implement_object`],
+//!   [`Rumble::implement_query`] and [`Rumble::implement_count`] expose models.
+//! - [`Rumble::query_field`], [`Rumble::mutation_field`] and
+//!   [`Rumble::subscription_field`] add your own fields. Their resolvers get a
+//!   [`Resolve`], whose [`Guarded`] reads and writes through the caller's
+//!   abilities.
+//! - `axum::router` and `tower::service` serve it.
+//!
+//! # Features
+//!
+//! - `ui` (default): GraphiQL and the API reference compiled in (about 2 MB)
+//! - `axum`: a router with WebSockets
+//! - `tower`: a `tower::Service` over plain `http` types
+//! - `postgres`, `redis`: share changes between instances
 
-/// The engine's own modules and types: public with the `internal` feature
-/// (for the wasm crate and the engine's tests), crate-private otherwise.
-macro_rules! internal {
-    (mod $name:ident;) => {
-        #[cfg(feature = "internal")]
-        pub mod $name;
-        // what only the wasm crate uses is unused without it
-        #[cfg(not(feature = "internal"))]
-        #[allow(dead_code)]
-        mod $name;
-    };
-    (use $($path:tt)*) => {
-        #[cfg(feature = "internal")]
-        pub use $($path)*
-        #[cfg(not(feature = "internal"))]
-        #[allow(unused_imports)]
-        pub(crate) use $($path)*
-    };
-}
-
-internal! { mod abilities; }
-
+mod abilities;
+mod action;
 #[cfg(feature = "axum")]
 pub mod axum;
-
-mod batch;
-
-#[cfg_attr(not(feature = "internal"), allow(dead_code))]
-mod engine;
-
-internal! { mod catalog; }
-pub mod change_feed;
-mod error;
-mod errors_ext;
-pub mod fields;
-internal! { mod filter; }
-internal! { mod graphql; }
-mod guard;
-internal! { mod http; }
-mod id;
+mod context;
+mod fields;
+mod guarded;
 mod instance;
-internal! { mod loader; }
-internal! { mod mcp; }
-internal! { mod meta; }
-mod multiplex;
-internal! { mod options; }
-mod plan;
+mod models;
+mod output;
 pub mod pubsub;
-internal! { mod rest; }
-pub mod scalars;
-mod session;
-pub mod setup;
-internal! { mod sql_bridge; }
-pub mod telemetry;
-
+mod resolve;
+mod rows;
+mod setup;
+mod signature;
+mod statement;
 #[cfg(feature = "tower")]
 pub mod tower;
+mod ui;
 
-mod tx;
-pub mod typed;
-pub mod types;
-internal! { mod ui; }
-internal! { mod value; }
-internal! { mod webhook; }
-internal! { mod where_input; }
-internal! { mod ws; }
-
-pub use abilities::{BoxFuture, Ctx, Grant, Outcome};
-
-internal! { use abilities::{AppFilter, FilterRows, Registry, Rule, RuleId}; }
-pub use async_graphql;
-
-internal! { use catalog::Catalog; }
-pub use error::{Error, ErrorCode};
-pub use fields::{Args, Id, InputType, OutputType, Raw};
-pub use graphql::{Limits, Search};
-
-internal! { use graphql::{
-    CountConfig, CustomField, ErrorConfig, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
-    SchemaConfig, SearchColumns, Subscriber, SubscriptionDef,
-}; }
-
-pub use self::http::Cors;
-
-internal! { use self::http::{Body, HttpConfig, HttpRequest, HttpResponse}; }
-pub use instance::{RequestHead, Rumble};
-pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
-
-internal! { use id::random_id; }
-internal! { use meta::Meta; }
-internal! { use options::{Options, Toggle}; }
-pub use pubsub::PubSubBackend;
-pub use rest::RestConfig;
+pub use rumble_core::{async_graphql, change_feed, scalars, telemetry, types};
 pub use rumble_derive::{Args, Enum, Input, Output};
 pub use serde_json::{Map as JsonMap, Value as Json};
-pub use session::Session;
-pub use setup::{ErrorReport, Setup, rumble};
-pub use telemetry::TelemetryConfig;
 pub use toasty_core::stmt::{Expr, Value};
 
-internal! { use tx::Transaction; }
-
-pub use typed::{
-    Action, Actions, CountBuilder, FieldBuilder, FilterArgs, FilterBuilder, Guarded, GuardedRequest, IntoOutput,
-    ModelAbilities, ObjectBuilder, QueryBuilder, Resolve, RuleBuilder, SubscriptionBuilder, Tx,
+pub use rumble_core::{
+    BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, McpCall, McpCallHook, McpConfig, McpOAuth,
+    Meta, Outcome, PubSubBackend, RestConfig, SUBSCRIPTION_EXPIRED, Search, Session, TelemetryConfig, Termination,
+    WebhookConfig,
 };
-pub use webhook::{Termination, WebhookConfig};
 
-internal! { use ws::WsOutput; }
-
-internal! { use engine::{AiDetect, Builder, Engine}; }
-pub use engine::SUBSCRIPTION_EXPIRED;
-pub(crate) use engine::clone_response;
+pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, RuleBuilder};
+pub use action::{Action, Actions};
+pub use context::RequestHead;
+pub use fields::{FieldBuilder, FieldKind, MutationField, ObjectField, QueryField, SubscriptionBuilder};
+pub use guarded::{Guarded, GuardedRequest};
+pub use instance::Rumble;
+pub use models::{CountBuilder, ObjectBuilder, QueryBuilder};
+pub use output::IntoOutput;
+pub use resolve::{Resolve, Tx};
+pub use setup::{Setup, rumble};
+pub use signature::{Args, Id, InputType, OutputType, Raw};
