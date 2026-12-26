@@ -1,0 +1,27 @@
+{
+  "name": "rumble-example",
+  "description": "A small blog API built with rumble",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun src/main.ts",
+    "setup": "drizzle-kit push && bun src/db/seed.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@m1212e/rumble": "workspace:*",
+    "crossws": "^0.4.17",
+    "drizzle-orm": "1.0.0-rc.6",
+    "graphql": "^17.1.0",
+    "pg": "^8.23.1",
+    "srvx": "^1.0.11"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "1.0.0-rc.6",
+    "drizzle-seed": "1.0.0-rc.5",
+    "typescript": "^7.1.2"
+  }
+}

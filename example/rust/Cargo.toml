@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 # outside this repository: rumble = { package = "rumble-rs", version = "…", features = ["axum"] }
 rumble = { package = "rumble-rs", path = "../../lib/crates/rumble", features = ["axum"] }
-toasty.workspace = true
+toasty = { workspace = true, features = ["migration"] }
 toasty-driver-postgresql.workspace = true
 axum = "0.8"
 futures-util.workspace = true

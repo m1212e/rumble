@@ -106,7 +106,7 @@ describe("abilities", () => {
     const { r, finish, ids, me } = await setup();
     r.abilities.users
       .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+      .when(({ context: { userId } }) => ({ where: (u) => u.id.eq(userId) }));
 
     finish();
     expect(await ids()).toEqual([me]);
@@ -195,27 +195,35 @@ describe("abilities", () => {
     }
   });
 
-  test("when() on a separate allow() after a bare allow() is ignored", async () => {
-    const { r, finish, ids, data } = await setup(1000);
-    r.abilities.users.allow("read");
+  test("an unrestricted allow() next to one with when() is refused", async () => {
+    const unrestricted = (r: any) => r.abilities.users.allow("read");
+    const restricted = (r: any) =>
+      r.abilities.users
+        .allow(["read", "update"])
+        .when({ where: (u: any) => u.firstName.eq("Ada") });
 
-    r.abilities.users
-      .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+    for (const rules of [
+      [unrestricted, restricted],
+      [restricted, unrestricted],
+    ]) {
+      const { r, finish, ids } = await setup();
+      for (const rule of rules) {
+        rule(r);
+      }
 
-    finish();
-    expect((await ids()).length).toBe(data.users.length);
+      finish();
+      await expect(ids()).rejects.toThrow(
+        "`users` allows `read` both without and with conditions",
+      );
+    }
   });
 
-  test("a bare allow() after when() keeps the restricted filters", async () => {
-    const { r, finish, ids, me } = await setup(1000);
-    r.abilities.users
-      .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
-
+  test("the same unrestricted allow() twice is fine", async () => {
+    const { r, finish, ids, data } = await setup(1000);
     r.abilities.users.allow("read");
+    r.abilities.users.allow(["read", "update"]);
     finish();
-    expect(await ids()).toEqual([me]);
+    expect((await ids()).length).toBe(data.users.length);
   });
 
   test("nothing registered blocks everything", async () => {
@@ -280,7 +288,7 @@ describe("abilities", () => {
   test("conditions run once per request and action", async () => {
     const { r, finish, me } = await setup();
     let calls = 0;
-    r.abilities.users.allow("read").when(({ userId }) => {
+    r.abilities.users.allow("read").when(({ context: { userId } }) => {
       calls++;
       return { where: (u) => u.id.eq(userId) };
     });

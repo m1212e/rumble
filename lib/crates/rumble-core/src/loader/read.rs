@@ -339,7 +339,7 @@ impl Session {
     }
 
     /// Runs the application level filters of `model` and `action`. Each gets
-    /// every row; a row stays if any filter keeps it.
+    /// every row; a row stays if all of them keep it.
     async fn app_filter(&self, model: ModelId, action: &str, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let Some(keep) = self.app_filter_keep(model, action, &rows).await? else {
             return Ok(rows);
@@ -348,7 +348,7 @@ impl Session {
         Ok(rows.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect())
     }
 
-    /// Which rows the application level filters keep; `None` without filters.
+    /// Which rows all application level filters keep; `None` without filters.
     pub(crate) async fn app_filter_keep(
         &self,
         model: ModelId,
@@ -371,18 +371,17 @@ impl Session {
 
         let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.inner.meta.clone() };
         let answers = tracing::Instrument::instrument(
-            futures_util::future::join_all(filters.iter().map(|f| f(self.ctx(), input.clone()))),
+            futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone()))),
             span.clone(),
         )
         .await;
 
-        let mut keep = vec![false; rows.len()];
+        let mut keep = vec![true; rows.len()];
         for answer in answers {
-            let answer = answer.inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;
-            for i in answer {
-                if let Some(k) = keep.get_mut(i) {
-                    *k = true;
-                }
+            let kept = answer.inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;
+            let kept: HashSet<usize> = kept.into_iter().collect();
+            for (i, keep) in keep.iter_mut().enumerate() {
+                *keep &= kept.contains(&i);
             }
         }
 

@@ -52,17 +52,17 @@ describe.each([
       .when({ columns: ["id", "title", "ownerId"] });
 
     // only posts of your own, and not their text
-    r.abilities.posts.allow("create").when(({ userId }) => ({
+    r.abilities.posts.allow("create").when(({ context: { userId } }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));
 
-    r.abilities.posts
-      .allow("delete")
-      .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+    r.abilities.posts.allow("delete").when(({ context: { userId } }) => ({
+      where: (p) => p.ownerId.eq(userId),
+    }));
 
     // your own posts' titles and owners, and they must stay yours
-    r.abilities.posts.allow("update").when(({ userId }) => ({
+    r.abilities.posts.allow("update").when(({ context: { userId } }) => ({
       where: (p) => p.ownerId.eq(userId),
       columns: ["id", "title", "ownerId"],
     }));

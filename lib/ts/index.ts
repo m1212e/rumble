@@ -126,7 +126,13 @@ export async function rumble<
     resolve:
       config.resolve &&
       ((parent: unknown, args: unknown, context: Ctx, session: Session) =>
-        config.resolve({ ...requestTools(session), parent, args, context })),
+        config.resolve({
+          ...requestTools(session),
+          parent,
+          args,
+          context,
+          isAI: session.isAI,
+        })),
   });
 
   let engine: Engine | undefined;
@@ -276,6 +282,7 @@ export async function rumble<
               ...requestTools(session),
               args,
               context,
+              isAI: session.isAI,
               signal,
             })),
       })) as AddSubscriptionField<App>,

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Map};
-use rumble_core::Rule;
+use rumble_core::{Caller, FilterRows, Rule};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
@@ -66,7 +66,7 @@ pub struct AbilityRule {
 #[wasm_bindgen]
 impl AbilityRule {
     /// Restricts the rule. `condition` is a filter or `{ where, columns, limit }`,
-    /// or `(ctx, fields)` answering per request with one of them, `"allow"` or
+    /// or `({ context, fields, isAI })` answering per request with one of them, `"allow"` or
     /// nothing (or a promise of it). A `where` function gets the fields too.
     pub fn when(&self, condition: JsValue) -> Result<(), JsValue> {
         let to = match condition.dyn_into::<Function>() {
@@ -91,12 +91,13 @@ impl AbilityRule {
         let js = SendWrapper::new((f, self.fields.clone(), built.clone(), columns.clone()));
         let table = self.table.clone();
 
-        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
+        Rule::Dynamic(Arc::new(move |caller: Caller| {
             let (js, table) = (js.clone(), table.clone());
 
             boxed(async move {
                 let (f, fields, built, columns) = &*js;
-                let answer = call_js(f, &Array::of2(&ctx_js(&ctx), fields)).await.map_err(js_error)?;
+                let params = params(&caller, [("fields", fields.clone())]);
+                let answer = call_js(f, &Array::of1(&params)).await.map_err(js_error)?;
                 let meta = built.get().ok_or_else(|| rumble_core::Error::new("the engine is not built yet"))?;
                 grants::outcome(Schema { meta, columns }, &table, &answer, fields).map_err(js_error)
             })
@@ -125,25 +126,32 @@ impl RowFilter {
         }
     }
 
-    /// Keeps the rows `by({ context, entities, prefetched })` returns.
+    /// Keeps the rows `by({ context, isAI, entities, prefetched })` returns.
     pub fn by(&self, by: Function) -> Result<(), JsValue> {
         let mut b = self.setup.open(|| format!("abilities.{}.filter()", self.table))?;
         let id = b.model(&self.table).map_err(err)?;
         let functions = SendWrapper::new((self.prefetch.clone(), by, self.setup.shared.tables.columns.clone()));
 
-        let filter = move |ctx: rumble_core::Ctx, rows: rumble_core::FilterRows| {
+        let filter = move |caller: Caller, rows: FilterRows| {
             let functions = functions.clone();
 
             boxed(async move {
                 let (prefetch, by, columns) = &*functions;
                 let rows = columns.rows(id, &*rows.rows).map_err(js_error)?;
-                kept_rows(prefetch.as_ref(), by, &ctx_js(&ctx), rows).await.map_err(js_error)
+                kept_rows(prefetch.as_ref(), by, &caller, rows).await.map_err(js_error)
             })
         };
 
         b.abilities.app_filter(id, self.actions.clone(), Arc::new(filter));
         Ok(())
     }
+}
+
+/// The one argument of rules, filters and guards: `{ context, isAI }` and
+/// what `more` adds.
+pub(crate) fn params<const N: usize>(caller: &Caller, more: [(&str, JsValue); N]) -> js_sys::Object {
+    let caller = [("context", ctx_js(&caller.ctx)), ("isAI", caller.is_ai.into())];
+    js::object(&caller.into_iter().chain(more).collect::<Vec<_>>())
 }
 
 /// One action, or a list of them.
@@ -161,12 +169,14 @@ fn actions(action: &JsValue) -> Result<Vec<String>, JsValue> {
 async fn kept_rows(
     prefetch: Option<&Function>,
     by: &Function,
-    context: &JsValue,
+    caller: &Caller,
     entities: Array,
 ) -> Result<Vec<usize>, JsValue> {
-    let params = js::object(&[("context", context.clone())]);
     let prefetched = match prefetch {
-        Some(prefetch) => call_js(prefetch, &Array::of1(&params)).await,
+        Some(prefetch) => {
+            let params = js::object(&[("context", ctx_js(&caller.ctx))]);
+            call_js(prefetch, &Array::of1(&params)).await
+        }
         None => Ok(JsValue::UNDEFINED),
     };
 
@@ -180,8 +190,7 @@ async fn kept_rows(
         indexes.set(&entity, &JsValue::from_f64(i as f64));
     }
 
-    let params = [("context", context.clone()), ("entities", entities.into()), ("prefetched", prefetched?)];
-    let params = js::object(&params);
+    let params = params(caller, [("entities", entities.into()), ("prefetched", prefetched?)]);
 
     let kept = call_js(by, &Array::of1(&params)).await?;
     let kept: Array = kept.dyn_into().map_err(|_| err("an ability's `by` has to return the list of rows to keep"))?;

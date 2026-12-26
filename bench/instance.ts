@@ -23,21 +23,21 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
 
   if (scenario === "relational") {
     // comments of posts the viewer wrote, a rule through a relation
-    ab.comments
-      .allow("read")
-      .when(({ userId }) => ({ where: (c) => c.post.ownerId.eq(userId) }));
+    ab.comments.allow("read").when(({ context: { userId } }) => ({
+      where: (c) => c.post.ownerId.eq(userId),
+    }));
   } else {
     ab.comments.allow("read");
   }
 
   if (scenario === "dynamic") {
-    ab.users
-      .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.ne(`not-${userId}`) }));
+    ab.users.allow("read").when(({ context: { userId } }) => ({
+      where: (u) => u.id.ne(`not-${userId}`),
+    }));
   } else if (scenario === "columnMask") {
     ab.users
       .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+      .when(({ context: { userId } }) => ({ where: (u) => u.id.eq(userId) }));
 
     ab.users.allow("read").when({ columns: ["id", "firstName", "lastName"] });
   } else {

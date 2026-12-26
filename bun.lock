@@ -50,6 +50,25 @@
         "svelte",
       ],
     },
+    "example/typescript": {
+      "name": "rumble-example",
+      "version": "0.0.0",
+      "dependencies": {
+        "@m1212e/rumble": "workspace:*",
+        "crossws": "^0.4.17",
+        "drizzle-orm": "1.0.0-rc.6",
+        "graphql": "^17.1.0",
+        "pg": "^8.23.1",
+        "srvx": "^1.0.11",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.5.0",
+        "@types/pg": "^8.23.1",
+        "drizzle-kit": "1.0.0-rc.6",
+        "drizzle-seed": "1.0.0-rc.5",
+        "typescript": "^7.1.2",
+      },
+    },
   },
   "trustedDependencies": [
     "wasm-pack",
@@ -204,6 +223,8 @@
     "@lezer/xml": ["@lezer/xml@1.0.7", "", { "dependencies": { "@lezer/common": "^1.2.0", "@lezer/highlight": "^1.0.0", "@lezer/lr": "^1.0.0" } }, "sha512-hsbTCF0KaRBCdr51nZckW0LWyuv5tD9gvW1wHYHfesCsp7OCR7Y48Vs+tAKW8E2fKU+LcCBoI9eziZkLwOH72w=="],
 
     "@lezer/yaml": ["@lezer/yaml@1.1.0", "", { "dependencies": { "@lezer/common": "^1.2.0", "@lezer/highlight": "^1.0.0", "@lezer/lr": "^1.4.0" } }, "sha512-BQYEPmT/2aOJM5mJ0dwDmGp33CyQb9XBAEh389zSnsvO/4WgPx1HGNqz5ZwP8hYkZaDNf757XyHIjAf2gUu49w=="],
+
+    "@m1212e/rumble": ["@m1212e/rumble@root:", {}],
 
     "@marijn/find-cluster-break": ["@marijn/find-cluster-break@1.0.4", "", {}, "sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ=="],
 
@@ -930,6 +951,8 @@
     "rolldown": ["rolldown@1.5.1", "", { "dependencies": { "@oxc-project/types": "=0.163.0", "@rolldown/pluginutils": "^1.0.0" }, "optionalDependencies": { "@rolldown/binding-android-arm-eabi": "1.5.1", "@rolldown/binding-android-arm64": "1.5.1", "@rolldown/binding-darwin-arm64": "1.5.1", "@rolldown/binding-darwin-x64": "1.5.1", "@rolldown/binding-freebsd-x64": "1.5.1", "@rolldown/binding-linux-arm-gnueabihf": "1.5.1", "@rolldown/binding-linux-arm64-gnu": "1.5.1", "@rolldown/binding-linux-arm64-musl": "1.5.1", "@rolldown/binding-linux-ppc64-gnu": "1.5.1", "@rolldown/binding-linux-s390x-gnu": "1.5.1", "@rolldown/binding-linux-x64-gnu": "1.5.1", "@rolldown/binding-linux-x64-musl": "1.5.1", "@rolldown/binding-openharmony-arm64": "1.5.1", "@rolldown/binding-wasm32-wasi": "1.5.1", "@rolldown/binding-win32-arm64-msvc": "1.5.1", "@rolldown/binding-win32-x64-msvc": "1.5.1" }, "bin": { "rolldown": "./bin/cli.mjs" } }, "sha512-KWyt0TfYKmhdnGQk1+fXT2KWrH6bwdBL3hbUk4or2hA5NO3pVaKSY4905CwzntZi1pXIp9tcKNazviqlm0JAwQ=="],
 
     "rolldown-plugin-dts": ["rolldown-plugin-dts@0.31.3", "", { "dependencies": { "get-tsconfig": "5.0.0-beta.7", "obug": "^3.0.0", "yuku": "^0.30.2" }, "peerDependencies": { "@volar/typescript": "~2.4.0", "@vue/language-core": "^3.2.0", "rolldown": "^1.5.0", "tsrs": "~7.1.0", "typescript": "^5.0.0 || ^6.0.0 || ~7.0.0 || ~7.1.0", "vue-tsc": "^3.2.0" }, "optionalPeers": ["@volar/typescript", "@vue/language-core", "tsrs", "typescript", "vue-tsc"] }, "sha512-LpBw1Svo9yx/MTzo5zeFpnmsFCpmMm+3Iq+/lYVoV83XTpEtjElcoSdmcAVuXRYP4UU6MynvISdmPw5Fl6gQSg=="],
+
+    "rumble-example": ["rumble-example@workspace:example/typescript"],
 
     "scheduler": ["scheduler@0.23.2", "", { "dependencies": { "loose-envify": "^1.1.0" } }, "sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ=="],
 

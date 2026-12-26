@@ -22,9 +22,11 @@ describe("filter arguments respect column masks", async () => {
     build = r.build;
 
     // the email is readable on the own row only
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.id.eq(userId),
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.id.eq(userId),
+      }));
 
     rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
@@ -236,9 +238,11 @@ describe("filter arguments respect column masks", async () => {
   describe("relations follow the columns they join on", () => {
     // everybody reads all posts, but who wrote them only the author
     beforeEach(() => {
-      rumble.abilities.posts.allow("read").when(({ userId }, p) => ({
-        where: p.ownerId.eq(userId),
-      }));
+      rumble.abilities.posts
+        .allow("read")
+        .when(({ context: { userId }, fields: p }) => ({
+          where: p.ownerId.eq(userId),
+        }));
 
       rumble.abilities.posts.allow("read").when({
         columns: { id: true, title: true },

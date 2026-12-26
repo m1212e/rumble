@@ -313,7 +313,7 @@ describe("test rumble abilities and filters", async () => {
     });
 
     rumble.abilities.users.filter("read").by(({ entities }) => {
-      return entities.slice(10, 20);
+      return entities.slice(5, 20);
     });
 
     const { executor } = build();
@@ -327,8 +327,8 @@ describe("test rumble abilities and filters", async () => {
       `),
     });
 
-    // all users should be readable
-    expect((r as any).data.users.length).toEqual(20);
+    // only the users both filters keep
+    expect((r as any).data.users.length).toEqual(5);
   });
 
   test("filter out some on multiple application level filters with duplicates", async () => {

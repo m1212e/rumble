@@ -13,7 +13,7 @@
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["lib/ts", "test", "bench", "example", "scripts"],
+  "include": ["lib/ts", "test", "bench", "scripts"],
   // checked against the packed package by test/pack/run.sh
   "exclude": ["test/pack/app.ts", "test/client/.generated-*"]
 }

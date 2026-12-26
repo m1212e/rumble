@@ -7,7 +7,7 @@ mod common;
 
 use std::sync::Arc;
 
-use rumble_core::{Builder, Catalog, Ctx, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
+use rumble_core::{Builder, Catalog, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -1222,21 +1222,19 @@ async fn ids(r: &rumble_core::Engine, query: &str, key: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rules_combine_by_registration_order() {
-    let mut b = blog_builder("rule_order").await;
-    // a bare allow first: everything, later rules don't narrow it
+async fn rules_count_for_their_model_and_action() {
+    let mut b = blog_builder("rule_scope").await;
+    // the same unrestricted rule twice is fine
     let users = b.model("users").unwrap();
+    b.abilities.allow(users, vec!["read".into(), "delete".into()]);
     b.abilities.allow(users, vec!["read".into()]);
 
-    let admins = eq(&b, "users", &["admin"], true);
-    grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
-
-    // a rule first: a later bare allow adds nothing
-    let published = eq(&b, "posts", &["published"], false);
-    grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
+    // restricted for reads, not for deletes
+    let drafts = eq(&b, "posts", &["published"], false);
+    grant(&mut b, "posts", Grant { filter: Some(drafts), ..Default::default() });
 
     let posts = b.model("posts").unwrap();
-    b.abilities.allow(posts, vec!["read".into()]);
+    b.abilities.allow(posts, vec!["delete".into()]);
 
     // another action's rules don't count for reads
     let comments = b.model("comments").unwrap();
@@ -1255,6 +1253,28 @@ async fn rules_combine_by_registration_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn restricted_rules_next_to_an_unrestricted_one_are_refused() {
+    for unrestricted_first in [true, false] {
+        let mut b = blog_builder(&format!("rule_conflict_{unrestricted_first}")).await;
+        let users = b.model("users").unwrap();
+        let admins = Grant { filter: Some(eq(&b, "users", &["admin"], true)), ..Default::default() };
+        if unrestricted_first {
+            b.abilities.allow(users, vec!["update".into(), "read".into()]);
+            grant(&mut b, "users", admins);
+        } else {
+            grant(&mut b, "users", admins);
+            b.abilities.allow(users, vec!["update".into(), "read".into()]);
+        }
+
+        assert_eq!(
+            b.finish().err().expect("refused").message(),
+            "`users` allows `read` both without and with conditions: the rule without conditions grants everything, \
+             so the others have no effect. Remove one of them."
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn dynamic_rules_answer_per_request() {
     #[derive(Clone)]
     struct Me(Option<&'static str>);
@@ -1268,7 +1288,7 @@ async fn dynamic_rules_answer_per_request() {
     let rule = b.abilities.allow(posts, vec!["read".into()]);
     b.abilities.set(
         rule,
-        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
+        Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
             let owner = owner.clone();
 
             Box::pin(async move {
@@ -1293,7 +1313,7 @@ async fn dynamic_rules_answer_per_request() {
     let rule = b.abilities.allow(users, vec!["read".into()]);
     b.abilities.set(
         rule,
-        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
+        Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
             let admins = admins.clone();
 
             Box::pin(async move {
@@ -1361,6 +1381,29 @@ fn app_filter(b: &mut Builder, model: &str, seen: Arc<std::sync::Mutex<Vec<Json>
             Box::pin(async move { Ok(kept) })
         }),
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_have_to_pass_every_application_filter() {
+    for mode in [Mode::Planned, Mode::Fallback] {
+        let mut b = blog_builder(&format!("app_filters_all_{mode:?}").to_lowercase()).await;
+        allow_all(&mut b, mode);
+
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        app_filter(&mut b, "comments", Default::default(), |c| c["text"] != "nice");
+        app_filter(&mut b, "comments", seen.clone(), |c| c["postId"] == "p1");
+
+        let comments = b.model("comments").unwrap();
+        b.schema.counts.push(rumble_core::CountConfig::new(comments));
+
+        let r = b.finish().unwrap();
+        assert_eq!(ids(&r, "{ comments(orderBy: {rank: asc}) { id } }", "comments").await, ["c2", "c5"], "{mode:?}");
+        assert!(seen.lock().unwrap().iter().any(|c| c["text"] == "nice"), "each filter gets every row: {mode:?}");
+        assert_eq!(run(&r, "{ commentsCount }").await["commentsCount"], 2, "{mode:?}");
+
+        let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}) { id } } }"#).await;
+        assert_eq!(data["post"]["comments"], json!([{ "id": "c2" }, { "id": "c5" }]), "{mode:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1976,8 +2019,9 @@ async fn count_queries_count_what_the_caller_may_read() {
 
     let mut users_count = rumble_core::CountConfig::new(users);
     users_count.name = Some("people".into());
-    users_count.is_allowed =
-        Some(Arc::new(|ctx: Ctx| Box::pin(async move { Ok(ctx.downcast_ref::<bool>() == Some(&true)) })));
+    users_count.is_allowed = Some(Arc::new(|rumble_core::Caller { ctx, .. }| {
+        Box::pin(async move { Ok(ctx.downcast_ref::<bool>() == Some(&true)) })
+    }));
     b.schema.counts.push(users_count);
 
     let r = b.finish().unwrap();
@@ -2000,7 +2044,7 @@ async fn rule_from_context(name: &str) -> rumble_core::Engine {
         let rule = b.abilities.allow(id, vec!["read".into()]);
         b.abilities.set(
             rule,
-            Rule::Dynamic(Arc::new(|ctx: rumble_core::Ctx| {
+            Rule::Dynamic(Arc::new(|rumble_core::Caller { ctx, .. }| {
                 let expr = ctx.downcast_ref::<toasty_core::stmt::Expr>().cloned();
                 Box::pin(async move { Ok(expr.into()) })
             })),
@@ -3564,7 +3608,8 @@ async fn a_builder_starts_with_the_defaults_for_production() {
     assert!(b.schema.errors.mask, "production masks internal errors");
     assert_eq!(b.schema.limits.max_depth, Some(6));
     assert!(!b.schema.limits.introspection);
-    assert!(b.change_feed.is_none() && b.http.rest.is_none() && b.http.mcp.is_none() && b.schema.search.is_none());
+    assert!(b.change_feed.is_none() && b.http.rest.is_none() && b.http.mcp.is_none());
+    assert!(b.schema.search.is_some());
 
     // lifts the document limits, not the request limits
     b.schema.limits.query_timeout = Some(std::time::Duration::from_secs(1));
@@ -3607,7 +3652,7 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble_core::Engine {
     b.schema.queries.push(rumble_core::QueryConfig::new(notes));
 
     let r = b.abilities.allow(notes, vec!["read".into()]);
-    b.abilities.set(r, rumble_core::Rule::Static(Grant::all().columns(["id", "tags", "labels", "mood"])));
+    b.abilities.set(r, rumble_core::Rule::Static(common::columns(Grant::all(), &["id", "tags", "labels", "mood"])));
 
     let r = b.abilities.allow(notes, vec!["read".into()]);
     let (id, _) = rumble_core::filter::path(b.meta(), notes, &["id"]).unwrap();

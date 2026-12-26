@@ -45,6 +45,10 @@ const DDL = `
 type Columns = "id" | "name" | "bio" | "born";
 
 type Options = {
+  /**
+   * the option of `rumble()`
+   */
+  search?: boolean;
   authorSearch?: false | { columns: Columns[] };
   bookSearch?: false | { columns: ("id" | "title" | "blurb" | "authorId")[] };
 
@@ -55,12 +59,13 @@ type Options = {
 };
 
 async function makeInstance({
+  search,
   authorSearch,
   bookSearch,
   authorColumns,
 }: Options = {}) {
   const db = await makeDBForTest(DDL, relations);
-  const r = await rumble({ db, search: {} });
+  const r = await rumble({ db, search });
   if (authorColumns) {
     r.abilities.author.allow("read").when({ columns: authorColumns });
   } else {
@@ -290,6 +295,14 @@ describe("search", () => {
       expect(argsOf(sdl, "Author", "books")).not.toContain("search");
       expect(argsOf(sdl, "Query", "authors")).toContain("search:");
       expect(sdl).not.toContain("BookSearchInputArgument");
+    });
+
+    test("is on unless `rumble()` turns it off", async () => {
+      expect((await makeInstance()).sdl()).toContain("search:");
+      expect((await makeInstance({ search: true })).sdl()).toContain("search:");
+
+      const off = (await makeInstance({ search: false })).sdl();
+      expect(off).not.toContain("search");
     });
 
     test("offers every text column by default, only the named ones otherwise", async () => {

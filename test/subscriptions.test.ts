@@ -31,9 +31,9 @@ async function setup(
   r.abilities.comments.allow(["read", "update", "create", "delete"]);
 
   // posts of your own only
-  r.abilities.posts
-    .allow("read")
-    .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+  r.abilities.posts.allow("read").when(({ context: { userId } }) => ({
+    where: (p) => p.ownerId.eq(userId),
+  }));
 
   r.implementObject({ table: "comments", refName: "Comment" });
   r.implementObject({ table: "posts", refName: "Post" });

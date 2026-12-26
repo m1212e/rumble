@@ -21,6 +21,27 @@ type JsonRow = serde_json::Map<String, serde_json::Value>;
 /// New values by field index.
 pub type Assignments = Vec<(usize, Expr)>;
 
+/// How many rows a write may match.
+#[derive(Debug, Clone, Copy)]
+pub enum Matches {
+    Any,
+
+    /// Exactly one, which the caller can read. Otherwise nothing changes and
+    /// the write fails.
+    One,
+}
+
+impl Matches {
+    /// Refuses to `action` this many rows of `m`.
+    fn check(self, rows: usize, m: &ModelMeta, action: &str) -> Result<(), Error> {
+        match (self, rows) {
+            (Matches::Any, _) | (Matches::One, 1) => Ok(()),
+            (Matches::One, 0) => Err(Error::not_found(format!("No matching `{}` row to {action}.", m.name))),
+            (Matches::One, n) => Err(Error::bad_request(format!("{n} `{}` rows match, one was expected.", m.name))),
+        }
+    }
+}
+
 impl Session {
     /// Inserts rows the caller may `action` (usually `create`), returning
     /// them as the caller may read them. Each row must match the action's
@@ -114,28 +135,39 @@ impl Session {
     /// Deletes the rows matching `filter` the caller may `action` (usually
     /// `delete`), returning them as they were.
     pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.delete_rows(model, filter, action).await?;
+        let rows = self.delete_rows(model, filter, action, Matches::Any).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
-    /// [`delete`](Self::delete), returning the rows as the caller could
-    /// read them before.
-    pub async fn delete_rows(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<Arc<Row>>, Error> {
+    /// [`delete`](Self::delete) of as many rows as `matches` says, returning
+    /// them as the caller could read them before.
+    pub async fn delete_rows(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        action: &str,
+        matches: Matches,
+    ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         let filter = ability.narrow(Some(filter));
-        let pk = self.meta().model(model).primary_key.clone();
+        let m = self.meta().model(model).clone();
+        let action = action.to_string();
 
         self.atomically(move |s, _| {
             Box::pin(async move {
+                let pk = &m.primary_key;
                 let targets = s.select_all(model, filter).await?;
+                matches.check(targets.len(), &m, &action)?;
                 if targets.is_empty() {
                     return Ok(vec![]);
                 }
 
-                let keys = keys_of(&targets, &pk);
+                let keys = keys_of(&targets, pk);
                 let before = s.read_by_keys(model, keys.clone(), None).await?;
+                matches.check(before.len(), &m, &action)?;
+
                 // the ability once more: the rows may have changed since
-                s.delete_matching(model, ability.narrow(Some(key_filter(model, &pk, keys.clone())))).await?;
+                s.delete_matching(model, ability.narrow(Some(key_filter(model, pk, keys.clone())))).await?;
                 s.changed(model, ChangeKind::Delete, &keys);
                 Ok(before)
             })
@@ -181,31 +213,22 @@ impl Session {
         set: &JsonRow,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.update_records(model, filter, self.assignments(model, set)?, vec![], action).await?;
+        let rows = self.update_rows(model, filter, self.assignments(model, set)?, vec![], action, Matches::Any).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
-    /// [`update`](Self::update) with the new values by field index,
-    /// returning the rows as the caller may read them.
+    /// [`update`](Self::update) of as many rows as `matches` says, with the
+    /// new values by field index and what the host fills in (`defaults`: the
+    /// caller needs no right to set those columns). Returns the rows as the
+    /// caller may read them.
     pub async fn update_rows(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        set: Assignments,
-        action: &str,
-    ) -> Result<Vec<Arc<Row>>, Error> {
-        self.update_records(model, filter, set, vec![], action).await
-    }
-
-    /// [`update_rows`](Self::update_rows) with what the host fills in. The
-    /// caller needs no right to set those columns.
-    pub async fn update_records(
         &self,
         model: ModelId,
         filter: Expr,
         set: Assignments,
         defaults: Assignments,
         action: &str,
+        matches: Matches,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
         let m = self.meta().model(model).clone();
@@ -218,6 +241,7 @@ impl Session {
             Box::pin(async move {
                 let pk = &m.primary_key;
                 let targets = s.select_all(model, filter).await?;
+                matches.check(targets.len(), &m, &action)?;
                 if targets.is_empty() {
                     return Ok(vec![]);
                 }
@@ -246,8 +270,18 @@ impl Session {
                     return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
                 }
 
+                let rows = s.read_by_keys(model, keys.clone(), None).await;
+                if let Err(e) = rows.as_ref().map_or(Ok(()), |rows| matches.check(rows.len(), &m, &action)) {
+                    if !atomic {
+                        s.undo_update(&m, &targets, &updated, &assignments).await?;
+                    }
+
+                    return Err(e);
+                }
+
+                // the rows did change, even when reading them again failed
                 s.changed(model, ChangeKind::Update, &keys);
-                s.read_by_keys(model, keys, None).await
+                rows
             })
         })
         .await

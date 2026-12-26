@@ -174,7 +174,7 @@ export async function drizzleCompat() {
 
   r.abilities.posts
     .allow("update")
-    .when((ctx) => ({ where: { ownerId: ctx.userId } }));
+    .when(({ context: ctx }) => ({ where: { ownerId: ctx.userId } }));
 
   r.abilities.users
     .allow("read")

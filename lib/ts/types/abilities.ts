@@ -26,16 +26,30 @@ export type AbilityGrant<DB, T extends string> = {
   limit?: number;
 };
 
+/**
+ * What rules, filters and `isAllowed` get about the caller.
+ */
+export type Caller<Ctx> = {
+  /**
+   * The request context.
+   */
+  context: Ctx;
+
+  /**
+   * Whether an AI agent is calling: over MCP, or because the `isAI` option
+   * says so.
+   */
+  isAI: boolean;
+};
+
 type RowFilter<Ctx, Row, Prefetched = undefined> = {
   /**
    * Keeps only the rows the function returns.
    */
   by(
-    filter: (params: {
-      context: Ctx;
-      entities: Row[];
-      prefetched: Prefetched;
-    }) => Row[] | Promise<Row[]>,
+    filter: (
+      params: Caller<Ctx> & { entities: Row[]; prefetched: Prefetched },
+    ) => Row[] | Promise<Row[]>,
   ): void;
 };
 
@@ -51,6 +65,8 @@ export type Abilities<DB, Ctx, Action extends string> = {
   [T in TableKeys<DB>]: {
     /**
      * Allows actions on this table, on every row unless you add `.when()`.
+     * Several rules with `.when()` add up. Next to a rule without it for the
+     * same action they are an error, as they would have no effect.
      *
      * @example
      * ```ts
@@ -67,7 +83,12 @@ export type Abilities<DB, Ctx, Action extends string> = {
        * ```ts
        * r.abilities.posts
        *   .allow("read")
-       *   .when(({ userId }) => ({ where: { authorId: userId } }));
+       *   .when(({ context }) => ({ where: { authorId: context.userId } }));
+       *
+       * // agents delete drafts only
+       * r.abilities.posts.allow("delete").when(({ context, isAI }) => ({
+       *   where: { authorId: context.userId, ...(isAI && { published: false }) },
+       * }));
        * ```
        */
       when(
@@ -75,8 +96,7 @@ export type Abilities<DB, Ctx, Action extends string> = {
           | AbilityGrant<DB, T>
           | Filter
           | ((
-              ctx: Ctx,
-              fields: FieldsOf<DB, T>,
+              params: Caller<Ctx> & { fields: FieldsOf<DB, T> },
             ) => AbilityAnswer<DB, T> | Promise<AbilityAnswer<DB, T>>),
       ): void;
     };
@@ -84,7 +104,8 @@ export type Abilities<DB, Ctx, Action extends string> = {
     /**
      * Filters rows in your own code after they are read, for checks the
      * database can't do. A page is read until enough rows are kept, and a
-     * count reads every row, so prefer `allow` for tables with many rows.
+     * count reads every row, so prefer `allow` for tables with many rows. With
+     * several filters, a row has to pass all of them.
      *
      * @example
      * ```ts

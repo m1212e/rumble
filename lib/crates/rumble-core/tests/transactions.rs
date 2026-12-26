@@ -413,8 +413,8 @@ async fn an_update_checks_its_columns_on_the_rows_it_changes() {
     b.schema.queries.push(rumble_core::QueryConfig::new(posts));
     b.abilities.allow(posts, vec!["read".into(), "publish".into()]);
     for grant in [
-        Grant::all().columns(["id", "published"]),
-        Grant::filter(Post::fields().published().eq(false)).columns(["title"]),
+        common::columns(Grant::all(), &["id", "published"]),
+        common::columns(Grant::filter(Post::fields().published().eq(false)), &["title"]),
     ] {
         let rule = b.abilities.allow(posts, vec!["update".into()]);
         b.abilities.set(rule, rumble_core::Rule::Static(grant));

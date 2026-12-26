@@ -171,7 +171,7 @@ async fn postgres_pubsub_carries_changes_between_instances() {
             .models(toasty::models!(User, Post))
             .driver(PostgreSQL::new(&url).unwrap())
             .pubsub(pubsub)
-            .build()
+            .connect()
             .await
             .unwrap();
 
@@ -202,7 +202,7 @@ fn rumble_needs_a_tokio_runtime() {
     let build = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new("postgresql://localhost/none").unwrap())
-        .build();
+        .connect();
     let err = futures_util::future::FutureExt::now_or_never(build).expect("no waiting").err().unwrap();
     assert_eq!(err.message(), "rumble needs a tokio runtime: set it up inside one");
 }

@@ -1,8 +1,9 @@
+import { rumble } from "@m1212e/rumble";
 import { serve } from "crossws/server";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { rumble } from "../../lib/ts";
 import { relations } from "./db/relations";
 import { posts } from "./db/schema";
+import { databaseUrl } from "./db/url";
 
 /*
 
@@ -10,14 +11,11 @@ import { posts } from "./db/schema";
   its relations. If you are unfamiliar with this, please follow the getting started guide
   in the drizzle docs: https://orm.drizzle.team/docs/get-started
 
-  For this example there is a simple data seed at ./db/seed.ts (`bun run dev:example:seed`).
+  For this example there is a simple data seed at ./db/seed.ts (see the README).
 
 */
 
-export const db = drizzle(
-  "postgres://postgres:postgres@localhost:5432/postgres",
-  { relations },
-);
+export const db = drizzle(databaseUrl, { relations });
 
 /*
 
@@ -50,7 +48,7 @@ const r = await rumble({
 // users can see and edit themselves
 r.abilities.users
   .allow(["read", "update", "delete"])
-  .when(({ userId }) => ({ where: { id: userId } }));
+  .when(({ context }) => ({ where: { id: context.userId } }));
 
 // everyone can read posts
 r.abilities.posts.allow("read");
@@ -58,10 +56,10 @@ r.abilities.posts.allow("read");
 // only the author can update or delete a post
 r.abilities.posts
   .allow(["update", "delete"])
-  .when(({ userId }) => ({ where: { authorId: userId } }));
+  .when(({ context }) => ({ where: { authorId: context.userId } }));
 
 // a condition can decide more elaborately: a filter, "allow" for everything, or nothing
-r.abilities.comments.allow("read").when(({ userId }) => {
+r.abilities.comments.allow("read").when(({ context: { userId } }) => {
   if (userId === 1) {
     return "allow"; // everything is allowed
   }
@@ -143,15 +141,12 @@ r.queryField("postsOfAuthor", {
 r.mutationField("updateUsername", {
   type: User,
   args: { userId: "Int", newName: "String" },
-  resolve: async ({ args: { userId, newName }, guarded }) => {
-    // throws a NOT_FOUND error when the caller can't update that user
-    const [user] = await guarded.users.updateOrThrow({
+  // throws a NOT_FOUND error when the caller can't update that user
+  resolve: ({ args: { userId, newName }, guarded }) =>
+    guarded.users.updateOne({
       where: { id: userId },
       set: { name: newName },
-    });
-
-    return user;
-  },
+    }),
 });
 
 // your own drizzle queries and guarded writes can share
@@ -188,7 +183,7 @@ export async function importPost(content: string) {
 
 // crossws serves HTTP and WebSockets on Node, Deno and other runtimes
 serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
-console.info("Visit http://localhost:3000/graphql (REST at /api)");
+console.info("Visit http://localhost:3000/graphql");
 
 /*
 
@@ -198,8 +193,7 @@ console.info("Visit http://localhost:3000/graphql (REST at /api)");
 */
 
 await r.clientCreator({
-  rumbleImportPath: "../../../lib/ts/client",
-  outputPath: "./example/src/generated-client",
+  outputPath: "./src/generated-client",
   apiUrl: "http://localhost:3000/graphql",
 });
 

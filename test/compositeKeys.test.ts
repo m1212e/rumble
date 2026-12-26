@@ -48,7 +48,7 @@ describe("composite primary keys", async () => {
 
   r.abilities.member
     .allow(["read", "update"])
-    .when((_ctx, m) => m.role.ne("owner"));
+    .when(({ fields: m }) => m.role.ne("owner"));
 
   r.implementObject({ table: "project" });
   r.implementObject({ table: "member" });

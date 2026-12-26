@@ -160,7 +160,7 @@ pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field 
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             if let Some(allowed) = guard
-                && !allowed(session.ctx()).await.map_err(gql_err)?
+                && !allowed(session.caller()).await.map_err(gql_err)?
             {
                 return Err(gql_err(Error::forbidden("Not allowed")));
             }

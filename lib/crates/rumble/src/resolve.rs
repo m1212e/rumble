@@ -33,6 +33,18 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
         Self { context, args, parent, guarded: Guarded::new(session.clone()), session }
     }
 
+    /// Whether an AI agent is calling: over MCP, or because
+    /// [`Setup::is_ai`](crate::Setup::is_ai) says so.
+    ///
+    /// ```ignore
+    /// if r.is_ai() {
+    ///     return Err(Error::forbidden("Ask a person to do this."));
+    /// }
+    /// ```
+    pub fn is_ai(&self) -> bool {
+        self.session.is_ai()
+    }
+
     /// Runs `f` in a transaction: rumble's reads and writes through `tx.guarded`
     /// and your own Toasty queries on `tx.toasty` share it. An `Err` rolls
     /// back, `Ok` commits.

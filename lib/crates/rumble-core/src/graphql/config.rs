@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use toasty_core::schema::app::ModelId;
 
-use crate::abilities::{BoxFuture, Ctx};
+use crate::abilities::{BoxFuture, Caller};
 use crate::session::Session;
 use crate::{Error, ErrorReport};
 
@@ -81,7 +81,8 @@ pub struct CustomField {
     pub mcp: bool,
 }
 
-pub type Guard = Arc<dyn Fn(Ctx) -> BoxFuture<Result<bool, Error>> + Send + Sync>;
+/// Decides whether a caller may use a query at all.
+pub type Guard = Arc<dyn Fn(Caller) -> BoxFuture<Result<bool, Error>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct ObjectConfig {
@@ -175,7 +176,7 @@ pub struct SchemaConfig {
 
     pub limits: Limits,
 
-    /// `None` turns search off.
+    /// `None` turns search off; a [`crate::Builder`] starts with it on.
     pub search: Option<Search>,
 }
 

@@ -4,12 +4,12 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rumble_core::graphql::camel_case;
-use rumble_core::{CountConfig, ObjectConfig, QueryConfig, SearchColumns};
+use rumble_core::graphql::Guard;
+use rumble_core::{Caller, CountConfig, ObjectConfig, QueryConfig, SearchColumns};
 use toasty::schema::Model;
 
 use crate::fields::{FieldBuilder, ObjectField, Place};
-use crate::{Action, BoxFuture, Ctx, Error, Rumble, context};
+use crate::{Action, Columns, Rumble, columns, context};
 
 impl Rumble {
     /// Exposes a model as a GraphQL object type with its columns and
@@ -78,14 +78,14 @@ impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
         self
     }
 
-    /// Searches only these columns (default: every text column). Name them
-    /// like the fields of the model.
-    pub fn search<S: Into<String>>(self, columns: impl IntoIterator<Item = S>) -> Self {
-        self.r.configure("search()", |b| {
-            let columns = columns.into_iter().map(|c| camel_case(&c.into())).collect();
-            b.schema.objects[self.index].search = SearchColumns::Only(columns);
-        });
-
+    /// Searches only these columns (default: every text column).
+    ///
+    /// ```ignore
+    /// r.implement_object::<Post>().search(|p| (p.title(), p.body()));
+    /// ```
+    pub fn search<K: Columns<M>>(self, pick: impl FnOnce(M::Path<M>) -> K) -> Self {
+        let columns = columns::names::<M, K>(pick);
+        self.r.configure("search()", |b| b.schema.objects[self.index].search = SearchColumns::Only(columns));
         self
     }
 
@@ -180,22 +180,50 @@ impl CountBuilder<'_> {
         self
     }
 
-    /// Lets only callers `allowed` approves count at all.
+    /// Lets only callers `allowed` approves count at all. It gets the context
+    /// and, if it takes a second argument, whether an AI agent is calling.
     ///
     /// ```ignore
     /// r.implement_count::<Post>().is_allowed(|me: &Me| me.admin);
+    /// r.implement_count::<Post>().is_allowed(|me: &Me, is_ai: bool| me.admin && !is_ai);
     /// ```
-    pub fn is_allowed<C: Send + Sync + 'static>(self, allowed: impl Fn(&C) -> bool + Send + Sync + 'static) -> Self {
-        // a context of another type counts nothing
-        let guard = move |ctx: Ctx| -> BoxFuture<Result<bool, Error>> {
-            let allowed = context::borrow::<C>(&ctx).is_ok_and(&allowed);
-            Box::pin(async move { Ok(allowed) })
-        };
-
+    pub fn is_allowed<K>(self, allowed: impl IntoGuard<K>) -> Self {
+        let allowed = allowed.into_guard();
         self.r.configure("is_allowed()", |b| {
-            b.schema.counts[self.index].is_allowed = Some(Arc::new(guard));
+            b.schema.counts[self.index].is_allowed = Some(allowed);
         });
 
         self
+    }
+}
+
+/// Something [`CountBuilder::is_allowed`] takes. `K` tells the kinds apart; it
+/// is inferred.
+pub trait IntoGuard<K> {
+    #[doc(hidden)]
+    fn into_guard(self) -> Guard;
+}
+
+impl<F, C> IntoGuard<fn(&C)> for F
+where
+    F: Fn(&C) -> bool + Send + Sync + 'static,
+    C: Send + Sync + 'static,
+{
+    fn into_guard(self) -> Guard {
+        (move |context: &C, _: bool| self(context)).into_guard()
+    }
+}
+
+impl<F, C> IntoGuard<fn(&C, bool)> for F
+where
+    F: Fn(&C, bool) -> bool + Send + Sync + 'static,
+    C: Send + Sync + 'static,
+{
+    fn into_guard(self) -> Guard {
+        Arc::new(move |Caller { ctx, is_ai }| {
+            // a context of another type counts nothing
+            let allowed = context::borrow::<C>(&ctx).is_ok_and(|context| self(context, is_ai));
+            Box::pin(async move { Ok(allowed) })
+        })
     }
 }

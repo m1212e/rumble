@@ -6,7 +6,7 @@
 //!     .models(toasty::models!(User, Post))
 //!     .driver(PostgreSQL::new(url)?)
 //!     .context(|req: RequestHead| async move { Ok(Me { id: user_from(&req.headers)? }) })
-//!     .build()
+//!     .connect()
 //!     .await?;
 //! ```
 
@@ -25,14 +25,14 @@ use crate::{
     Rumble, Search, TelemetryConfig, ui,
 };
 
-/// Creates a rumble instance: connects to your models and sets the
-/// engine-wide options. Configure abilities, objects and fields on the
+/// Creates a rumble instance: sets the engine-wide options and, with
+/// `connect()`, connects to the database. Configure abilities, objects and fields on the
 /// returned [`Rumble`].
 ///
 /// ```ignore
-/// let r = rumble::rumble().models(toasty::models!(Post)).driver(driver).build().await?;
+/// let r = rumble::rumble().models(toasty::models!(Post)).driver(driver).connect().await?;
 /// ```
-#[bon::builder(builder_type = Setup, finish_fn = build, state_mod = setup_state)]
+#[bon::builder(builder_type = Setup, finish_fn = connect, state_mod = setup_state)]
 pub async fn rumble<D: Driver>(
     /// Set with [`Setup::context`].
     #[builder(field)]
@@ -46,8 +46,11 @@ pub async fn rumble<D: Driver>(
     driver: D,
     /// Caps list reads that ask for no limit.
     default_limit: Option<i64>,
-    /// Fuzzy search (pg_trgm) on list queries and relations.
-    search: Option<Search>,
+    /// Fuzzy search (pg_trgm) on list queries and relations. On by default;
+    /// pass `false` to turn it off, or a [`Search`] to set the threshold. The
+    /// first search installs the Postgres extension if it is missing.
+    #[builder(into)]
+    search: Option<Toggle<Search>>,
     /// Discloses the API's structure: introspection, the OpenAPI
     /// document, GraphiQL, unmasked internal errors, and no `limits`. Off by default.
     #[builder(default)]
@@ -66,11 +69,15 @@ pub async fn rumble<D: Driver>(
     /// it (default true; turn it off when a proxy in front compresses).
     #[builder(default = true)]
     compression: bool,
-    /// REST routes next to GraphQL, one per root field.
-    rest: Option<RestConfig>,
-    /// Serves the API as MCP tools for AI agents at `/mcp`. Callers over MCP
-    /// are AI callers (see [`crate::ModelAbilities::hide_from_ai`]).
-    mcp: Option<McpConfig>,
+    /// REST routes next to GraphQL, one per root field. Off by default; pass
+    /// `true` to serve them at `/api`, or a [`RestConfig`].
+    #[builder(into, default)]
+    rest: Toggle<RestConfig>,
+    /// Serves the API as MCP tools for AI agents. Off by default; pass `true`
+    /// to serve them at `/mcp`, or an [`McpConfig`]. Callers over MCP are AI
+    /// callers (see [`crate::ModelAbilities::hide_from_ai`]).
+    #[builder(into, default)]
+    mcp: Toggle<McpConfig>,
     /// Sees every MCP tool call with the caller's context, e.g. for an
     /// audit log of what agents did.
     #[builder(with = |f: impl Fn(McpCall, &Ctx) + Send + Sync + 'static| Arc::new(f) as McpCallHook)]
@@ -96,8 +103,10 @@ pub async fn rumble<D: Driver>(
     #[builder(default = true)]
     multiplex_subscriptions: bool,
     /// Follows writes made outside rumble through Postgres logical
-    /// decoding (needs `wal_level = logical`).
-    change_feed: Option<ChangeFeed>,
+    /// decoding (needs `wal_level = logical`). Off by default; pass `true`
+    /// or a [`ChangeFeed`].
+    #[builder(into, default)]
+    change_feed: Toggle<ChangeFeed>,
 ) -> Result<Rumble, Error> {
     let runtime = tokio_runtime()?;
     let mut db = toasty::Db::builder();
@@ -105,13 +114,16 @@ pub async fn rumble<D: Driver>(
 
     let mut b = Builder::new(db.build(Bridge(driver)).await?, runtime)?;
     b.default_limit = default_limit;
-    b.schema.search = search;
+    if let Some(Toggle(search)) = search {
+        b.schema.search = search;
+    }
+
     b.schema.limits = limits.unwrap_or_default();
     b.schema.errors.report = on_error;
     b.http.cors = cors;
     b.http.compression = compression;
-    b.http.rest = rest;
-    b.http.mcp = mcp;
+    b.http.rest = rest.0;
+    b.http.mcp = mcp.0;
     b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
     b.telemetry = telemetry.unwrap_or_default();
@@ -119,7 +131,7 @@ pub async fn rumble<D: Driver>(
     b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
     b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
     b.multiplex_subscriptions = multiplex_subscriptions;
-    b.change_feed = change_feed;
+    b.change_feed = change_feed.0;
     b.ai_detect = is_ai;
     b.ui_assets = ui::assets();
 
@@ -129,6 +141,39 @@ pub async fn rumble<D: Driver>(
 
     Ok(Rumble::new(b, context))
 }
+
+/// Turns a part of rumble on with `true`, off with `false`, or on with its own
+/// options.
+///
+/// ```ignore
+/// rumble::rumble().rest(true).mcp(McpConfig::default().mutations())
+/// ```
+pub struct Toggle<T>(Option<T>);
+
+impl<T> Default for Toggle<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> From<T> for Toggle<T> {
+    fn from(options: T) -> Self {
+        Self(Some(options))
+    }
+}
+
+/// One type at a time, as `bool` could be a `T` as well.
+macro_rules! toggle_with_bool {
+    ($($options:ty),*) => {
+        $(impl From<bool> for Toggle<$options> {
+            fn from(on: bool) -> Self {
+                Self(on.then(Default::default))
+            }
+        })*
+    };
+}
+
+toggle_with_bool!(Search, RestConfig, McpConfig, ChangeFeed);
 
 /// Background tasks and timers on the tokio runtime the setup runs in.
 fn tokio_runtime() -> Result<Runtime, Error> {

@@ -32,7 +32,7 @@ let r = rumble::rumble()
     .models(toasty::models!(Post))
     .driver(PostgreSQL::new(url)?)
     .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req.headers)? }) })
-    .build()
+    .connect()
     .await?;
 
 r.abilities::<Post>().allow("read");

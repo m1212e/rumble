@@ -25,9 +25,11 @@ describe("per row column abilities", async () => {
 
   // full own row, everyone else without email
   const registerSelfAndOthers = () => {
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.id.eq(userId),
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.id.eq(userId),
+      }));
 
     rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, lastName: true },
@@ -58,9 +60,11 @@ describe("per row column abilities", async () => {
   });
 
   test("nullable masked column resolves to null on foreign rows", async () => {
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.id.eq(userId),
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.id.eq(userId),
+      }));
 
     rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
@@ -130,9 +134,11 @@ describe("per row column abilities", async () => {
   });
 
   test("relations mask per row as well", async () => {
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.id.eq(userId),
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.id.eq(userId),
+      }));
 
     rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
@@ -183,10 +189,12 @@ describe("per row column abilities", async () => {
 
   test("explicit columns on both abilities with a real where on the broader one", async () => {
     const self = data.users[0];
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.id.eq(userId),
-      columns: { id: true, firstName: true, lastName: true, email: true },
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.id.eq(userId),
+        columns: { id: true, firstName: true, lastName: true, email: true },
+      }));
 
     rumble.abilities.users.allow("read").when({
       where: (u) => u.posts.some(),
@@ -227,9 +235,11 @@ describe("per row column abilities", async () => {
     const self = data.users.find((u: any) => u.id === commentedPost.ownerId)!;
     ({ rumble, build } = await makeRumbleSeedInstance(db, self.id));
 
-    rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-      where: u.comments.some((c) => c.post.ownerId.eq(userId)),
-    }));
+    rumble.abilities.users
+      .allow("read")
+      .when(({ context: { userId }, fields: u }) => ({
+        where: u.comments.some((c) => c.post.ownerId.eq(userId)),
+      }));
 
     rumble.abilities.users.allow("read").when({
       columns: { id: true, firstName: true, email: true },
@@ -470,9 +480,11 @@ describe("per row column abilities", async () => {
     });
 
     test("matches reloaded rows whose primary key is masked", async () => {
-      rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-        where: u.id.eq(userId),
-      }));
+      rumble.abilities.users
+        .allow("read")
+        .when(({ context: { userId }, fields: u }) => ({
+          where: u.id.eq(userId),
+        }));
 
       // foreign rows don't get the id
       rumble.abilities.users.allow("read").when({
@@ -600,9 +612,11 @@ describe("per row column abilities", async () => {
     });
 
     test("does not find rows the requester may not read", async () => {
-      rumble.abilities.users.allow("read").when(({ userId }, u) => ({
-        where: u.id.eq(userId),
-      }));
+      rumble.abilities.users
+        .allow("read")
+        .when(({ context: { userId }, fields: u }) => ({
+          where: u.id.eq(userId),
+        }));
 
       registerDirectUpdate();
 

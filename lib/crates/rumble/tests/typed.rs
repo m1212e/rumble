@@ -3,7 +3,7 @@
 use rumble::async_graphql;
 use std::sync::Arc;
 
-use rumble::{Grant, Rumble};
+use rumble::Rumble;
 use toasty_driver_postgresql::PostgreSQL;
 
 #[derive(Debug, toasty::Model)]
@@ -63,7 +63,7 @@ async fn connect(name: &str) -> Rumble {
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
         .api_docs(true)
-        .build()
+        .connect()
         .await
         .unwrap()
 }
@@ -102,13 +102,13 @@ async fn typed_db_reads_and_writes_through_abilities() {
     let b = rumble::rumble()
         .models(toasty::models!(User, Post, Profile))
         .driver(PostgreSQL::new(&url).unwrap())
-        .build()
+        .connect()
         .await
         .unwrap();
 
     // a user's name is hidden and required; a profile's bio is hidden and optional
-    b.abilities::<User>().allow("read").when(Grant::all().columns(["id"]));
-    b.abilities::<Profile>().allow("read").when(Grant::all().columns(["id", "handle"]));
+    b.abilities::<User>().allow("read").columns(|u| u.id());
+    b.abilities::<Profile>().allow("read").columns(|p| (p.id(), p.handle()));
 
     b.abilities::<Post>()
         .allow(["read", "create", "update", "delete"])
@@ -240,9 +240,7 @@ async fn filters_prefetch_and_keep_typed_rows() {
             counter.fetch_add(1, Ordering::SeqCst);
             async move { Ok(if me.id == "u1" { vec!["A1".to_string(), "B1".to_string()] } else { vec![] }) }
         })
-        .by(|f: rumble::FilterArgs<Me, Post, Vec<String>>| async move {
-            Ok(f.entities.into_iter().filter(|p| f.prefetched.contains(&p.title)).collect())
-        });
+        .keep(|_, post, titles| titles.contains(&post.title));
 
     b.implement_object::<Post>();
     b.implement_query::<Post>();
@@ -256,6 +254,119 @@ async fn filters_prefetch_and_keep_typed_rows() {
     assert_eq!(run("u1").await["posts"], serde_json::json!([{ "id": "p1" }, { "id": "p3" }]));
     assert!(fetched.load(Ordering::SeqCst) >= 1);
     assert_eq!(run("u2").await["posts"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_to_one_row_return_it_or_change_nothing() {
+    let b = connect("one_row").await;
+    let mine = |me: &Me| Post::fields().owner_id().eq(&me.id);
+    b.abilities::<Post>().allow(["update", "delete"]).when(mine);
+    b.abilities::<Post>().allow("read").when(Post::fields().title().ne("secret"));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+
+    b.mutation_field("exercise").returns("JSON").resolve(|r: rumble::Resolve<Me>| async move {
+        let code = |e: rumble::Error| (e.code().map(rumble::ErrorCode::name), e.message().to_string());
+        let g = &r.guarded;
+        let mine = || Post::filter_by_owner_id("u1");
+        let refused = [
+            g.update_one(Post::filter_by_id("p3"), |p| p.title("x")).await.map(|_| ()).unwrap_err(),
+            g.delete_one(Post::filter_by_id("p3")).await.map(|_| ()).unwrap_err(),
+            g.update_one(mine(), |p| p.title("x")).await.map(|_| ()).unwrap_err(),
+            g.delete_one(mine()).await.map(|_| ()).unwrap_err(),
+            // the caller could not read the row afterwards
+            g.update_one(Post::filter_by_id("p1"), |p| p.title("secret")).await.map(|_| ()).unwrap_err(),
+        ]
+        .map(code);
+
+        let before: Vec<_> = g.find_many(Post::all().order_by(Post::fields().id().asc())).await?;
+        let updated = g.update_one(Post::filter_by_id("p1"), |p| p.title("new")).await?;
+        let deleted = g.delete_one(Post::filter_by_id("p2")).await?;
+
+        Ok(rumble::Raw(serde_json::json!({
+            "refused": refused,
+            "before": before.iter().map(|p| &p.title).collect::<Vec<_>>(),
+            "updated": updated.title,
+            "deleted": deleted.title,
+            "left": g.count(Post::all()).await?,
+        })))
+    });
+
+    let rumble = built(b);
+    let res = rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), "mutation { exercise }").await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+
+    assert_eq!(
+        res.data.into_json().unwrap()["exercise"],
+        serde_json::json!({
+            "refused": [
+                ["NOT_FOUND", "No matching `post` row to update."],
+                ["NOT_FOUND", "No matching `post` row to delete."],
+                ["BAD_REQUEST", "2 `post` rows match, one was expected."],
+                ["BAD_REQUEST", "2 `post` rows match, one was expected."],
+                ["NOT_FOUND", "No matching `post` row to update."],
+            ],
+            "before": ["A1", "A2", "B1"],
+            "updated": "new",
+            "deleted": "A2",
+            "left": 2,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_limit_columns_and_rows_together() {
+    let b = connect("rule_columns").await;
+    b.abilities::<User>().allow("read").columns(|u| u.id());
+    // everything of a rule is limited to its columns, `Allow` too
+    b.abilities::<Post>().allow("read").columns(|p| (p.id(), p.title())).when(|me: &Me| match me.id.as_str() {
+        "admin" => rumble::Outcome::Allow,
+        "" => rumble::Outcome::Deny,
+        id => Post::fields().owner_id().eq(id).into(),
+    });
+
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+
+    let rumble = built(b);
+    let run = |id: &str, fields: &str| {
+        let (rumble, session) = (rumble.clone(), rumble.session(Arc::new(Me { id: id.into() })));
+        let query = format!("{{ posts(orderBy: {{id: asc}}) {{ {fields} }} }}");
+        async move { rumble.execute(session, query).await }
+    };
+
+    let cases = [("u2", vec!["B1"]), ("admin", vec!["A1", "A2", "B1"]), ("", vec![])];
+    for (id, titles) in cases {
+        let expected: Vec<_> = titles.iter().map(|title| serde_json::json!({ "title": title })).collect();
+        let res = run(id, "title").await;
+        assert_eq!(res.data.into_json().unwrap()["posts"], serde_json::json!(expected), "{id}");
+
+        let hidden = run(id, "published").await;
+        assert_eq!(hidden.errors.is_empty(), titles.is_empty(), "{id}: {:?}", hidden.errors);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_without_an_answer_grants_nothing() {
+    let b = connect("optional_rule").await;
+    b.abilities::<Post>()
+        .allow("read")
+        .when(|me: &Me| Some(&me.id).filter(|id| !id.is_empty()).map(|id| Post::fields().owner_id().eq(id)));
+    b.implement_object::<Post>();
+    b.implement_query::<Post>();
+
+    let rumble = built(b);
+    for (id, expected) in [("u2", serde_json::json!([{ "id": "p3" }])), ("", serde_json::json!([]))] {
+        let res = rumble.execute(rumble.session(Arc::new(Me { id: id.into() })), "{ posts { id } }").await;
+        assert_eq!(res.data.into_json().unwrap()["posts"], expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "not of related models")]
+async fn columns_of_related_models_are_refused() {
+    let b = connect("related_columns").await;
+    b.abilities::<Post>().allow("read").columns(|p| p.owner().name());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -293,14 +404,14 @@ async fn argument_doc_comments_describe_the_arguments() {
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_models_abilities_and_context() {
     let b = connect("abilities").await;
-    b.abilities::<User>().allow(Action::Read).when(Grant::all().columns(["id", "name"]));
+    b.abilities::<User>().allow(Action::Read).columns(|u| (u.id(), u.name()));
     // published posts, and your own
     b.abilities::<Post>().allow("read").when(Post::fields().published().eq(true));
     b.abilities::<Post>().allow("read").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.abilities::<User>().allow("update").when(|me: Arc<Me>| async move { Ok(User::fields().id().eq(&me.id)) });
     b.abilities::<User>().allow("delete").when(|_: &Me| None::<toasty::stmt::Expr<bool>>);
     b.implement_object::<User>().no_search();
-    b.implement_object::<Post>().search(["title"]);
+    b.implement_object::<Post>().search(|p| p.title());
     b.implement_query::<User>();
     b.implement_query::<Post>();
     b.implement_count::<Post>();
@@ -417,7 +528,7 @@ async fn serves_as_tower_service() {
 
             Ok(Me { id: id.ok_or_else(|| rumble::Error::unauthenticated("who are you?"))? })
         })
-        .build()
+        .connect()
         .await
         .unwrap();
 
@@ -459,7 +570,7 @@ async fn serves_with_axum() {
     let b = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(database("axum")).unwrap())
-        .rest(rumble::RestConfig::default())
+        .rest(true)
         .context(|req: rumble::RequestHead| async move {
             let id = match &req.connection_params {
                 Some(p) => p["user"].as_str().map(str::to_string),
@@ -468,7 +579,7 @@ async fn serves_with_axum() {
 
             Ok(Me { id: id.ok_or_else(|| rumble::Error::forbidden("who are you?"))? })
         })
-        .build()
+        .connect()
         .await
         .unwrap();
 
@@ -716,7 +827,7 @@ async fn shares_changes(url: &str, a: impl rumble::PubSubBackend, b: impl rumble
             .models(toasty::models!(User, Post))
             .driver(PostgreSQL::new(url).unwrap())
             .pubsub(pubsub)
-            .build()
+            .connect()
             .await
             .unwrap();
 
@@ -796,6 +907,66 @@ async fn redis_pubsub_connects_again() {
     listening.abort();
 }
 
+/// Rules, filters and count guards may treat AI agents differently.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_filters_and_guards_know_ai_callers() {
+    use rumble::{Grant, Outcome};
+    use serde_json::json;
+
+    struct Caller {
+        agent: bool,
+    }
+
+    let b = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(database("ai_rules")).unwrap())
+        .is_ai(|c: &Caller| c.agent)
+        .connect()
+        .await
+        .unwrap();
+
+    let by_title = |title: &str| Post::fields().title().eq(title.to_string());
+    b.abilities::<User>().allow("read");
+    b.abilities::<User>().filter("read").by(|f: rumble::FilterArgs<Caller, User>| async move {
+        Ok(f.entities.into_iter().filter(|user| !f.is_ai || user.id == "u1").collect())
+    });
+
+    // agents read one post, and update none
+    b.abilities::<Post>()
+        .allow("read")
+        .columns(|p| (p.id(), p.title()))
+        .when(move |_: &Caller, is_ai: bool| if is_ai { Grant::from(by_title("A1")) } else { Grant::all() });
+    b.abilities::<Post>()
+        .allow("update")
+        .when(|_: Arc<Caller>, is_ai: bool| async move { Ok(if is_ai { Outcome::Deny } else { Outcome::Allow }) });
+
+    b.implement_object::<User>();
+    b.implement_object::<Post>();
+    b.implement_query::<User>();
+    b.implement_query::<Post>();
+    b.implement_count::<Post>().is_allowed(|_: &Caller, is_ai: bool| !is_ai);
+    b.query_field("updatable").resolve(|r: rumble::Resolve<Caller>| async move {
+        let posts = r.guarded.find_many(Post::all()).action("update").await?;
+        Ok(posts.len() as i32)
+    });
+
+    let r = built(b);
+    let run = async |agent: bool, query: &str| {
+        let res = r.execute(r.session(Arc::new(Caller { agent })), query).await;
+        serde_json::to_value(res).unwrap()
+    };
+
+    let lists = "{ users(orderBy: {id: asc}) { id } posts(orderBy: {id: asc}) { title } updatable }";
+    let person = run(false, lists).await["data"].clone();
+    let agent = run(true, lists).await["data"].clone();
+    assert!(person["users"].as_array().unwrap().len() > 1 && person["posts"].as_array().unwrap().len() > 1, "{person}");
+    assert!(person["updatable"].as_i64().unwrap() > 0, "{person}");
+    assert_eq!(agent, json!({ "users": [{ "id": "u1" }], "posts": [{ "title": "A1" }], "updatable": 0 }));
+
+    assert!(run(false, "{ postsCount }").await["data"]["postsCount"].as_i64().unwrap() > 1);
+    assert!(run(true, "{ postsCount }").await["errors"].is_array());
+}
+
 /// Agents over MCP: tools from the schema, through abilities, with what is
 /// hidden from AI left out.
 #[cfg(feature = "tower")]
@@ -817,13 +988,13 @@ async fn mcp_tools_and_ai_privacy() {
             .mcp(McpConfig::default().mutations())
             .is_ai(|c: &Caller| c.agent)
             .context(|_| async { Ok(Caller { id: "u1".into(), agent: false }) })
-            .build()
+            .connect()
             .await
             .unwrap();
 
         b.abilities::<User>().allow("read");
         b.abilities::<Post>().allow("read").when(|c: &Caller| Post::fields().owner_id().eq(&c.id));
-        b.abilities::<User>().hide_columns_from_ai(["name"]);
+        b.abilities::<User>().hide_columns_from_ai(|u| u.name());
 
         if hide_posts {
             b.abilities::<Post>().hide_from_ai();
@@ -833,6 +1004,7 @@ async fn mcp_tools_and_ai_privacy() {
         b.implement_object::<Post>();
         b.implement_query::<User>();
         b.implement_query::<Post>();
+        b.query_field("isAi").resolve(|r: rumble::Resolve<Caller>| async move { Ok(r.is_ai()) });
         built(b)
     }
 
@@ -866,6 +1038,18 @@ async fn mcp_tools_and_ai_privacy() {
     let posts = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "posts").unwrap();
     assert_eq!(posts["annotations"]["readOnlyHint"], true);
     assert!(posts["inputSchema"]["$defs"]["PostWhereInputArgument"].is_object(), "{posts}");
+
+    // resolvers know who calls: over MCP, or by the `is_ai` option
+    let is_ai = serde_json::json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "isAi", "arguments": {} }
+    });
+    assert_eq!(rpc(&r, &[], is_ai).await.1["result"]["structuredContent"]["result"], true);
+
+    for agent in [true, false] {
+        let caller = Arc::new(Caller { id: "u1".into(), agent });
+        let res = r.execute(r.session(caller), "{ isAi }").await;
+        assert_eq!(serde_json::to_value(res).unwrap()["data"]["isAi"], agent);
+    }
 
     // a call runs through the caller's abilities; the name is hidden from AI
     let (_, call) = rpc(
@@ -974,12 +1158,12 @@ async fn mcp_oauth_and_audit() {
             let log = log.clone();
             move |call, _ctx| log.lock().unwrap().push((call.tool, call.error.is_some()))
         })
-        .build()
+        .connect()
         .await
         .unwrap();
 
     b.abilities::<User>().allow("read");
-    b.abilities::<User>().hide_columns_from_ai(["name"]);
+    b.abilities::<User>().hide_columns_from_ai(|u| u.name());
     b.implement_object::<User>();
     b.implement_query::<User>();
 
@@ -1090,7 +1274,7 @@ async fn subscriptions_end_and_are_counted() {
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
         .max_subscription_lifetime(std::time::Duration::from_millis(200))
-        .build()
+        .connect()
         .await
         .unwrap();
 

@@ -147,7 +147,7 @@ export async function apiTypes() {
   r.abilities.users.allow("read").when({ limit: "3" });
 
   // dynamic conditions see the context and the table's fields
-  r.abilities.users.allow("read").when((ctx, u) => {
+  r.abilities.users.allow("read").when(({ context: ctx, fields: u }) => {
     expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
     expectTypeOf(u.id.eq).parameter(0).toEqualTypeOf<string>();
     return u.id.eq(ctx.userId);
@@ -157,14 +157,20 @@ export async function apiTypes() {
   r.abilities.users.allow("read").when(() => undefined);
   r.abilities.users.allow("read").when(() => null);
 
-  r.abilities.users
-    .allow("read")
-    .when(async (ctx) => ({ where: (u) => u.id.eq(ctx.userId), limit: 1 }));
+  r.abilities.users.allow("read").when(async ({ context: ctx }) => ({
+    where: (u) => u.id.eq(ctx.userId),
+    limit: 1,
+  }));
 
   // @ts-expect-error only "allow" is a valid string answer
   r.abilities.users.allow("read").when(() => "deny");
   // @ts-expect-error the context has no such field
-  r.abilities.users.allow("read").when((ctx) => ctx.orgId);
+  r.abilities.users.allow("read").when(({ context: ctx }) => ctx.orgId);
+
+  r.abilities.users.allow("read").when(({ context: ctx, fields, isAI }) => {
+    expectTypeOf(isAI).toEqualTypeOf<boolean>();
+    return isAI ? null : fields.id.eq(ctx.userId);
+  });
 
   // application filters: prefetch() is an optional step before by()
   r.abilities.users.filter("read").by(({ context, entities, prefetched }) => {
@@ -173,6 +179,10 @@ export async function apiTypes() {
     expectTypeOf(prefetched).toBeUndefined();
     return entities;
   });
+
+  r.abilities.users
+    .filter("read")
+    .by(({ entities, isAI }) => (isAI ? entities.slice(0, 1) : entities));
 
   r.abilities.users
     .filter(["read", "update"])
@@ -249,7 +259,15 @@ export async function apiTypes() {
   });
 
   r.implementQuery({ table: "posts", listAction: "read" });
-  r.implementCount({ table: "posts", isAllowed: (ctx) => !!ctx.userId });
+  r.implementCount({
+    table: "posts",
+    isAllowed: ({ context: ctx }) => !!ctx.userId,
+  });
+
+  r.implementCount({
+    table: "posts",
+    isAllowed: ({ context: ctx, isAI }) => !!ctx.userId && !isAI,
+  });
   // @ts-expect-error nonexistent table
   r.implementObject({ table: "notATable" });
   // @ts-expect-error nonexistent table
@@ -621,7 +639,7 @@ export async function customActions() {
   r.abilities.posts.allow("delete");
 
   // without context the context is empty
-  r.abilities.posts.allow("read").when((ctx) => {
+  r.abilities.posts.allow("read").when(({ context: ctx }) => {
     expectTypeOf(ctx).toEqualTypeOf<Record<string, never>>();
     return "allow";
   });

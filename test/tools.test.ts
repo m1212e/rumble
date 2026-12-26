@@ -24,7 +24,9 @@ async function setup() {
   // own posts only, for every action
   r.abilities.posts
     .allow(["read", "update", "create", "delete"])
-    .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+    .when(({ context: { userId } }) => ({
+      where: (p) => p.ownerId.eq(userId),
+    }));
 
   r.implementObject({ table: "posts" });
   r.implementQuery({ table: "posts" });
@@ -218,6 +220,75 @@ describe("…OrThrow", () => {
     );
 
     expect(deleted.map((p: any) => p.id)).toEqual([mine[0]!.id]);
+  });
+});
+
+describe("updateOne and deleteOne", () => {
+  test("they answer the row, or change nothing", async () => {
+    const { run, mine, data, me, db } = await setup();
+    const other = data.posts.find((p) => p.ownerId !== me.id)!;
+    const [first, second] = mine as any[];
+    const where = (id: string) => ({ where: { id } });
+    const own = { where: { ownerId: me.id } };
+    const set = { title: "new" };
+    expect(mine.length).toBeGreaterThan(1);
+
+    const refused: [(guarded: any) => Promise<unknown>, string, string][] = [
+      [
+        (g) => g.posts.updateOne({ ...where(other.id), set }),
+        "NOT_FOUND",
+        "No matching `posts` row to update.",
+      ],
+      [
+        (g) => g.posts.deleteOne(where(other.id)),
+        "NOT_FOUND",
+        "No matching `posts` row to delete.",
+      ],
+      [
+        (g) => g.posts.updateOne({ ...own, set }),
+        "BAD_REQUEST",
+        `${mine.length} \`posts\` rows match, one was expected.`,
+      ],
+      [
+        (g) => g.posts.deleteOne(own),
+        "BAD_REQUEST",
+        `${mine.length} \`posts\` rows match, one was expected.`,
+      ],
+      // a forgotten filter is refused like in `update` and `delete`
+      [(g) => g.posts.updateOne({ set }), "BAD_REQUEST", "needs `where`"],
+      [(g) => g.posts.deleteOne({}), "BAD_REQUEST", "needs `where`"],
+    ];
+
+    const stored = () => db.query.posts.findMany({ orderBy: { id: "asc" } });
+    const before = await stored();
+    for (const [call, code, message] of refused) {
+      // caught in the resolver: `run` hands on the message only
+      const error = await run(({ guarded }) =>
+        call(guarded).then(
+          () => null,
+          (e: any) => ({ code: e.code, message: e.message }),
+        ),
+      );
+
+      expect(error).toEqual({
+        code,
+        message: expect.stringContaining(message),
+      });
+    }
+
+    expect(await stored()).toEqual(before);
+
+    expect(
+      await run(({ guarded }) =>
+        guarded.posts.updateOne({ ...where(first.id), set }),
+      ),
+    ).toMatchObject({ id: first.id, title: "new" });
+
+    expect(
+      await run(({ guarded }) => guarded.posts.deleteOne(where(second.id))),
+    ).toMatchObject({ id: second.id, title: second.title });
+
+    expect(await stored()).toHaveLength(before.length - 1);
   });
 });
 

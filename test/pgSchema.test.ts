@@ -50,7 +50,7 @@ describe("pgSchema tables", async () => {
 
   r.abilities.books
     .allow(["read", "update"])
-    .when(({ me }) => ({ where: (b) => b.authorId.eq(me) }));
+    .when(({ context: { me } }) => ({ where: (b) => b.authorId.eq(me) }));
 
   r.implementObject({ table: "authors" });
   r.implementObject({ table: "books" });

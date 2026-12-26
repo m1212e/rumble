@@ -57,7 +57,6 @@ async function makeInstance(
   const r = await rumble({
     db,
     rest,
-    search: true,
     apiDocs,
     context: (req) => {
       if (req.headers.get("x-token") === "bad") {
@@ -73,7 +72,7 @@ async function makeInstance(
 
   r.abilities.book
     .allow("update")
-    .when((ctx) => (ctx.admin ? "allow" : undefined));
+    .when(({ context: ctx }) => (ctx.admin ? "allow" : undefined));
 
   r.implementObject({ table: "author" });
   r.implementObject({ table: "book" });

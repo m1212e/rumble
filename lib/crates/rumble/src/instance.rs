@@ -14,7 +14,7 @@ use crate::{Ctx, Error, Json, Session};
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
 ///
 /// ```ignore
-/// let r = rumble::rumble().models(toasty::models!(Post)).driver(driver).build().await?;
+/// let r = rumble::rumble().models(toasty::models!(Post)).driver(driver).connect().await?;
 /// r.abilities::<Post>().allow("read");
 /// r.implement_object::<Post>();
 /// r.implement_query::<Post>();

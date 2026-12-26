@@ -4,7 +4,7 @@
 //! - [`context`]: who is calling
 //! - [`abilities`]: who may do what
 //! - [`objects`], [`queries`], [`mutations`], [`subscriptions`]: the API
-//! - [`database`]: creates and fills the tables, for this example only
+//! - [`database`]: migrates the database and adds example data
 
 mod abilities;
 mod context;
@@ -15,7 +15,7 @@ mod objects;
 mod queries;
 mod subscriptions;
 
-use rumble::{McpConfig, RestConfig, Rumble, Search};
+use rumble::Rumble;
 use toasty_driver_postgresql::PostgreSQL;
 
 use crate::models::{Comment, Post, User};
@@ -48,12 +48,11 @@ async fn api(url: &str) -> Result<Rumble, AnyError> {
         .models(toasty::models!(User, Post, Comment))
         .driver(PostgreSQL::new(url)?)
         .context(context::caller)
-        .search(Search::default())
-        .rest(RestConfig::default())
-        .mcp(McpConfig::default())
+        .rest(true)
+        .mcp(true)
         // GraphiQL, introspection and real error messages: for development only
         .api_docs(true)
-        .build()
+        .connect()
         .await?;
 
     abilities::define(&rumble);

@@ -89,7 +89,7 @@ async function setup() {
   // someNumber only where this (dynamic, per run) rule exposes it
   r.abilities.comments
     .allow("read")
-    .when(({ minimum }, c) =>
+    .when(({ context: { minimum }, fields: c }) =>
       and(c.published.eq(true), c.someNumber.gte(minimum)),
     );
 

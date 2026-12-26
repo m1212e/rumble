@@ -2,6 +2,7 @@
 
 import type { SQL } from "drizzle-orm";
 import type { CountOptions, Filter, ObjectOptions, QueryOptions } from "#wasm";
+import type { Caller } from "./abilities";
 import type {
   ArgsOf,
   ExactDefs,
@@ -115,14 +116,31 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   ): Promise<RowOf<DB, T>[]>;
 
   /**
+   * Updates the one matching row and returns it. Changes nothing and throws a
+   * `NOT_FOUND` error when no row the caller may update matches, or a
+   * `BAD_REQUEST` error when several do.
+   *
+   * @example
+   * ```ts
+   * const user = await guarded.users.updateOne({
+   *   where: { id: 1 },
+   *   set: { name: "Ada" },
+   * });
+   * ```
+   */
+  updateOne(
+    options: Writing<DB, T, Action> & { set: UpdateOf<DB, T> },
+  ): Promise<RowOf<DB, T>>;
+
+  /**
    * Like `update`, but throws a `NOT_FOUND` error when no row the caller may
    * update matches.
    *
    * @example
    * ```ts
-   * const [user] = await guarded.users.updateOrThrow({
-   *   where: { id: 1 },
-   *   set: { name: "Ada" },
+   * const hidden = await guarded.posts.updateOrThrow({
+   *   where: { authorId: 1 },
+   *   set: { published: false },
    * });
    * ```
    */
@@ -134,6 +152,13 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
    * Deletes the matching rows the caller may delete and returns them.
    */
   delete(options: Writing<DB, T, Action>): Promise<RowOf<DB, T>[]>;
+
+  /**
+   * Deletes the one matching row and returns it as it was. Deletes nothing and
+   * throws a `NOT_FOUND` error when no row the caller may delete matches, or a
+   * `BAD_REQUEST` error when several do.
+   */
+  deleteOne(options: Writing<DB, T, Action>): Promise<RowOf<DB, T>>;
 
   /**
    * Like `delete`, but throws a `NOT_FOUND` error when no row the caller may
@@ -237,6 +262,12 @@ export type ResolverParams<A extends App, Args> = RequestTools<
    * The request's context, built by the `context` option.
    */
   context: A["context"];
+
+  /**
+   * Whether an AI agent is calling: over MCP, or because the `isAI` option
+   * says so.
+   */
+  isAI: boolean;
 };
 
 export type FieldOptions<Args, S, N> = {
@@ -403,6 +434,6 @@ export type CountConfig<A extends App, T extends string> = Typed<
   {
     table: T;
     listAction?: A["action"];
-    isAllowed?: (context: A["context"]) => boolean | Promise<boolean>;
+    isAllowed?: (params: Caller<A["context"]>) => boolean | Promise<boolean>;
   }
 >;

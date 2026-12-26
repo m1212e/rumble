@@ -76,7 +76,7 @@ fn database(name: &str) -> String {
     url
 }
 
-/// `rumble::rumble()` with the models and a driver for `url`; set more, then `.build()`.
+/// `rumble::rumble()` with the models and a driver for `url`; set more, then `.connect()`.
 macro_rules! setup {
     ($url:expr) => {
         rumble::rumble().models(toasty::models!(User, Post)).driver(PostgreSQL::new($url).unwrap())
@@ -84,7 +84,7 @@ macro_rules! setup {
 }
 
 async fn connect(url: &str) -> Rumble {
-    setup!(url).build().await.unwrap()
+    setup!(url).connect().await.unwrap()
 }
 
 /// Reads and both objects and queries, for tests that only care about one thing.
@@ -192,7 +192,7 @@ async fn internal_errors_are_masked_and_reported() {
                     assert!(e.is_internal(), "only internal errors are reported: {}", e.message());
                     r.lock().unwrap().push(e.message().to_string());
                 })
-                .build()
+                .connect()
                 .await
                 .unwrap();
 
@@ -296,8 +296,11 @@ async fn typed_rules_take_actions_grants_and_async_conditions() {
     let url = database("rules");
     let reported: Arc<Mutex<Vec<String>>> = Default::default();
     let r = reported.clone();
-    let b =
-        setup!(&url).on_error(move |e: &Error| r.lock().unwrap().push(e.message().to_string())).build().await.unwrap();
+    let b = setup!(&url)
+        .on_error(move |e: &Error| r.lock().unwrap().push(e.message().to_string()))
+        .connect()
+        .await
+        .unwrap();
 
     // actions as a list of Strings; at most one row per read
     b.abilities::<User>().allow(vec!["read".to_string()]).when(Grant::all().limit(1));
@@ -569,10 +572,8 @@ async fn the_first_request_builds_the_schema() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_flagged_mutations_become_mcp_tools() {
-    use rumble::McpConfig;
-
     let url = database("mcp_tools");
-    let b = setup!(&url).mcp(McpConfig::default()).build().await.unwrap();
+    let b = setup!(&url).mcp(true).connect().await.unwrap();
     b.abilities::<User>().allow("read");
     b.implement_object::<User>();
     b.implement_query::<User>();
@@ -617,7 +618,7 @@ async fn setup_options_reach_the_engine() {
         .change_feed(rumble::change_feed::ChangeFeed { slot: "Not-A-Slot!".into(), ..Default::default() })
         .on_error(move |e: &Error| report.lock().unwrap().push(e.message().to_string()))
         .instance("instance-7")
-        .build()
+        .connect()
         .await
         .unwrap();
 
@@ -702,6 +703,33 @@ async fn setup_options_reach_the_engine() {
     assert!(tried, "{reported:?}");
 }
 
+// ------------------------------------------------- what is on
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_is_on_and_rest_and_mcp_wait_to_be_turned_on() {
+    let url = database("toggles");
+    let status = async |r: &Rumble, path: &str| {
+        let request = http::Request::get(path).header("x-user", "u1").body(String::new()).unwrap();
+        http(r, request).await.0
+    };
+
+    let b = connect(&url).await;
+    expose(&b);
+    let r = built(b);
+    assert!(r.sdl().contains("search:"));
+    assert_eq!(run(&r, me("u1"), "{ __typename }").await["data"]["__typename"], "Query");
+    // both paths are GraphQL's: a request without a query
+    assert_eq!(status(&r, "/api/posts").await, 400);
+    assert_eq!(status(&r, "/mcp").await, 400);
+
+    let b = setup!(&url).search(false).rest(true).mcp(true).connect().await.unwrap();
+    expose(&b);
+    let r = built(b);
+    assert!(!r.sdl().contains("search:"));
+    assert_eq!(status(&r, "/api/posts").await, 200);
+    assert_eq!(status(&r, "/mcp").await, 405, "MCP takes POST only");
+}
+
 // ------------------------------------------------- misconfiguration
 
 #[tokio::test(flavor = "multi_thread")]
@@ -712,26 +740,26 @@ async fn build_rejects_misconfigured_engines() {
     let b = fresh().await;
     assert!(build_err(b).contains("the schema has no queries"));
 
-    let b = setup!(&url).search(rumble::Search::threshold(1.5)).build().await.unwrap();
+    let b = setup!(&url).search(rumble::Search::threshold(1.5)).connect().await.unwrap();
     expose(&b);
     assert_eq!(build_err(b), "the search threshold must be between 0 and 1");
 
-    let b = setup!(&url).search(rumble::Search::threshold(-0.1)).build().await.unwrap();
+    let b = setup!(&url).search(rumble::Search::threshold(-0.1)).connect().await.unwrap();
     expose(&b);
     assert_eq!(build_err(b), "the search threshold must be between 0 and 1");
 
     // the bounds themselves are fine
     for t in [0.0, 1.0] {
-        let b = setup!(&url).search(rumble::Search::threshold(t)).build().await.unwrap();
+        let b = setup!(&url).search(rumble::Search::threshold(t)).connect().await.unwrap();
         expose(&b);
         assert!(b.build().is_ok());
     }
 
-    let b = setup!(&url).cors(rumble::Cors::any().credentials()).build().await.unwrap();
+    let b = setup!(&url).cors(rumble::Cors::any().credentials()).connect().await.unwrap();
     expose(&b);
     assert!(build_err(b).starts_with("cors: `*` can't be combined with credentials"));
 
-    let b = setup!(&url).cors(rumble::Cors::any()).build().await.unwrap();
+    let b = setup!(&url).cors(rumble::Cors::any()).connect().await.unwrap();
     expose(&b);
 
     let any = built(b);
@@ -743,20 +771,10 @@ async fn build_rejects_misconfigured_engines() {
 
     assert_eq!(http(&any, req).await.1["access-control-allow-origin"], "*");
 
-    // search columns must exist and hold text
-    let b = setup!(&url).search(rumble::Search::default()).build().await.unwrap();
+    // search columns must hold text
+    let b = setup!(&url).connect().await.unwrap();
     expose(&b);
-    b.implement_object::<Post>().search(Vec::<String>::new());
-    assert_eq!(build_err(b), "search on `post` names no columns; turn it off instead");
-
-    let b = setup!(&url).search(rumble::Search::default()).build().await.unwrap();
-    expose(&b);
-    b.implement_object::<Post>().search(["body"]);
-    assert_eq!(build_err(b), "search on `post` names `body`, which it does not have");
-
-    let b = setup!(&url).search(rumble::Search::default()).build().await.unwrap();
-    expose(&b);
-    b.implement_object::<Post>().search(["published"]);
+    b.implement_object::<Post>().search(|p| p.published());
     assert_eq!(build_err(b), "search on `post` names `published`, which is not a text column");
 
     // a query needs its object type, and two different names
@@ -803,13 +821,13 @@ async fn build_rejects_misconfigured_engines() {
 #[tokio::test(flavor = "multi_thread")]
 async fn object_query_and_count_configuration_shapes_the_schema() {
     let url = database("shapes");
-    let b = setup!(&url).search(rumble::Search::default()).build().await.unwrap();
+    let b = setup!(&url).connect().await.unwrap();
     b.abilities::<User>().allow("read");
     // posts: listed only when published, shown one by one when they are yours
     b.abilities::<Post>().allow("browse").when(Post::fields().published().eq(true));
     b.abilities::<Post>().allow("show").when(|me: &Me| Post::fields().owner_id().eq(&me.id));
     b.implement_object::<User>().name("Person").no_search();
-    b.implement_object::<Post>().name("Article").search(["title"]);
+    b.implement_object::<Post>().name("Article").search(|p| p.title());
     b.implement_query::<User>().list_name("people").single_name("person");
     b.implement_query::<Post>().list_name("articles").single_name("article").list_action("browse").read_action("show");
     b.implement_count::<Post>().name("articleCount").list_action("browse");
@@ -883,18 +901,16 @@ async fn names_of_models_and_fields_are_camel_case() {
     let b = rumble::rumble()
         .models(toasty::models!(User, Post, ReadingList))
         .driver(PostgreSQL::new(&url).unwrap())
-        .search(rumble::Search::default())
         .is_ai(|me: &Me| me.id == "ai")
-        .build()
+        .connect()
         .await
         .unwrap();
 
     b.abilities::<User>().allow("read");
     b.abilities::<ReadingList>().allow("read");
-    // options name columns like the model does
-    b.abilities::<ReadingList>().hide_columns_from_ai(["list_title"]);
+    b.abilities::<ReadingList>().hide_columns_from_ai(|l| l.list_title());
     b.implement_object::<User>();
-    b.implement_object::<ReadingList>().search(["list_title"]);
+    b.implement_object::<ReadingList>().search(|l| l.list_title());
     b.implement_query::<ReadingList>();
     b.implement_count::<ReadingList>();
 
@@ -1022,7 +1038,7 @@ async fn document_limits_count_aliases_tokens_and_depth() {
     let limits =
         rumble::Limits { max_aliases: Some(2), max_tokens: Some(60), max_depth: Some(3), ..Default::default() };
 
-    let b = setup!(&url).limits(limits).build().await.unwrap();
+    let b = setup!(&url).limits(limits).connect().await.unwrap();
     b.abilities::<User>().allow("read");
     b.abilities::<Post>().allow("read");
     expose(&b);
@@ -1061,7 +1077,7 @@ async fn document_limits_count_aliases_tokens_and_depth() {
     let b = setup!(&url)
         .limits(rumble::Limits { max_aliases: Some(0), ..Default::default() })
         .api_docs(true)
-        .build()
+        .connect()
         .await
         .unwrap();
 
@@ -1081,7 +1097,7 @@ async fn document_limits_count_aliases_tokens_and_depth() {
 async fn slow_queries_time_out_but_mutations_do_not() {
     let url = database("timeout");
     let limits = rumble::Limits { query_timeout: Some(Duration::from_millis(100)), ..Default::default() };
-    let b = setup!(&url).limits(limits).build().await.unwrap();
+    let b = setup!(&url).limits(limits).connect().await.unwrap();
     b.abilities::<User>().allow("read");
     expose(&b);
 
@@ -1195,7 +1211,7 @@ async fn operation_spans_follow_the_telemetry_config() {
         let url = url.clone();
 
         async move {
-            let b = setup!(&url).telemetry(telemetry).instance(instance).build().await.unwrap();
+            let b = setup!(&url).telemetry(telemetry).instance(instance).connect().await.unwrap();
             b.abilities::<User>().allow("read");
             expose(&b);
 

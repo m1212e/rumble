@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use rumble_core::filter;
-use rumble_core::loader::ListArgs;
+use rumble_core::loader::{Assignments, ListArgs, Matches, Row};
 use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
-use toasty_core::stmt::Statement;
+use toasty_core::stmt::{Expr, Statement};
 
 use crate::rows::{load_row, load_rows};
 use crate::{Action, BoxFuture, Error, Session, statement};
@@ -200,7 +200,7 @@ impl Guarded {
     /// model's update builder. Returns the rows as the caller may read them.
     ///
     /// ```ignore
-    /// let users = r.guarded.update(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// let hidden = r.guarded.update(Post::filter_by_author_id(id), |p| p.published(false)).await?;
     /// ```
     pub fn update<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
     where
@@ -209,13 +209,10 @@ impl Guarded {
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
         M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
     {
-        let args = page_of::<M>(query);
-        let builder = set(M::UpdateQuery::from(toasty::stmt::Query::<List<M>>::all()));
-        let set = statement::assignments(builder.into_statement().into_untyped());
+        let (args, set) = (page_of::<M>(query), assignments_of::<M, F>(set));
 
         GuardedRequest::new(&self.session, "update", move |s, action| async move {
-            let filter = args?.filter.unwrap_or_else(filter::always);
-            let rows = s.update_rows(M::id(), filter, set?, &action).await?;
+            let rows = s.update_rows(M::id(), rows_of(args?), set?, vec![], &action, Matches::Any).await?;
             load_rows(s.meta(), &rows)
         })
     }
@@ -224,7 +221,7 @@ impl Guarded {
     /// row the caller may update matches.
     ///
     /// ```ignore
-    /// let users = r.guarded.update_or_throw(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// let hidden = r.guarded.update_or_throw(Post::filter_by_author_id(id), |p| p.published(false)).await?;
     /// ```
     pub fn update_or_throw<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<Vec<M>>
     where
@@ -234,6 +231,48 @@ impl Guarded {
         M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
     {
         self.update(query, set).then(|rows| non_empty(rows, "update"))
+    }
+
+    /// Updates the one row of a query and returns it. Changes nothing and
+    /// fails with `NOT_FOUND` when no row the caller may update matches, or
+    /// with `BAD_REQUEST` when several do.
+    ///
+    /// ```ignore
+    /// let user = r.guarded.update_one(User::filter_by_id(id), |u| u.name("Ada")).await?;
+    /// ```
+    pub fn update_one<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<M>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+        F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+    {
+        let (args, set) = (page_of::<M>(query), assignments_of::<M, F>(set));
+
+        GuardedRequest::new(&self.session, "update", move |s, action| async move {
+            let rows = s.update_rows(M::id(), rows_of(args?), set?, vec![], &action, Matches::One).await?;
+            only_row(&s, &rows)
+        })
+    }
+
+    /// Deletes the one row of a query and returns it as it was. Deletes
+    /// nothing and fails with `NOT_FOUND` when no row the caller may delete
+    /// matches, or with `BAD_REQUEST` when several do.
+    ///
+    /// ```ignore
+    /// let post = r.guarded.delete_one(Post::filter_by_id(id)).await?;
+    /// ```
+    pub fn delete_one<M, Q>(&self, query: Q) -> GuardedRequest<M>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let args = page_of::<M>(query);
+
+        GuardedRequest::new(&self.session, "delete", move |s, action| async move {
+            let rows = s.delete_rows(M::id(), rows_of(args?), &action, Matches::One).await?;
+            only_row(&s, &rows)
+        })
     }
 
     /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
@@ -250,7 +289,7 @@ impl Guarded {
     /// the caller could read them before.
     ///
     /// ```ignore
-    /// let deleted = r.guarded.delete(Post::filter_by_id(id)).await?;
+    /// let deleted = r.guarded.delete(Post::filter_by_author_id(id)).await?;
     /// ```
     pub fn delete<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
     where
@@ -260,8 +299,7 @@ impl Guarded {
         let args = page_of::<M>(query);
 
         GuardedRequest::new(&self.session, "delete", move |s, action| async move {
-            let filter = args?.filter.unwrap_or_else(filter::always);
-            let rows = s.delete_rows(M::id(), filter, &action).await?;
+            let rows = s.delete_rows(M::id(), rows_of(args?), &action, Matches::Any).await?;
             load_rows(s.meta(), &rows)
         })
     }
@@ -270,6 +308,28 @@ impl Guarded {
 /// The filter, order and page of a query on `M`.
 fn page_of<M: Model>(query: impl IntoStatement<Returning = List<M>>) -> Result<ListArgs, Error> {
     statement::list_args(M::id(), query.into_statement().into_untyped())
+}
+
+/// The rows a write concerns, as a filter.
+fn rows_of(query: ListArgs) -> Expr {
+    query.filter.unwrap_or_else(filter::always)
+}
+
+/// The row of a write with [`Matches::One`].
+fn only_row<M: Model>(s: &Session, rows: &[Arc<Row>]) -> Result<M, Error> {
+    let row = rows.first().ok_or_else(|| Error::internal("the written row is missing"))?;
+    load_row(s.meta(), row)
+}
+
+/// The columns `set` sets on the model's update builder.
+fn assignments_of<M, F>(set: F) -> Result<Assignments, Error>
+where
+    M: Model,
+    F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+    M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+{
+    let builder = set(M::UpdateQuery::from(toasty::stmt::Query::<List<M>>::all()));
+    statement::assignments(builder.into_statement().into_untyped())
 }
 
 /// The `NOT_FOUND` error of the `…_or_throw` calls.

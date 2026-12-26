@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise};
-use rumble_core::loader::{Assignments, ListArgs, Row};
+use rumble_core::loader::{Assignments, ListArgs, Matches, Row};
 use rumble_core::{Error, ErrorCode};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
@@ -43,6 +43,12 @@ struct Options {
 
 #[wasm_bindgen]
 impl Session {
+    /// Whether an AI agent is calling: over MCP, or because `isAI` says so.
+    #[wasm_bindgen(getter, js_name = isAI)]
+    pub fn is_ai(&self) -> bool {
+        self.inner.is_ai()
+    }
+
     /// Reads the matching rows the caller may read.
     #[wasm_bindgen(js_name = findMany)]
     pub fn find_many(&self, table: &str, options: &JsValue) -> Promise {
@@ -88,16 +94,27 @@ impl Session {
     /// resolves to them.
     pub fn update(&self, table: &str, options: &JsValue) -> Promise {
         self.start(|s| {
-            let rows = s.write_update(table, options)?;
+            let rows = s.write_update(table, options, Matches::Any)?;
             let shared = s.shared.clone();
             Ok(async move { shared.rows(rows.await?) })
+        })
+    }
+
+    /// Updates the one matching row; resolves to it. Fails when there is none or
+    /// there are several.
+    #[wasm_bindgen(js_name = updateOne)]
+    pub fn update_one(&self, table: &str, options: &JsValue) -> Promise {
+        self.start(|s| {
+            let rows = s.write_update(table, options, Matches::One)?;
+            let shared = s.shared.clone();
+            Ok(async move { shared.first(rows.await?) })
         })
     }
 
     #[wasm_bindgen(js_name = updateOrThrow)]
     pub fn update_or_throw(&self, table: &str, options: &JsValue) -> Promise {
         self.start(|s| {
-            let rows = s.write_update(table, options)?;
+            let rows = s.write_update(table, options, Matches::Any)?;
             let (shared, table) = (s.shared.clone(), table.to_owned());
             Ok(async move { shared.rows(some(rows.await?, &table, "update")?) })
         })
@@ -131,16 +148,27 @@ impl Session {
     /// they were.
     pub fn delete(&self, table: &str, options: &JsValue) -> Promise {
         self.start(|s| {
-            let rows = s.write_delete(table, options)?;
+            let rows = s.write_delete(table, options, Matches::Any)?;
             let shared = s.shared.clone();
             Ok(async move { shared.rows(rows.await?) })
+        })
+    }
+
+    /// Deletes the one matching row; resolves to it as it was. Fails when there
+    /// is none or there are several.
+    #[wasm_bindgen(js_name = deleteOne)]
+    pub fn delete_one(&self, table: &str, options: &JsValue) -> Promise {
+        self.start(|s| {
+            let rows = s.write_delete(table, options, Matches::One)?;
+            let shared = s.shared.clone();
+            Ok(async move { shared.first(rows.await?) })
         })
     }
 
     #[wasm_bindgen(js_name = deleteOrThrow)]
     pub fn delete_or_throw(&self, table: &str, options: &JsValue) -> Promise {
         self.start(|s| {
-            let rows = s.write_delete(table, options)?;
+            let rows = s.write_delete(table, options, Matches::Any)?;
             let (shared, table) = (s.shared.clone(), table.to_owned());
             Ok(async move { shared.rows(some(rows.await?, &table, "delete")?) })
         })
@@ -274,6 +302,7 @@ impl Session {
         &self,
         table: &str,
         options: &JsValue,
+        matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
         let set = js::get(options, "set")?;
         let options = self.options(table, options, "update")?;
@@ -289,7 +318,7 @@ impl Session {
         let session = self.inner.clone();
 
         Ok(async move {
-            let rows = session.update_records(model, filter, set, defaults, &options.action).await;
+            let rows = session.update_rows(model, filter, set, defaults, &options.action, matches).await;
             Ok(Rows { model, rows: rows.map_err(rumble_err)? })
         })
     }
@@ -298,13 +327,15 @@ impl Session {
         &self,
         table: &str,
         options: &JsValue,
+        matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
         let options = self.options(table, options, "delete")?;
         let filter = write_filter(options.filter, table, "delete")?;
         let session = self.inner.clone();
 
         Ok(async move {
-            let rows = session.delete_rows(options.model, filter, &options.action).await.map_err(rumble_err)?;
+            let rows =
+                session.delete_rows(options.model, filter, &options.action, matches).await.map_err(rumble_err)?;
             Ok(Rows { model: options.model, rows })
         })
     }

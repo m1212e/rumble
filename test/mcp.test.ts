@@ -67,6 +67,15 @@ async function makeInstance(hideNotes = false) {
     resolve: ({ context: ctx }) => ctx.viaMcp,
   });
 
+  r.queryField("isAI", { type: "Boolean", resolve: ({ isAI }) => isAI });
+
+  r.subscriptionField("watchIsAI", {
+    type: "Boolean",
+    subscribe: async function* ({ isAI }) {
+      yield isAI;
+    },
+  });
+
   return Object.assign(r, { sqlDb: db });
 }
 
@@ -74,7 +83,7 @@ async function makeInstance(hideNotes = false) {
  * A 2026-07-28 request with its headers.
  */
 const modern = (
-  r: Awaited<ReturnType<typeof makeInstance>>,
+  r: { handle: (request: Request) => Response | Promise<Response> },
   id: number,
   method: string,
   params: Record<string, unknown> = {},
@@ -103,7 +112,7 @@ const modern = (
   );
 
 const rpc = async (
-  r: Awaited<ReturnType<typeof makeInstance>>,
+  r: { handle: (request: Request) => Response | Promise<Response> },
   body: unknown,
   headers: Record<string, string> = {},
 ) => {
@@ -176,6 +185,107 @@ describe("mcp", () => {
     });
 
     expect(via.body.result.structuredContent.result).toBe(true);
+  });
+
+  test("resolvers see whether an AI agent is calling", async () => {
+    const r = await makeInstance();
+    const viaMcp = await rpc(r, {
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/call",
+      params: { name: "isAI", arguments: {} },
+    });
+
+    expect(viaMcp.body.result.structuredContent.result).toBe(true);
+
+    for (const agent of [true, false]) {
+      const headers = { "x-agent": agent ? "1" : "0" };
+      const request = (query: string, accept: string) =>
+        r.handle(
+          new Request("http://localhost/graphql", {
+            method: "POST",
+            headers: { ...headers, accept, "content-type": "application/json" },
+            body: JSON.stringify({ query }),
+          }),
+        );
+
+      const query = await request("{ isAI }", "application/json");
+      expect(await query.json()).toEqual({ data: { isAI: agent } });
+
+      const events = await request(
+        "subscription { watchIsAI }",
+        "text/event-stream",
+      );
+
+      expect(await events.text()).toContain(`{"watchIsAI":${agent}}`);
+    }
+  });
+
+  test("rules, filters and count guards see whether an AI agent is calling", async () => {
+    const r = await rumble({
+      db: await makeDBForTest(DDL, relations),
+      mcp: true,
+      context: (req) => ({ agent: req.headers.get("x-agent") === "1" }),
+      isAI: (ctx) => ctx.agent,
+    });
+
+    // agents read Ada only, and no notes
+    r.abilities.person
+      .allow("read")
+      .when(({ fields, isAI }) =>
+        isAI ? fields.id.eq("p1") : ("allow" as const),
+      );
+    r.abilities.note.allow("read");
+    r.abilities.note
+      .filter("read")
+      .by(({ entities, isAI }) => (isAI ? [] : entities));
+
+    r.implementObject({ table: "person" });
+    r.implementObject({ table: "note" });
+    r.implementQuery({ table: "person" });
+    r.implementQuery({ table: "note" });
+    r.implementCount({
+      table: "person",
+      isAllowed: ({ isAI }) => !isAI,
+    });
+
+    const post = async (agent: boolean, query: string) => {
+      const response = await r.handle(
+        new Request("http://localhost/graphql", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-agent": agent ? "1" : "0",
+          },
+          body: JSON.stringify({ query }),
+        }),
+      );
+
+      return response.json();
+    };
+
+    const lists = "{ people(orderBy: { id: asc }) { id } notes { id } }";
+    expect((await post(false, lists)).data).toEqual({
+      people: [{ id: "p1" }, { id: "p2" }],
+      notes: [{ id: "n1" }],
+    });
+    expect((await post(true, lists)).data).toEqual({
+      people: [{ id: "p1" }],
+      notes: [],
+    });
+
+    expect((await post(false, "{ peopleCount }")).data.peopleCount).toBe(2);
+    expect((await post(true, "{ peopleCount }")).errors).toHaveLength(1);
+
+    const viaMcp = await rpc(r, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "people", arguments: {} },
+    });
+
+    const people = viaMcp.body.result.structuredContent.result;
+    expect(people.map((p: any) => p.id)).toEqual(["p1"]);
   });
 
   test("isAI hides columns on the GraphQL endpoint too", async () => {

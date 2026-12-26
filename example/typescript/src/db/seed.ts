@@ -1,10 +1,11 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { reset } from "drizzle-seed";
 import * as schema from "./schema";
+import { databaseUrl } from "./url";
 
 console.info("Seeding...");
 
-const db = drizzle("postgres://postgres:postgres@localhost:5432/postgres");
+const db = drizzle(databaseUrl);
 
 console.info("Resetting database...");
 await reset(db, schema);

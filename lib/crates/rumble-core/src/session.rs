@@ -6,7 +6,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::Error;
-use crate::abilities::{Compiled, Ctx, RequestAbilities, Resolved};
+use crate::abilities::{Caller, Compiled, Ctx, RequestAbilities, Resolved};
 use crate::filter;
 use crate::meta::Meta;
 
@@ -177,6 +177,11 @@ impl Session {
     /// hidden from AI is not shown.
     pub fn is_ai(&self) -> bool {
         self.current_abilities().ai()
+    }
+
+    /// Who asks, for rules, filters and guards.
+    pub(crate) fn caller(&self) -> Caller {
+        Caller { ctx: self.ctx(), is_ai: self.is_ai() }
     }
 
     /// The caller's abilities on `model` for `action`.

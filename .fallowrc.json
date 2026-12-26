@@ -1,8 +1,7 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
   "entry": [
-    "example/src/main.ts",
-    "example/src/db/seed.ts",
+    "example/typescript/src/db/seed.ts",
     "bench/run.ts",
     "test/workerd/worker.ts",
     "test/pack/app.*",
@@ -14,7 +13,8 @@
   "ignoreDependencies": [
     "@urql/exchange-graphcache",
     "pg",
-    "drizzle-seed",
+    "@m1212e/rumble",
+    "graphql",
     "mitata",
     "@scalar/api-reference",
     "graphiql",

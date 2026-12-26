@@ -31,7 +31,7 @@
 //!     .driver(PostgreSQL::new("postgresql://localhost/blog")?)
 //!     // check a session or token here; an `Err` refuses the request
 //!     .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req)? }) })
-//!     .build()
+//!     .connect()
 //!     .await?;
 //!
 //! r.abilities::<Post>().allow("read");
@@ -69,6 +69,7 @@ mod abilities;
 mod action;
 #[cfg(feature = "axum")]
 pub mod axum;
+mod columns;
 mod context;
 mod fields;
 mod guarded;
@@ -96,14 +97,15 @@ pub use rumble_core::{
     WebhookConfig,
 };
 
-pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, RuleBuilder};
+pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};
 pub use action::{Action, Actions};
+pub use columns::Columns;
 pub use context::RequestHead;
 pub use fields::{FieldBuilder, FieldKind, MutationField, ObjectField, QueryField, SubscriptionBuilder};
 pub use guarded::{Guarded, GuardedRequest};
 pub use instance::Rumble;
-pub use models::{CountBuilder, ObjectBuilder, QueryBuilder};
+pub use models::{CountBuilder, IntoGuard, ObjectBuilder, QueryBuilder};
 pub use output::IntoOutput;
 pub use resolve::{Resolve, Tx};
-pub use setup::{Setup, rumble};
+pub use setup::{Setup, Toggle, rumble};
 pub use signature::{Args, Id, InputType, OutputType, Raw};

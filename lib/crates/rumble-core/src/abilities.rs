@@ -21,6 +21,16 @@ use crate::meta::{Meta, ModelMeta};
 /// The request context, as built by the host's context function.
 pub type Ctx = Arc<dyn Any + Send + Sync>;
 
+/// Who asks: what rules, application filters and guards decide by.
+#[derive(Clone)]
+pub struct Caller {
+    /// The request context.
+    pub ctx: Ctx,
+
+    /// An AI agent is calling (see [`crate::Session::is_ai`]).
+    pub is_ai: bool,
+}
+
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What a rule grants when it applies.
@@ -29,7 +39,8 @@ pub struct Grant {
     /// The rows the rule applies to; `None` means every row.
     pub filter: Option<Expr>,
 
-    /// The columns the rule exposes; `None` means every column.
+    /// The columns the rule exposes, by their names in the API; `None` means
+    /// every column.
     pub columns: Option<Vec<String>>,
 
     /// The most rows a single read may return under this rule.
@@ -49,16 +60,6 @@ impl Grant {
     /// Grants every row.
     pub fn all() -> Self {
         Self::default()
-    }
-
-    /// Grants only these columns.
-    ///
-    /// ```ignore
-    /// Grant::all().columns(["id", "name"])
-    /// ```
-    pub fn columns<S: Into<String>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
-        self.columns = Some(columns.into_iter().map(Into::into).collect());
-        self
     }
 
     /// Returns at most this many rows per read.
@@ -119,7 +120,7 @@ impl<T> From<Option<toasty::stmt::Expr<T>>> for Outcome {
     }
 }
 
-pub type DynamicRule = Arc<dyn Fn(Ctx) -> BoxFuture<Result<Outcome, Error>> + Send + Sync>;
+pub type DynamicRule = Arc<dyn Fn(Caller) -> BoxFuture<Result<Outcome, Error>> + Send + Sync>;
 
 #[derive(Clone)]
 pub enum Rule {
@@ -147,8 +148,9 @@ impl RuleId {
 /// An application level filter: gets the rows a read returned and answers
 /// with the indices of the rows to keep. Long lists come in several calls:
 /// limits, offsets and counts only count kept rows, so reading goes on until a
-/// page is full, and a count reads every row the abilities grant.
-pub type AppFilter = Arc<dyn Fn(Ctx, FilterRows) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
+/// page is full, and a count reads every row the abilities grant. With several
+/// filters, a row has to pass all of them.
+pub type AppFilter = Arc<dyn Fn(Caller, FilterRows) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
 
 /// The rows an application level filter judges, before column masks.
 #[derive(Clone)]
@@ -243,36 +245,35 @@ impl Registry {
         out
     }
 
-    /// The rules of a model and action in registration order, after the
-    /// registration semantics: a bare `allow` registered first grants
-    /// everything and later rules are ignored; once a conditional rule is
-    /// registered first, bare `allow` calls are ignored.
-    pub(crate) fn compile(&self) -> HashMap<(ModelId, String), Access> {
+    /// The rules per model and action. An `allow` without conditions grants
+    /// everything, so conditional rules next to it are an error: they would
+    /// restrict nothing.
+    pub(crate) fn compile(&self, meta: &Meta) -> Result<HashMap<(ModelId, String), Access>, Error> {
         let mut out: HashMap<(ModelId, String), Access> = HashMap::new();
         for (model, actions, rule) in &self.rules {
             for action in actions {
-                let entry = out.entry((*model, action.clone()));
-                match entry {
-                    std::collections::hash_map::Entry::Vacant(v) => {
-                        v.insert(match rule {
-                            Rule::Bare => Access::Unrestricted,
-                            r => Access::Rules(vec![r.clone()]),
-                        });
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
-                        Access::Unrestricted => {}
-                        Access::Rules(rules) => {
-                            if !matches!(rule, Rule::Bare) {
-                                rules.push(rule.clone());
-                            }
-                        }
-                    },
+                let access = out.entry((*model, action.clone())).or_insert_with(|| match rule {
+                    Rule::Bare => Access::Unrestricted,
+                    _ => Access::Rules(vec![]),
+                });
+
+                match (access, rule) {
+                    (Access::Unrestricted, Rule::Bare) => {}
+                    (Access::Rules(rules), Rule::Static(_) | Rule::Dynamic(_)) => rules.push(rule.clone()),
+                    _ => return Err(conflicting_rules(&meta.model(*model).name, action)),
                 }
             }
         }
 
-        out
+        Ok(out)
     }
+}
+
+fn conflicting_rules(model: &str, action: &str) -> Error {
+    Error::new(format!(
+        "`{model}` allows `{action}` both without and with conditions: the rule without conditions grants \
+         everything, so the others have no effect. Remove one of them."
+    ))
 }
 
 #[derive(Clone)]
@@ -336,7 +337,7 @@ impl Compiled {
         self.app_filters.contains_key(&(model, action.to_string()))
     }
 
-    async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Resolved, Error> {
+    async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, caller: &Caller) -> Result<Resolved, Error> {
         let Some(access) = self.access.get(&(model, action.to_string())) else {
             return Ok(Resolved::blocked());
         };
@@ -352,7 +353,7 @@ impl Compiled {
             match rule {
                 Rule::Bare => {}
                 Rule::Static(g) => grants.push(g.clone()),
-                Rule::Dynamic(f) => dynamic.push(f(ctx.clone())),
+                Rule::Dynamic(f) => dynamic.push(f(caller.clone())),
             }
         }
 
@@ -468,7 +469,8 @@ impl RequestAbilities {
 
     async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Resolved, Error> {
         let span = self.prepare_span(meta, model, action);
-        let resolving = self.compiled.resolve(meta, model, action, ctx);
+        let caller = Caller { ctx: ctx.clone(), is_ai: self.ai };
+        let resolving = self.compiled.resolve(meta, model, action, &caller);
         let mut resolved = tracing::Instrument::instrument(resolving, span.clone())
             .await
             .inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;

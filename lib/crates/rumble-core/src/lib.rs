@@ -46,7 +46,7 @@ pub use async_graphql;
 pub use serde_json::Value as Json;
 
 pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
-pub use abilities::{AppFilter, BoxFuture, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
+pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
 pub use builder::{AiDetect, Builder};
 pub use catalog::Catalog;
 pub use engine::{Engine, SUBSCRIPTION_EXPIRED};

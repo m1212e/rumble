@@ -23,9 +23,11 @@ export function createRequestTools<DB, Action extends string>(
     findFirstOrThrow: (opts?: any) => session.findFirstOrThrow(table, opts),
     count: (opts?: any) => session.count(table, opts),
     update: (opts: any) => session.update(table, opts),
+    updateOne: (opts: any) => session.updateOne(table, opts),
     updateOrThrow: (opts: any) => session.updateOrThrow(table, opts),
     insert: (values: any, opts?: any) => session.insert(table, values, opts),
     delete: (opts: any) => session.delete(table, opts),
+    deleteOne: (opts: any) => session.deleteOne(table, opts),
     deleteOrThrow: (opts: any) => session.deleteOrThrow(table, opts),
     filter: (action: string) => session.filter(table, action),
     sql: async (action: string) => {

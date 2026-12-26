@@ -25,10 +25,7 @@ pub fn expose(r: &Rumble) {
     // NOT_FOUND for a post that is missing or not the caller's; `mcp` offers the
     // mutation to AI agents
     r.mutation_field("publishPost").mcp().resolve(|r: Resolve<Caller, PublishPost>| async move {
-        let mut posts =
-            r.guarded.update_or_throw(Post::filter_by_id(r.args.post_id), |post| post.published(true)).await?;
-
-        Ok(posts.remove(0))
+        r.guarded.update_one(Post::filter_by_id(r.args.post_id), |post| post.published(true)).await
     });
 
     // several writes that succeed or fail together: `tx.guarded` and your own

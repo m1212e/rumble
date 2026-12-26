@@ -22,7 +22,9 @@ describe("generated client", async () => {
 
   r.abilities.posts
     .allow(["read", "update"])
-    .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+    .when(({ context: { userId } }) => ({
+      where: (p) => p.ownerId.eq(userId),
+    }));
 
   const Post = r.implementObject({ table: "posts" });
   r.implementObject({ table: "users" });

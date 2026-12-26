@@ -80,7 +80,7 @@ where
         .limits(rumble::Limits { max_body_bytes: Some(max_body_bytes), ..Default::default() })
         .maybe_mcp(mcp)
         .context(context)
-        .build()
+        .connect()
         .await
         .unwrap();
 

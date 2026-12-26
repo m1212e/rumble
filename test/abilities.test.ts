@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { parse } from "graphql";
-import { and } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
@@ -230,27 +229,6 @@ describe("test rumble abilities", async () => {
     expect((r as any).data.comments.length).toEqual(0);
   });
 
-  test("deny read with dynamic specific condition AND static condition with diverging permissions", async () => {
-    rumble.abilities.comments.allow("read").when(() => {
-      return undefined;
-    });
-
-    rumble.abilities.comments.allow("read");
-
-    const { executor } = build();
-    const r = await executor({
-      document: parse(/* GraphQL */ `
-        query {
-          comments {
-            id
-          }
-        }
-      `),
-    });
-
-    expect((r as any).data.comments.length).toEqual(0);
-  });
-
   test("allow read with dynamic specific wildcard condition", async () => {
     rumble.abilities.comments.allow("read").when(() => {
       return "allow";
@@ -273,7 +251,7 @@ describe("test rumble abilities", async () => {
   test("allow read only with specific condition based on request context", async () => {
     rumble.abilities.comments
       .allow("read")
-      .when(({ userId }, c) => c.ownerId.eq(userId));
+      .when(({ context: { userId }, fields: c }) => c.ownerId.eq(userId));
 
     const { executor } = build();
     const r = await executor({
@@ -486,29 +464,6 @@ describe("test rumble abilities", async () => {
     expect((r as any).errors).toBeUndefined();
   });
 
-  test("deny read with stacked wildcard permission", async () => {
-    rumble.abilities.comments.allow("read").when({
-      where: (c) => and(c.published.eq(true), c.published.eq(false)),
-    });
-
-    // we do not want this to take action since we already have a published condition
-    // acting differently would allow to override the published condition which might lead to unexpected behavior
-    rumble.abilities.comments.allow("read");
-
-    const { executor } = build();
-    const r = await executor({
-      document: parse(/* GraphQL */ `
-        query {
-          comments {
-            id
-          }
-        }
-      `),
-    });
-
-    expect((r as any).data.comments.length).toEqual(0);
-  });
-
   test("pagination", async () => {
     rumble.abilities.comments.allow("read");
 
@@ -660,7 +615,7 @@ describe("test rumble abilities", async () => {
     // static: only comments by current user
     rumble.abilities.comments
       .allow("read")
-      .when(({ userId }, c) => c.ownerId.eq(userId));
+      .when(({ context: { userId }, fields: c }) => c.ownerId.eq(userId));
 
     // static: only published comments
     rumble.abilities.comments.allow("read").when({
@@ -726,53 +681,4 @@ describe("test rumble abilities", async () => {
 
   // 	expect((r as any).data.customFindComments.length).toEqual(0);
   // });
-
-  // Static wildcard + column restriction ordering tests
-  // postId is notNull in schema, so querying it when excluded triggers a real GraphQL error
-  test("static allow() first, then allow().when(columns) second — all columns should be accessible via OR", async () => {
-    rumble.abilities.comments.allow("read"); // unrestricted
-
-    rumble.abilities.comments.allow("read").when({
-      columns: { id: true, postId: false },
-    });
-
-    const { executor } = build();
-    const r = await executor({
-      document: parse(/* GraphQL */ `
-        query {
-          comments {
-            id
-            postId
-          }
-        }
-      `),
-    });
-
-    // OR of (unrestricted) and (id: true, postId: false) should allow all columns
-    expect((r as any).errors).toBeUndefined();
-  });
-
-  test("allow().when(columns) first, then static allow() second — bare allow() is a no-op once .when() was registered", async () => {
-    rumble.abilities.comments.allow("read").when({
-      columns: { id: true, postId: false },
-    });
-
-    // bare allow() after .when() is intentionally a no-op (safety: won't silently override conditions)
-    rumble.abilities.comments.allow("read");
-
-    const { executor } = build();
-    const r = await executor({
-      document: parse(/* GraphQL */ `
-        query {
-          comments {
-            id
-            postId
-          }
-        }
-      `),
-    });
-
-    // postId is blocked and bare allow() didn't override — error expected
-    expect((r as any).errors).toBeDefined();
-  });
 });

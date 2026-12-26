@@ -17,8 +17,8 @@ bun add @m1212e/rumble drizzle-orm graphql
 npm i @m1212e/rumble drizzle-orm graphql
 ```
 
-A commented example app is in [example/src/main.ts](./example/src/main.ts)
-(`bun run dev:docker`, `bun run dev:example:seed`, `bun run dev:example`).
+Commented example projects are in [example/typescript](./example/typescript)
+and [example/rust](./example/rust).
 
 Reads go out as **one SQL statement** per root field: the engine compiles
 the whole GraphQL selection, nested relations included, into a single
@@ -36,7 +36,7 @@ to one query per relation level and records a `rumble.plan.fallback` span.
 | `lib/crates/rumble-derive` | The derives of the Rust API                                                                    |
 | `lib/crates/rumble-wasm`   | The engine for JavaScript: wasm bindings, a Toasty driver on top of a JS database client       |
 | `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build                             |
-| `example`                  | An example project each in TypeScript (`example/src`) and Rust (`example/rust`)                |
+| `example`                  | An example project each in TypeScript (`example/typescript`) and Rust (`example/rust`)         |
 
 ## TypeScript
 
@@ -49,13 +49,12 @@ const db = drizzle({ client: pool, relations });
 const r = await rumble({
   db,
   context: async (request) => ({ userId: await userFrom(request) }),
-  search: true, // pg_trgm fuzzy search on list queries
   rest: true, // QUERY or GET /api/users, GET /api/user/{id}
 });
 
 r.abilities.users.allow("read");
-r.abilities.posts.allow("read").when(({ userId }) => ({
-  where: { OR: [{ published: true }, { ownerId: userId }] }, // drizzle's filter object
+r.abilities.posts.allow("read").when(({ context }) => ({
+  where: { OR: [{ published: true }, { ownerId: context.userId }] }, // drizzle's filter object
   columns: ["id", "title", "ownerId"],
 }));
 r.abilities.posts.filter("read").by(({ entities }) => entities); // app level checks, see below
@@ -78,14 +77,12 @@ r.mutationField("rename", {
   args: { id: "String", name: "String" },
   // one named parameter: parent, args, context and the request tools;
   // `guarded` reads and writes through the caller's abilities
-  // (updateOrThrow: NOT_FOUND when the caller can't update that user)
-  resolve: async ({ args, guarded }) => {
-    const [user] = await guarded.users.updateOrThrow({
+  // (updateOne: NOT_FOUND when the caller can't update that user)
+  resolve: ({ args, guarded }) =>
+    guarded.users.updateOne({
       where: { id: args.id }, // drizzle's filter object
       set: { firstName: args.name },
-    });
-    return user;
-  },
+    }),
 });
 
 // GraphQL (GET/POST), SSE and WebSocket subscriptions, GraphiQL, REST
@@ -116,7 +113,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
     args: { id: "ID" },
     resolve: ({ args: { id }, context, transaction }) =>
       transaction(async ({ guarded, tx }) => {
-        const [post] = await guarded.posts.update({ where: { id }, set: { published: true } });
+        const post = await guarded.posts.updateOne({ where: { id }, set: { published: true } });
         await tx.insert(auditLog).values({ postId: id, by: context.userId });
         return post;
       }),
@@ -167,11 +164,19 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   the subscription. Webhooks and MCP's `subscriptions/listen` do so from the
   request that started them, so a webhook ends once that request's token
   expires: start webhooks with a long-lived key.
+- **Search:** list queries and relations take `search: { term, fields }` and
+  answer the closest matches first, through Postgres' `pg_trgm`. The first
+  search installs the extension if it is missing, which needs the privilege to
+  do so. Pick a type's columns with `search: { columns }` in `implementObject`,
+  or turn search off with `search: false`, there or in `rumble()`.
 - **App level filters:** `abilities.posts.filter("read").by(...)` runs after
   the database, and limits, offsets and counts still only count the rows it
   keeps. That has a price: a page reads on until it is full, and a count reads
   every row. Use `allow` conditions where the database can decide, and
-  filters for the rest.
+  filters for the rest. With several filters, a row has to pass all of them.
+- **Rules add up:** several `allow(...).when(...)` for one action grant the rows
+  of each. Next to an `allow` without `when` they would have no effect, so
+  rumble refuses that combination when it builds the schema.
 - **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).
   [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
   `serve({ fetch: r.handle })`. In Express, mount it before body parsers:
@@ -237,7 +242,11 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `hideFromAI()` without columns hides the table. Callers over MCP are AI
   callers, and `isAI: (ctx) => ctx.agent` marks others (an agent's token on
   GraphQL). MCP offers no tools, fields or arguments for what is hidden, and AI callers
-  can't filter or sort by a hidden column.
+  can't filter or sort by a hidden column. Your own code gets the same
+  answer: resolvers, rules, filters and `isAllowed` have `isAI` among their
+  parameters, as in `.when(({ context, isAI }) => ...)`. In Rust that is
+  `r.is_ai()`, `FilterArgs::is_ai` and a second argument of the closure,
+  `.when(|me: &Me, is_ai: bool| ...)`.
 - **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
   `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
   and `r.objectType("Point", { fields })` return their name as a typed
@@ -311,6 +320,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `rumble({ db })`                                 | `await rumble({ db })` (the engine loads first)                                          |
 | `abilityBuilder.users.allow(...)`                | `abilities.users.allow(...)`                                                             |
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
+| `.when((ctx) => ...)`                            | `.when(({ context }) => ...)`, also with `fields` and `isAI`                             |
+| `allow("read")` next to `allow("read").when()`   | an error: keep the one you mean                                                          |
+| `search: true`                                   | on by default; `search: false` turns it off                                              |
+| several `filter("read")` on a table              | a row has to pass all of them; one was enough before                                     |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
 | `createSofa()`                                   | `rest: true`                                                                             |
@@ -378,7 +391,7 @@ let r = rumble::rumble()
     .models(toasty::models!(User, Post))
     .driver(PostgreSQL::new(url)?)
     .context(|req: RequestHead| async move { Ok(Me { user_id: user_from(&req.headers)? }) })
-    .build()
+    .connect()
     .await?;
 
 r.abilities::<Post>().allow("read");
@@ -393,6 +406,10 @@ r.query_field("myPosts").resolve(|r: Resolve<Me>| async move {
 
 let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
 ```
+
+GraphQL and fuzzy search are on from the start, REST and MCP once you add
+`.rest(true)` or `.mcp(true)`. Pass a `RestConfig` or `McpConfig` instead of
+`true` to change their settings, and `.search(false)` to go without search.
 
 Configure everything before the first request: the schema is built then, and
 later configuration panics. Call `r.build()?` to fail early instead.
@@ -418,9 +435,21 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
 });
 ```
 
-`r.guarded` reads and writes through the caller's abilities
-(`find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
-`NOT_FOUND` instead of answering nothing, like TS' `…OrThrow`), and
+Limit a rule to some columns with `columns`, and use `keep` for checks the
+database can't do. A rule that returns `None` grants nothing.
+
+```rust
+r.abilities::<User>().allow("read").columns(|u| (u.id(), u.name()));
+r.abilities::<Post>().allow("update").when(|me: &Me| me.user_id.map(|id| Post::fields().author_id().eq(id)));
+r.abilities::<Post>().filter("read").keep(|me: &Me, post| me.may_see(&post.title));
+```
+
+`r.guarded` reads and writes through the caller's abilities.
+`find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
+`NOT_FOUND` instead of answering nothing. `update_one` and `delete_one` return
+the row itself, and change nothing unless exactly one row matches. TypeScript
+has the same methods (`updateOrThrow`, `updateOne`).
+
 `r.transaction(|tx| ...)` shares one transaction between `tx.guarded` and your own
 Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
 column grant read as `None` when they are an `Option`; otherwise reading the

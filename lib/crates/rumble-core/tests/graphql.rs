@@ -793,7 +793,7 @@ async fn equal_query_subscriptions_share_runs() {
     let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
     b.abilities.set(
         r,
-        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
+        Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
             let id = ctx.downcast_ref::<String>().cloned().unwrap_or_default();
             let p = p.clone();
             Box::pin(async move { Ok(filter::compare(p, filter::Op::Eq, toasty_core::stmt::Value::String(id)).into()) })
@@ -1058,7 +1058,7 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
     let r = b.abilities.allow(posts, vec!["read".into()]);
     b.abilities.set(
         r,
-        Rule::Dynamic(Arc::new(move |ctx: rumble_core::Ctx| {
+        Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
             let admin = ctx.downcast_ref::<String>().is_some_and(|u| u == "u1") && ADMIN.load(Ordering::SeqCst);
             let published = published.clone();
 

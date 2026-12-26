@@ -57,11 +57,13 @@ describe("drizzle in custom resolvers", async () => {
 
     r.abilities.posts
       .allow(["read", "update"])
-      .when(({ userId }) => ({ where: (p) => p.ownerId.eq(userId) }));
+      .when(({ context: { userId } }) => ({
+        where: (p) => p.ownerId.eq(userId),
+      }));
 
-    r.abilities.comments
-      .allow("read")
-      .when(({ userId }) => ({ where: (c) => c.post.ownerId.eq(userId) }));
+    r.abilities.comments.allow("read").when(({ context: { userId } }) => ({
+      where: (c) => c.post.ownerId.eq(userId),
+    }));
 
     r.implementObject({ table: "posts" });
     r.implementObject({ table: "users" });
@@ -336,7 +338,7 @@ describe("the transactions rumble opens for writes", async () => {
 
     r.abilities.posts.allow("read");
 
-    r.abilities.posts.allow("create").when(({ userId }) => ({
+    r.abilities.posts.allow("create").when(({ context: { userId } }) => ({
       where: (p) => p.ownerId.eq(userId),
     }));
 

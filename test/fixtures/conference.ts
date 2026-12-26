@@ -239,7 +239,7 @@ export async function conferenceApp(
 
   const ab = r.abilities;
   // servers with the machine token read everything
-  const machine = ({ machine }: Ctx) =>
+  const machine = ({ context: { machine } }: { context: Ctx }) =>
     machine ? ("allow" as const) : undefined;
 
   for (const t of [
@@ -256,13 +256,13 @@ export async function conferenceApp(
   // a conference and what hangs off it: for its members only
   ab.conferences
     .allow("read")
-    .when(({ userId }: Ctx) =>
+    .when(({ context: { userId } }) =>
       userId
         ? { where: (c) => c.members.some((m) => m.userId.eq(userId)) }
         : undefined,
     );
 
-  ab.committees.allow("read").when(({ userId }: Ctx) =>
+  ab.committees.allow("read").when(({ context: { userId } }) =>
     userId
       ? {
           where: (c) => c.conference.members.some((m) => m.userId.eq(userId)),
@@ -270,7 +270,7 @@ export async function conferenceApp(
       : undefined,
   );
 
-  ab.members.allow("read").when(({ userId }: Ctx) =>
+  ab.members.allow("read").when(({ context: { userId } }) =>
     userId
       ? {
           where: (m) => m.conference.members.some((o) => o.userId.eq(userId)),
@@ -278,7 +278,7 @@ export async function conferenceApp(
       : undefined,
   );
 
-  ab.speakers.allow("read").when(({ userId }: Ctx) =>
+  ab.speakers.allow("read").when(({ context: { userId } }) =>
     userId
       ? {
           where: (s) =>
@@ -288,7 +288,7 @@ export async function conferenceApp(
   );
 
   // chairs and admins run the speakers list
-  ab.speakers.allow(["create", "delete"]).when(({ userId }: Ctx) =>
+  ab.speakers.allow(["create", "delete"]).when(({ context: { userId } }) =>
     userId
       ? {
           where: (s) =>
@@ -300,7 +300,7 @@ export async function conferenceApp(
   );
 
   // notes: public ones for the conference, private ones for their author
-  ab.notes.allow("read").when(({ userId }: Ctx) =>
+  ab.notes.allow("read").when(({ context: { userId } }) =>
     userId
       ? {
           where: (n) =>
@@ -312,7 +312,7 @@ export async function conferenceApp(
   );
 
   // people: names for everyone sharing a conference, the email for yourself
-  ab.users.allow("read").when(({ userId }: Ctx) =>
+  ab.users.allow("read").when(({ context: { userId } }) =>
     userId
       ? {
           where: (u) =>
@@ -326,7 +326,7 @@ export async function conferenceApp(
 
   ab.users
     .allow("read")
-    .when(({ userId }: Ctx) =>
+    .when(({ context: { userId } }) =>
       userId ? { where: (u) => u.id.eq(userId) } : undefined,
     );
 

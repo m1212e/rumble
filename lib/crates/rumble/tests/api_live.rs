@@ -76,7 +76,7 @@ async fn engine(url: &str, multiplex: bool) -> rumble::Rumble {
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(url).unwrap())
         .multiplex_subscriptions(multiplex)
-        .build()
+        .connect()
         .await
         .unwrap();
 
@@ -231,7 +231,7 @@ async fn a_revoked_context_ends_the_subscription_with_its_reason() {
                     }
                 }
             })
-            .build()
+            .connect()
             .await
             .unwrap();
 
@@ -364,16 +364,14 @@ async fn app_filters_keep_subscriptions_apart() {
     let b = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
-        .build()
+        .connect()
         .await
         .unwrap();
 
     b.abilities::<Post>().allow("read");
 
     // a check rumble can't see into: callers with equal abilities may still differ
-    b.abilities::<Post>().filter("read").by(|f: rumble::FilterArgs<Me, Post>| async move {
-        Ok(f.entities.into_iter().filter(|p| p.owner_id == f.context.id).collect())
-    });
+    b.abilities::<Post>().filter("read").keep(|me: &Me, post| post.owner_id == me.id);
 
     b.implement_object::<Post>();
     b.implement_query::<Post>();

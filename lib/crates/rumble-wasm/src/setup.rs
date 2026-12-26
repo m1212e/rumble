@@ -17,7 +17,7 @@ use toasty_core::schema::app::ModelId;
 use wasm_bindgen::prelude::*;
 
 use crate::abilities::TableAbilities;
-use crate::call::{boxed, call_js, ctx_js};
+use crate::call::{boxed, call_js};
 use crate::columns::Columns;
 use crate::driver::{Client, JsDriver};
 use crate::engine::Engine;
@@ -25,7 +25,7 @@ use crate::errors::{err, js_error, rumble_err, setup_error};
 use crate::filters::{self, Filter};
 use crate::js::{self, Js};
 use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions};
-use crate::{config, runtime, tracing_js, where_object};
+use crate::{abilities, config, runtime, tracing_js, where_object};
 
 /// Everything the app configures before the first request: tables, abilities,
 /// types and fields. `build` turns it into the [`Engine`].
@@ -390,13 +390,13 @@ fn search_columns(search: Option<&JsValue>, place: &str) -> Result<SearchColumns
     config::strings(search, "columns", place).map(SearchColumns::Only)
 }
 
-/// `isAllowed(ctx)` of a count query.
+/// `isAllowed({ context, isAI })` of a count query.
 fn count_guard(is_allowed: Js<Function>) -> graphql::Guard {
-    Arc::new(move |ctx: rumble_core::Ctx| {
+    Arc::new(move |caller: rumble_core::Caller| {
         let is_allowed = is_allowed.clone();
 
         boxed(async move {
-            let allowed = call_js(&is_allowed, &Array::of1(&ctx_js(&ctx))).await.map_err(js_error)?;
+            let allowed = call_js(&is_allowed, &Array::of1(&abilities::params(&caller, []))).await.map_err(js_error)?;
             Ok(allowed.is_truthy())
         })
     })

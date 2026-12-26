@@ -151,6 +151,7 @@ export async function builderApi() {
       expectTypeOf(params.args).not.toBeAny();
       expectTypeOf(params.args).toEqualTypeOf<{ readonly n: number }>();
       expectTypeOf(params.context).toEqualTypeOf<{ userId: string }>();
+      expectTypeOf(params.isAI).toEqualTypeOf<boolean>();
 
       expectTypeOf(params.guarded.users.findMany).returns.toEqualTypeOf<
         Promise<UserRow[]>
@@ -769,6 +770,15 @@ export async function builderApi() {
       });
 
       expectTypeOf(first.id).toEqualTypeOf<string>();
+
+      const one = await guarded.users.updateOne({
+        where: { id: "u1" },
+        set: { firstName: "Ada" },
+      });
+
+      expectTypeOf(one).toEqualTypeOf(first);
+      const removed = await guarded.users.deleteOne({ where: { id: "u1" } });
+      expectTypeOf(removed).toEqualTypeOf(first);
 
       const [gone] = await guarded.users.deleteOrThrow({ where: { id: "u1" } });
       return gone.id;

@@ -588,7 +588,7 @@ describe("framework context", () => {
 
     r.abilities.users
       .allow("read")
-      .when(({ userId }) => ({ where: (u) => u.id.eq(userId) }));
+      .when(({ context: { userId } }) => ({ where: (u) => u.id.eq(userId) }));
 
     r.implementObject({ table: "users" });
     r.implementQuery({ table: "users" });

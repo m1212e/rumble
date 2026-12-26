@@ -117,7 +117,7 @@ impl Builder {
         runtime: Runtime,
     ) -> Result<Self, Error> {
         let meta = Meta::from_schema(&db.schema().app, names, hints)?;
-        let mut schema = SchemaConfig::default();
+        let mut schema = SchemaConfig { search: Some(graphql::Search::default()), ..Default::default() };
         scalars::register(&mut schema.types);
 
         Ok(Self {
@@ -173,6 +173,7 @@ impl Builder {
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;
+        let access = self.abilities.compile(&self.meta)?;
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
         let ai_hide = ai_hide(&self.meta, &self.schema, &ai_hidden);
         let keys = rest::keys(&self.meta, &self.schema.objects);
@@ -198,11 +199,7 @@ impl Builder {
         let inner = Arc::new(Inner {
             db: self.db,
             meta: self.meta,
-            abilities: Arc::new(Compiled {
-                access: self.abilities.compile(),
-                app_filters: self.abilities.compile_app_filters(),
-                ai_hidden,
-            }),
+            abilities: Arc::new(Compiled { access, app_filters: self.abilities.compile_app_filters(), ai_hidden }),
             default_limit: self.default_limit,
             read_action: self.read_action,
             search,

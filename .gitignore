@@ -176,7 +176,7 @@ dist
 
 test/test_database.sqlite
 
-example/src/generated-client
+example/typescript/src/generated-client
 .fallow/
 
 # Claude Code local settings

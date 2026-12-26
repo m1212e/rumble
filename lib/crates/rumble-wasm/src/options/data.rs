@@ -19,7 +19,10 @@ pub struct Options {
     pub default_limit: Option<i64>,
 
     /// Fuzzy search (Postgres pg_trgm): list queries and relations get a
-    /// `search: { term, fields }` argument, results come closest first.
+    /// `search: { term, fields }` argument, results come closest first. The
+    /// first search installs the extension if it is missing.
+    ///
+    /// @default true
     #[tsify(optional)]
     pub search: Option<Toggle<Search>>,
 
@@ -94,7 +97,10 @@ pub struct Options {
 impl Options {
     pub fn apply(self, b: &mut Builder) {
         b.default_limit = self.default_limit;
-        b.schema.search = self.search.and_then(Toggle::options).map(Into::into);
+        if let Some(search) = self.search {
+            b.schema.search = search.options().map(Into::into);
+        }
+
         b.schema.limits = self.limits.unwrap_or_default().into();
 
         b.http.cors = self.cors.map(Into::into);

@@ -26,7 +26,7 @@ export async function setup() {
 
   r.abilities.person
     .allow("read")
-    .when(({ userId }) => r.fields.person.id.eq(userId));
+    .when(({ context: { userId } }) => r.fields.person.id.eq(userId));
 
   const Person = r.implementObject({ table: "person" });
   const Mood = r.enumType("Mood", { values: ["HAPPY", "SAD"] });

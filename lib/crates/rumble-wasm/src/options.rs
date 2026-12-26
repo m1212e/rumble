@@ -209,7 +209,7 @@ pub struct CountOptions {
     pub name: Option<String>,
 
     /// Decides per request whether the caller may count at all.
-    #[tsify(optional, type = "(context: any) => boolean | Promise<boolean>")]
+    #[tsify(optional, type = "(params: { context: any; isAI: boolean }) => boolean | Promise<boolean>")]
     pub is_allowed: Option<Js<Function>>,
 
     /// The ability action whose rows are counted.
