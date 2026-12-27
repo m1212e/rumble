@@ -176,7 +176,7 @@ fn list(value: &Gql, f: impl Fn(&Gql) -> Result<Expr, Error>) -> Result<Vec<Expr
 
 fn operand(meta: &Meta, c: &ColumnMeta, value: &Gql) -> Result<Value, Error> {
     let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
-    c.operand(meta, &json)
+    c.client_operand(meta, json)
 }
 
 fn list_operand(meta: &Meta, c: &ColumnMeta, value: &Gql) -> Result<Vec<Value>, Error> {

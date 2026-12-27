@@ -83,7 +83,6 @@ describe("abilities", () => {
       [`queryField("late")`, () => late.queryField("late", {})],
       [`mutationField("late")`, () => late.mutationField("late", {})],
       [`subscriptionField("late")`, () => late.subscriptionField("late", {})],
-      [`scalar("Late")`, () => late.scalar("Late", {})],
       [`enumType("Late")`, () => late.enumType("Late", {})],
       [`inputType("Late")`, () => late.inputType("Late", {})],
       [`objectType("Late")`, () => late.objectType("Late", {})],

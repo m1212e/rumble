@@ -57,14 +57,15 @@ fn route_docs(view: View<'_>, r: &Route, tag: String, used: &mut Vec<String>) ->
     let mut body = Map::new();
     let mut required = Vec::new();
     for (name, ty) in &r.args {
-        let schema = type_schema(view.registry, ty, used);
+        let schema = type_schema(view, ty, used);
         if r.path_args.contains(name) {
             path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
             continue;
         }
 
-        let complex =
-            ty.starts_with('[') || matches!(view.registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
+        let complex = ty.starts_with('[')
+            || matches!(view.registry.types.get(named(ty)), Some(MetaType::InputObject { .. }))
+            || view.scalars.get(named(ty)).is_some_and(|s| s["type"] == "object" || s["type"] == "array");
 
         let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
         if complex {

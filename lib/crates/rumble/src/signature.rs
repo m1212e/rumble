@@ -20,10 +20,13 @@
 //! `String`, `bool`, `i32` (`Int`), `i64` (`BigInt`), `f64` (`Float`),
 //! [`Id`] (`ID`), `serde_json::Value` (`JSON`), `Option<T>` (nullable) and
 //! `Vec<T>` (lists) are built in; `#[derive(rumble::Input)]` makes input
-//! objects, `#[derive(rumble::Enum)]` enums. Without arguments use `()`; for hand-written signatures
+//! objects, `#[derive(rumble::Enum)]` enums and `#[derive(rumble::Scalar)]`
+//! scalars, as [`EmailAddress`](crate::EmailAddress) is one. Without arguments use `()`; for hand-written signatures
 //! (`.arg(...)`, `.returns(...)`) use [`Raw`].
 
-use rumble_core::types::Types;
+use rumble_core::types::{TypedName, Types};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Json};
 
@@ -50,20 +53,14 @@ pub trait InputType: Sized {
 
 /// A custom field's arguments.
 pub trait Args: Sized {
-    /// Name and GraphQL type of each argument.
-    fn args() -> Vec<(String, String)>;
-
-    /// Name and description of the arguments that have one.
-    fn arg_descriptions() -> Vec<(String, String)> {
-        Vec::new()
-    }
+    fn args() -> Vec<TypedName>;
 
     fn register(_types: &mut Types) {}
     fn from_args(value: Json) -> Result<Self, Error>;
 }
 
 /// A GraphQL `ID`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Id(pub String);
 
@@ -92,13 +89,13 @@ pub struct Raw(pub Json);
 
 impl Raw {
     /// Reads the arguments into any `Deserialize` type.
-    pub fn parse<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
+    pub fn parse<T: DeserializeOwned>(self) -> Result<T, Error> {
         serde_json::from_value(self.0).map_err(|e| Error::new(format!("invalid arguments: {e}")))
     }
 }
 
 impl Args for Raw {
-    fn args() -> Vec<(String, String)> {
+    fn args() -> Vec<TypedName> {
         vec![]
     }
 
@@ -118,13 +115,23 @@ impl OutputType for Raw {
 }
 
 impl Args for () {
-    fn args() -> Vec<(String, String)> {
+    fn args() -> Vec<TypedName> {
         vec![]
     }
 
     fn from_args(_: Json) -> Result<Self, Error> {
         Ok(())
     }
+}
+
+/// Writes a scalar's value with Serde.
+pub fn to_json(value: impl Serialize) -> Result<Json, Error> {
+    serde_json::to_value(value).map_err(|e| Error::internal(e.to_string()))
+}
+
+/// Reads a scalar's value with Serde.
+pub fn from_json<T: DeserializeOwned>(value: Json) -> Result<T, Error> {
+    serde_json::from_value(value).map_err(|e| Error::new(e.to_string()))
 }
 
 macro_rules! scalar {
@@ -134,7 +141,7 @@ macro_rules! scalar {
                 concat!($name, "!").into()
             }
             fn into_json(self) -> Result<Json, Error> {
-                serde_json::to_value(self).map_err(|e| Error::internal(e.to_string()))
+                to_json(self)
             }
         }
         impl InputType for $ty {
@@ -142,7 +149,7 @@ macro_rules! scalar {
                 concat!($name, "!").into()
             }
             fn from_json(value: Json) -> Result<Self, Error> {
-                serde_json::from_value(value).map_err(|e| Error::new(e.to_string()))
+                from_json(value)
             }
         }
     )*};

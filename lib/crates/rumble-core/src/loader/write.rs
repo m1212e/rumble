@@ -88,7 +88,7 @@ impl Session {
     ) -> Result<Vec<serde_json::Value>, Error> {
         let rows = rows.iter().map(|r| self.assignments(model, r)).collect::<Result<_, _>>()?;
         let rows = self.insert_records(model, rows, vec![], action).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
     /// [`insert`](Self::insert) of rows given as the fields they set (by
@@ -169,7 +169,7 @@ impl Session {
     /// `delete`), returning them as they were.
     pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
         let rows = self.delete_rows(model, filter, action, Matches::Any).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
     /// [`delete`](Self::delete) of as many rows as `matches` says, returning
@@ -207,13 +207,10 @@ impl Session {
         .await
     }
 
-    /// Deletes the rows matching `filter`, without any checks.
+    /// Deletes the rows matching `filter`, without any checks. Toasty's own
+    /// delete changes related rows too, whatever the foreign keys say, and
+    /// never ends for a table with a relation to itself.
     async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<(), Error> {
-        if !self.inner.foreign_keys_decide {
-            self.exec(Statement::Delete(Query::new_select(model, filter).delete())).await?;
-            return Ok(());
-        }
-
         let statement = match self.delete_statement(model, &filter)? {
             Some(statement) => statement,
             // a condition SQL can't express: by key
@@ -248,7 +245,7 @@ impl Session {
         let set = self.assignments(model, set)?;
         let update = Update { filter, set, defaults: vec![], action, matches: Matches::Any };
         let rows = self.update_rows(model, update).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
     /// [`update`](Self::update) of as many rows as `matches` says, with the

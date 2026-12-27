@@ -111,10 +111,14 @@ pub(crate) fn keys(meta: &Meta, objects: &[ObjectConfig]) -> Keys {
     objects.iter().map(|object| (object.type_name.clone(), key(object))).collect()
 }
 
+/// The JSON Schema of each of the host's scalars that has one.
+pub(crate) type ScalarSchemas = HashMap<String, Json>;
+
 /// What routes show of the schema.
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
     pub(crate) registry: &'a Registry,
+    pub(crate) scalars: &'a ScalarSchemas,
     pub(crate) keys: &'a Keys,
 
     /// Levels of relations shown in full before related rows are their keys.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { RumbleError, rumble } from "../lib/ts";
+import { RumbleError, rumble, scalar } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
 describe("own types", async () => {
@@ -11,7 +11,7 @@ describe("own types", async () => {
     description: "How someone feels",
   });
 
-  const Cents = r.scalar("Cents", {
+  const Cents = scalar("Cents", {
     parse: (v) => {
       if (typeof v !== "number" || !Number.isInteger(v)) {
         throw new RumbleError(`Cents must be an integer: ${v}`);
@@ -66,19 +66,12 @@ describe("own types", async () => {
 
   const run = (query: string) => r.execute({ query }, {}) as Promise<any>;
 
-  test("a scalar needs parse", async () => {
-    const { db } = await makeSeededDBInstanceForTest();
-    const fresh = await rumble({ db });
-    // @ts-expect-error parse is required
-    expect(() => fresh.scalar("Loose", {})).toThrow(
-      'rumble: scalar "Loose" needs a `parse` function',
-    );
-  });
-
   test("mistakes are refused where they are made", async () => {
     const { db } = await makeSeededDBInstanceForTest();
     const fresh = (await rumble({ db })) as any;
     const parse = (value: unknown) => value;
+    const use = (type: unknown) =>
+      fresh.queryField("use", { type, resolve: () => null });
 
     for (const [make, message] of [
       [
@@ -86,8 +79,23 @@ describe("own types", async () => {
         'enum "Level" needs a list of strings as `values`, got [1,"HIGH"]',
       ],
       [
-        () => fresh.scalar("Loose", { parse, serialize: "text" }),
+        () => use(scalar("Loose", {} as any)),
+        'scalar "Loose" needs a `parse` function: it checks input values and gives the scalar its type',
+      ],
+      [
+        () => use(scalar("Loose", { parse, serialize: "text" as any })),
         '`serialize` of scalar "Loose" has to be a function, got "text"',
+      ],
+      [
+        () => use(scalar("BigInt", { parse })),
+        '"BigInt" is a built-in scalar, name yours differently',
+      ],
+      [
+        () => {
+          use(scalar("Twice", { parse }));
+          use([scalar("Twice", { parse })]);
+        },
+        'two scalars are called "Twice", rename one of them',
       ],
       [
         () => fresh.inputType("In", { fields: { a: "Int" }, validate: true }),
@@ -119,6 +127,33 @@ describe("own types", async () => {
     expect(sdl).toContain("type Point {");
     expect(sdl).toContain("input PointInput {");
     expect(sdl).toContain("feel(mood: Mood!, price: Cents): [Mood!]");
+  });
+
+  test("descriptions of arguments and fields show up in the schema", async () => {
+    const { db } = await makeSeededDBInstanceForTest();
+    const fresh = await rumble({ db });
+    fresh.queryField("wait", {
+      type: "Int",
+      args: {
+        days: { type: "Int", description: "How long to wait" },
+        of: "ID",
+      },
+      resolve: ({ args }) => args.days,
+    });
+
+    fresh.inputType("Trip", {
+      fields: { to: { type: "String", description: "Where it goes" } },
+    });
+
+    fresh.objectType("Stay", {
+      fields: { city: { type: "String", description: "Where it is" } },
+    });
+
+    expect(fresh.sdl()).toMatch(/"""\s+Where it goes\s+"""\s+to: String!/);
+    expect(fresh.sdl()).toMatch(/"""\s+Where it is\s+"""\s+city: String!/);
+
+    const described = /"""\s+How long to wait\s+"""\s+days: Int!/;
+    expect(fresh.sdl()).toMatch(described);
   });
 
   test("enums and scalars arrive and leave as values", async () => {

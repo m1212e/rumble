@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_graphql::parser::types::OperationType;
-use async_graphql::{Request, Response, ServerError};
+use async_graphql::{Request, Response, SDLExportOptions, ServerError};
 use futures_util::future::{Either, select};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, Stream, StreamExt};
@@ -30,6 +30,7 @@ pub struct Engine {
     pub(crate) errors: graphql::ErrorConfig,
     pub(crate) routes: Arc<Vec<rest::Route>>,
     pub(crate) keys: Arc<rest::Keys>,
+    pub(crate) scalar_schemas: Arc<rest::ScalarSchemas>,
     pub(crate) webhooks: webhook::Hooks,
     pub(crate) http: Arc<HttpConfig>,
 
@@ -103,7 +104,7 @@ impl Engine {
 
     /// The schema in SDL.
     pub fn sdl(&self) -> String {
-        self.schema.sdl()
+        self.schema.sdl_with_options(SDLExportOptions::new().include_specified_by())
     }
 
     /// Starts a request for the caller described by `ctx`.

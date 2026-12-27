@@ -63,6 +63,21 @@ impl<'a> Parts<'a> {
         type_name(&self.attrs, self.ident)
     }
 
+    /// The list of the fields' names, GraphQL types and descriptions. `side` is
+    /// the trait that knows the types, `InputType` or `OutputType`.
+    pub fn typed_names(&self, side: Tokens) -> Tokens {
+        let Self { types, names, docs, attrs: TypeAttrs { krate, .. }, .. } = self;
+        let descriptions = docs.iter().cloned().map(crate::description);
+
+        quote! {
+            ::std::vec![#(#krate::types::TypedName {
+                name: #names.to_string(),
+                ty: <#types as #krate::#side>::type_ref(),
+                description: #descriptions,
+            }),*]
+        }
+    }
+
     /// The body of a function reading `Self` from `value`, a JSON object.
     pub fn read_json(&self) -> Tokens {
         let Self { idents, types, names, attrs: TypeAttrs { krate, .. }, .. } = self;

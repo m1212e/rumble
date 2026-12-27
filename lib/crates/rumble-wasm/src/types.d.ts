@@ -42,6 +42,10 @@ export interface CatalogField {
    * A database enum; `type` names the enum type in the database.
    */
   enum?: CatalogEnum | undefined;
+  /**
+   * The scalar the API shows for the column; the one of its type without.
+   */
+  scalar?: string | undefined;
   nullable?: boolean;
   primaryKey?: boolean;
   auto?: boolean;

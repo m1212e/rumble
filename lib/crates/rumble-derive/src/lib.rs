@@ -1,11 +1,12 @@
-//! `#[derive(Output)]`, `#[derive(Input)]`, `#[derive(Args)]` and
-//! `#[derive(Enum)]` for rumble's custom fields: the GraphQL types come from
-//! the Rust types, so the compiler checks resolvers against the schema.
+//! `#[derive(Output)]`, `#[derive(Input)]`, `#[derive(Args)]`,
+//! `#[derive(Enum)]` and `#[derive(Scalar)]` for rumble's custom fields: the
+//! GraphQL types come from the Rust types, so the compiler checks resolvers
+//! against the schema.
 //!
 //! Field names become camelCase (`first_name` is `firstName`), enum values
 //! SCREAMING_SNAKE_CASE (`InProgress` is `IN_PROGRESS`), and a type is called
 //! as in Rust. `#[rumble(name = "...")]` renames any of them. The doc comments
-//! of types and of arguments become their descriptions.
+//! of types, fields and arguments become their descriptions.
 //!
 //! A GraphQL name stands for one type: adding a field panics when its types
 //! bring a second, different type of a name.
@@ -53,6 +54,54 @@ pub fn derive_enum(input: TokenStream) -> TokenStream {
     expand(input, enumeration)
 }
 
+/// A GraphQL scalar, usable as argument and as return value. Serde reads and
+/// writes its values, so the type also derives `Serialize` and `Deserialize`,
+/// and their attributes say how clients see it:
+///
+/// ```ignore
+/// /// A lowercase name for URLs.
+/// #[derive(Clone, serde::Serialize, serde::Deserialize, rumble::Scalar)]
+/// #[serde(try_from = "String", into = "String")]
+/// struct Slug(String);
+///
+/// impl TryFrom<String> for Slug {
+///     type Error = String;
+///
+///     fn try_from(text: String) -> Result<Self, String> {
+///         let slug = text.trim().to_lowercase().replace(' ', "-");
+///         if slug.is_empty() { Err("a slug can't be empty".into()) } else { Ok(Self(slug)) }
+///     }
+/// }
+///
+/// impl From<Slug> for String {
+///     fn from(slug: Slug) -> Self {
+///         slug.0
+///     }
+/// }
+/// ```
+///
+/// The error of `Deserialize` is what clients read. The type it reads, here a
+/// string, is also what REST and MCP describe.
+///
+/// If the type derives `toasty::Embed` as well, it can be the type of a
+/// model's field. The column is this scalar in the API then: filters read
+/// their values with Serde, and compare what Toasty makes of them. Rows come
+/// from Toasty, so `Deserialize` doesn't check them. This takes a struct
+/// around one plain value, as above.
+///
+/// ```ignore
+/// #[derive(toasty::Model)]
+/// struct Post {
+///     #[key]
+///     id: String,
+///     slug: Slug,
+/// }
+/// ```
+#[proc_macro_derive(Scalar, attributes(rumble))]
+pub fn derive_scalar(input: TokenStream) -> TokenStream {
+    expand(input, scalar)
+}
+
 fn expand(input: TokenStream, derive: impl FnOnce(&DeriveInput) -> syn::Result<Tokens>) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive(&input).unwrap_or_else(|e| e.to_compile_error()).into()
@@ -63,6 +112,7 @@ fn output(parts: Parts) -> syn::Result<Tokens> {
     let (impl_g, ty_g, where_g) = generics.split_for_impl();
     let name = parts.type_name();
     let description = description(parts.doc.clone());
+    let fields = parts.typed_names(quote!(OutputType));
     let known = register_once("objects", &name, quote!(known.fields == fields));
 
     Ok(quote! {
@@ -71,7 +121,7 @@ fn output(parts: Parts) -> syn::Result<Tokens> {
                 ::std::format!("{}!", #name)
             }
             fn register(types: &mut #krate::types::Types) {
-                let fields = ::std::vec![#((#names.to_string(), <#types as #krate::OutputType>::type_ref())),*];
+                let fields = #fields;
                 #known
                 types.objects.insert(#name.to_string(), #krate::types::ObjectType {
                     name: #name.to_string(),
@@ -90,10 +140,11 @@ fn output(parts: Parts) -> syn::Result<Tokens> {
 }
 
 fn input_object(parts: Parts) -> syn::Result<Tokens> {
-    let Parts { ident, generics, attrs: TypeAttrs { krate, .. }, types, names, .. } = &parts;
+    let Parts { ident, generics, attrs: TypeAttrs { krate, .. }, types, .. } = &parts;
     let (impl_g, ty_g, where_g) = generics.split_for_impl();
     let name = parts.type_name();
     let description = description(parts.doc.clone());
+    let fields = parts.typed_names(quote!(InputType));
     let known = register_once("inputs", &name, quote!(known.fields == fields));
     let read = parts.read_json();
 
@@ -103,7 +154,7 @@ fn input_object(parts: Parts) -> syn::Result<Tokens> {
                 ::std::format!("{}!", #name)
             }
             fn register(types: &mut #krate::types::Types) {
-                let fields = ::std::vec![#((#names.to_string(), <#types as #krate::InputType>::type_ref())),*];
+                let fields = #fields;
                 #known
                 types.inputs.insert(#name.to_string(), #krate::types::InputType {
                     name: #name.to_string(),
@@ -121,23 +172,19 @@ fn input_object(parts: Parts) -> syn::Result<Tokens> {
 }
 
 fn args(parts: Parts) -> syn::Result<Tokens> {
-    let Parts { ident, generics, attrs: TypeAttrs { krate, name }, types, names, docs, .. } = &parts;
+    let Parts { ident, generics, attrs: TypeAttrs { krate, name }, types, .. } = &parts;
     if let Some(name) = name {
         return Err(syn::Error::new_spanned(name, "arguments are no GraphQL type and have no name of their own"));
     }
 
     let (impl_g, ty_g, where_g) = generics.split_for_impl();
-    let (described, docs): (Vec<_>, Vec<_>) =
-        names.iter().zip(docs).filter_map(|(name, doc)| Some((name, doc.as_ref()?))).unzip();
+    let args = parts.typed_names(quote!(InputType));
     let read = parts.read_json();
 
     Ok(quote! {
         impl #impl_g #krate::Args for #ident #ty_g #where_g {
-            fn args() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
-                ::std::vec![#((#names.to_string(), <#types as #krate::InputType>::type_ref())),*]
-            }
-            fn arg_descriptions() -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
-                ::std::vec![#((#described.to_string(), #docs.to_string())),*]
+            fn args() -> ::std::vec::Vec<#krate::types::TypedName> {
+                #args
             }
             fn register(types: &mut #krate::types::Types) {
                 #(<#types as #krate::InputType>::register(types);)*
@@ -209,6 +256,66 @@ fn enumeration(input: &DeriveInput) -> syn::Result<Tokens> {
                 }
             }
         }
+    })
+}
+
+fn scalar(input: &DeriveInput) -> syn::Result<Tokens> {
+    refuse_generics(&input.generics)?;
+    let attrs = TypeAttrs::read(&input.attrs)?;
+    let (ident, krate, name) = (&input.ident, &attrs.krate, type_name(&attrs, &input.ident));
+    let description = description(doc_text(&input.attrs));
+    // the built-in scalars convert with `parse`, which would run besides Serde
+    let known = register_once(
+        "scalars",
+        &name,
+        quote!(known.parse.is_none() && known.serialize.is_none() && known.description == description),
+    );
+
+    Ok(quote! {
+        impl #krate::OutputType for #ident {
+            fn type_ref() -> ::std::string::String {
+                ::std::format!("{}!", #name)
+            }
+            fn register(types: &mut #krate::types::Types) {
+                let description: ::core::option::Option<::std::string::String> = #description;
+                #known
+                types.scalars.insert(#name.to_string(), #krate::types::ScalarType {
+                    name: #name.to_string(),
+                    description,
+                    parse: ::core::option::Option::None,
+                    serialize: ::core::option::Option::None,
+                    json_schema: #krate::__private::json_schema::<Self>(),
+                });
+            }
+            fn into_json(self) -> ::core::result::Result<#krate::Json, #krate::Error> {
+                #krate::__private::to_json(self)
+            }
+        }
+        impl #krate::InputType for #ident {
+            fn type_ref() -> ::std::string::String {
+                <Self as #krate::OutputType>::type_ref()
+            }
+            fn register(types: &mut #krate::types::Types) {
+                <Self as #krate::OutputType>::register(types)
+            }
+            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
+                #krate::__private::from_json(value)
+            }
+        }
+        const _: () = {
+            // unused if the type also derives `toasty::Embed`
+            #[allow(unused_imports)]
+            use #krate::__private::NotEmbedded as _;
+            const PROBE: #krate::__private::Probe<#ident> = #krate::__private::Probe(::core::marker::PhantomData);
+
+            #krate::__private::inventory::submit! {
+                #krate::__private::ColumnScalar {
+                    newtype: || PROBE.newtype_id(),
+                    scalar: |stored| PROBE.scalar(stored),
+                    register: <#ident as #krate::OutputType>::register,
+                }
+            }
+        };
     })
 }
 
@@ -295,6 +402,16 @@ mod tests {
                 )
             ),
             "another value is called `OK` in GraphQL"
+        );
+
+        assert_eq!(
+            refused(
+                scalar,
+                parse_quote!(
+                    struct Tagged<T>(T);
+                )
+            ),
+            "GraphQL types can't be generic: write a struct for each type you need"
         );
     }
 

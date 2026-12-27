@@ -2,6 +2,7 @@
 
 mod codecs;
 mod fields;
+mod scalars;
 mod subscriptions;
 
 use std::cell::{OnceCell, RefCell, RefMut};
@@ -10,14 +11,15 @@ use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise, Reflect};
 use rumble_core::meta::Meta;
-use rumble_core::types::{EnumType, InputType, ObjectType, ScalarType};
-use rumble_core::{Builder, Catalog, CountConfig, ObjectConfig, QueryConfig, SearchColumns, graphql};
+use rumble_core::types::{EnumType, InputType, ObjectType};
+use rumble_core::{Builder, CountConfig, ObjectConfig, QueryConfig, SearchColumns, graphql};
 use serde::de::DeserializeOwned;
 use toasty_core::schema::app::ModelId;
 use wasm_bindgen::prelude::*;
 
 use crate::abilities::TableAbilities;
 use crate::call::{boxed, call_js};
+use crate::catalog::Catalog;
 use crate::columns::Columns;
 use crate::driver::{Client, JsDriver};
 use crate::engine::Engine;
@@ -26,6 +28,7 @@ use crate::filters::{self, Filter};
 use crate::js::{self, Js};
 use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions};
 use crate::{abilities, config, runtime, tracing_js, where_object};
+pub(crate) use scalars::Scalars;
 
 /// Everything the app configures before the first request: tables, abilities,
 /// types and fields. `build` turns it into the [`Engine`].
@@ -40,6 +43,7 @@ pub struct Setup {
 pub(crate) struct Shared {
     pub(crate) tables: Tables,
     fields: Rc<filters::FieldCache>,
+    scalars: Scalars,
 }
 
 impl Shared {
@@ -115,16 +119,27 @@ pub fn create_setup(
     console_error_panic_hook::set_once();
 
     runtime::spawn(async move {
-        let catalog = Catalog::from_json(&js::json_text(&catalog)).map_err(rumble_err)?;
+        let mut catalog = Catalog::from_json(&js::json_text(&catalog)).map_err(rumble_err)?;
         // one object, read as its data and as its callbacks
         let data = options::read_data(&options)?;
         let mut options: JsOptions = serde_wasm_bindgen::from_value(options)?;
         let columns = std::mem::take(&mut options.columns);
+        let scalars = Scalars::default();
+        for column in columns.values().flatten() {
+            column.scalar.as_ref().map_or(Ok(None), |scalar| scalars.read(scalar))?;
+        }
+
+        for field in catalog.models.iter().flat_map(|model| &model.fields) {
+            if let (Some(scalar), Some(ty)) = (&field.scalar, &field.ty) {
+                scalars.describe_by_column(scalar, ty);
+            }
+        }
+
+        catalog.scalars = scalars.types();
         let client = Client::new(db)?;
         // writes run in transactions when one can have a connection of its own
         let atomic = client.has_transactions();
-        let mut builder =
-            Builder::from_catalog(&catalog, JsDriver::new(client), runtime::js_runtime()).await.map_err(rumble_err)?;
+        let mut builder = catalog.connect(JsDriver::new(client), runtime::js_runtime()).await.map_err(rumble_err)?;
 
         builder.atomic_writes = atomic;
         if let Some(scalar) = builder.schema.types.scalars.get_mut("BigInt") {
@@ -134,7 +149,7 @@ pub fn create_setup(
         let options = options.apply(data, &mut builder);
         let columns = Rc::new(Columns::new(builder.meta(), &catalog, columns));
         let tables = Tables { builder: Rc::new(RefCell::new(Some(builder))), built: Rc::default(), columns };
-        Ok(Setup { shared: Rc::new(Shared { tables, fields: Rc::default() }), options }.into())
+        Ok(Setup { shared: Rc::new(Shared { tables, fields: Rc::default(), scalars }), options }.into())
     })
 }
 
@@ -177,27 +192,6 @@ impl Setup {
         Ok(())
     }
 
-    /// A scalar; `parse` and `serialize` check and normalize values (throw to reject).
-    pub fn scalar(&self, name: String, config: &JsValue) -> Result<String, JsValue> {
-        let mut b = self.open(|| format!("scalar(\"{name}\")"))?;
-        let place = format!("scalar \"{name}\"");
-        let parse = config::optional_function(config, "parse", &place)?.ok_or_else(|| {
-            setup_error(format!(
-                "{place} needs a `parse` function: it checks input values and gives the scalar its type"
-            ))
-        })?;
-
-        let scalar = ScalarType {
-            name: name.clone(),
-            description: js::text(config, "description")?,
-            parse: Some(codecs::codec(parse)),
-            serialize: config::optional_function(config, "serialize", &place)?.map(codecs::codec),
-        };
-
-        b.schema.types.scalars.insert(name.clone(), scalar);
-        Ok(name)
-    }
-
     /// An input object type; `validate(value)` returns the value to use.
     #[wasm_bindgen(js_name = inputType)]
     pub fn input_type(&self, name: String, config: &JsValue) -> Result<String, JsValue> {
@@ -206,7 +200,7 @@ impl Setup {
         let input = InputType {
             name: name.clone(),
             description: js::text(config, "description")?,
-            fields: config::typed_names(&js::get(config, "fields")?, &format!("{place} field"))?,
+            fields: config::typed_names(&js::get(config, "fields")?, &format!("{place} field"), &self.shared.scalars)?,
             validate: config::optional_function(config, "validate", &place)?.map(codecs::codec),
         };
 
@@ -221,7 +215,11 @@ impl Setup {
         let object = ObjectType {
             name: name.clone(),
             description: js::text(config, "description")?,
-            fields: config::typed_names(&js::get(config, "fields")?, &format!("object type \"{name}\" field"))?,
+            fields: config::typed_names(
+                &js::get(config, "fields")?,
+                &format!("object type \"{name}\" field"),
+                &self.shared.scalars,
+            )?,
         };
 
         b.schema.types.objects.insert(name.clone(), object);
@@ -321,9 +319,11 @@ impl Setup {
     }
 
     pub fn build(&self) -> Result<Engine, JsValue> {
-        let builder =
+        let mut builder =
             self.shared.tables.builder.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
         let _ = self.shared.tables.built.set(builder.meta().clone());
+
+        builder.schema.types.scalars.extend(self.shared.scalars.types());
 
         // the pubsub runs as tasks of the runtime
         let rumble = runtime::enter(|| builder.finish()).map_err(err)?;

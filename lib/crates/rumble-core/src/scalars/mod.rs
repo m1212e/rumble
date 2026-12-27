@@ -8,13 +8,13 @@ mod name;
 
 use std::sync::Arc;
 
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 pub use address::{NormalizedAddress, parse_address_input};
 pub use name::normalize_person_name;
 
 use crate::Error;
-use crate::types::{Codec, InputType, ObjectType, ScalarType, Types};
+use crate::types::{Codec, InputType, ObjectType, ScalarType, TypedName, Types};
 
 /// How messages show a value that has the wrong type.
 fn shown(value: &Json) -> String {
@@ -95,51 +95,50 @@ pub fn parse_big_int(value: &Json) -> Result<i64, Error> {
 
 const ADDRESS_FIELDS: [&str; 5] = ["streetAddress", "locality", "region", "postalCode", "countryCode"];
 
-fn codec(f: fn(&Json) -> Result<String, Error>) -> Option<Codec> {
-    Some(Arc::new(move |v: Json| f(&v).map(Json::String)))
-}
-
-/// Adds the built-in scalars and types.
-pub(crate) fn register(types: &mut Types) {
+/// The built-in scalars that check what clients send. What they get is not
+/// checked: one bad value in the database would fail a whole list.
+pub fn built_in() -> impl Iterator<Item = ScalarType> {
+    let normalized = |f: fn(&Json) -> Result<String, Error>| -> Codec { Arc::new(move |v| f(&v).map(Json::String)) };
+    let text = json!({ "type": "string" });
     let scalars = [
         (
             "EmailAddress",
             "An email address as the HTML standard defines it (https://html.spec.whatwg.org/multipage/input.html#valid-e-mail-address). Lowercased.",
-            normalize_email_address as fn(&Json) -> Result<String, Error>,
+            text.clone(),
+            normalized(normalize_email_address),
         ),
         (
             "PhoneNumber",
             "A phone number, validated with real per-country rules and sent as E.164 (https://en.wikipedia.org/wiki/E.164), e.g. +4915123456789. The country calling code is required.",
-            normalize_phone_number,
+            text.clone(),
+            normalized(normalize_phone_number),
         ),
         (
             "PersonName",
             "A person's name. Unicode letters from any script, with space, apostrophe, hyphen and period between name parts. NFC normalized, invisible characters stripped, whitespace collapsed, typographic apostrophes and dashes corrected.",
-            normalize_person_name,
+            text.clone(),
+            normalized(normalize_person_name),
+        ),
+        (
+            "BigInt",
+            "A 64 bit integer",
+            json!({ "type": "integer", "format": "int64" }),
+            Arc::new(|v| parse_big_int(&v).map(Json::from)),
         ),
     ];
 
-    for (name, description, f) in scalars {
-        types.scalars.insert(
-            name.into(),
-            ScalarType {
-                name: name.into(),
-                description: Some(description.into()),
-                parse: codec(f),
-                serialize: codec(f),
-            },
-        );
-    }
+    scalars.into_iter().map(|(name, description, json_schema, parse)| ScalarType {
+        name: name.into(),
+        description: Some(description.into()),
+        parse: Some(parse),
+        serialize: None,
+        json_schema: Some(json_schema),
+    })
+}
 
-    types.scalars.insert(
-        "BigInt".into(),
-        ScalarType {
-            name: "BigInt".into(),
-            description: Some("A 64 bit integer".into()),
-            parse: Some(Arc::new(|v: Json| parse_big_int(&v).map(Json::from))),
-            serialize: None,
-        },
-    );
+/// Adds the built-in scalars and types.
+pub(crate) fn register(types: &mut Types) {
+    types.scalars.extend(built_in().map(|scalar| (scalar.name.clone(), scalar)));
 
     types.objects.insert(
         "Address".into(),
@@ -148,7 +147,7 @@ pub(crate) fn register(types: &mut Types) {
             description: Some(
                 "A postal address, modeled after the OIDC `address` claim and schema.org's PostalAddress.".into(),
             ),
-            fields: ADDRESS_FIELDS.iter().map(|f| (f.to_string(), "String".to_string())).collect(),
+            fields: ADDRESS_FIELDS.iter().map(|f| TypedName::new(*f, "String")).collect(),
         },
     );
 
@@ -163,7 +162,7 @@ pub(crate) fn register(types: &mut Types) {
                 .iter()
                 .map(|f| {
                     let required = *f == "countryCode" || *f == "streetAddress";
-                    (f.to_string(), if required { "String!" } else { "String" }.to_string())
+                    TypedName::new(*f, if required { "String!" } else { "String" })
                 })
                 .collect(),
             validate: Some(Arc::new(|v: Json| {
@@ -176,7 +175,6 @@ pub(crate) fn register(types: &mut Types) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn emails() {

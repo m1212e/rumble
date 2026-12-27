@@ -1,5 +1,6 @@
 //! The tables. Fields and relations become the fields of the GraphQL types.
 
+use rumble::EmailAddress;
 use toasty::Deferred;
 
 #[derive(Debug, toasty::Model)]
@@ -12,8 +13,9 @@ pub struct User {
     pub name: String,
 
     /// Only the user reads it (see `abilities`). A column that a rule may hide
-    /// has to be an `Option`.
-    pub email: Option<String>,
+    /// has to be an `Option`. As an `EmailAddress` it is one in the API, too:
+    /// filters check and normalize the address they look for.
+    pub email: Option<EmailAddress>,
 
     #[has_many(pair = author)]
     pub posts: Deferred<Vec<Post>>,

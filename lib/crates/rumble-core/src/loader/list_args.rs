@@ -270,5 +270,5 @@ pub fn column_value(meta: &Meta, model: ModelId, column: &str, value: &Gql) -> R
     let m = meta.model(model);
     let c = m.column(column).ok_or_else(|| Error::new(format!("unknown column `{column}` on `{}`", m.name)))?;
     let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
-    c.from_json(meta, &json)
+    c.client_value(meta, json)
 }

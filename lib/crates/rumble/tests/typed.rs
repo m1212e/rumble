@@ -658,6 +658,7 @@ async fn custom_fields() {
     /// How to greet.
     #[derive(rumble::Input)]
     struct Style {
+        /// In capital letters.
         loud: bool,
         suffix_text: Option<String>,
     }
@@ -665,6 +666,7 @@ async fn custom_fields() {
     /// A greeting.
     #[derive(rumble::Output)]
     struct Greeting {
+        /// What to say.
         text: String,
         word_count: i32,
         meta: Meta,
@@ -805,7 +807,8 @@ async fn custom_fields() {
         "\"\"\"\nA greeting.\n\"\"\"\ntype Greeting",
         "wordCount: Int!",
         "meta: GreetingMeta!",
-        "input Style",
+        "input Style {\n\t\"\"\"\n\tIn capital letters.\n\t\"\"\"\n\tloud: Boolean!",
+        "\"\"\"\n\tWhat to say.\n\t\"\"\"\n\ttext: String!",
         "suffixText: String",
         "feel(moods: [Mood!]!): [Mood!]!",
         "\"\"\"\nHow the greeter feels.\n\"\"\"\nenum Mood {\n\tHAPPY\n\tRATHER_TIRED\n\tMEH\n}",
@@ -815,6 +818,74 @@ async fn custom_fields() {
 
     assert_eq!(json["user"]["shout"], "ADA");
     assert_eq!(json["allPosts"], serde_json::json!([{ "id": "p3", "title": "B1" }]));
+}
+
+/// A lowercase name for URLs.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, rumble::Scalar)]
+#[serde(try_from = "String", into = "String")]
+struct Slug(String);
+
+impl TryFrom<String> for Slug {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let slug = text.trim().to_lowercase().replace(' ', "-");
+        if slug.is_empty() { Err("a slug can't be empty") } else { Ok(Self(slug)) }
+    }
+}
+
+impl From<Slug> for String {
+    fn from(slug: Slug) -> Self {
+        slug.0
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_scalars() {
+    #[derive(rumble::Args)]
+    struct Publish {
+        slug: Slug,
+        page: Option<Page>,
+    }
+
+    #[derive(rumble::Input)]
+    struct Page {
+        aliases: Vec<Slug>,
+    }
+
+    #[derive(rumble::Output)]
+    struct Published {
+        slug: Slug,
+        aliases: Vec<Slug>,
+        previous: Option<Slug>,
+    }
+
+    let b = connect("own_scalars").await;
+    b.query_field("publish").resolve(|r: rumble::Resolve<Me, Publish>| async move {
+        let Publish { slug, page } = r.args;
+        Ok(Published { slug, aliases: page.map_or(vec![], |page| page.aliases), previous: None })
+    });
+
+    let rumble = built(b);
+    let run = async |query: &str| rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), query).await;
+
+    let query = r#"{ publish(slug: " Hello World ", page: { aliases: ["Hi You"] }) { slug aliases previous } }"#;
+    let res = run(query).await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_eq!(
+        res.data.into_json().unwrap(),
+        serde_json::json!({ "publish": { "slug": "hello-world", "aliases": ["hi-you"], "previous": null } })
+    );
+
+    let res = run(r#"{ publish(slug: " ") { slug } }"#).await;
+    assert_eq!(res.errors[0].message, "invalid arguments: `slug`: a slug can't be empty");
+
+    let sdl = rumble.sdl();
+    for line in
+        ["publish(slug: Slug!, page: Page): Published!", "\"\"\"\nA lowercase name for URLs.\n\"\"\"\nscalar Slug"]
+    {
+        assert!(sdl.contains(line), "missing `{line}` in\n{sdl}");
+    }
 }
 
 /// Two instances sharing changes: a query subscription on one sees a write on the other.

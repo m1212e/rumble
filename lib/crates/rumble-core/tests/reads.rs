@@ -7,7 +7,9 @@ mod common;
 
 use std::sync::Arc;
 
-use rumble_core::{Builder, Catalog, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
+use rumble_core::{Builder, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
+use rumble_wasm::catalog::Catalog;
+use rumble_wasm::filter_path;
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -51,7 +53,7 @@ fn database(name: &str, ddl: &str) -> String {
 async fn builder(name: &str, ddl: &str, catalog: &str) -> Builder {
     let url = database(name, ddl);
     let catalog = Catalog::from_json(catalog).unwrap();
-    Builder::from_catalog(&catalog, PostgreSQL::new(&url).unwrap(), common::runtime()).await.unwrap()
+    catalog.connect(PostgreSQL::new(&url).unwrap(), common::runtime()).await.unwrap()
 }
 
 /// An object type and the list and single queries for each model.
@@ -71,9 +73,8 @@ fn object_field(b: &mut Builder, model: &str, name: &str, f: fn(&Json) -> Json) 
         name: name.into(),
         output: rumble_core::Output::Type("String".into()),
         args: vec![],
-        arg_descriptions: vec![],
         description: None,
-        resolve: Arc::new(move |p: rumble_core::ResolveParams| Box::pin(async move { Ok(f(&p.parent().unwrap())) })),
+        resolve: Arc::new(move |p: rumble_core::ResolveParams| Box::pin(async move { Ok(f(&p.parent()?.unwrap())) })),
         mcp: false,
     });
 }
@@ -654,7 +655,7 @@ fn allow_all(b: &mut Builder, mode: Mode) {
         let id = b.model(model).unwrap();
         let rule = b.abilities.allow(id, vec!["read".into()]);
         if mode == Mode::Fallback {
-            let (p, _) = rumble_core::filter::path(b.meta(), id, &["id"]).unwrap();
+            let (p, _) = filter_path::resolve(b.meta(), id, &["id"]).unwrap();
             let every = toasty_core::stmt::Expr::between(
                 p.into_stmt(),
                 toasty_core::stmt::Value::from("a"),
@@ -996,7 +997,7 @@ async fn default_limit_caps_lists_unless_asked_for_more() {
 
 /// The path `segments` from `model`.
 fn path(b: &Builder, model: &str, segments: &[&str]) -> toasty_core::stmt::Path {
-    rumble_core::filter::path(b.meta(), b.model(model).unwrap(), segments).unwrap().0
+    filter_path::resolve(b.meta(), b.model(model).unwrap(), segments).unwrap().0
 }
 
 fn eq(
@@ -1283,7 +1284,7 @@ async fn dynamic_rules_answer_per_request() {
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
     let comments = b.model("comments").unwrap();
-    let owner = rumble_core::filter::path(b.meta(), posts, &["ownerId"]).unwrap().0;
+    let owner = filter_path::resolve(b.meta(), posts, &["ownerId"]).unwrap().0;
     // posts: your own, everything for u1, nothing without a user
     let rule = b.abilities.allow(posts, vec!["read".into()]);
     b.abilities.set(
@@ -1374,7 +1375,7 @@ fn app_filter(b: &mut Builder, model: &str, seen: Arc<std::sync::Mutex<Vec<Json>
         id,
         vec!["read".into()],
         Arc::new(move |_ctx, rows: rumble_core::FilterRows| {
-            let rows = rows.json();
+            let rows = rows.json().unwrap();
             seen.lock().unwrap().extend(rows.iter().cloned());
 
             let kept = rows.iter().enumerate().filter(|(_, r)| keep(r)).map(|(i, _)| i).collect();
@@ -1837,7 +1838,10 @@ async fn sessions_read_find_and_count_through_abilities() {
 
     let views = r.meta().by_name("posts").unwrap().column("views").unwrap().index;
     assert!(!rows[0].is_hidden(views) && rows[1].is_hidden(views));
-    assert_eq!(rows[1].to_json(r.meta()), json!({ "id": "p2", "title": "hello again", "rank": 2, "published": false }));
+    assert_eq!(
+        rows[1].to_json(r.meta()).unwrap(),
+        json!({ "id": "p2", "title": "hello again", "rank": 2, "published": false })
+    );
 
     let id = r.meta().by_name("posts").unwrap().column("id").unwrap().index;
     assert_eq!(rows[1].key(&[id]), [toasty_core::stmt::Value::from("p2")]);
@@ -1904,7 +1908,7 @@ async fn sessions_read_find_and_count_through_abilities() {
 
 /// The path `segments` from `model` of a finished engine.
 fn path_in(r: &rumble_core::Engine, model: &str, segments: &[&str]) -> toasty_core::stmt::Path {
-    rumble_core::filter::path(r.meta(), r.meta().by_name(model).unwrap().id, segments).unwrap().0
+    filter_path::resolve(r.meta(), r.meta().by_name(model).unwrap().id, segments).unwrap().0
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2521,8 +2525,6 @@ mod values {
         assert_eq!(from_json_as(&T::I64, K::Id, &json!("4x")).unwrap_err().message(), "`4x` is not a valid id");
         assert_eq!(from_json_as(&T::String, K::Id, &json!("4x")).unwrap(), V::from("4x"));
         assert_eq!(from_json_as(&T::Uuid, K::Id, &json!("a-b")).unwrap(), V::from("a-b"));
-        assert_eq!(from_gql_as(&T::I64, K::Id, &Gql::from("8")).unwrap(), V::I64(8));
-        assert_eq!(from_gql_as(&T::String, K::Json, &Gql::from_json(json!([1])).unwrap()).unwrap(), V::from("[1]"));
     }
 
     #[test]
@@ -2647,14 +2649,6 @@ mod values {
         assert_eq!(from_json_owned(&T::I64, json!(5)).unwrap(), V::I64(5));
         assert_eq!(from_json_owned(&T::String, json!(5)).unwrap(), V::from("5"));
         assert!(from_json_owned(&T::List(Box::new(T::I32)), json!([true])).is_err());
-        assert_eq!(from_gql(&T::I32, &Gql::from(4)).unwrap(), V::I32(4));
-
-        assert_eq!(
-            from_gql(&T::List(Box::new(T::String)), &Gql::List(vec![Gql::from("a")])).unwrap(),
-            V::List(vec!["a".into()])
-        );
-
-        assert!(from_gql(&T::Bool, &Gql::from("x")).is_err());
     }
 }
 
@@ -2712,24 +2706,24 @@ async fn paths_resolve_names_to_fields() {
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
-    let (_, target) = filter::path(meta, posts, &["title"]).unwrap();
+    let (_, target) = filter_path::resolve(meta, posts, &["title"]).unwrap();
     assert_eq!((target.model, target.column, target.many), (posts, Some(toasty_core::stmt::Type::String), false));
 
-    let (_, target) = filter::path(meta, posts, &["author", "tags"]).unwrap();
+    let (_, target) = filter_path::resolve(meta, posts, &["author", "tags"]).unwrap();
     assert_eq!((target.model, target.many), (users, false));
     assert_eq!(target.column, Some(toasty_core::stmt::Type::List(Box::new(toasty_core::stmt::Type::String))));
 
-    let (_, target) = filter::path(meta, users, &["posts"]).unwrap();
+    let (_, target) = filter_path::resolve(meta, users, &["posts"]).unwrap();
     assert_eq!((target.model, target.column, target.many), (posts, None, true));
 
-    let err = |segments: &[&str]| filter::path(meta, posts, segments).unwrap_err().message().to_string();
+    let err = |segments: &[&str]| filter_path::resolve(meta, posts, segments).unwrap_err().message().to_string();
     assert_eq!(err(&["title", "length"]), "`title` on `posts` is a column, it has no fields");
     assert_eq!(err(&["nope"]), "unknown field `nope` on `posts`");
     assert_eq!(err(&["author", "nope"]), "unknown field `nope` on `users`");
     assert_eq!(err(&[]), "empty path");
 
     // IN lists: empty ones decide alone
-    let (title, _) = filter::path(meta, posts, &["title"]).unwrap();
+    let (title, _) = filter_path::resolve(meta, posts, &["title"]).unwrap();
     assert_eq!(filter::in_list(title.clone(), vec![]), filter::never());
     assert_eq!(filter::not_in_list(title.clone(), vec![]), filter::always());
 
@@ -2754,7 +2748,7 @@ async fn paths_resolve_names_to_fields() {
 mod host_types {
     use std::sync::Arc;
 
-    use rumble_core::types::{Codec, EnumType, InputType, ObjectType, ScalarType, Types};
+    use rumble_core::types::{Codec, EnumType, InputType, ObjectType, ScalarType, TypedName, Types};
     use serde_json::{Value as Json, json};
 
     fn types() -> Types {
@@ -2766,20 +2760,22 @@ mod host_types {
 
         t.scalars.insert(
             "Code".into(),
-            ScalarType { name: "Code".into(), description: None, parse: Some(upper.clone()), serialize: Some(upper) },
+            ScalarType {
+                name: "Code".into(),
+                parse: Some(upper.clone()),
+                serialize: Some(upper),
+                ..Default::default()
+            },
         );
 
-        t.scalars.insert(
-            "Plain".into(),
-            ScalarType { name: "Plain".into(), description: None, parse: None, serialize: None },
-        );
+        t.scalars.insert("Plain".into(), ScalarType { name: "Plain".into(), ..Default::default() });
 
         t.inputs.insert(
             "Range".into(),
             InputType {
                 name: "Range".into(),
                 description: None,
-                fields: vec![("from".into(), "Code!".into()), ("to".into(), "[Code!]".into())],
+                fields: vec![TypedName::new("from", "Code!"), TypedName::new("to", "[Code!]")],
                 validate: Some(Arc::new(|v: Json| {
                     if v.get("from") == Some(&json!("ZZ")) {
                         Err(rumble_core::Error::new("from must not be ZZ"))
@@ -2797,7 +2793,7 @@ mod host_types {
 
         t.objects.insert(
             "Pair".into(),
-            ObjectType { name: "Pair".into(), description: None, fields: vec![("a".into(), "Int".into())] },
+            ObjectType { name: "Pair".into(), description: None, fields: vec![TypedName::new("a", "Int")] },
         );
 
         t.enums.insert(
@@ -3262,41 +3258,6 @@ async fn relations_join_integers_of_different_widths() {
 // ---------------------------------------------------------------------------
 // catalogs
 
-#[test]
-fn catalogs_refuse_what_they_cannot_build() {
-    let build =
-        |json: &str| Catalog::from_json(json).and_then(|c| c.build().map(|_| ())).unwrap_err().message().to_string();
-
-    let model = |fields: &str| format!(r#"{{"models":[{{"name":"a","table":"a","fields":[{fields}]}}]}}"#);
-    assert!(build("{").starts_with("invalid catalog: "));
-    assert!(build(r#"{"models":[{"name":"a"}]}"#).starts_with("invalid catalog: missing field"));
-    assert_eq!(build(&model(r#"{"name":"id","type":"i32"}"#)), "table \"a\" has no primary key");
-    assert_eq!(build(&model(r#"{"name":"id","primaryKey":true}"#)), "field `id` has no type");
-    assert_eq!(build(&model(r#"{"name":"id","type":"","primaryKey":true}"#)), "a.id: empty column type");
-    assert_eq!(build(&model(r#"{"name":"id","type":"[]","primaryKey":true}"#)), "a.id: empty column type");
-
-    assert_eq!(
-        build(&model(
-            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"zz","key":["id"],"references":["id"]}}"#
-        )),
-        "unknown model `zz`"
-    );
-
-    assert_eq!(
-        build(&model(
-            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"a","key":["nope"],"references":["id"]}}"#
-        )),
-        "unknown field `nope` on model 0"
-    );
-
-    assert_eq!(
-        build(&model(
-            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","hasMany":{"target":"a","pair":"nope"}}"#
-        )),
-        "unknown field `nope` on model 0"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn catalog_types_schemas_and_enums() {
     let ddl = r#"
@@ -3408,7 +3369,7 @@ async fn a_has_many_must_pair_with_a_belongs_to() {
 
     let url = database("bad_pair", ddl);
     let catalog = Catalog::from_json(catalog).unwrap();
-    let res = Builder::from_catalog(&catalog, PostgreSQL::new(&url).unwrap(), common::runtime()).await;
+    let res = catalog.connect(PostgreSQL::new(&url).unwrap(), common::runtime()).await;
     let message = res.err().expect("refused").message().to_string();
     assert!(message.contains("`A::other` is not a `BelongsTo` targeting `A`"), "{message}");
 }
@@ -3645,7 +3606,7 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble_core::Engine {
         ),
     );
 
-    let catalog = rumble_core::Catalog::from_json(
+    let catalog = Catalog::from_json(
         r#"{"models":[{"name":"notes","table":"notes","fields":[
             {"name":"id","type":"string","primaryKey":true},
             {"name":"tags","type":"string[]"},
@@ -3655,7 +3616,7 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble_core::Engine {
     )
     .unwrap();
 
-    let mut b = Builder::from_catalog(&catalog, PostgreSQL::new(&url).unwrap(), common::runtime()).await.unwrap();
+    let mut b = catalog.connect(PostgreSQL::new(&url).unwrap(), common::runtime()).await.unwrap();
     let notes = b.model("notes").unwrap();
     b.schema.objects.push(rumble_core::ObjectConfig::new(notes, "Note"));
     b.schema.queries.push(rumble_core::QueryConfig::new(notes));
@@ -3664,7 +3625,7 @@ async fn notes_engine(name: &str, labels_of_n1: &str) -> rumble_core::Engine {
     b.abilities.set(r, rumble_core::Rule::Static(common::columns(Grant::all(), &["id", "tags", "labels", "mood"])));
 
     let r = b.abilities.allow(notes, vec!["read".into()]);
-    let (id, _) = rumble_core::filter::path(b.meta(), notes, &["id"]).unwrap();
+    let (id, _) = filter_path::resolve(b.meta(), notes, &["id"]).unwrap();
     let n2 =
         rumble_core::filter::compare(id, rumble_core::filter::Op::Eq, toasty_core::stmt::Value::String("n2".into()));
     b.abilities.set(r, rumble_core::Rule::Static(Grant::filter(n2)));
@@ -3718,14 +3679,6 @@ async fn null_in_a_nullable_array_column_reads_as_null() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn enum_columns_can_be_filtered() {
-    let rumble = notes_engine("enum_filter", "'{}'").await;
-    let res = response(&rumble, "{ notes(where: {mood: {eq: sad}}) { id } }").await;
-    assert!(res["errors"].is_null(), "an enum filter reads: {res}");
-    assert_eq!(res["data"]["notes"], json!([{ "id": "n2" }]));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn custom_fields_returning_rows_take_lenient_shapes() {
     let mut b = blog_builder("lenient_rows").await;
     allow_all(&mut b, Mode::Planned);
@@ -3737,7 +3690,6 @@ async fn custom_fields_returning_rows_take_lenient_shapes() {
             name: name.into(),
             output: rumble_core::Output::Model { model: posts, list: true, nullable: false },
             args: vec![],
-            arg_descriptions: vec![],
             description: None,
             resolve: Arc::new(move |_| {
                 let value = value.clone();

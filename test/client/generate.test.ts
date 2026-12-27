@@ -14,12 +14,14 @@ import { join } from "node:path";
 import {
   buildSchema,
   type GraphQLInterfaceType,
+  GraphQLScalarType,
   GraphQLString,
   type GraphQLUnionType,
 } from "graphql";
 import { generateClient } from "../../lib/ts/client/generate/client";
 import { generateFromSchema } from "../../lib/ts/client/generate/generate";
 import { makeTSRepresentation } from "../../lib/ts/client/generate/tsRepresentation";
+import type { JsonSchema } from "../../lib/ts/types/jsonSchema";
 
 const base = {
   rumbleImportPath: "rumble/client",
@@ -184,6 +186,30 @@ describe("makeTSRepresentation", () => {
     expect(rep("Color")).toBe(`"RED" | "GREEN"`);
     expect(makeTSRepresentation(GraphQLString)).toBe("string");
     expect(rep("Mystery")).toBe("unknown");
+  });
+
+  test("own scalars have the type of their JSON Schema", () => {
+    const specified = (specifiedByURL: string) =>
+      makeTSRepresentation(
+        new GraphQLScalarType({ name: "Own", specifiedByURL }),
+      );
+
+    const own = (schema: JsonSchema) =>
+      specified(
+        `data:application/schema+json,${encodeURIComponent(JSON.stringify(schema))}`,
+      );
+
+    expect(own({ type: "string", pattern: "^a" })).toBe("string");
+    expect(own({ type: "integer" })).toBe("number");
+    expect(own({ enum: ["a", 1] })).toBe(`"a" | 1`);
+    expect(own({ type: "array", items: { type: "number" } })).toBe(
+      "(number)[]",
+    );
+
+    expect(own({ type: "array" })).toBe("(unknown)[]");
+    expect(specified("https://example.org/own")).toBe("unknown");
+    // else the client would ask for a selection of its fields
+    expect(own({ type: "object" })).toBe("unknown");
   });
 
   test("interfaces and unions are refused", () => {

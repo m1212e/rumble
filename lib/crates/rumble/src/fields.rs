@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures_util::{Stream, StreamExt, stream};
 use rumble_core::loader::Row;
+use rumble_core::types::TypedName;
 use rumble_core::{Builder, CustomField, Output, ResolveParams, Resolver, Subscriber, SubscriptionDef};
 use toasty::schema::Model;
 
@@ -104,7 +105,7 @@ pub struct FieldBuilder<'r, K> {
     place: Place,
     name: String,
     output: Option<Output>,
-    args: Vec<(String, String)>,
+    args: Vec<TypedName>,
     description: Option<String>,
     mcp: bool,
     _kind: PhantomData<fn() -> K>,
@@ -145,7 +146,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
     /// r.query_field("post").arg("id", "ID!").resolve(|r: Resolve<Me, Raw>| ...);
     /// ```
     pub fn arg(mut self, name: &str, ty: &str) -> Self {
-        self.args.push((name.into(), ty.into()));
+        self.args.push(TypedName::new(name, ty));
         self
     }
 
@@ -195,8 +196,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
         let Self { r, place, name, output, args, description, mcp, .. } = self;
         r.configure(place.what(), move |b| {
             let (output, args) = signature::<A, O, OK>(b, output, args);
-            let arg_descriptions = A::arg_descriptions();
-            let field = CustomField { name, output, args, arg_descriptions, description, resolve, mcp };
+            let field = CustomField { name, output, args, description, resolve, mcp };
 
             match place {
                 Place::Query => b.schema.query_fields.push(field),
@@ -212,14 +212,15 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
 fn signature<A: Args, O: IntoOutput<OK>, OK>(
     b: &mut Builder,
     output: Option<Output>,
-    mut args: Vec<(String, String)>,
-) -> (Output, Vec<(String, String)>) {
+    mut args: Vec<TypedName>,
+) -> (Output, Vec<TypedName>) {
     let output = output.unwrap_or_else(|| O::output(&mut b.schema.types));
     A::register(&mut b.schema.types);
 
-    for (name, ty) in A::args() {
-        if !args.iter().any(|(n, _)| *n == name) {
-            args.push((name, ty));
+    for arg in A::args() {
+        match args.iter_mut().find(|by_hand| by_hand.name == arg.name) {
+            Some(by_hand) => by_hand.description = arg.description,
+            None => args.push(arg),
         }
     }
 
@@ -284,8 +285,7 @@ impl SubscriptionBuilder<'_> {
         let FieldBuilder { r, name, output, args, description, .. } = self.0;
         r.configure("subscription_field()", move |b| {
             let (output, args) = signature::<A, O, OK>(b, output, args);
-            let arg_descriptions = A::arg_descriptions();
-            let field = SubscriptionDef { name, output, args, arg_descriptions, description, subscribe };
+            let field = SubscriptionDef { name, output, args, description, subscribe };
             b.schema.subscription_fields.push(field);
         });
     }

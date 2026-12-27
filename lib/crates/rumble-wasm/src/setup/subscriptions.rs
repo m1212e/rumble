@@ -30,7 +30,7 @@ pub(super) fn subscription_field(
     config: &JsValue,
 ) -> Result<SubscriptionDef, JsValue> {
     let subscribe = config::function(config, "subscribe", &format!("subscription field \"{name}\""))?;
-    let Signature { output, args, description } = signature(b, &name, config)?;
+    let Signature { output, args, description } = signature(b, shared, &name, config)?;
     let rows = returned_rows(&output);
     let host = SendWrapper::new((subscribe, shared.clone()));
 
@@ -41,7 +41,7 @@ pub(super) fn subscription_field(
         events(source, move |event| read_result(&columns, rows, event))
     };
 
-    Ok(SubscriptionDef { name, output, args, arg_descriptions: vec![], description, subscribe: Arc::new(subscribe) })
+    Ok(SubscriptionDef { name, output, args, description, subscribe: Arc::new(subscribe) })
 }
 
 /// Where the events of one subscriber come from.

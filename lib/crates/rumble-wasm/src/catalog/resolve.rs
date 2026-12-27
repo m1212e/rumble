@@ -149,5 +149,5 @@ pub(super) fn enum_names(catalog: &mut Catalog) -> Result<(), Error> {
 
 /// `order_status` as `OrderStatus`.
 fn pascal(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric()).map(crate::graphql::upper_first).collect()
+    s.split(|c: char| !c.is_ascii_alphanumeric()).map(rumble_core::graphql::upper_first).collect()
 }

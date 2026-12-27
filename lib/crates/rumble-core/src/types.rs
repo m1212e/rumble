@@ -14,20 +14,64 @@ use serde_json::Value as Json;
 
 use crate::Error;
 use crate::graphql::{gql_err, type_ref};
+use crate::value::json_to_gql;
+
+/// `$ty` with a description, if it has one.
+macro_rules! described {
+    ($ty:expr, $description:expr) => {
+        match &$description {
+            Some(text) => $ty.description(text.clone()),
+            None => $ty,
+        }
+    };
+}
+
+pub(crate) use described;
 
 /// Turns one JSON value into another, or rejects it.
 pub type Codec = Arc<dyn Fn(Json) -> Result<Json, Error> + Send + Sync>;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ScalarType {
     pub name: String,
     pub description: Option<String>,
 
-    /// Checks and normalizes input values.
+    /// Checks and converts what clients send.
     pub parse: Option<Codec>,
 
-    /// Checks and normalizes output values.
+    /// Converts what clients get; sent as it is without.
     pub serialize: Option<Codec>,
+
+    /// What its values look like to clients, for the descriptions of REST and
+    /// MCP and for generated clients: any JSON without.
+    pub json_schema: Option<Json>,
+}
+
+impl std::fmt::Debug for ScalarType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScalarType").field("name", &self.name).finish_non_exhaustive()
+    }
+}
+
+/// An argument, or a field of an input or object type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedName {
+    pub name: String,
+
+    /// Its GraphQL type, e.g. `ID!`.
+    pub ty: String,
+
+    pub description: Option<String>,
+}
+
+impl TypedName {
+    pub fn new(name: impl Into<String>, ty: impl Into<String>) -> Self {
+        Self { name: name.into(), ty: ty.into(), description: None }
+    }
+
+    pub(crate) fn input(&self) -> InputValue {
+        described!(InputValue::new(&self.name, type_ref(&self.ty)), self.description)
+    }
 }
 
 #[derive(Clone)]
@@ -35,8 +79,7 @@ pub struct InputType {
     pub name: String,
     pub description: Option<String>,
 
-    /// Field name and GraphQL type.
-    pub fields: Vec<(String, String)>,
+    pub fields: Vec<TypedName>,
 
     /// Runs on the whole value after its fields were parsed.
     pub validate: Option<Codec>,
@@ -48,8 +91,7 @@ pub struct ObjectType {
     pub name: String,
     pub description: Option<String>,
 
-    /// Field name and GraphQL type.
-    pub fields: Vec<(String, String)>,
+    pub fields: Vec<TypedName>,
 }
 
 /// An enum: resolvers return and arguments receive its values as strings.
@@ -135,8 +177,8 @@ impl Types {
             return Err(Error::new(format!("expected an object for `{name}`")));
         };
 
-        for (field, ty) in &input.fields {
-            if let Some(value) = fields.get_mut(field) {
+        for TypedName { name, ty, .. } in &input.fields {
+            if let Some(value) = fields.get_mut(name) {
                 *value = self.parse(ty, value.take())?;
             }
         }
@@ -192,7 +234,7 @@ impl Types {
             None => built_in(name, value),
         };
 
-        Gql::from_json(value).map_err(|e| Error::new(e.to_string()))
+        json_to_gql(value)
     }
 
     /// Adds the host's types to the schema.
@@ -204,32 +246,41 @@ impl Types {
     }
 }
 
-/// `$ty` with a description, if it has one.
-macro_rules! described {
-    ($ty:expr, $description:expr) => {
-        match &$description {
-            Some(text) => $ty.description(text.clone()),
-            None => $ty,
-        }
-    };
-}
-
 impl ScalarType {
     fn schema_type(&self) -> Scalar {
-        described!(Scalar::new(&self.name), self.description)
+        let scalar = described!(Scalar::new(&self.name), self.description);
+        match &self.json_schema {
+            Some(schema) => scalar.specified_by_url(schema_url(schema)),
+            None => scalar,
+        }
     }
+}
+
+/// A JSON Schema as a URL, the one thing a GraphQL schema can say about a
+/// scalar's values. The client generator reads it.
+fn schema_url(schema: &Json) -> String {
+    let escaped = schema.to_string().bytes().fold(String::new(), |mut url, byte| {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' | b',' => url.push(byte.into()),
+            _ => url += &format!("%{byte:02X}"),
+        }
+
+        url
+    });
+
+    format!("data:application/schema+json,{escaped}")
 }
 
 impl InputType {
     fn schema_type(&self) -> InputObject {
-        let fields = self.fields.iter().map(|(name, ty)| InputValue::new(name.clone(), type_ref(ty)));
+        let fields = self.fields.iter().map(TypedName::input);
         described!(fields.fold(InputObject::new(&self.name), InputObject::field), self.description)
     }
 }
 
 impl ObjectType {
     fn schema_type(&self, types: &Arc<Types>) -> Object {
-        let fields = self.fields.iter().map(|(name, ty)| json_field(name, ty, types));
+        let fields = self.fields.iter().map(|field| json_field(field, types));
         described!(fields.fold(Object::new(&self.name), Object::field), self.description)
     }
 }
@@ -241,16 +292,19 @@ impl EnumType {
 }
 
 /// A field read from the JSON behind its object.
-fn json_field(name: &str, ty: &str, types: &Arc<Types>) -> Field {
-    let (key, field_ty, types) = (name.to_owned(), ty.to_owned(), types.clone());
-    Field::new(name, type_ref(ty), move |ctx| {
+fn json_field(field: &TypedName, types: &Arc<Types>) -> Field {
+    let shared = Arc::new((field.clone(), types.clone()));
+    let resolved = Field::new(&field.name, type_ref(&field.ty), move |ctx| {
+        let (field, types) = &*shared;
         let value = ctx.parent_value.try_downcast_ref::<ObjectValue>().and_then(|parent| {
-            let value = parent.0.get(&key).cloned().unwrap_or(Json::Null);
-            types.output(&field_ty, value).map_err(gql_err)
+            let value = parent.0.get(&field.name).cloned().unwrap_or(Json::Null);
+            types.output(&field.ty, value).map_err(gql_err)
         });
 
         FieldFuture::new(async move { value })
-    })
+    });
+
+    described!(resolved, field.description)
 }
 
 /// The JSON behind an [`ObjectType`] value.

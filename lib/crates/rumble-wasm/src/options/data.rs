@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rumble_core::{Builder, Cors, McpConfig, Search, change_feed};
+use rumble_core::{Builder, Cors, McpConfig, RestConfig, Search, change_feed};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -105,7 +105,7 @@ impl Options {
 
         b.http.cors = self.cors;
         b.http.compression = self.compression.unwrap_or(true);
-        b.http.rest = self.rest.and_then(Toggle::options).map(Into::into);
+        b.http.rest = self.rest.and_then(Toggle::options);
         b.http.mcp = self.mcp.and_then(Toggle::options);
 
         b.max_subscription_lifetime = self.max_subscription_lifetime_seconds.and_then(duration);
@@ -249,33 +249,6 @@ impl From<Limits> for rumble_core::Limits {
             connection_init_timeout: limits.connection_init_timeout_ms.map(Duration::from_millis),
             introspection: false,
         }
-    }
-}
-
-/// REST routes next to GraphQL, one per root field.
-#[derive(Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RestConfig {
-    /// Where the routes live (default `/api`).
-    pub base_path: String,
-
-    /// How many levels of relations are returned in full before related
-    /// rows come as their primary key only. `0` (the default, as in SOFA):
-    /// `{ "id": "b1", "author": { "id": "a1" } }`; `1`: the author in full,
-    /// with its own relations as keys.
-    pub relation_depth: usize,
-}
-
-impl Default for RestConfig {
-    fn default() -> Self {
-        let rumble_core::RestConfig { base_path, relation_depth, .. } = Default::default();
-        Self { base_path, relation_depth }
-    }
-}
-
-impl From<RestConfig> for rumble_core::RestConfig {
-    fn from(RestConfig { base_path, relation_depth }: RestConfig) -> Self {
-        Self { base_path, relation_depth, webhooks: None }
     }
 }
 

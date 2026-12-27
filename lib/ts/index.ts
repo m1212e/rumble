@@ -66,6 +66,8 @@ export type { RumbleOptions } from "./options";
 
 export { postgresPubSub, redisPubSub } from "./pubsub";
 
+export { emailAddress, personName, phoneNumber, scalar } from "./scalar";
+
 export { WEBSOCKET_PROTOCOL } from "./transport";
 
 // what `r` is made of has to be public: TypeScript names it in the declaration
@@ -73,6 +75,7 @@ export { WEBSOCKET_PROTOCOL } from "./transport";
 export type * from "./types/abilities";
 export type * from "./types/fields";
 export type * from "./types/graphql";
+export type * from "./types/jsonSchema";
 export type * from "./types/schema";
 
 // the errors the engine throws are the ones apps catch
@@ -288,7 +291,6 @@ export async function rumble<
       })) as AddSubscriptionField<App>,
 
     ...({
-      scalar: (name: string, config: unknown) => setup.scalar(name, config),
       enumType: (name: string, config: unknown) => setup.enumType(name, config),
       inputType: (name: string, config: unknown) =>
         setup.inputType(name, config),

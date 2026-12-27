@@ -1,6 +1,6 @@
 //! The endpoint as an OAuth 2.1 protected resource (RFC 9728).
 
-use serde_json::json;
+use serde::Serialize;
 
 use crate::Engine;
 use crate::http::url::{origin, path};
@@ -29,6 +29,20 @@ pub struct McpOAuth {
     pub resource_name: Option<String>,
 }
 
+/// The protected resource metadata document.
+#[derive(Serialize)]
+struct Metadata<'a> {
+    resource: &'a str,
+    authorization_servers: &'a [String],
+    bearer_methods_supported: [&'a str; 1],
+
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    scopes_supported: &'a [String],
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_name: Option<&'a str>,
+}
+
 impl McpOAuth {
     /// Where the metadata is served: the well-known prefix before the
     /// resource's path (`/.well-known/oauth-protected-resource/mcp`).
@@ -45,24 +59,17 @@ impl McpOAuth {
         ("www-authenticate".into(), format!("Bearer resource_metadata=\"{}\"", self.metadata_url()))
     }
 
-    /// The protected resource metadata document.
     fn metadata(&self) -> HttpResponse {
-        let mut doc = json!({
-            "resource": self.resource,
-            "authorization_servers": self.authorization_servers,
-            "bearer_methods_supported": ["header"],
-        });
-
-        if !self.scopes_supported.is_empty() {
-            doc["scopes_supported"] = json!(self.scopes_supported);
-        }
-
-        if let Some(name) = &self.resource_name {
-            doc["resource_name"] = json!(name);
-        }
+        let metadata = Metadata {
+            resource: &self.resource,
+            authorization_servers: &self.authorization_servers,
+            bearer_methods_supported: ["header"],
+            scopes_supported: &self.scopes_supported,
+            resource_name: self.resource_name.as_deref(),
+        };
 
         // any client may read it, browsers included
-        HttpResponse::new(200, "application/json", doc.to_string())
+        HttpResponse::new(200, "application/json", serde_json::to_vec(&metadata).expect("metadata is plain JSON"))
             .with_header("cache-control", "max-age=3600")
             .with_header("access-control-allow-origin", "*")
     }

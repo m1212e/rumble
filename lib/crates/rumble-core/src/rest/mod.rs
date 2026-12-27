@@ -25,7 +25,7 @@ mod routes;
 mod schema;
 
 use async_graphql::parser::types::OperationType;
-use async_graphql::registry::{MetaType, Registry};
+use async_graphql::registry::MetaType;
 use async_graphql::{Request, Variables};
 use serde_json::{Map, Value as Json, json};
 
@@ -36,11 +36,16 @@ use crate::session::Refresh;
 use crate::webhook::WebhookConfig;
 use crate::{Engine, ErrorCode, ui};
 
-pub(crate) use routes::{Hide, Keys, Route, View, keys, named, routes};
+pub(crate) use routes::{Hide, Keys, Route, ScalarSchemas, View, keys, named, routes};
 pub(crate) use schema::{named_schemas, type_schema};
 
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct RestConfig {
     /// Where the routes live (default `/api`).
     pub base_path: String,
@@ -52,6 +57,7 @@ pub struct RestConfig {
     pub relation_depth: usize,
 
     /// Subscriptions delivered to webhooks (`{base}/webhook`).
+    #[cfg_attr(feature = "typescript", serde(skip))]
     pub webhooks: Option<WebhookConfig>,
 }
 
@@ -124,7 +130,13 @@ impl Engine {
 
     /// What the REST routes show of the schema.
     pub(crate) fn rest_view(&self, config: &RestConfig) -> View<'_> {
-        View { registry: self.schema.registry(), keys: &self.keys, relation_depth: config.relation_depth, hide: None }
+        View {
+            registry: self.schema.registry(),
+            scalars: &self.scalar_schemas,
+            keys: &self.keys,
+            relation_depth: config.relation_depth,
+            hide: None,
+        }
     }
 
     pub(crate) fn has_subscriptions(&self) -> bool {
@@ -164,7 +176,7 @@ impl Engine {
         }
 
         let view = self.rest_view(config);
-        let variables = route_variables(view.registry, route, request, path_args)?;
+        let variables = route_variables(view, route, request, path_args)?;
         let query = route.operation(view, &variables);
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let gql = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
@@ -191,7 +203,7 @@ fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
 /// The route's arguments from the query string, the JSON body (not on
 /// GET) and the path.
 fn route_variables(
-    registry: &Registry,
+    view: View<'_>,
     route: &Route,
     request: &HttpRequest,
     path: &[String],
@@ -203,17 +215,13 @@ fn route_variables(
             return Err(unknown(&k));
         };
 
-        let value =
-            arg_value(registry, ty, &v).map_err(|e| HttpResponse::error(400, format!("argument `{k}`: {e}")))?;
+        let value = arg_value(view, ty, &v).map_err(|e| HttpResponse::error(400, format!("argument `{k}`: {e}")))?;
 
         variables.insert(k, value);
     }
 
     if !request.is("GET") && !request.body.is_empty() {
-        let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
-            return Err(HttpResponse::error(400, "send the arguments as a JSON object"));
-        };
-
+        let body: Map<String, Json> = request.json()?;
         if let Some(k) = body.keys().find(|k| route.argument(k).is_none()) {
             return Err(unknown(k));
         }
@@ -228,19 +236,28 @@ fn route_variables(
     Ok(variables)
 }
 
+/// Whether the values with this JSON Schema are all something else than text.
+fn is_not_text(schema: &Json) -> bool {
+    schema["type"].as_str().is_some_and(|ty| ty != "string")
+}
+
 /// Reads a query string argument as the GraphQL type `ty` expects.
-fn arg_value(registry: &Registry, ty: &str, raw: &str) -> Result<Json, String> {
+fn arg_value(view: View<'_>, ty: &str, raw: &str) -> Result<Json, String> {
     let list = ty.starts_with('[');
     let parse_json = || serde_json::from_str::<Json>(raw).map_err(|e| format!("not valid JSON: {e}"));
     if list {
         return parse_json();
     }
 
-    match (named(ty), registry.types.get(named(ty))) {
+    match (named(ty), view.registry.types.get(named(ty))) {
         ("Int", _) => raw.parse::<i64>().map(Json::from).map_err(|_| "not an integer".into()),
         ("Float", _) => raw.parse::<f64>().map(Json::from).map_err(|_| "not a number".into()),
         ("Boolean", _) => raw.parse::<bool>().map(Json::from).map_err(|_| "not true or false".into()),
         ("JSON", _) | (_, Some(MetaType::InputObject { .. })) => parse_json(),
+        // the scalar itself refuses a value that is no JSON
+        (name, _) if view.scalars.get(name).is_some_and(is_not_text) => {
+            Ok(parse_json().unwrap_or_else(|_| Json::String(raw.to_string())))
+        }
         _ => Ok(Json::String(raw.to_string())),
     }
 }

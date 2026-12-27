@@ -16,6 +16,7 @@ use std::sync::Arc;
 use async_graphql::parser::types::OperationType;
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
+use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 
 use self::compression::compress;
@@ -73,6 +74,11 @@ impl HttpRequest {
     /// Whether the client named this media type in its `accept` header.
     pub(crate) fn accepts(&self, media_type: &str) -> bool {
         self.header("accept").is_some_and(|accept| accept.contains(media_type))
+    }
+
+    /// The JSON body, or the answer to one that can't be read.
+    pub(crate) fn json<T: DeserializeOwned>(&self) -> Result<T, HttpResponse> {
+        serde_json::from_slice(&self.body).map_err(|e| HttpResponse::error(400, format!("invalid request body: {e}")))
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -323,7 +329,7 @@ fn body_request(request: &HttpRequest) -> Result<async_graphql::Request, HttpRes
         return Err(HttpResponse::error(415, "send the request as application/json"));
     }
 
-    serde_json::from_slice(&request.body).map_err(|e| HttpResponse::error(400, format!("invalid request body: {e}")))
+    request.json()
 }
 
 /// Requests that never ran (syntax or validation errors) are 400 in the

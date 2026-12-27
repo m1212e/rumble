@@ -18,6 +18,7 @@ import type {
   DrizzleColumn,
 } from "#wasm";
 import { RumbleError } from "./error";
+import { scalarOf } from "./scalar";
 
 /**
  * Turns a drizzle column into its SQL type as text, like `varchar` or `text[]`,
@@ -53,11 +54,13 @@ function fieldsOf(table: any): CatalogField[] {
 
   return Object.entries<any>(getColumns(table)).map(([name, c]) => {
     const primaryKey = c.primary || keys.includes(c.name);
+    const scalar = scalarOf(c);
 
     return {
       name,
       column: c.name !== name ? c.name : undefined,
       ...columnType(c),
+      scalar: typeof scalar === "object" ? scalar.name : scalar,
       nullable: !c.notNull,
       primaryKey,
       // the database fills other serial columns like any default
@@ -133,6 +136,7 @@ export function columnsFromDrizzle(
       normalize: (nodePgCodecs as Record<string, any>)[c.codec]?.normalize,
       fromDriver: mapper(c, "mapFromDriverValue"),
       toDriver: mapper(c, "mapToDriverValue"),
+      scalar: ownScalar(c),
       // like drizzle: `$onUpdate` also fills inserts that have no other default
       onInsert: c.defaultFn ?? (c.default ? undefined : c.onUpdateFn),
       onUpdate: c.onUpdateFn,
@@ -153,4 +157,12 @@ function mapper(column: any, name: "mapFromDriverValue" | "mapToDriverValue") {
   return column[name].isNoop
     ? undefined
     : (value: unknown) => column[name](value);
+}
+
+/**
+ * The scalar of a column, unless it is one rumble has anyway.
+ */
+function ownScalar(column: any): object | undefined {
+  const scalar = scalarOf(column);
+  return typeof scalar === "object" ? scalar : undefined;
 }

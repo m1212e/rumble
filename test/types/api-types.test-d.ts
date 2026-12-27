@@ -37,6 +37,7 @@ import {
   type OtelOptions,
   type RumbleOptions,
   rumble,
+  scalar,
   type ValueOf,
 } from "../../lib/ts";
 import type { DB } from "../db/db";
@@ -72,7 +73,6 @@ export async function apiTypes() {
     | "queryField"
     | "mutationField"
     | "subscriptionField"
-    | "scalar"
     | "enumType"
     | "inputType"
     | "objectType"
@@ -404,22 +404,22 @@ export async function apiTypes() {
     },
   });
 
-  const Money = r.scalar("Money", {
+  const Money = scalar("Money", {
     parse: (v) => BigInt(v as string),
     serialize: (v) => v.toString(),
   });
 
   // @ts-expect-error a bigint is no JSON value: serialize is required
-  r.scalar("BadMoney", { parse: (v) => BigInt(v as string) });
+  scalar("BadMoney", { parse: (v) => BigInt(v as string) });
   // @ts-expect-error nor is a Date
-  r.scalar("When", { parse: (v) => new Date(v as string) });
+  scalar("When", { parse: (v) => new Date(v as string) });
   // JSON values need no serialize
-  r.scalar("Count", { parse: (v) => Number(v) });
-  r.scalar("Pair", { parse: (v) => v as { a: string; b: number[] } });
+  scalar("Count", { parse: (v) => Number(v) });
+  scalar("Pair", { parse: (v) => v as { a: string; b: number[] } });
   // @ts-expect-error a scalar without parse has no type
-  r.scalar("Untyped", {});
+  scalar("Untyped", {});
   // @ts-expect-error nor without a config
-  r.scalar("Untyped");
+  scalar("Untyped");
 
   r.queryField("custom", {
     type: "String",

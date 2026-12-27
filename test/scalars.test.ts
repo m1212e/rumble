@@ -72,16 +72,12 @@ describe("built-in scalars in GraphQL", async () => {
     expect(res.errors[0].message).toMatch(/Invalid email address/);
   });
 
-  test("outputs are normalized and checked", async () => {
-    expect((await run(`{ contact(raw: "X@Y.Z") }`)).data.contact).toBe("x@y.z");
-
+  test("outputs are sent as they are", async () => {
+    expect((await run(`{ contact(raw: "nope") }`)).data.contact).toBe("nope");
     expect((await run(`{ phones }`)).data.phones).toEqual([
-      "+4915123456789",
+      "+49 (151) 234-56789",
       "+4915123456789",
     ]);
-
-    const bad = await run(`{ contact(raw: "nope") }`);
-    expect(bad.errors[0].message).toMatch(/Invalid email address/);
   });
 
   test("the scalars are in the schema", () => {

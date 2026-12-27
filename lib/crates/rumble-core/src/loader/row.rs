@@ -56,9 +56,9 @@ impl Row {
         hkey(&self.key(fields))
     }
 
-    /// The row as a JSON object of its visible columns; hidden columns are
-    /// left out.
-    pub fn to_json(&self, meta: &Meta) -> serde_json::Value {
+    /// The row as a JSON object of its visible columns, the way the API shows
+    /// them; hidden columns are left out.
+    pub fn to_json(&self, meta: &Meta) -> Result<serde_json::Value, Error> {
         let m = meta.model(self.model);
         let mut out = serde_json::Map::new();
         for c in &m.columns {
@@ -66,10 +66,10 @@ impl Row {
                 continue;
             }
 
-            out.insert(c.name.clone(), c.to_json(meta, &self.values[c.index]));
+            out.insert(c.name.clone(), c.to_json(meta, &self.values[c.index])?);
         }
 
-        serde_json::Value::Object(out)
+        Ok(serde_json::Value::Object(out))
     }
 }
 

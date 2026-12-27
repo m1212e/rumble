@@ -1,12 +1,17 @@
-//! A runtime description of the database models.
+//! The database models of a TypeScript app.
 //!
-//! Rust users get their models from `#[derive(toasty::Model)]`; hosts without
-//! Rust structs (the TypeScript package) describe them with a [`Catalog`],
-//! which is turned into the same Toasty app schema at startup.
+//! Rust apps get their models from `#[derive(toasty::Model)]`. A TypeScript app
+//! has no Rust structs: `lib/ts/catalog.ts` describes its Drizzle schema as a
+//! [`Catalog`], which is turned into the same Toasty app schema at startup.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use rumble_core::meta::{EnumMeta, ModelHints, ScalarKind};
+use rumble_core::types::ScalarType;
+use rumble_core::{Builder, Error, Runtime, scalars, sql_bridge};
 use serde::Deserialize;
+use toasty_core::driver::Driver;
 use toasty_core::schema::Name;
 use toasty_core::schema::app::{
     AutoStrategy, BelongsTo, Cardinality, Field, FieldId, FieldName, FieldPrimitive, FieldTy, ForeignKey,
@@ -17,12 +22,13 @@ use toasty_core::stmt;
 
 mod resolve;
 
-use crate::Error;
-use crate::meta::{ColumnHints, EnumMeta, ScalarKind};
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct Catalog {
     pub models: Vec<CatalogModel>,
+
+    /// The host's own scalars that columns have, by name.
+    #[serde(skip)]
+    pub scalars: HashMap<String, ScalarType>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -40,8 +46,8 @@ pub struct CatalogModel {
     pub fields: Vec<CatalogField>,
 
     /// Relations to other models, for hosts that only know which columns they
-    /// join: [`Catalog::from_json`] and [`Catalog::build`] turn them into
-    /// `belongsTo`, `hasMany` and `hasOne` fields.
+    /// join: [`Catalog::resolved`] turns them into `belongsTo`, `hasMany` and
+    /// `hasOne` fields.
     #[serde(default)]
     pub relations: Vec<CatalogRelation>,
 }
@@ -79,6 +85,11 @@ pub struct CatalogField {
     /// A database enum; `type` names the enum type in the database.
     #[serde(default, rename = "enum")]
     pub enum_: Option<CatalogEnum>,
+
+    /// The scalar the API shows for the column, a built-in or one of
+    /// [`Catalog::scalars`]; the one of its type without.
+    #[serde(default)]
+    pub scalar: Option<String>,
 
     #[serde(default)]
     pub nullable: bool,
@@ -153,7 +164,11 @@ impl Names {
         self.fields
             .get(&(model, name.to_string()))
             .copied()
-            .ok_or_else(|| Error::new(format!("unknown field `{name}` on model {}", model.0)))
+            .ok_or_else(|| Error::new(format!("unknown field `{name}` on `{}`", self.model_name(model))))
+    }
+
+    fn model_name(&self, id: ModelId) -> &str {
+        self.models.iter().find(|(_, model)| **model == id).map_or("", |(name, _)| name)
     }
 }
 
@@ -221,25 +236,37 @@ fn default_storage(ty: &stmt::Type) -> db::Type {
 
 impl Catalog {
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let catalog: Self = serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))?;
-        catalog.resolved()
+        serde_json::from_str(json).map_err(|e| Error::new(format!("invalid catalog: {e}")))
     }
 
-    /// With `relations` turned into fields and every enum named. Leaves a
-    /// catalog alone that already is.
-    fn resolved(mut self) -> Result<Self, Error> {
+    /// With `relations` turned into fields and every enum named, as
+    /// [`Catalog::build`] needs it.
+    pub fn resolved(mut self) -> Result<Self, Error> {
         resolve::enum_names(&mut self)?;
         resolve::relations(&mut self)?;
         Ok(self)
     }
 
-    /// Builds the Toasty models, the host name of each and what the Toasty
-    /// types do not tell about the columns.
-    pub fn build(&self) -> Result<(ModelSet, HashMap<ModelId, String>, ColumnHints), Error> {
-        // one made in Rust instead of by `from_json` still has its relations
+    /// Connects through `driver` to the models.
+    pub async fn connect(&self, driver: impl Driver, runtime: Runtime) -> Result<Builder, Error> {
+        let (models, hints) = self.build()?;
+        let mut db = toasty::Db::builder();
+        db.models(models)
+            .pool_health_check_interval(None)
+            .pool_wait_timeout(None)
+            .pool_create_timeout(None)
+            // the driver caps it (`Driver::max_connections`)
+            .max_pool_size(64);
+
+        let db = db.build(sql_bridge::Bridge(driver)).await?;
+        Builder::with_hints(db, &hints, runtime)
+    }
+
+    /// Builds the Toasty models, and what their schema does not say about them.
+    pub fn build(&self) -> Result<(ModelSet, ModelHints), Error> {
         let catalog = self.clone().resolved()?;
         let names = Names::of(&catalog);
-        let mut hints = ColumnHints { host_names: true, ..Default::default() };
+        let mut hints = ModelHints { host_names: true, ..Default::default() };
         let mut models = catalog
             .models
             .iter()
@@ -254,13 +281,36 @@ impl Catalog {
             set.add(model);
         }
 
-        let names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
-        Ok((set, names, hints))
+        hints.scalars = catalog.column_scalars()?;
+        hints.names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
+        Ok((set, hints))
+    }
+
+    /// The scalar per (model, field index).
+    fn column_scalars(&self) -> Result<HashMap<(ModelId, usize), Arc<ScalarType>>, Error> {
+        let known: HashMap<String, Arc<ScalarType>> = scalars::built_in()
+            .chain(self.scalars.values().cloned())
+            .map(|scalar| (scalar.name.clone(), Arc::new(scalar)))
+            .collect();
+
+        let mut found = HashMap::new();
+        for (i, model) in self.models.iter().enumerate() {
+            for (index, field) in model.fields.iter().enumerate() {
+                let Some(name) = &field.scalar else { continue };
+                let scalar = known.get(name).ok_or_else(|| {
+                    Error::new(format!("{}.{}: there is no scalar called `{name}`", model.name, field.name))
+                })?;
+
+                found.insert((ModelId(i), index), scalar.clone());
+            }
+        }
+
+        Ok(found)
     }
 }
 
 impl CatalogModel {
-    fn build(&self, id: ModelId, names: &Names, hints: &mut ColumnHints) -> Result<Model, Error> {
+    fn build(&self, id: ModelId, names: &Names, hints: &mut ModelHints) -> Result<Model, Error> {
         let fields = self
             .fields
             .iter()
@@ -270,7 +320,7 @@ impl CatalogModel {
 
         let primary_key: Vec<FieldId> = fields.iter().filter(|f| f.primary_key).map(|f| f.id).collect();
         if primary_key.is_empty() {
-            return Err(Error::new(format!("table \"{}\" has no primary key", self.name)));
+            return Err(Error::new(format!("table \"{}\" has no primary key", self.table)));
         }
 
         let foreign_keys = fields.iter().filter_map(|field| match &field.ty {
@@ -285,12 +335,12 @@ impl CatalogModel {
             indices: indices(id, primary_key.clone(), foreign_keys.collect()),
             primary_key: PrimaryKey { fields: primary_key, index: IndexId { model: id, index: 0 } },
             fields,
-            table_name: crate::sql_bridge::table_name(self.schema.as_deref(), &self.table),
+            table_name: sql_bridge::table_name(self.schema.as_deref(), &self.table),
             version_field: None,
         }))
     }
 
-    fn field(&self, id: FieldId, field: &CatalogField, names: &Names, hints: &mut ColumnHints) -> Result<Field, Error> {
+    fn field(&self, id: FieldId, field: &CatalogField, names: &Names, hints: &mut ModelHints) -> Result<Field, Error> {
         let ty = if let Some(relation) = &field.belongs_to {
             belongs_to(id.model, relation, names)?
         } else if let Some(relation) = &field.has_many {
@@ -318,7 +368,7 @@ impl CatalogModel {
     }
 
     /// The type of a plain column. Its GraphQL kind goes into `hints`.
-    fn column(&self, id: FieldId, field: &CatalogField, hints: &mut ColumnHints) -> Result<FieldPrimitive, Error> {
+    fn column(&self, id: FieldId, field: &CatalogField, hints: &mut ModelHints) -> Result<FieldPrimitive, Error> {
         let ty = field.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", field.name)))?;
         let dimensions = ty.matches("[]").count();
         if dimensions > 1 {
@@ -326,7 +376,7 @@ impl CatalogModel {
             return Err(Error::new(format!("column \"{column}\" has {dimensions} dimensions; only one is supported")));
         }
 
-        let enum_kind = field.enum_.as_ref().map(|e| ScalarKind::Enum(hints.enum_index(e)));
+        let enum_kind = field.enum_.as_ref().map(|e| ScalarKind::Enum(enum_index(&mut hints.enums, e)));
         let (ty, storage_ty, kind) = column_type(ty, enum_kind)
             .map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
 
@@ -335,16 +385,14 @@ impl CatalogModel {
     }
 }
 
-impl ColumnHints {
-    /// The index of the enum, registered on first use.
-    fn enum_index(&mut self, e: &CatalogEnum) -> usize {
-        if let Some(i) = self.enums.iter().position(|x| x.name == e.name) {
-            return i;
-        }
-
-        self.enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone(), stored: vec![] });
-        self.enums.len() - 1
+/// The index of the enum in `enums`, added on first use.
+fn enum_index(enums: &mut Vec<EnumMeta>, e: &CatalogEnum) -> usize {
+    if let Some(i) = enums.iter().position(|x| x.name == e.name) {
+        return i;
     }
+
+    enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone(), stored: vec![] });
+    enums.len() - 1
 }
 
 fn belongs_to(model: ModelId, bt: &CatalogBelongsTo, names: &Names) -> Result<FieldTy, Error> {

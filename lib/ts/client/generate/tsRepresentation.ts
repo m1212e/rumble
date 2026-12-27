@@ -11,6 +11,7 @@ import {
   isListType,
   isRequiredArgument,
 } from "graphql";
+import type { JsonSchema } from "../../types/jsonSchema";
 
 /**
  * The TypeScript types of the scalars' values. Dates are `Date`s on the
@@ -38,7 +39,7 @@ const SCALARS: Record<string, string> = {
  */
 export function makeTSRepresentation(type: unknown): string {
   if (type instanceof GraphQLScalarType) {
-    return SCALARS[type.name] ?? "unknown";
+    return SCALARS[type.name] ?? typeOfJson(jsonSchemaOf(type));
   }
 
   if (type instanceof GraphQLEnumType) {
@@ -66,6 +67,41 @@ export function makeTSRepresentation(type: unknown): string {
   }
 
   throw new Error(`Unknown model type: ${type}`);
+}
+
+const JSON_SCHEMA_URL = "data:application/schema+json,";
+
+/**
+ * What a scalar's values look like. rumble writes it into the URL that
+ * specifies the scalar; other URLs lead to documentation.
+ */
+function jsonSchemaOf({ specifiedByURL: url }: GraphQLScalarType): JsonSchema {
+  return url?.startsWith(JSON_SCHEMA_URL)
+    ? JSON.parse(decodeURIComponent(url.slice(JSON_SCHEMA_URL.length)))
+    : {};
+}
+
+/**
+ * The TypeScript type of what a JSON Schema describes. Objects are `unknown`:
+ * the client takes an object type for one whose fields are selected.
+ */
+function typeOfJson({ type, enum: values, items = {} }: JsonSchema): string {
+  if (Array.isArray(values)) {
+    return values.map((value) => JSON.stringify(value)).join(" | ");
+  }
+
+  switch (type) {
+    case "string":
+    case "boolean":
+    case "number":
+      return type;
+    case "integer":
+      return "number";
+    case "array":
+      return `(${typeOfJson(items as JsonSchema)})[]`;
+    default:
+      return "unknown";
+  }
 }
 
 function argsOf(args: readonly GraphQLArgument[]) {

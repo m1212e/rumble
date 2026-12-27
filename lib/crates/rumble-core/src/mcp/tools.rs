@@ -97,7 +97,7 @@ fn input_schema(view: View<'_>, route: &Route) -> Map<String, Json> {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for (name, ty) in &route.args {
-        properties.insert(name.clone(), type_schema(view.registry, ty, &mut used));
+        properties.insert(name.clone(), type_schema(view, ty, &mut used));
 
         if ty.ends_with('!') {
             required.push(name);

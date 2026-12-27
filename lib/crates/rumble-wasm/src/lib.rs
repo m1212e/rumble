@@ -5,7 +5,8 @@
 //! writes, transports, limits. This crate only connects that to JavaScript:
 //!
 //! - It reads what an app passes (options, filters, callbacks) and hands it to
-//!   the engine ([`setup`], [`options`], [`abilities`], [`filters`]).
+//!   the engine ([`setup`], [`options`], [`abilities`], [`filters`]); the
+//!   Drizzle schema becomes Toasty models ([`catalog`]).
 //! - It gives the engine what a JS runtime has instead of the operating
 //!   system: a database client ([`driver`]), an event loop ([`runtime`]),
 //!   timers and `fetch` ([`host`]), OpenTelemetry and loggers ([`tracing_js`]).
@@ -24,12 +25,14 @@
 
 mod abilities;
 mod call;
+pub mod catalog;
 mod columns;
 mod config;
 mod convert;
 mod driver;
 mod engine;
 mod errors;
+pub mod filter_path;
 mod filters;
 mod grants;
 mod host;
@@ -57,7 +60,7 @@ pub use transport::*;
 
 use wasm_bindgen::prelude::*;
 
-/// The TypeScript types of JSON in the engine's own format: `Catalog`,
-/// `ErrorCode` and `NormalizedAddress` of `rumble_core`.
+/// The TypeScript types of plain JSON: [`catalog::Catalog`], and `ErrorCode`
+/// and `NormalizedAddress` of `rumble_core`.
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = include_str!("types.d.ts");

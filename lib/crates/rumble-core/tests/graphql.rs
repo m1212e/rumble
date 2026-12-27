@@ -5,7 +5,9 @@ mod common;
 
 use std::sync::Arc;
 
-use rumble_core::{Builder, Catalog, CountConfig, Grant, ObjectConfig, QueryConfig, Rule, filter};
+use rumble_core::{Builder, CountConfig, Grant, ObjectConfig, QueryConfig, Rule, filter};
+use rumble_wasm::catalog::Catalog;
+use rumble_wasm::filter_path;
 use toasty_driver_postgresql::PostgreSQL;
 
 const CATALOG: &str = r#"{"models":[
@@ -48,7 +50,7 @@ async fn setup(name: &str) -> rumble_core::Builder {
 
     let driver = PostgreSQL::new(&url).unwrap();
     let catalog = Catalog::from_json(CATALOG).unwrap();
-    Builder::from_catalog(&catalog, driver, common::runtime()).await.unwrap()
+    catalog.connect(driver, common::runtime()).await.unwrap()
 }
 
 fn tokio_postgres_url(url: &str) -> String {
@@ -80,7 +82,7 @@ async fn reads_with_abilities() {
     b.abilities.allow(users, vec!["read".into()]);
 
     let r = b.abilities.allow(posts, vec!["read".into()]);
-    let (p, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+    let (p, _) = filter_path::resolve(b.meta(), posts, &["published"]).unwrap();
     b.abilities.set(
         r,
         Rule::Static(Grant {
@@ -126,7 +128,7 @@ async fn masks_columns_per_row() {
         .set(r, Rule::Static(Grant { columns: Some(vec!["id".into(), "firstName".into()]), ..Default::default() }));
 
     let r = b.abilities.allow(users, vec!["read".into()]);
-    let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
+    let (p, _) = filter_path::resolve(b.meta(), users, &["id"]).unwrap();
     b.abilities.set(
         r,
         Rule::Static(Grant {
@@ -213,7 +215,7 @@ async fn query_subscriptions_follow_changes() {
 
     // a write through the engine reaches the subscription and is forwarded
     let session = rumble.session(Arc::new(()));
-    let (p, _) = filter::path(rumble.meta(), posts, &["id"]).unwrap();
+    let (p, _) = filter_path::resolve(rumble.meta(), posts, &["id"]).unwrap();
     let mut set = serde_json::Map::new();
     set.insert("title".into(), "changed".into());
 
@@ -542,7 +544,6 @@ async fn reports_spans() {
         name: "boom".into(),
         output: rumble_core::Output::Type("String".into()),
         args: vec![],
-        arg_descriptions: vec![],
         description: None,
         resolve: Arc::new(|_| Box::pin(async { Err(rumble_core::Error::internal("disk on fire")) })),
         mcp: false,
@@ -790,7 +791,7 @@ async fn equal_query_subscriptions_share_runs() {
     let users = b.model("users").unwrap();
     // each caller sees its own user: the context decides the filter
     let r = b.abilities.allow(users, vec!["read".into()]);
-    let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
+    let (p, _) = filter_path::resolve(b.meta(), users, &["id"]).unwrap();
     b.abilities.set(
         r,
         Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
@@ -920,7 +921,7 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
     b.abilities.allow(posts, vec!["read".into()]);
 
     // u1 may change the title of its own posts, and nothing else
-    let (owner, _) = filter::path(b.meta(), posts, &["ownerId"]).unwrap();
+    let (owner, _) = filter_path::resolve(b.meta(), posts, &["ownerId"]).unwrap();
     let own = filter::compare(owner, filter::Op::Eq, toasty_core::stmt::Value::String("u1".into()));
     let r = b.abilities.allow(posts, vec!["update".into()]);
     b.abilities.set(
@@ -933,7 +934,7 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
     );
 
     // and may hand over drafts' published flag only on its unpublished posts
-    let (published, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+    let (published, _) = filter_path::resolve(b.meta(), posts, &["published"]).unwrap();
     let draft = filter::and(vec![
         own.clone(),
         filter::compare(published, filter::Op::Eq, toasty_core::stmt::Value::Bool(false)),
@@ -954,7 +955,7 @@ async fn updates_set_only_granted_columns_and_stay_in_scope() {
 
     let rumble = b.finish().unwrap();
     let s = rumble.session(Arc::new(()));
-    let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
+    let (id, _) = filter_path::resolve(s.meta(), posts, &["id"]).unwrap();
     let by_id = |v: &str| filter::compare(id.clone(), filter::Op::Eq, toasty_core::stmt::Value::String(v.into()));
     let set = |pairs: &[(&str, serde_json::Value)]| {
         pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<serde_json::Map<_, _>>()
@@ -1054,7 +1055,7 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
     // everybody reads published posts; an admin (looked up elsewhere, e.g.
     // in another service) reads all of them
     static ADMIN: AtomicBool = AtomicBool::new(false);
-    let (published, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+    let (published, _) = filter_path::resolve(b.meta(), posts, &["published"]).unwrap();
     let r = b.abilities.allow(posts, vec!["read".into()]);
     b.abilities.set(
         r,
@@ -1145,7 +1146,7 @@ async fn own_posts(name: &str, atomic: bool) -> (rumble_core::Engine, toasty_cor
     b.abilities.allow(users, vec!["read".into()]);
     b.abilities.allow(posts, vec!["read".into()]);
 
-    let (owner, _) = filter::path(b.meta(), posts, &["ownerId"]).unwrap();
+    let (owner, _) = filter_path::resolve(b.meta(), posts, &["ownerId"]).unwrap();
     let own = filter::compare(owner, filter::Op::Eq, toasty_core::stmt::Value::String("u1".into()));
     let r = b.abilities.allow(posts, vec!["create".into(), "update".into()]);
     b.abilities.set(r, Rule::Static(Grant { filter: Some(own), ..Default::default() }));
@@ -1194,7 +1195,7 @@ async fn concurrent_writes_in_one_transaction_are_undone_alone() {
 async fn refused_writes_are_undone_without_transactions() {
     let (rumble, posts) = own_posts("no_tx_writes", false).await;
     let s = rumble.session(Arc::new(()));
-    let (id, _) = filter::path(s.meta(), posts, &["id"]).unwrap();
+    let (id, _) = filter_path::resolve(s.meta(), posts, &["id"]).unwrap();
     let refused = row(&[("id", "n2".into()), ("published", true.into()), ("ownerId", "u2".into())]);
     assert!(s.insert(posts, &[refused], "create").await.is_err());
     assert!(post_owner(&rumble, "n2").await.is_null());

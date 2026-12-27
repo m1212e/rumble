@@ -63,6 +63,17 @@ fn data() -> &'static HashMap<String, Country> {
     })
 }
 
+/// An address as it arrives.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", expecting = "an address object")]
+struct AddressInput {
+    street_address: Option<String>,
+    locality: Option<String>,
+    region: Option<String>,
+    postal_code: Option<String>,
+    country_code: Option<String>,
+}
+
 /// A checked address: trimmed, codes upper-cased, the region resolved to its
 /// code where known.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -75,27 +86,21 @@ pub struct NormalizedAddress {
     pub country_code: String,
 }
 
-fn field<'a>(input: &'a Json, name: &str) -> Option<&'a str> {
-    input.get(name).and_then(Json::as_str)
+/// The text without space around its lines or empty ones; `None` if nothing is left.
+fn trimmed(text: Option<String>) -> Option<String> {
+    let text = text?.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    (!text.is_empty()).then_some(text)
 }
 
-fn non_empty(s: String) -> Option<String> {
-    (!s.is_empty()).then_some(s)
-}
-
-fn normalize(input: &Json) -> NormalizedAddress {
-    let country_code = field(input, "countryCode").map(|c| c.trim().to_uppercase()).unwrap_or_default();
-    let region = field(input, "region").map(|r| r.trim().to_string()).and_then(non_empty);
-    let region =
-        region.map(|r| data().get(&country_code).and_then(|c| c.lookup.get(&r.to_uppercase()).cloned()).unwrap_or(r));
+fn normalize(input: AddressInput) -> NormalizedAddress {
+    let country_code = trimmed(input.country_code).unwrap_or_default().to_uppercase();
+    let region_code = |region: &String| data().get(&country_code)?.lookup.get(&region.to_uppercase()).cloned();
 
     NormalizedAddress {
-        street_address: field(input, "streetAddress").and_then(|s| {
-            non_empty(s.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
-        }),
-        locality: field(input, "locality").map(|s| s.trim().to_string()).and_then(non_empty),
-        region,
-        postal_code: field(input, "postalCode").map(|s| s.trim().to_uppercase()).and_then(non_empty),
+        street_address: trimmed(input.street_address),
+        locality: trimmed(input.locality),
+        region: trimmed(input.region).map(|region| region_code(&region).unwrap_or(region)),
+        postal_code: trimmed(input.postal_code).map(|code| code.to_uppercase()),
         country_code,
     }
 }
@@ -166,7 +171,8 @@ fn validate(a: &NormalizedAddress) -> Vec<(&'static str, String)> {
 /// every issue on its field, e.g. "postalCode: postalCode is required for
 /// country DE."
 pub fn parse_address_input(value: &Json) -> Result<NormalizedAddress, Error> {
-    let address = normalize(value);
+    let input = AddressInput::deserialize(value).map_err(|e| Error::new(e.to_string()))?;
+    let address = normalize(input);
     let issues = validate(&address);
     if issues.is_empty() {
         return Ok(address);

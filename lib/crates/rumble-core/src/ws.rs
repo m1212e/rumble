@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Arc;
 
-use async_graphql::{Request, Response};
+use async_graphql::{Request, Response, ServerError};
 use futures_util::future::{pending, select};
 use futures_util::stream::{self, AbortHandle, Abortable, BoxStream, SelectAll};
 use futures_util::{FutureExt, Stream, StreamExt};
-use serde_json::{Value as Json, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::http::never_ran;
 use crate::session::Refresh;
@@ -62,6 +63,36 @@ const INIT_TIMEOUT: u16 = 4408;
 const DUPLICATE_ID: u16 = 4409;
 const REPEATED_INIT: u16 = 4429;
 
+/// What clients send.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientMessage {
+    ConnectionInit {
+        #[serde(default)]
+        payload: Json,
+    },
+    Ping,
+    Pong,
+    Subscribe {
+        id: String,
+        payload: Box<Request>,
+    },
+    Complete {
+        id: String,
+    },
+}
+
+/// What clients get.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ServerMessage<'a> {
+    ConnectionAck,
+    Pong,
+    Next { id: &'a str, payload: &'a Response },
+    Error { id: &'a str, payload: &'a [ServerError] },
+    Complete { id: &'a str },
+}
+
 /// What a connection waits for.
 enum Event {
     Message(String),
@@ -96,16 +127,12 @@ struct Connection<I, F> {
     init_timeout: Option<BoxFuture<()>>,
 }
 
-fn text(message: Json) -> WsOutput {
-    WsOutput::Text(message.to_string())
+fn text(message: ServerMessage<'_>) -> WsOutput {
+    WsOutput::Text(serde_json::to_string(&message).expect("messages are plain JSON"))
 }
 
 fn close(code: u16, reason: impl Into<String>) -> WsOutput {
     WsOutput::Close(code, reason.into())
-}
-
-fn invalid_message() -> WsOutput {
-    close(INVALID_MESSAGE, "Invalid message received")
 }
 
 impl Engine {
@@ -154,7 +181,7 @@ where
                 Event::Result(id, response) => Some(self.result(id, &response)),
                 Event::Done(id) => {
                     self.running.remove(&id);
-                    Some(text(json!({ "type": "complete", "id": id })))
+                    Some(text(ServerMessage::Complete { id: &id }))
                 }
             };
 
@@ -196,25 +223,19 @@ where
             return Some(close(TOO_BIG, "Message too big"));
         }
 
-        let Ok(mut message) = serde_json::from_str::<Json>(message) else {
-            return Some(invalid_message());
-        };
-
-        let payload = message.get_mut("payload").map(Json::take);
-        let id = message.get("id").and_then(Json::as_str);
-        match message.get("type").and_then(Json::as_str) {
-            Some("connection_init") => Some(self.init(payload.unwrap_or(Json::Null)).await),
-            Some("ping") => Some(text(json!({ "type": "pong" }))),
-            Some("pong") => None,
-            Some("subscribe") => self.subscribe(id, payload),
-            Some("complete") => {
-                if let Some(operation) = id.and_then(|id| self.running.remove(id)) {
+        match serde_json::from_str(message) {
+            Ok(ClientMessage::ConnectionInit { payload }) => Some(self.init(payload).await),
+            Ok(ClientMessage::Ping) => Some(text(ServerMessage::Pong)),
+            Ok(ClientMessage::Pong) => None,
+            Ok(ClientMessage::Subscribe { id, payload }) => self.subscribe(id, *payload),
+            Ok(ClientMessage::Complete { id }) => {
+                if let Some(operation) = self.running.remove(&id) {
                     operation.abort();
                 }
 
                 None
             }
-            _ => Some(invalid_message()),
+            Err(_) => Some(close(INVALID_MESSAGE, "Invalid message received")),
         }
     }
 
@@ -228,7 +249,7 @@ where
         match (self.context)(params).await {
             Ok(ctx) => {
                 self.ctx = Some(ctx);
-                text(json!({ "type": "connection_ack" }))
+                text(ServerMessage::ConnectionAck)
             }
             Err(e) => match self.engine.context_failure(&e) {
                 // the server's fault, not the client's
@@ -239,23 +260,18 @@ where
     }
 
     /// Starts an operation; an answer only when it can't.
-    fn subscribe(&mut self, id: Option<&str>, payload: Option<Json>) -> Option<WsOutput> {
+    fn subscribe(&mut self, id: String, request: Request) -> Option<WsOutput> {
         let Some(ctx) = self.ctx.clone() else {
             return Some(close(UNAUTHORIZED, "Unauthorized"));
         };
 
-        let request = payload.and_then(|payload| serde_json::from_value::<Request>(payload).ok());
-        let (Some(id), Some(request)) = (id, request) else {
-            return Some(invalid_message());
-        };
-
-        if self.running.contains_key(id) {
+        if self.running.contains_key(&id) {
             return Some(close(DUPLICATE_ID, format!("Subscriber for {id} already exists")));
         }
 
         if self.running.len() >= MAX_OPERATIONS {
             let message = format!("a connection runs at most {MAX_OPERATIONS} operations at once");
-            return Some(text(json!({ "type": "error", "id": id, "payload": [{ "message": message }] })));
+            return Some(text(ServerMessage::Error { id: &id, payload: &[ServerError::new(message, None)] }));
         }
 
         let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
@@ -263,7 +279,6 @@ where
         let session = self.engine.session_refreshing(ctx, "websocket", refresh);
         let results = self.engine.execute_stream(session, request);
 
-        let id = id.to_owned();
         let (result_id, done) = (id.clone(), Event::Done(id.clone()));
         let events =
             results.map(move |response| Event::Result(result_id.clone(), response)).chain(stream::once(async { done }));
@@ -280,13 +295,13 @@ where
     /// `error`; errors of one that runs are part of its results.
     fn result(&mut self, id: String, response: &Response) -> WsOutput {
         if !never_ran(response) {
-            return text(json!({ "type": "next", "id": id, "payload": response }));
+            return text(ServerMessage::Next { id: &id, payload: response });
         }
 
         if let Some(operation) = self.running.remove(&id) {
             operation.abort();
         }
 
-        text(json!({ "type": "error", "id": id, "payload": response.errors }))
+        text(ServerMessage::Error { id: &id, payload: &response.errors })
     }
 }

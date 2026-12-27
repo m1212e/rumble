@@ -1,18 +1,13 @@
-//! Building Toasty filter expressions from names at runtime.
-//!
-//! This is the untyped twin of `Model::fields()`: Rust users write
-//! `Post::fields().author_id().eq(1)` and convert it with `.into()`, hosts
-//! without Rust structs build the identical `stmt::Expr` through these calls.
-
-mod embedded;
+//! Filters: building Toasty expressions, and fitting them to what Toasty can
+//! run.
 
 use toasty_core::Schema;
 use toasty_core::schema::app::ModelId;
 use toasty_core::schema::mapping;
+use toasty_core::stmt::visit::{self, Visit};
 use toasty_core::stmt::visit_mut::{self, VisitMut};
 use toasty_core::stmt::{self, Expr, ExprColumn, ExprReference, Path, PathRoot, Query, Value};
 
-pub(crate) use self::embedded::{by_column, constant};
 use crate::plan::{Part, column_in};
 use crate::{Error, meta::Meta};
 
@@ -73,6 +68,79 @@ pub(crate) fn steps(e: &Expr) -> Option<(usize, Vec<usize>)> {
 pub(crate) fn projected_steps(p: &stmt::ExprProject) -> Option<(usize, Vec<usize>)> {
     let Expr::Reference(ExprReference::Field { nesting, index }) = p.base.as_ref() else { return None };
     Some((*nesting, [&[*index], p.projection.as_slice()].concat()))
+}
+
+/// [`steps`], which may lead into the data of a variant: that is
+/// `[1 + variant, field]` of its enum.
+pub(crate) fn value_steps(e: &Expr) -> Option<(usize, Vec<usize>)> {
+    let Expr::Project(p) = e else { return steps(e) };
+    let Expr::Variant(v) = p.base.as_ref() else { return steps(e) };
+    let (nesting, to_enum) = value_steps(&v.base)?;
+    Some((nesting, [&to_enum[..], &[1 + v.variant.index], p.projection.as_slice()].concat()))
+}
+
+/// The type of an enum with data that a filter of `model` compares as a whole.
+/// Toasty 0.12 gets that wrong: `contact != Contact::None` holds for every row.
+pub(crate) fn whole_enum(meta: &Meta, model: ModelId, filter: &Expr) -> Option<String> {
+    let mut search = WholeEnum { meta, models: vec![Some(model)], found: None };
+    search.visit_expr(filter);
+    search.found
+}
+
+struct WholeEnum<'a> {
+    meta: &'a Meta,
+
+    /// The models of the queries around an expression, innermost last.
+    models: Vec<Option<ModelId>>,
+
+    found: Option<String>,
+}
+
+impl WholeEnum<'_> {
+    fn check(&mut self, compared: &Expr) {
+        self.found = self.found.take().or_else(|| self.enum_at(compared));
+    }
+
+    fn enum_at(&self, e: &Expr) -> Option<String> {
+        let (nesting, steps) = value_steps(e)?;
+        let model = self.models[self.models.len().checked_sub(nesting + 1)?]?;
+        let (relations, column) = self.meta.split_path(model, &steps);
+        let owner = relations.last().map_or(model, |r| r.target);
+        let (index, inside) = column.split_first()?;
+        let column = self.meta.model(owner).column_by_index(*index)?;
+        self.meta.enum_with_data(column, inside).map(Into::into)
+    }
+}
+
+impl Visit for WholeEnum<'_> {
+    fn visit_stmt_query(&mut self, query: &Query) {
+        self.models.push(query.body.as_select().and_then(|s| s.source.model_id()));
+        visit::visit_stmt_query(self, query);
+        self.models.pop();
+    }
+
+    fn visit_expr_binary_op(&mut self, e: &stmt::ExprBinaryOp) {
+        self.check(&e.lhs);
+        self.check(&e.rhs);
+        visit::visit_expr_binary_op(self, e);
+    }
+
+    fn visit_expr_in_list(&mut self, e: &stmt::ExprInList) {
+        self.check(&e.expr);
+        visit::visit_expr_in_list(self, e);
+    }
+}
+
+/// The value of an expression without columns. Embedded values come as
+/// records of expressions: `Email("a@b.c")` is `["a@b.c"]`.
+pub(crate) fn constant(e: &Expr) -> Option<Value> {
+    let values = |items: &[Expr]| items.iter().map(constant).collect::<Option<Vec<_>>>();
+    match e {
+        Expr::Value(value) => Some(value.clone()),
+        Expr::Record(record) => values(&record.fields).map(|v| Value::Record(stmt::ValueRecord::from_vec(v))),
+        Expr::List(list) => values(&list.items).map(Value::List),
+        _ => None,
+    }
 }
 
 struct Fitting<'a> {
@@ -267,88 +335,6 @@ fn optional(field: &mapping::Field, steps: &[usize]) -> Option<Optional> {
         (mapping::Field::Struct(s), [step, inside @ ..]) => optional(s.fields.get(*step)?, inside),
         _ => None,
     }
-}
-
-/// The end of a path: the model it lands on and, for a column, its type.
-#[derive(Debug, Clone)]
-pub struct Target {
-    pub model: ModelId,
-    pub column: Option<stmt::Type>,
-
-    /// The path ends on a has-many relation.
-    pub many: bool,
-
-    /// The path's last field, seen from the model that has it.
-    pub leaf: Path,
-
-    /// The relations the path leads through.
-    hops: Vec<Hop>,
-}
-
-/// A step over a relation, and which rows count as related.
-#[derive(Debug, Clone)]
-struct Hop {
-    path: Path,
-    target: ModelId,
-    rows: Expr,
-}
-
-impl Target {
-    /// Whether a relation on the way has a filter of its own.
-    pub fn filtered(&self) -> bool {
-        self.hops.iter().any(|h| h.rows != always())
-    }
-
-    /// A related row at the end of the path matches `filter`, which reads
-    /// that row's model (for a column: the model that has it).
-    pub fn reaches(&self, filter: Expr) -> Expr {
-        self.hops
-            .iter()
-            .rev()
-            .fold(filter, |filter, hop| any(hop.path.clone(), hop.target, and(vec![hop.rows.clone(), filter])))
-    }
-
-    /// The column is not null; false where no related row is found. Toasty
-    /// folds null checks over a relation's path to a constant, so this asks
-    /// for the row.
-    pub fn is_not_null(&self) -> Expr {
-        self.reaches(if self.column.is_some() { is_not_null(self.leaf.clone()) } else { always() })
-    }
-}
-
-/// Resolves `["author", "name"]` on `post` to a Toasty path.
-pub fn path(meta: &Meta, model: ModelId, segments: &[&str]) -> Result<(Path, Target), Error> {
-    let mut out: Option<Path> = None;
-    let mut target = Target { model, column: None, many: false, leaf: Path::model(model), hops: vec![] };
-    for (i, segment) in segments.iter().enumerate() {
-        let m = meta.model(target.model);
-        let step = if let Some(c) = m.column(segment) {
-            if i + 1 != segments.len() {
-                return Err(Error::new(format!("`{segment}` on `{}` is a column, it has no fields", m.name)));
-            }
-
-            target.column = Some(c.ty.clone());
-            c.path(target.model)
-        } else if let Some(r) = m.relation(segment) {
-            let step = Path::field(target.model, r.index);
-            target.many = r.many;
-            target.model = r.target;
-            target.hops.push(Hop { path: step.clone(), target: r.target, rows: r.rows() });
-            step
-        } else {
-            return Err(Error::new(format!("unknown field `{segment}` on `{}`", m.name)));
-        };
-
-        match &mut out {
-            None => out = Some(step.clone()),
-            Some(p) => p.chain(&step),
-        }
-
-        target.leaf = step;
-    }
-
-    let path = out.ok_or_else(|| Error::new("empty path"))?;
-    Ok((path, target))
 }
 
 pub fn compare(path: Path, op: Op, value: Value) -> Expr {

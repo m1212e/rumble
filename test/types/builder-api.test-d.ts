@@ -19,10 +19,13 @@
  */
 
 import { expectTypeOf } from "bun:test";
+import { pgTable } from "drizzle-orm/pg-core";
 import {
   type ArgsOf,
+  emailAddress,
   type NormalizedAddress,
   rumble,
+  scalar,
   type ValueOf,
 } from "../../lib/ts";
 import type { DB } from "../db/db";
@@ -555,10 +558,10 @@ export async function builderApi() {
   r.queryField("moodsMutable", { type: [Mood], resolve: () => moodList });
 
   // scalars: parse gives the type, serialize is needed for non-JSON
-  const Cents = r.scalar("Cents", { parse: (v) => Number(v) });
+  const Cents = scalar("Cents", { parse: (v) => Number(v) });
   expectTypeOf<ValueOf<typeof Cents>>().toEqualTypeOf<number>();
 
-  const Money = r.scalar("Money", {
+  const Money = scalar("Money", {
     parse: (v) => BigInt(v as string),
     serialize: (v) => {
       expectTypeOf(v).toEqualTypeOf<bigint>();
@@ -568,22 +571,53 @@ export async function builderApi() {
 
   expectTypeOf<ValueOf<typeof Money>>().toEqualTypeOf<bigint>();
   // @ts-expect-error parse is required
-  r.scalar("NoParse", {});
+  scalar("NoParse", {});
+  scalar("Even", {
+    parse: Number,
+    jsonSchema: { type: "integer", multipleOf: 2 },
+  });
+  // @ts-expect-error no type of JSON
+  scalar("NoType", { parse: Number, jsonSchema: { type: "int" } });
   // @ts-expect-error a config is required
-  r.scalar("NoConfig");
+  scalar("NoConfig");
   // @ts-expect-error a bigint is no JSON value: serialize is required
-  r.scalar("BigNoSerialize", { parse: (v) => BigInt(v as string) });
+  scalar("BigNoSerialize", { parse: (v) => BigInt(v as string) });
   // @ts-expect-error a Date neither
-  r.scalar("DateNoSerialize", { parse: (v) => new Date(v as string) });
+  scalar("DateNoSerialize", { parse: (v) => new Date(v as string) });
 
-  r.scalar("DateSerialized", {
+  scalar("DateSerialized", {
     parse: (v) => new Date(v as string),
     serialize: (v) => v.toISOString(),
   });
 
   // @ts-expect-error a class instance with methods neither
-  r.scalar("MapNoSerialize", { parse: () => new Map<string, number>() });
-  r.scalar("Json", { parse: (v) => v as { a: string; b: number[] } });
+  scalar("MapNoSerialize", { parse: () => new Map<string, number>() });
+  const Pair = scalar("Json", {
+    parse: (v) => v as { a: string; b: number[] },
+  });
+
+  // columns: of text unless told otherwise, numbers have to say which type
+  const Slug = scalar("Slug", { parse: (v) => String(v) as `/${string}` });
+  const table = pgTable("table", {
+    slug: Slug.column().notNull(),
+    short: Slug.column("short_slug", { sqlType: "varchar(9)" }),
+    price: Cents.column({ sqlType: "integer" }).notNull(),
+    email: emailAddress().notNull(),
+  });
+
+  expectTypeOf<typeof table.$inferSelect>().toEqualTypeOf<{
+    slug: `/${string}`;
+    short: `/${string}` | null;
+    price: number;
+    email: string;
+  }>();
+
+  // @ts-expect-error numbers need their SQL type
+  Cents.column();
+  // @ts-expect-error text can't be an integer
+  Slug.column({ sqlType: "integer" });
+  // @ts-expect-error objects have no column
+  Pair.column();
 
   r.queryField("cents", {
     type: Cents,

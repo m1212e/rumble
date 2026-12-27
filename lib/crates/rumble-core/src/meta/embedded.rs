@@ -42,6 +42,33 @@ pub struct VariantMeta {
     pub fields: Vec<ColumnMeta>,
 }
 
+impl Meta {
+    /// The type of the enum with data that is at `steps` in a column, or part
+    /// of the struct there.
+    pub(crate) fn enum_with_data(&self, column: &ColumnMeta, steps: &[usize]) -> Option<&str> {
+        let ScalarKind::Embedded(i) = column.kind else { return None };
+        if column.list {
+            return None;
+        }
+
+        let EmbeddedMeta { name, shape } = &self.embedded[i];
+        match (shape, steps.get(column.wrapped..).unwrap_or_default()) {
+            (EmbeddedShape::Enum { .. }, []) => Some(name),
+            (EmbeddedShape::Struct(fields), []) => fields.iter().find_map(|f| self.enum_with_data(f, &[])),
+            (EmbeddedShape::Struct(fields), [field, inside @ ..]) => {
+                self.enum_with_data(fields.iter().find(|f| f.index == *field)?, inside)
+            }
+            (EmbeddedShape::Enum { variant, variants }, [index, field, inside @ ..]) => {
+                let ScalarKind::Enum(e) = variant.kind else { return None };
+                let stored = self.enums[e].stored.get(index.checked_sub(1)?)?;
+                let fields = &variants.iter().find(|v| v.stored == *stored)?.fields;
+                self.enum_with_data(fields.iter().find(|f| f.index == *field)?, inside)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The field that tells which variant a row has.
 const VARIANT: &str = "variant";
 
@@ -75,26 +102,26 @@ impl EmbeddedMeta {
         std::iter::once(self.name.as_str()).chain(variants.iter().map(|v| v.type_name.as_str())).collect()
     }
 
-    pub(super) fn to_json(&self, meta: &Meta, value: &Value) -> Json {
+    pub(super) fn to_json(&self, meta: &Meta, value: &Value) -> Result<Json, Error> {
         let object = match (&self.shape, value) {
-            (EmbeddedShape::Struct(fields), Value::Record(record)) => object(meta, fields, &record.fields),
+            (EmbeddedShape::Struct(fields), Value::Record(record)) => object(meta, fields, &record.fields)?,
             (EmbeddedShape::Enum { variant, variants }, Value::Record(record)) => {
                 let stored = &record.fields[0];
-                let mut out = Map::from_iter([(VARIANT.to_owned(), variant.to_json(meta, stored))]);
+                let mut out = Map::from_iter([(VARIANT.to_owned(), variant.to_json(meta, stored)?)]);
                 if let Some(v) = variants.iter().find(|v| v.stored == *stored) {
-                    out.insert(v.name.clone(), Json::Object(object(meta, &v.fields, &record.fields[1..])));
+                    out.insert(v.name.clone(), Json::Object(object(meta, &v.fields, &record.fields[1..])?));
                 }
 
                 out
             }
             // a variant without fields
             (EmbeddedShape::Enum { variant, .. }, stored) => {
-                Map::from_iter([(VARIANT.to_owned(), variant.to_json(meta, stored))])
+                Map::from_iter([(VARIANT.to_owned(), variant.to_json(meta, stored)?)])
             }
-            (EmbeddedShape::Struct(_), _) => return Json::Null,
+            (EmbeddedShape::Struct(_), _) => return Ok(Json::Null),
         };
 
-        Json::Object(object)
+        Ok(Json::Object(object))
     }
 
     /// The value from what the planner's SQL returns for it: an array of the
@@ -130,14 +157,14 @@ impl EmbeddedMeta {
     }
 }
 
-fn object(meta: &Meta, fields: &[ColumnMeta], values: &[Value]) -> Map<String, Json> {
-    fields.iter().map(|f| (f.name.clone(), f.to_json(meta, &values[f.index]))).collect()
+fn object(meta: &Meta, fields: &[ColumnMeta], values: &[Value]) -> Result<Map<String, Json>, Error> {
+    fields.iter().map(|f| Ok((f.name.clone(), f.to_json(meta, &values[f.index])?))).collect()
 }
 
 /// Reads the columns of the models, and the embedded types they use.
 pub(super) struct Reader<'a> {
     schema: &'a Schema,
-    hints: &'a ColumnHints,
+    hints: &'a ModelHints,
     pub enums: Vec<EnumMeta>,
     pub embedded: Vec<EmbeddedMeta>,
 
@@ -146,7 +173,7 @@ pub(super) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(schema: &'a Schema, hints: &'a ColumnHints) -> Self {
+    pub fn new(schema: &'a Schema, hints: &'a ModelHints) -> Self {
         Self { schema, hints, enums: hints.enums.clone(), embedded: vec![], kinds: HashMap::new() }
     }
 
@@ -181,10 +208,13 @@ impl<'a> Reader<'a> {
             (_, None) => ScalarKind::from_type(&column.ty),
         };
 
+        let scalar = self.hints.scalars.get(&(field.id.model, field.id.index)).cloned();
+
         Ok(ColumnMeta {
             index: field.id.index,
             name: self.name(field),
             kind,
+            scalar,
             list: matches!(column.ty, Type::List(_)),
             text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
             ty: column.ty.clone(),
@@ -223,6 +253,7 @@ impl<'a> Reader<'a> {
             index: field.id.index,
             name: self.name(field),
             kind,
+            scalar: None,
             list: false,
             text: false,
             ty,
@@ -281,6 +312,7 @@ impl<'a> Reader<'a> {
             index: 0,
             name: VARIANT.into(),
             kind: self.variants(format!("{name}Variant"), e),
+            scalar: None,
             list: false,
             text: false,
             ty: e.discriminant.ty.clone(),

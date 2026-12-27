@@ -1,8 +1,9 @@
 //! What rumble needs to know about each model, read once from the Toasty
 //! app schema. Works the same for `#[derive(Model)]` structs and for models
-//! described at runtime by a [`Catalog`](crate::Catalog).
+//! a host makes at runtime (see [`ModelHints`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use toasty_core::schema::app::{BelongsTo, Field, FieldPrimitive, FieldTy, Has, ModelId, ModelRoot, Schema};
 use toasty_core::stmt::{self, Expr, Path, Type, Value};
@@ -13,6 +14,7 @@ pub use embedded::{EmbeddedMeta, EmbeddedShape, VariantMeta};
 
 use crate::Error;
 use crate::graphql::camel_case;
+use crate::types::{Codec, ScalarType};
 use embedded::Reader;
 
 /// The scalar kinds rumble maps to GraphQL.
@@ -129,6 +131,11 @@ pub struct ColumnMeta {
     pub ty: Type,
     pub kind: ScalarKind,
 
+    /// The host's scalar the API shows instead of `kind`, for every item of a
+    /// list. `parse` makes what the database holds of a client's value, and
+    /// `serialize` what clients get of that.
+    pub scalar: Option<Arc<ScalarType>>,
+
     /// How many newtypes (`struct Email(String)`) are around the value. `ty`
     /// and `kind` are those of the value inside; Toasty has a record of one
     /// field per newtype around it.
@@ -187,21 +194,50 @@ impl ColumnMeta {
         (0..self.wrapped).fold(value, |value, _| Value::Record(stmt::ValueRecord::from_vec(vec![value])))
     }
 
+    /// The name of its GraphQL type, or that of its items.
+    pub(crate) fn type_name<'a>(&'a self, meta: &'a Meta) -> &'a str {
+        match &self.scalar {
+            Some(scalar) => &scalar.name,
+            None => meta.type_name(self.kind),
+        }
+    }
+
     /// The value as JSON, the way the API shows it: JSON documents parsed,
-    /// embedded structs as objects, everything else as is.
-    pub fn to_json(&self, meta: &Meta, value: &Value) -> serde_json::Value {
+    /// embedded structs as objects, the host's scalars serialized, everything
+    /// else as is.
+    pub fn to_json(&self, meta: &Meta, value: &Value) -> Result<serde_json::Value, Error> {
         let value = self.unwrap(value);
         let one = |value: &Value| match self.kind {
-            _ if value.is_null() => serde_json::Value::Null,
+            _ if value.is_null() => Ok(serde_json::Value::Null),
             ScalarKind::Embedded(i) => meta.embedded[i].to_json(meta, value),
-            ScalarKind::Enum(i) => meta.enums[i].to_json(value),
-            kind => crate::value::to_json_as(value, kind),
+            ScalarKind::Enum(i) => Ok(meta.enums[i].to_json(value)),
+            kind => {
+                convert(self.scalar.as_ref().and_then(|s| s.serialize.as_ref()), crate::value::to_json_as(value, kind))
+            }
         };
 
         match value {
             Value::List(items) => items.iter().map(one).collect(),
             value => one(value),
         }
+    }
+
+    /// A client's value as one of this column.
+    pub(crate) fn client_value(&self, meta: &Meta, json: serde_json::Value) -> Result<Value, Error> {
+        Ok(self.wrap(self.client_operand(meta, json)?))
+    }
+
+    /// A client's value to compare what is at [`path`](Self::path) with.
+    pub(crate) fn client_operand(&self, meta: &Meta, json: serde_json::Value) -> Result<Value, Error> {
+        let parse = self.scalar.as_ref().and_then(|s| s.parse.as_ref());
+        let stored = match json {
+            serde_json::Value::Array(items) if self.list => {
+                items.into_iter().map(|item| convert(parse, item)).collect::<Result<_, _>>()?
+            }
+            json => convert(parse, json)?,
+        };
+
+        self.operand(meta, &stored)
     }
 
     /// A JSON value as a value of this column.
@@ -230,6 +266,14 @@ impl ColumnMeta {
         };
 
         Ok(self.wrap(value))
+    }
+}
+
+/// `json` through the codec of a scalar, if it has one. No codec sees nulls.
+fn convert(codec: Option<&Codec>, json: serde_json::Value) -> Result<serde_json::Value, Error> {
+    match codec {
+        Some(codec) if !json.is_null() => codec(json),
+        _ => Ok(json),
     }
 }
 
@@ -290,7 +334,7 @@ impl RelationMeta {
     }
 
     /// [`RelationMeta::filter`], matching every row without one.
-    pub(crate) fn rows(&self) -> Expr {
+    pub fn rows(&self) -> Expr {
         self.filter.clone().unwrap_or_else(crate::filter::always)
     }
 }
@@ -349,11 +393,19 @@ pub struct Meta {
     pub embedded: Vec<EmbeddedMeta>,
 }
 
-/// What the Toasty schema does not say about a column, from a catalog.
+/// What the Toasty schema does not say about the models.
 #[derive(Debug, Clone, Default)]
-pub struct ColumnHints {
+pub struct ModelHints {
+    /// The name each model is addressed by, e.g. `blogPosts`; the model's name
+    /// in camel case without.
+    pub names: HashMap<ModelId, String>,
+
     /// Kind per (model, field index), when it differs from the Toasty type.
     pub kinds: HashMap<(ModelId, usize), ScalarKind>,
+
+    /// The host's scalar per (model, field index), see [`ColumnMeta::scalar`].
+    /// The model is also a newtype, whose scalar all its columns have.
+    pub scalars: HashMap<(ModelId, usize), Arc<ScalarType>>,
 
     /// Whether fields keep their names, as the host chose them. Otherwise
     /// they are names of Rust fields, and become camel case.
@@ -392,14 +444,12 @@ impl ModelMeta {
 }
 
 impl Meta {
-    /// Reads the models of `schema`. `names` overrides the name a model is
-    /// addressed by (a host may keep its own, e.g. `blogPosts`);
-    /// otherwise it is the model's name in camel case.
-    pub fn from_schema(schema: &Schema, names: &HashMap<ModelId, String>, hints: &ColumnHints) -> Result<Self, Error> {
+    /// Reads the models of `schema`.
+    pub fn from_schema(schema: &Schema, hints: &ModelHints) -> Result<Self, Error> {
         let mut reader = Reader::new(schema, hints);
         let mut models = Vec::new();
         for root in schema.models().filter_map(|model| model.as_root()) {
-            let name = names.get(&root.id).cloned().unwrap_or_else(|| camel_case(&root.name.snake_case()));
+            let name = hints.names.get(&root.id).cloned().unwrap_or_else(|| camel_case(&root.name.snake_case()));
             models.push(ModelMeta::read(schema, root, name, &mut reader)?);
         }
 
@@ -478,13 +528,15 @@ impl Meta {
     }
 }
 
-/// Primary and foreign keys of plain string or integer type become `ID`.
+/// Primary and foreign keys of plain string or integer type become `ID`,
+/// whatever scalar they have.
 fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
     let foreign: Vec<usize> = relations.iter().flat_map(|r| r.source_fields.iter().copied()).collect();
     for c in columns {
         let key = c.primary_key || foreign.contains(&c.index);
         if key && !c.list && matches!(c.kind, ScalarKind::String | ScalarKind::Int | ScalarKind::BigInt) {
             c.kind = ScalarKind::Id;
+            c.scalar = None;
         }
     }
 }

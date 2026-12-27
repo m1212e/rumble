@@ -10,7 +10,7 @@ use super::inputs::{filter_field, order_field, order_name, where_name};
 use super::objects::column_type;
 use crate::Error;
 use crate::meta::{ColumnMeta, EmbeddedShape, EnumMeta, Meta, ScalarKind};
-use crate::types::{EnumType, ObjectType, Types};
+use crate::types::{EnumType, ObjectType, TypedName, Types};
 
 /// The embedded types the exposed models use, by their index in
 /// [`Meta::embedded`].
@@ -82,14 +82,14 @@ fn check_free(name: &str, types: &Types, config: &SchemaConfig) -> Result<(), Er
 }
 
 fn object_types(meta: &Meta, index: usize) -> Vec<ObjectType> {
-    let field = |c: &ColumnMeta| (c.name.clone(), column_type(meta, c).to_string());
+    let field = |c: &ColumnMeta| TypedName::new(&c.name, column_type(meta, c).to_string());
     let object = |name: &str, fields| ObjectType { name: name.to_owned(), description: None, fields };
     let embedded = &meta.embedded[index];
 
     match &embedded.shape {
         EmbeddedShape::Struct(fields) => vec![object(&embedded.name, fields.iter().map(field).collect())],
         EmbeddedShape::Enum { variant, variants } => {
-            let data = variants.iter().map(|v| (v.name.clone(), v.type_name.clone()));
+            let data = variants.iter().map(|v| TypedName::new(&v.name, &v.type_name));
             let whole = object(&embedded.name, std::iter::once(field(variant)).chain(data).collect());
             let parts = variants.iter().map(|v| object(&v.type_name, v.fields.iter().map(field).collect()));
             std::iter::once(whole).chain(parts).collect()

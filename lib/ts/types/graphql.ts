@@ -1,7 +1,9 @@
 // GraphQL types as you write them, like `{ type: "Int", nullable: true }`, the
 // TypeScript types of their values, and the functions that add your own.
 
+import type { customType } from "drizzle-orm/pg-core";
 import type { NormalizedAddress } from "#wasm";
+import type { JsonSchema } from "./jsonSchema";
 
 /**
  * The scalars every rumble schema has, as arguments arrive.
@@ -42,22 +44,101 @@ declare const typeKind: unique symbol;
 export type TypeKind = "input" | "output";
 
 /**
- * A type you defined, e.g. with `r.scalar`. Use it as a `type`.
- *
- * @example
- * ```ts
- * const Cents = r.scalar("Cents", { parse: (v) => Number(v) });
- * r.queryField("price", { type: Cents, resolve: () => 1999 });
- * ```
+ * What a type of yours stands for: its values, and where it can be used.
  */
-export type TypeRef<
-  N extends string,
-  T,
-  Kind extends TypeKind = TypeKind,
-> = N & {
+type Typed<T, Kind extends TypeKind> = {
   readonly [valueType]: T;
   // a parameter, so a ref fits where each kind it has is asked for
   readonly [typeKind]: (kind: Kind) => void;
+};
+
+/**
+ * A type you defined, e.g. with `r.enumType`. Use it as a `type`.
+ *
+ * @example
+ * ```ts
+ * const Mood = r.enumType("Mood", { values: ["HAPPY", "SAD"] });
+ * r.queryField("mood", { type: Mood, resolve: () => "HAPPY" });
+ * ```
+ */
+export type TypeRef<N extends string, T, Kind extends TypeKind = TypeKind> = N &
+  Typed<T, Kind>;
+
+/**
+ * A scalar you made with `scalar()`. Use it as a `type`, and its `column` in
+ * your Drizzle schema.
+ */
+export type Scalar<N extends string, T> = Typed<T, TypeKind> & {
+  readonly name: N;
+
+  /**
+   * A Drizzle column that holds values of this scalar, `text` unless you say
+   * otherwise. The API shows it as this scalar, and filters and writes check
+   * their values, also those of your own Drizzle queries. Keys stay an `ID`.
+   *
+   * @example
+   * ```ts
+   * slug: Slug.column().notNull(),
+   * price: Cents.column({ sqlType: "integer" }),
+   * ```
+   */
+  readonly column: [T] extends [string | number] ? ScalarColumn<T> : never;
+};
+
+/**
+ * Drizzle's column builder for the values of a scalar.
+ */
+export type ScalarColumn<T> = [T] extends [string]
+  ? ReturnType<
+      typeof customType<{
+        data: T;
+        driverData: string;
+        config: { sqlType?: "text" | "varchar" | `varchar(${number})` };
+      }>
+    >
+  : ReturnType<
+      typeof customType<{
+        data: T;
+        driverData: number;
+        config: {
+          sqlType: "smallint" | "integer" | "real" | "double precision";
+        };
+        configRequired: true;
+      }>
+    >;
+
+type ScalarConfig<T> = {
+  description?: string;
+  parse: (value: unknown) => T;
+
+  /**
+   * What the values look like to clients, for the descriptions of REST and MCP
+   * and the types of the generated client. Not needed if the scalar has a column and no `serialize`: clients get
+   * what the column holds.
+   */
+  jsonSchema?: JsonSchema;
+};
+
+/**
+ * Makes a scalar. TypeScript reads `parse` before it looks at `serialize`, so
+ * there is one signature with it and one without.
+ */
+export type MakeScalar = {
+  <const N extends string, T>(
+    name: N,
+    config: ScalarConfig<T> & { serialize: (value: T) => unknown },
+  ): Scalar<N, T>;
+  <const N extends string, T>(
+    name: N,
+    config: ScalarConfig<T> & { serialize?: undefined } & ([T] extends [Json<T>]
+        ? unknown
+        : {
+            /**
+             * Turns a value into JSON; needed as `parse` returns non-JSON values.
+             */
+            serialize: (value: T) => unknown;
+          }),
+  ): Scalar<N, T>;
 };
 
 /**
@@ -69,7 +150,7 @@ export type TypeRef<
  * ```
  */
 export type TypeSpec<Kind extends TypeKind> =
-  keyof Scalars | TypeRef<string, unknown, Kind> | readonly [TypeDef<Kind>];
+  keyof Scalars | Typed<unknown, Kind> | readonly [TypeDef<Kind>];
 
 export type TypeOptions = {
   /**
@@ -169,41 +250,6 @@ export type Json<T> = unknown extends T
  * other types.
  */
 export type CustomTypes = {
-  /**
-   * Adds a custom scalar. `parse` validates incoming values and sets the
-   * TypeScript type your resolvers see; throw a `RumbleError` to reject one.
-   *
-   * @example
-   * ```ts
-   * const Cents = r.scalar("Cents", { parse: (v) => Math.round(Number(v)) });
-   * ```
-   */
-  scalar: {
-    <const N extends string, T>(
-      name: N,
-      config: {
-        description?: string;
-        parse: (value: unknown) => T;
-        serialize: (value: T) => unknown;
-      },
-    ): TypeRef<N, T>;
-    <const N extends string, T>(
-      name: N,
-      config: {
-        description?: string;
-        parse: (value: unknown) => T;
-        serialize?: undefined;
-      } & ([T] extends [Json<T>]
-        ? unknown
-        : {
-            /**
-             * Turns a value into JSON; needed as `parse` returns non-JSON values.
-             */
-            serialize: (value: T) => unknown;
-          }),
-    ): TypeRef<N, T>;
-  };
-
   /**
    * Adds an enum. Resolvers get and return its values as strings.
    *

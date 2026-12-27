@@ -7,7 +7,6 @@ use std::io::Write;
 use std::rc::Rc;
 
 use js_sys::{Array, BigInt, Date, Function, JsString, Reflect, Uint8Array};
-use rumble_core::Catalog;
 use rumble_core::loader::{Assignments, Row};
 use rumble_core::meta::{ColumnMeta, Meta, ScalarKind};
 use serde::Deserialize;
@@ -15,6 +14,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Type, Value};
 use wasm_bindgen::prelude::*;
 
+use crate::catalog::Catalog;
 use crate::convert::{js_to_json, js_to_text};
 use crate::driver::pg_text::postgres_time;
 use crate::errors::{err, rumble_err, setup_error};
@@ -39,6 +39,10 @@ pub struct DrizzleColumn {
 
     #[tsify(optional, type = "(value: any) => unknown")]
     to_driver: Option<Js<Function>>,
+
+    /// What `scalar()` returned, for a column that is one of the app's own.
+    #[tsify(optional, type = "object")]
+    pub(crate) scalar: Option<Js<JsValue>>,
 
     /// Fills the column when an insert leaves it out: `$defaultFn`.
     #[tsify(optional, type = "() => unknown")]
@@ -249,6 +253,7 @@ impl Column {
             normalize: None,
             from_driver: None,
             to_driver: None,
+            scalar: None,
             on_insert: None,
             on_update: None,
         });

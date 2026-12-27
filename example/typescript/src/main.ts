@@ -140,7 +140,7 @@ r.queryField("postsOfAuthor", {
 
 r.mutationField("updateUsername", {
   type: User,
-  args: { userId: "Int", newName: "String" },
+  args: { userId: "Int", newName: "PersonName" },
   // throws a NOT_FOUND error when the caller can't update that user
   resolve: ({ args: { userId, newName }, guarded }) =>
     guarded.users.updateOne({

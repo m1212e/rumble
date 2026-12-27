@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use js_sys::{Array, Function, Reflect};
-use rumble_core::filter::{self, Op, Target};
+use rumble_core::filter::{self, Op};
 use toasty_core::stmt::{Expr, Path, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::columns::Column;
 use crate::errors::{err, setup_error};
+use crate::filter_path::{self, Target};
 use crate::js;
 use crate::setup::{Schema, Tables};
 
@@ -145,7 +146,7 @@ impl FieldPath {
             return Ok(None);
         }
 
-        Ok(filter::path(meta, table.id, names).ok().map(|(path, target)| {
+        Ok(filter_path::resolve(meta, table.id, names).ok().map(|(path, target)| {
             let table = meta.model(target.model).name.clone();
             let column = names.last().and_then(|name| columns.get(target.model, name)).cloned();
             FieldPath { path, target, table, column }

@@ -1,7 +1,7 @@
 //! JSON Schemas of the API's types, for the OpenAPI description and the
 //! arguments of MCP tools.
 
-use async_graphql::registry::{MetaInputValue, MetaType, Registry};
+use async_graphql::registry::{MetaInputValue, MetaType};
 use serde_json::{Map, Value as Json, json};
 
 use super::routes::{Nesting, Shape, View, named};
@@ -27,6 +27,7 @@ fn list_item(ty: &str) -> Option<&str> {
     ty.trim_end_matches('!').strip_prefix('[')?.strip_suffix(']')
 }
 
+/// The scalars that are described where they are used.
 fn scalar_schema(name: &str) -> Option<Json> {
     Some(match name {
         "Int" => json!({ "type": "integer" }),
@@ -35,17 +36,16 @@ fn scalar_schema(name: &str) -> Option<Json> {
         "String" | "ID" => json!({ "type": "string" }),
         "DateTime" => json!({ "type": "string", "format": "date-time" }),
         "Date" => json!({ "type": "string", "format": "date" }),
-        "BigInt" => json!({ "type": "integer", "format": "int64" }),
         "JSON" => json!({}),
         _ => return None,
     })
 }
 
-/// The schema of an input type reference; input objects and enums become
-/// components.
-pub(crate) fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>) -> Json {
+/// The schema of an input type reference; input objects, enums and the host's
+/// scalars become components.
+pub(crate) fn type_schema(view: View<'_>, ty: &str, used: &mut Vec<String>) -> Json {
     if let Some(inner) = list_item(ty) {
-        return json!({ "type": "array", "items": type_schema(registry, inner, used) });
+        return json!({ "type": "array", "items": type_schema(view, inner, used) });
     }
 
     let name = named(ty);
@@ -53,21 +53,28 @@ pub(crate) fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>)
         return s;
     }
 
-    match registry.types.get(name) {
-        Some(MetaType::InputObject { .. } | MetaType::Enum { .. }) => {
+    match view.registry.types.get(name) {
+        Some(MetaType::InputObject { .. } | MetaType::Enum { .. } | MetaType::Scalar { .. }) => {
             if !used.iter().any(|u| u == name) {
                 used.push(name.to_string());
             }
 
             json!({ "$ref": format!("#/components/schemas/{name}") })
         }
-        // host scalars
-        _ => json!({ "type": "string" }),
+        _ => json!({}),
     }
 }
 
 fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Json> {
     match view.registry.types.get(name)? {
+        MetaType::Scalar { description, .. } => {
+            let mut schema = view.scalars.get(name).cloned().unwrap_or_else(|| json!({}));
+            if let (Some(description), Json::Object(schema)) = (description, &mut schema) {
+                schema.entry("description").or_insert_with(|| json!(description));
+            }
+
+            Some(schema)
+        }
         MetaType::Enum { enum_values, description, .. } => Some(json!({
             "type": "string",
             "enum": enum_values.keys().filter(|value| !view.hides_value(name, value)).collect::<Vec<_>>(),
@@ -77,7 +84,7 @@ fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Js
             let mut props = Map::new();
             let mut required = Vec::new();
             for f in input_fields.values().filter(|f| !view.hides_field(name, &f.name, &f.ty)) {
-                props.insert(f.name.clone(), input_field_schema(view.registry, f, used));
+                props.insert(f.name.clone(), input_field_schema(view, f, used));
 
                 if f.ty.ends_with('!') {
                     required.push(f.name.clone());
@@ -95,8 +102,8 @@ fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Js
     }
 }
 
-fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<String>) -> Json {
-    let mut s = type_schema(registry, &f.ty, used);
+fn input_field_schema(view: View<'_>, f: &MetaInputValue, used: &mut Vec<String>) -> Json {
+    let mut s = type_schema(view, &f.ty, used);
     if let (Some(d), Json::Object(m)) = (&f.description, &mut s)
         && !m.contains_key("$ref")
     {
@@ -113,14 +120,14 @@ pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Ve
     }
 
     let Some(MetaType::Object { fields, description, .. }) = view.registry.types.get(named(ty)) else {
-        return type_schema(view.registry, ty, used);
+        return type_schema(view, ty, used);
     };
 
     let mut props = Map::new();
     for f in fields.values().filter(|f| !view.hides_field(named(ty), &f.name, &f.ty)) {
         let schema = match view.shape(f, at) {
-            Shape::Leaf => type_schema(view.registry, &f.ty, used),
-            Shape::Keys(key) => key_schema(view.registry, &f.ty, key, used),
+            Shape::Leaf => type_schema(view, &f.ty, used),
+            Shape::Keys(key) => key_schema(view, &f.ty, key, used),
             Shape::Expand(below) => output_schema(view, &f.ty, below, used),
             Shape::Skip => continue,
         };
@@ -132,11 +139,11 @@ pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Ve
 }
 
 /// The schema of related rows shown as their keys.
-fn key_schema(registry: &Registry, ty: &str, key: &[String], used: &mut Vec<String>) -> Json {
+fn key_schema(view: View<'_>, ty: &str, key: &[String], used: &mut Vec<String>) -> Json {
     let mut properties = Map::new();
-    if let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) {
+    if let Some(MetaType::Object { fields, .. }) = view.registry.types.get(named(ty)) {
         for field in key.iter().filter_map(|name| fields.get(name)) {
-            properties.insert(field.name.clone(), type_schema(registry, &field.ty, used));
+            properties.insert(field.name.clone(), type_schema(view, &field.ty, used));
         }
     }
 

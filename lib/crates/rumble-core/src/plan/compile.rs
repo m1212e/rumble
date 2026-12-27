@@ -1,7 +1,7 @@
 //! Compiles Toasty expressions and columns into the SQL of a plan.
 
 use toasty_core::driver::operation::TypedValue;
-use toasty_core::schema::app::ModelId;
+use toasty_core::schema::app::{ModelId, VariantId};
 use toasty_core::schema::db;
 use toasty_core::schema::mapping;
 use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Type, Value};
@@ -201,6 +201,20 @@ impl<'a> Compiler<'a> {
     /// A boolean expression. `scopes` ends with the current table; outer
     /// queries come before it.
     pub(super) fn expr(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        // like Toasty, a condition on the data of a variant asks for the variant
+        // as well: a shared column holds the data of others
+        let variants: Vec<_> = compared(e).into_iter().flat_map(variants_on).collect();
+        let condition = self.condition(e, scopes)?;
+        if variants.is_empty() {
+            return Ok(condition);
+        }
+
+        let checks = variants.into_iter().map(|v| self.is_variant(&v.base, v.variant, scopes));
+        let checks = checks.collect::<Result<Vec<_>>>()?;
+        Ok(format!("({} AND {condition})", checks.join(" AND ")))
+    }
+
+    fn condition(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
         Ok(match e {
             Expr::Value(Value::Bool(true)) => "TRUE".into(),
             Expr::Value(Value::Bool(false)) => "FALSE".into(),
@@ -208,13 +222,14 @@ impl<'a> Compiler<'a> {
             Expr::Or(or) => self.or(&or.operands, scopes)?,
             Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
             Expr::IsNull(n) => {
-                let sql = match filter::steps(&n.expr) {
+                let sql = match filter::value_steps(&n.expr) {
                     Some((nesting, steps)) => self.field(nesting, &steps, Part::Presence, scopes)?.0,
                     None => self.operand(&n.expr, scopes, None)?.0,
                 };
 
                 format!("({sql} IS {}NULL)", if n.negated { "NOT " } else { "" })
             }
+            Expr::IsVariant(v) => self.is_variant(&v.expr, v.variant, scopes)?,
             Expr::BinaryOp(b) => self.binary_op(b, scopes)?,
             Expr::InList(i) => self.in_list(i, scopes)?,
             Expr::Like(l) => self.like(l, scopes)?,
@@ -258,9 +273,11 @@ impl<'a> Compiler<'a> {
 
         let is_value = |e| constant(e).is_some_and(|value| !value.is_null());
         match (b.lhs.as_ref(), b.rhs.as_ref()) {
-            (Expr::Project(p), v) if is_value(v) => return self.projected_compare(p, op, v, scopes),
-            (v, Expr::Project(p)) if is_value(v) && matches!(op, "=" | "<>") => {
-                return self.projected_compare(p, op, v, scopes);
+            (path @ Expr::Project(_), v) if is_value(v) => {
+                return self.path_compare(path, Part::Value, op, v, scopes);
+            }
+            (v, path @ Expr::Project(_)) if is_value(v) && matches!(op, "=" | "<>") => {
+                return self.path_compare(path, Part::Value, op, v, scopes);
             }
             _ => {}
         }
@@ -367,7 +384,7 @@ impl<'a> Compiler<'a> {
                 let (sql, ty) = self.field(*nesting, &[*index], Part::Value, scopes)?;
                 Ok((sql, Some(ty)))
             }
-            Expr::Project(p) => match filter::projected_steps(p) {
+            Expr::Project(_) => match filter::value_steps(e) {
                 Some((nesting, steps)) => {
                     let (sql, ty) = self.field(nesting, &steps, Part::Value, scopes)?;
                     Ok((sql, Some(ty)))
@@ -400,12 +417,12 @@ impl<'a> Compiler<'a> {
 
     /// `post.author.name = $1` as `EXISTS (...)`: Postgres turns it into a
     /// semi-join, where the scalar subquery runs once per row.
-    fn projected_compare(&mut self, p: &stmt::ExprProject, op: &str, value: &Expr, scopes: &[Scope]) -> Result<String> {
-        let Some((nesting, steps)) = filter::projected_steps(p) else {
+    fn path_compare(&mut self, path: &Expr, part: Part, op: &str, value: &Expr, scopes: &[Scope]) -> Result<String> {
+        let Some((nesting, steps)) = filter::value_steps(path) else {
             return unsupported("a projection of something else than a field");
         };
 
-        let path = self.path(nesting, &steps, Part::Value, scopes)?;
+        let path = self.path(nesting, &steps, part, scopes)?;
         let (v, _) = self.operand(value, scopes, Some(&path.ty))?;
         let condition = format!("{} {op} {v}", path.column);
 
@@ -413,6 +430,13 @@ impl<'a> Compiler<'a> {
             Some((from, join)) => format!("EXISTS (SELECT 1 FROM {from} WHERE {join} AND {condition})"),
             None => format!("({condition})"),
         })
+    }
+
+    /// The enum at the end of a path has a variant.
+    fn is_variant(&mut self, path: &Expr, variant: VariantId, scopes: &[Scope]) -> Result<String> {
+        let variants = &self.schema.app.model(variant.model).as_embedded_enum_unwrap().variants;
+        let stored = Expr::Value(variants[variant.index].discriminant.clone());
+        self.path_compare(path, Part::Presence, "=", &stored, scopes)
     }
 
     fn path(&mut self, nesting: usize, steps: &[usize], part: Part, scopes: &[Scope]) -> Result<Path> {
@@ -490,6 +514,31 @@ impl<'a> Compiler<'a> {
     }
 }
 
+/// The values a condition is about.
+fn compared(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::IsNull(n) => vec![&n.expr],
+        Expr::IsVariant(v) => vec![&v.expr],
+        Expr::BinaryOp(b) => vec![&b.lhs, &b.rhs],
+        Expr::InList(i) => vec![&i.expr],
+        Expr::Like(l) => vec![&l.expr],
+        Expr::StartsWith(s) => vec![&s.expr],
+        Expr::IsSuperset(s) => vec![&s.lhs, &s.rhs],
+        Expr::Intersects(s) => vec![&s.lhs, &s.rhs],
+        _ => vec![],
+    }
+}
+
+/// The variants whose data the path to a value leads through.
+fn variants_on(value: &Expr) -> Vec<&stmt::ExprVariant> {
+    match value {
+        Expr::Length(l) => variants_on(&l.expr),
+        Expr::Project(p) => variants_on(&p.base),
+        Expr::Variant(v) => [variants_on(&v.base), vec![v]].concat(),
+        _ => vec![],
+    }
+}
+
 /// The column behind `steps` in a field: an enum has one for its variant, and
 /// a struct of one field (`struct Email(String)`) is that field.
 pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> Option<db::ColumnId> {
@@ -504,7 +553,7 @@ pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> 
         (mapping::Field::Enum(e), [0], _) | (mapping::Field::Enum(e), [], Part::Presence) => {
             Some(e.discriminant.column)
         }
-        // the data of a variant, see `filter::by_column`
+        // the data of a variant, see `filter::value_steps`
         (mapping::Field::Enum(e), [variant, field, inside @ ..], _) => {
             column_in(e.variants.get(variant.checked_sub(1)?)?.fields.get(*field)?, inside, part)
         }

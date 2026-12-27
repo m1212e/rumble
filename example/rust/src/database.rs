@@ -8,6 +8,7 @@
 //! toasty -p rumble-example migrate generate --name add_likes
 //! ```
 
+use rumble::EmailAddress;
 use toasty::Db;
 use toasty::migration::MigrationSet;
 use toasty_driver_postgresql::PostgreSQL;
@@ -33,8 +34,8 @@ pub async fn prepare(url: &str) -> Result<(), AnyError> {
 
 async fn fill(db: &mut Db) -> Result<(), AnyError> {
     let users = toasty::create!(User::[
-        { name: "Ada", email: "ada@example.com" },
-        { name: "Bob", email: "bob@example.com" },
+        { name: "Ada", email: "ada@example.com".parse::<EmailAddress>()? },
+        { name: "Bob", email: "bob@example.com".parse::<EmailAddress>()? },
     ])
     .exec(db)
     .await?;

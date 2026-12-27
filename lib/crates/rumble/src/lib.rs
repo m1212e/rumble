@@ -69,16 +69,19 @@ mod abilities;
 mod action;
 #[cfg(feature = "axum")]
 pub mod axum;
+mod column_scalars;
 mod columns;
 mod context;
 mod fields;
 mod guarded;
 mod instance;
+mod json_schema;
 mod models;
 mod output;
 pub mod pubsub;
 mod resolve;
 mod rows;
+pub mod scalars;
 mod setup;
 mod signature;
 mod statement;
@@ -86,8 +89,8 @@ mod statement;
 pub mod tower;
 mod ui;
 
-pub use rumble_core::{async_graphql, change_feed, scalars, telemetry, types};
-pub use rumble_derive::{Args, Enum, Input, Output};
+pub use rumble_core::{async_graphql, change_feed, telemetry, types};
+pub use rumble_derive::{Args, Enum, Input, Output, Scalar};
 pub use serde_json::{Map as JsonMap, Value as Json};
 pub use toasty_core::stmt::{Expr, Value};
 
@@ -107,5 +110,15 @@ pub use instance::Rumble;
 pub use models::{CountBuilder, IntoGuard, ObjectBuilder, QueryBuilder};
 pub use output::IntoOutput;
 pub use resolve::{Resolve, Tx};
+pub use scalars::{EmailAddress, PersonName, PhoneNumber};
 pub use setup::{Setup, Toggle, rumble};
 pub use signature::{Args, Id, InputType, OutputType, Raw};
+
+/// What the derives call.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::column_scalars::{ColumnScalar, NotEmbedded, Probe};
+    pub use crate::json_schema::json_schema;
+    pub use crate::signature::{from_json, to_json};
+    pub use toasty::schema::inventory;
+}

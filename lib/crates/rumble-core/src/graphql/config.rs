@@ -7,6 +7,7 @@ use toasty_core::schema::app::ModelId;
 
 use crate::abilities::{BoxFuture, Caller};
 use crate::session::Session;
+use crate::types::TypedName;
 use crate::{Error, ErrorReport};
 
 /// What a custom field returns.
@@ -34,8 +35,8 @@ pub struct ResolveParams {
 
 impl ResolveParams {
     /// The parent row as JSON.
-    pub fn parent(&self) -> Option<serde_json::Value> {
-        self.row.as_ref().map(|row| row.to_json(self.session.meta()))
+    pub fn parent(&self) -> Result<Option<serde_json::Value>, Error> {
+        self.row.as_ref().map(|row| row.to_json(self.session.meta())).transpose()
     }
 }
 
@@ -53,11 +54,7 @@ pub type Subscriber = Arc<
 pub struct SubscriptionDef {
     pub name: String,
     pub output: Output,
-    pub args: Vec<(String, String)>,
-
-    /// Argument name and description.
-    pub arg_descriptions: Vec<(String, String)>,
-
+    pub args: Vec<TypedName>,
     pub description: Option<String>,
     pub subscribe: Subscriber,
 }
@@ -67,12 +64,7 @@ pub struct CustomField {
     pub name: String,
     pub output: Output,
 
-    /// Argument name and GraphQL type, e.g. `("id", "ID!")`.
-    pub args: Vec<(String, String)>,
-
-    /// Argument name and description.
-    pub arg_descriptions: Vec<(String, String)>,
-
+    pub args: Vec<TypedName>,
     pub description: Option<String>,
     pub resolve: Resolver,
 

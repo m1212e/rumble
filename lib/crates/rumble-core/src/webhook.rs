@@ -23,11 +23,12 @@ use async_graphql::{Request, Response, Variables};
 use futures_util::future::{AbortHandle, Abortable, Either, pending, select};
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, StreamExt};
+use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use tracing::Instrument;
 
+use crate::http::HttpResponse;
 use crate::http::url::host;
-use crate::http::{HttpRequest, HttpResponse};
 use crate::rest::Incoming;
 use crate::session::Refresh;
 use crate::{BoxFuture, Ctx, Engine, Error, RestConfig, telemetry};
@@ -179,6 +180,22 @@ const FAILED: &str = "Subscription ended with an error";
 const DELIVERY: &str = "Subscription stopped due to delivery error";
 const LIFETIME: &str = "Max subscription lifetime reached";
 
+/// The body starting a subscription.
+#[derive(Deserialize)]
+#[serde(expecting = "a JSON object")]
+struct Create {
+    subscription: String,
+    url: String,
+    variables: Option<Map<String, Json>>,
+}
+
+/// The body restarting one.
+#[derive(Deserialize)]
+#[serde(expecting = "a JSON object")]
+struct Restart {
+    variables: Option<Map<String, Json>>,
+}
+
 /// A subscription to start.
 struct NewHook {
     url: String,
@@ -220,18 +237,13 @@ impl Engine {
         incoming: Incoming<'_>,
     ) -> Result<String, HttpResponse> {
         let Incoming { request, context } = incoming;
-        let mut body = json_object(request)?;
-        let (Some(Json::String(field)), Some(Json::String(url))) = (body.remove("subscription"), body.remove("url"))
-        else {
-            return Err(HttpResponse::error(400, "send `subscription` and `url`"));
-        };
-
+        let Create { subscription: field, url, variables } = request.json()?;
         let web = url.starts_with("http://") || url.starts_with("https://");
         if !web || host(&url).is_empty() {
             return Err(HttpResponse::error(400, "`url` must be an http or https address"));
         }
 
-        let variables = variables(&mut body)?;
+        let variables = variables.unwrap_or_default();
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let id = crate::random_id();
         self.start_hook(rest, config, &id, NewHook { url, field, generation: 0, variables, ctx, context })?;
@@ -246,7 +258,7 @@ impl Engine {
         incoming: Incoming<'_>,
     ) -> Result<String, HttpResponse> {
         let Incoming { request, context } = incoming;
-        let variables = variables(&mut json_object(request)?)?;
+        let variables = request.json::<Restart>()?.variables.unwrap_or_default();
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let Some(old) = self.webhooks.take(id, None) else {
             return Err(HttpResponse::error(404, format!("no subscription `{id}`")));
@@ -342,17 +354,5 @@ impl Deliveries {
         }
 
         if failed { FAILED } else { COMPLETED }
-    }
-}
-
-fn json_object(request: &HttpRequest) -> Result<Map<String, Json>, HttpResponse> {
-    serde_json::from_slice(&request.body).map_err(|_| HttpResponse::error(400, "send a JSON object"))
-}
-
-fn variables(body: &mut Map<String, Json>) -> Result<Map<String, Json>, HttpResponse> {
-    match body.remove("variables") {
-        Some(Json::Object(variables)) => Ok(variables),
-        None | Some(Json::Null) => Ok(Map::new()),
-        Some(_) => Err(HttpResponse::error(400, "`variables` must be an object")),
     }
 }

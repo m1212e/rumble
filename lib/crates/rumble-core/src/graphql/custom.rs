@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_graphql::dynamic::{
-    Field, FieldFuture, FieldValue, InputValue, ObjectAccessor, SubscriptionField, SubscriptionFieldFuture, TypeRef,
+    Field, FieldFuture, FieldValue, ObjectAccessor, SubscriptionField, SubscriptionFieldFuture, TypeRef,
 };
 use async_graphql::{Error as GqlError, SelectionField, Value as Gql};
 use futures_util::{Stream, StreamExt};
@@ -12,23 +12,19 @@ use serde_json::Value as Json;
 use super::{
     CustomField, Names, Output, ResolveParams, RowRef, SubscriptionDef, gql_err, row, rows_value, session, type_ref,
 };
-use crate::types::Types;
+use crate::types::{TypedName, Types, described};
 use crate::{Error, Session};
 
 /// A custom field's arguments as JSON, each parsed by its type.
-fn custom_args(args: &ObjectAccessor<'_>, arg_types: &[(String, String)], types: &Types) -> Result<Json, GqlError> {
-    let mut map = match Gql::Object(args.as_index_map().clone()).into_json()? {
-        Json::Object(map) => map,
-        _ => Default::default(),
-    };
-
-    for (name, ty) in arg_types {
-        if let Some(v) = map.remove(name) {
-            map.insert(name.clone(), types.parse(ty, v).map_err(gql_err)?);
+fn custom_args(sent: &ObjectAccessor<'_>, args: &[TypedName], types: &Types) -> Result<Json, GqlError> {
+    let mut json = Gql::Object(sent.as_index_map().clone()).into_json()?;
+    for TypedName { name, ty, .. } in args {
+        if let Some(value) = json.get_mut(name) {
+            *value = types.parse(ty, value.take()).map_err(gql_err)?;
         }
     }
 
-    Ok(Json::Object(map))
+    Ok(json)
 }
 
 /// A host resolver's result as the field's value: a GraphQL type's value,
@@ -60,107 +56,58 @@ async fn custom_output(
     }
 }
 
-fn with_args<F: FieldLike>(
-    mut field: F,
-    args: &[(String, String)],
-    arg_descriptions: &[(String, String)],
-    description: &Option<String>,
-) -> F {
-    for (name, ty) in args {
-        let mut input = InputValue::new(name.clone(), type_ref(ty));
-        if let Some((_, text)) = arg_descriptions.iter().find(|(n, _)| n == name) {
-            input = input.description(text.clone());
-        }
-
-        field = field.arg(input);
-    }
-
-    match description {
-        Some(d) => field.describe(d.clone()),
-        None => field,
-    }
-}
-
-/// Query and subscription fields alike.
-trait FieldLike: Sized {
-    fn arg(self, input: InputValue) -> Self;
-    fn describe(self, text: String) -> Self;
-}
-
-impl FieldLike for Field {
-    fn arg(self, input: InputValue) -> Self {
-        self.argument(input)
-    }
-
-    fn describe(self, text: String) -> Self {
-        self.description(text)
-    }
-}
-
-impl FieldLike for SubscriptionField {
-    fn arg(self, input: InputValue) -> Self {
-        self.argument(input)
-    }
-
-    fn describe(self, text: String) -> Self {
-        self.description(text)
-    }
-}
-
 /// Builds a field calling a host resolver.
 pub(super) fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Field, Error> {
     let ty = output_type(&def.output, names)?;
-    let resolve = def.resolve.clone();
-    let output = def.output.clone();
-    let types = names.host_types.clone();
-    let arg_types = def.args.clone();
-    let field = Field::new(def.name.clone(), ty, move |ctx| {
-        let (resolve, output, types, arg_types) = (resolve.clone(), output.clone(), types.clone(), arg_types.clone());
+    let shared = Arc::new((def.clone(), names.host_types.clone()));
+    let field = Field::new(&def.name, ty, move |ctx| {
+        let shared = shared.clone();
 
         FieldFuture::new(async move {
+            let (def, types) = &*shared;
             let session = session(&ctx)?.clone();
             let row = if on_object { Some(row(&ctx)?.0.clone()) } else { None };
-            let args = custom_args(&ctx.args, &arg_types, &types)?;
+            let args = custom_args(&ctx.args, &def.args, types)?;
             session.context_dependent();
 
-            let result = resolve(ResolveParams { session: session.clone(), row, args }).await.map_err(gql_err)?;
+            let params = ResolveParams { session: session.clone(), row, args };
+            let result = (def.resolve)(params).await.map_err(gql_err)?;
 
-            custom_output(&session, &output, &types, result, ctx.field()).await
+            custom_output(&session, &def.output, types, result, ctx.field()).await
         })
     });
 
-    Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
+    let field = def.args.iter().map(TypedName::input).fold(field, Field::argument);
+    Ok(described!(field, def.description))
 }
 
 /// Builds a subscription field streaming a host's events.
 pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result<SubscriptionField, Error> {
     let ty = output_type(&def.output, names)?;
-    let subscribe = def.subscribe.clone();
-    let output = Arc::new(def.output.clone());
-    let types = names.host_types.clone();
-    let arg_types = def.args.clone();
-    let field = SubscriptionField::new(def.name.clone(), ty, move |ctx| {
-        let (subscribe, output, types, arg_types) =
-            (subscribe.clone(), output.clone(), types.clone(), arg_types.clone());
+    let shared = Arc::new((def.clone(), names.host_types.clone()));
+    let field = SubscriptionField::new(&def.name, ty, move |ctx| {
+        let shared = shared.clone();
 
         SubscriptionFieldFuture::new(async move {
             let session = session(&ctx)?.clone();
             let field = ctx.ctx.field();
-            let args = custom_args(&ctx.args, &arg_types, &types)?;
+            let (def, types) = &*shared;
+            let args = custom_args(&ctx.args, &def.args, types)?;
             session.context_dependent();
 
-            let events = subscribe(ResolveParams { session: session.clone(), row: None, args });
+            let events = (def.subscribe)(ResolveParams { session: session.clone(), row: None, args });
 
             let results = events.enumerate().then(move |(index, event)| {
-                let (session, output, types) = (session.clone(), output.clone(), types.clone());
+                let (session, shared) = (session.clone(), shared.clone());
 
                 async move {
                     if index > 0 {
                         session.renew().await.map_err(gql_err)?;
                     }
 
+                    let (def, types) = &*shared;
                     let value = event.map_err(gql_err)?;
-                    Ok(custom_output(&session, &output, &types, value, field).await?.unwrap_or(FieldValue::NULL))
+                    Ok(custom_output(&session, &def.output, types, value, field).await?.unwrap_or(FieldValue::NULL))
                 }
             });
 
@@ -169,7 +116,8 @@ pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result
         })
     });
 
-    Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
+    let field = def.args.iter().map(TypedName::input).fold(field, SubscriptionField::argument);
+    Ok(described!(field, def.description))
 }
 
 /// The results up to and with the first error.

@@ -22,7 +22,7 @@ use crate::change_feed::ChangeFeed;
 use crate::context::{ContextFn, context_fn};
 use crate::{
     Cors, Ctx, Error, ErrorReport, Limits, McpCall, McpCallHook, McpConfig, PubSubBackend, RequestHead, RestConfig,
-    Rumble, Search, TelemetryConfig, ui,
+    Rumble, Search, TelemetryConfig, column_scalars, ui,
 };
 
 /// Creates a rumble instance: sets the engine-wide options and, with
@@ -112,7 +112,11 @@ pub async fn rumble<D: Driver>(
     let mut db = toasty::Db::builder();
     db.models(models);
 
-    let mut b = Builder::new(db.build(Bridge(driver)).await?, runtime)?;
+    let db = db.build(Bridge(driver)).await?;
+    let (hints, scalars) = column_scalars::of(&db.schema().app)?;
+
+    let mut b = Builder::with_hints(db, &hints, runtime)?;
+    scalars.into_iter().for_each(|scalar| (scalar.register)(&mut b.schema.types));
     b.default_limit = default_limit;
     if let Some(Toggle(search)) = search {
         b.schema.search = search;

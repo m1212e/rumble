@@ -217,6 +217,11 @@ const NEVER: &str = "{ home: { isNull: true } }";
 /// The ids of the users matching a `where`, read with one statement and then
 /// level by level (a list of documents is something the planner can't read).
 async fn matching(b: &Rumble, filter: &str) -> Vec<String> {
+    read(b, filter, true).await
+}
+
+/// [`matching`], where the planner takes the first of the reads or not.
+async fn read(b: &Rumble, filter: &str, is_planned: bool) -> Vec<String> {
     use tracing_subscriber::layer::SubscriberExt;
 
     let fallbacks = Fallbacks::default();
@@ -226,13 +231,14 @@ async fn matching(b: &Rumble, filter: &str) -> Vec<String> {
     };
 
     let planned = ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id }} }}")).await);
-    assert_eq!(fallbacks.0.load(Ordering::SeqCst), 0, "{filter} was not planned");
+    let given_up = usize::from(!is_planned);
+    assert_eq!(fallbacks.0.load(Ordering::SeqCst), given_up, "{filter}: planned is not {is_planned}");
 
     let by_level =
         ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id notes {{ text }} }} }}")).await);
 
     // a filter that holds for no row needs no read
-    assert_eq!(fallbacks.0.load(Ordering::SeqCst), usize::from(filter != NEVER), "{filter} was planned");
+    assert_eq!(fallbacks.0.load(Ordering::SeqCst), given_up + usize::from(filter != NEVER), "{filter} was planned");
     drop(guard);
 
     assert_eq!(planned, by_level, "{filter}");
@@ -589,6 +595,38 @@ async fn enums_hold_structs_and_structs_enums() {
 
     let one = ask(&b, "{ shop(id: \"2\") { place { variant } } }").await;
     assert_eq!(one["shop"]["place"]["variant"], "ONLINE");
+
+    let shop = Shop::fields;
+    let first = Contact::Mail { address: "m".into(), verified: false };
+    let rules: Vec<(&str, toasty::stmt::Expr<bool>, Option<&str>)> = vec![
+        ("enum in a struct", shop().contacts().first().mail().address().eq("m"), Some("2")),
+        ("optional enum in a struct", shop().contacts().second().is_some(), Some("1")),
+        ("in a variant", shop().place().shop().floor().eq(2), Some("1")),
+        ("in a variant, not", shop().place().shop().floor().eq(2).not(), Some("2")),
+        ("struct in a variant", shop().place().shop().at().street_name().eq("Mill Lane"), Some("1")),
+        ("null in a variant", shop().place().shop().at().city().is_none(), Some("1")),
+        ("whole enum in a struct", shop().contacts().first().eq(first.clone()), None),
+        ("struct with an enum", shop().contacts().eq(Contacts { first, second: None }), None),
+    ];
+
+    for (what, rule, id) in rules {
+        let b = rumble::rumble().models(toasty::models!(Shop)).driver(driver()).connect().await.unwrap();
+        b.abilities::<Shop>().allow("read").when(move |_: &Me| rule.clone());
+        b.implement_object::<Shop>();
+        b.implement_query::<Shop>();
+
+        for more in ["", "main { text }"] {
+            let res = b.execute(b.session(Arc::new(Me("u1"))), &format!("{{ shops {{ id {more} }} }}")).await;
+            let Some(id) = id else {
+                assert_eq!(res.errors.len(), 1, "{what} is refused");
+                continue;
+            };
+
+            assert!(res.errors.is_empty(), "{what}: {:?}", res.errors);
+            let shops = res.data.into_json().unwrap()["shops"].clone();
+            assert_eq!((shops.as_array().unwrap().len(), &shops[0]["id"]), (1, &json!(id)), "{what} {more}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -624,7 +662,12 @@ async fn rules_with_nulls_inside_of_embedded_values_hide_columns() {
 #[tokio::test]
 async fn rules_compare_embedded_values_like_toasty() {
     let u = User::fields;
-    let mail = |verified| Contact::Mail { address: "ada@work.example".into(), verified };
+    let work = "ada@work.example";
+    let mail = |verified| {
+        let mail = u().contact().mail();
+        mail.address().eq(work).and(mail.verified().eq(verified))
+    };
+
     let rules: Vec<(&str, toasty::stmt::Expr<bool>, &[&str])> = vec![
         ("newtype", u().email().eq(Email("ada@example.org".into())), &["u1"]),
         ("optional newtype", u().nick().eq(Email("ada".into())), &["u1"]),
@@ -633,17 +676,24 @@ async fn rules_compare_embedded_values_like_toasty() {
         ("variant", u().role().is_member(), &["u2", "u3"]),
         ("variant, not", u().role().is_member().not(), &["u1"]),
         ("optional variant", u().level().eq(Level::Low), &["u3"]),
-        ("struct", u().home().eq(address("Ash Way", Some("Kyiv"), 45.0)), &["u3"]),
-        ("struct with a null", u().home().eq(address("Oak Road", None, 40.0)), &["u2"]),
-        ("optional struct", u().work().eq(address("High Street", None, 51.5)), &["u1"]),
+        ("whole struct", u().home().eq(address("Ash Way", Some("Kyiv"), 45.0)), &["u3"]),
+        ("whole struct with a null", u().home().eq(address("Oak Road", None, 40.0)), &["u2"]),
+        ("whole struct, unequal", u().home().ne(address("Oak Road", None, 40.0)), &["u1", "u3"]),
+        ("whole struct, optional", u().work().eq(address("High Street", None, 51.5)), &["u1"]),
         ("optional struct, null", u().work().is_none(), &["u2", "u3"]),
         ("in a struct", u().home().geo().lat().gt(42.0), &["u1", "u3"]),
         ("data variant", u().contact().is_phone(), &["u2"]),
         ("data variant, not", u().contact().is_mail().not(), &["u2", "u3"]),
         ("in a variant", u().contact().mail().verified().eq(true), &["u1"]),
-        ("enum with data", u().contact().eq(mail(true)), &["u1"]),
-        ("enum with other data", u().contact().eq(mail(false)), &[]),
-        ("enum, a variant without data", u().contact().eq(Contact::None), &["u3"]),
+        ("in a variant, not", u().contact().mail().verified().eq(true).not(), &["u2", "u3"]),
+        ("in a variant, unequal", u().contact().mail().verified().ne(false), &["u1"]),
+        ("in a variant, like", u().contact().mail().address().like("%@work.example"), &["u1"]),
+        ("in a variant, list", rumble::column(u().contact().mail().address()).in_list([work.to_string()]), &["u1"]),
+        ("every field of a variant", mail(true), &["u1"]),
+        ("other data in a variant", mail(false), &[]),
+        ("every field of a variant, not", mail(true).not(), &["u2", "u3"]),
+        ("a variant without data", u().contact().is_none(), &["u3"]),
+        ("a variant without data, not", u().contact().is_none().not(), &["u1", "u2"]),
     ];
 
     let url = database("compare").await;
@@ -653,10 +703,7 @@ async fn rules_compare_embedded_values_like_toasty() {
     for (what, rule, ids) in rules {
         let mut rows = User::filter(rule.clone()).exec(&mut db).await.unwrap();
         rows.sort_by(|a, b| a.id.0.cmp(&b.id.0));
-        // Toasty 0.12 finds no row by a variant without data
-        if what != "enum, a variant without data" {
-            assert_eq!(rows.iter().map(|u| u.id.0.as_str()).collect::<Vec<_>>(), ids, "{what}, read by Toasty");
-        }
+        assert_eq!(rows.iter().map(|u| u.id.0.as_str()).collect::<Vec<_>>(), ids, "{what}, read by Toasty");
 
         let setup = rumble::rumble().models(models()).driver(PostgreSQL::new(&url).unwrap());
         let b = setup.connect().await.unwrap();
@@ -665,8 +712,11 @@ async fn rules_compare_embedded_values_like_toasty() {
         b.abilities::<User>().allow("read").columns(|u| rumble::column(u.email())).when(move |_: &Me| rule.clone());
         exposed(&b);
 
+        // the planner has no comparison of several columns at once
+        let is_planned = !what.starts_with("whole struct");
+
         // the email shows on the rows of the rule only
-        assert_eq!(matching(&b, r#"{ email: { like: "%" } }"#).await, ids, "{what}");
+        assert_eq!(read(&b, r#"{ email: { like: "%" } }"#, is_planned).await, ids, "{what}");
 
         for id in ["ada", "bob", "cy"] {
             let not = format!(r#"{{ NOT: {{ email: {{ eq: "{id}@example.org" }} }} }}"#);
@@ -676,8 +726,37 @@ async fn rules_compare_embedded_values_like_toasty() {
                 .map(|(user, _)| user)
                 .collect();
 
-            assert_eq!(matching(&b, &not).await, hidden, "{what}: {not}");
+            assert_eq!(read(&b, &not, is_planned).await, hidden, "{what}: {not}");
         }
+    }
+}
+
+/// Toasty 0.12 fails to compare an enum with data as a whole, or answers
+/// wrong: every row is `!= Contact::None`. Such a rule grants nothing.
+#[tokio::test]
+async fn rules_refuse_whole_enums_with_data() {
+    let contact = || User::fields().contact();
+    let mail = || Contact::Mail { address: "ada@work.example".into(), verified: true };
+    let b = connect("whole_enums").await;
+    exposed(&b);
+    b.abilities::<Post>().allow("read").when(move |_: &Me| Post::fields().author().contact().ne(Contact::None));
+    b.abilities::<User>().allow("read").when(move |me: &Me| match me.0 {
+        "eq" => contact().eq(mail()),
+        "ne" => contact().ne(Contact::None),
+        "not" => contact().eq(Contact::None).not(),
+        _ => rumble::column(contact()).in_list([mail()]),
+    });
+
+    for (who, query) in [
+        ("eq", "{ users { id } }"),
+        ("ne", "{ users { id } }"),
+        ("not", "{ users { id } }"),
+        ("list", "{ users { id } }"),
+        ("related", "{ posts { id } }"),
+    ] {
+        let res = b.execute(b.session(Arc::new(Me(who))), query).await;
+        assert_eq!(res.errors.len(), 1, "{who}: {res:?}");
+        assert_eq!(res.data, rumble::async_graphql::Value::Null, "{who}");
     }
 }
 

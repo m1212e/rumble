@@ -12,6 +12,7 @@ use crate::Error;
 use crate::loader::{Related, response_name};
 use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::types::Types;
+use crate::value::json_to_gql;
 
 pub(super) fn object_type(
     meta: &Arc<Meta>,
@@ -45,6 +46,7 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
     let (meta, types, c) = (meta.clone(), types.clone(), column.clone());
     let ty = column_type(&meta, column);
     let ty_name = ty.to_string();
+    let serializes = column.scalar.as_ref().is_some_and(|scalar| scalar.serialize.is_some());
     let denied: Arc<str> = format!("Not allowed to read `{}` of this {type_name}", column.name).into();
 
     // synchronous: column values are already in the row
@@ -62,8 +64,15 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
         let value = c.unwrap(&row.values[c.index]);
         FieldFuture::Value(match c.kind {
             _ if value.is_null() => None,
-            ScalarKind::Embedded(_) | ScalarKind::Enum(_) => match types.output(&ty_name, c.to_json(&meta, value)) {
-                Ok(value) => value,
+            ScalarKind::Embedded(_) | ScalarKind::Enum(_) => {
+                match c.to_json(&meta, value).and_then(|json| types.output(&ty_name, json)) {
+                    Ok(value) => value,
+                    Err(e) => return failed(gql_err(e)),
+                }
+            }
+            // complete with that, `types.output` would serialize it again
+            _ if serializes => match c.to_json(&meta, value).and_then(json_to_gql) {
+                Ok(value) => Some(FieldValue::value(value)),
                 Err(e) => return failed(gql_err(e)),
             },
             kind => Some(FieldValue::value(crate::value::to_gql_as(value, kind))),
@@ -107,7 +116,7 @@ fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, names: &
 }
 
 pub(super) fn column_type(meta: &Meta, c: &ColumnMeta) -> TypeRef {
-    let t = meta.type_name(c.kind);
+    let t = c.type_name(meta);
     match (c.list, c.nullable) {
         (true, true) => TypeRef::named_nn_list(t),
         (true, false) => TypeRef::named_nn_list_nn(t),

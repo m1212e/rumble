@@ -90,30 +90,32 @@ pub(super) fn order_name(type_name: &str) -> String {
     format!("{type_name}OrderInputArgument")
 }
 
-fn scalar_filter_name(meta: &Meta, kind: ScalarKind, list: bool) -> String {
+fn scalar_filter_name(type_name: &str, list: bool) -> String {
     let array = if list { "Array" } else { "" };
-    format!("{}{array}WhereInputArgument", meta.type_name(kind))
+    format!("{type_name}{array}WhereInputArgument")
 }
 
 /// The filters of columns: built-in scalars always get one, other column types
 /// when used.
 pub(super) fn column_filters(meta: &Meta, config: &SchemaConfig) -> Vec<InputObject> {
-    let mut filters: Vec<(ScalarKind, bool)> = ScalarKind::BUILT_IN.iter().map(|k| (*k, false)).collect();
+    let mut filters: Vec<(&str, ScalarKind, bool)> =
+        ScalarKind::BUILT_IN.iter().map(|k| (meta.type_name(*k), *k, false)).collect();
+
     let embedded = embedded_types(meta, config).into_iter().flat_map(|i| meta.embedded[i].filterable());
     let columns = config.objects.iter().flat_map(|object| &meta.model(object.model).columns);
     for c in columns.chain(embedded) {
-        if !matches!(c.kind, ScalarKind::Embedded(_)) && !filters.contains(&(c.kind, c.list)) {
-            filters.push((c.kind, c.list));
+        let filter = (c.type_name(meta), c.kind, c.list);
+        if !matches!(c.kind, ScalarKind::Embedded(_)) && !filters.contains(&filter) {
+            filters.push(filter);
         }
     }
 
-    filters.into_iter().map(|(kind, list)| scalar_filter(meta, kind, list)).collect()
+    filters.into_iter().map(|(type_name, kind, list)| scalar_filter(type_name, kind, list)).collect()
 }
 
-/// The input object filtering one scalar (or array) column.
-fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
-    let name = scalar_filter_name(meta, kind, list);
-    let t = meta.type_name(kind);
+/// The input object filtering one scalar (or array) column of the type `t`.
+fn scalar_filter(t: &str, kind: ScalarKind, list: bool) -> InputObject {
+    let name = scalar_filter_name(t, list);
     let (value, values) = if list {
         (TypeRef::named_nn_list(t), TypeRef::List(Box::new(TypeRef::named_nn_list_nn(t))))
     } else {
@@ -189,7 +191,7 @@ pub(super) fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: 
 /// The field that filters by a column. Lists of structs have none.
 pub(super) fn filter_field(meta: &Meta, c: &ColumnMeta) -> Option<InputValue> {
     let embedded_list = c.list && matches!(c.kind, ScalarKind::Embedded(_));
-    let filter = || TypeRef::named(scalar_filter_name(meta, c.kind, c.list));
+    let filter = || TypeRef::named(scalar_filter_name(c.type_name(meta), c.list));
     (!embedded_list).then(|| InputValue::new(c.name.clone(), filter()))
 }
 

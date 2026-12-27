@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rumble-core = { workspace = true, features = ["typescript"] }
+toasty.workspace = true
 toasty-core.workspace = true
 toasty-sql.workspace = true
 serde.workspace = true

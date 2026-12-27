@@ -1,12 +1,12 @@
-//! What `Catalog::from_json` fills in: the fields of `relations`, and the
-//! GraphQL names of enums.
+//! What `Catalog::resolved` fills in: the fields of `relations`, and the
+//! GraphQL names of enums; and what `Catalog::build` refuses.
 
-use rumble_core::catalog::CatalogField;
-use rumble_core::{Catalog, Error};
+use rumble_core::Error;
+use rumble_wasm::catalog::{Catalog, CatalogField};
 use serde_json::{Value, json};
 
 fn catalog(models: Value) -> Result<Catalog, Error> {
-    Catalog::from_json(&json!({ "models": models }).to_string())
+    Catalog::from_json(&json!({ "models": models }).to_string())?.resolved()
 }
 
 fn refused(models: Value) -> String {
@@ -95,8 +95,9 @@ fn relations_become_fields_with_their_back_relation() {
 }
 
 #[test]
-fn a_catalog_made_in_rust_has_its_relations_too() {
+fn building_resolves_the_relations() {
     let made = Catalog {
+        scalars: Default::default(),
         models: serde_json::from_value(json!([
             table("users", &["id"], &[], json!([many("posts", "posts", "id", "authorId")])),
             table("posts", &["id"], &["authorId"], json!([one("author", "users", "authorId", "id")])),
@@ -104,7 +105,7 @@ fn a_catalog_made_in_rust_has_its_relations_too() {
         .unwrap(),
     };
 
-    let (models, _, _) = made.build().unwrap();
+    let (models, _) = made.build().unwrap();
     let mut relations: Vec<_> = (&models)
         .into_iter()
         .flat_map(|m| m.fields())
@@ -261,5 +262,40 @@ fn enums_are_named_after_their_type() {
     assert_eq!(
         with_enums(&["same_name", "sameName"]).unwrap_err().message(),
         "the enums \"same_name\" and \"sameName\" would share the GraphQL name SameNameEnum"
+    );
+}
+
+#[test]
+fn catalogs_refuse_what_they_cannot_build() {
+    let build =
+        |json: &str| Catalog::from_json(json).and_then(|c| c.build().map(|_| ())).unwrap_err().message().to_string();
+
+    let model = |fields: &str| format!(r#"{{"models":[{{"name":"a","table":"a_rows","fields":[{fields}]}}]}}"#);
+    assert!(build("{").starts_with("invalid catalog: "));
+    assert!(build(r#"{"models":[{"name":"a"}]}"#).starts_with("invalid catalog: missing field"));
+    assert_eq!(build(&model(r#"{"name":"id","type":"i32"}"#)), "table \"a_rows\" has no primary key");
+    assert_eq!(build(&model(r#"{"name":"id","primaryKey":true}"#)), "field `id` has no type");
+    assert_eq!(build(&model(r#"{"name":"id","type":"","primaryKey":true}"#)), "a.id: empty column type");
+    assert_eq!(build(&model(r#"{"name":"id","type":"[]","primaryKey":true}"#)), "a.id: empty column type");
+
+    assert_eq!(
+        build(&model(
+            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"zz","key":["id"],"references":["id"]}}"#
+        )),
+        "unknown model `zz`"
+    );
+
+    assert_eq!(
+        build(&model(
+            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"a","key":["nope"],"references":["id"]}}"#
+        )),
+        "unknown field `nope` on `a`"
+    );
+
+    assert_eq!(
+        build(&model(
+            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","hasMany":{"target":"a","pair":"nope"}}"#
+        )),
+        "unknown field `nope` on `a`"
     );
 }

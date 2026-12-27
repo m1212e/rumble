@@ -4,18 +4,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::abilities::{AiHidden, Compiled};
 use crate::engine::Subscriptions;
-use crate::meta::ColumnHints;
+use crate::meta::ModelHints;
 use crate::pubsub::exchange;
 use crate::session::Inner;
 use crate::{
-    Catalog, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
-    TelemetryConfig, change_feed, graphql, pubsub, random_id, rest, scalars, sql_bridge, ui,
+    Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig, TelemetryConfig,
+    change_feed, graphql, pubsub, random_id, rest, scalars, ui,
 };
 
 /// Decides from the request context whether the caller is an AI.
@@ -81,42 +80,18 @@ pub struct Builder {
     /// (default true). Writes then happen entirely or not at all; without,
     /// a refused write is undone by a compensating statement.
     pub atomic_writes: bool,
-
-    /// What happens to related rows of a deleted one is up to the foreign keys
-    /// of the database. Without it Toasty deletes them too.
-    pub foreign_keys_decide: bool,
 }
 
 impl Builder {
     /// Starts from a connected Toasty database.
     pub fn new(db: toasty::Db, runtime: Runtime) -> Result<Self, Error> {
-        Self::with_names(db, &HashMap::new(), &ColumnHints::default(), runtime)
+        Self::with_hints(db, &ModelHints::default(), runtime)
     }
 
-    /// Connects through `driver` to the models described by a catalog.
-    pub async fn from_catalog(catalog: &Catalog, driver: impl Driver, runtime: Runtime) -> Result<Self, Error> {
-        let (models, names, hints) = catalog.build()?;
-        let mut builder = toasty::Db::builder();
-        builder
-            .models(models)
-            .pool_health_check_interval(None)
-            .pool_wait_timeout(None)
-            .pool_create_timeout(None)
-            // the driver caps it (`Driver::max_connections`)
-            .max_pool_size(64);
-
-        let db = builder.build(sql_bridge::Bridge(driver)).await?;
-        Ok(Self { foreign_keys_decide: true, ..Self::with_names(db, &names, &hints, runtime)? })
-    }
-
-    /// `names` overrides the names models are addressed by.
-    fn with_names(
-        db: toasty::Db,
-        names: &HashMap<ModelId, String>,
-        hints: &ColumnHints,
-        runtime: Runtime,
-    ) -> Result<Self, Error> {
-        let meta = Meta::from_schema(&db.schema().app, names, hints)?;
+    /// Like [`Builder::new`], for a host that makes its models at runtime and
+    /// knows more about them than the Toasty schema says.
+    pub fn with_hints(db: toasty::Db, hints: &ModelHints, runtime: Runtime) -> Result<Self, Error> {
+        let meta = Meta::from_schema(&db.schema().app, hints)?;
         let mut schema = SchemaConfig { search: Some(graphql::Search::default()), ..Default::default() };
         scalars::register(&mut schema.types);
         // an embedded `Address` takes the place of the built-in type
@@ -143,7 +118,6 @@ impl Builder {
             change_feed: None,
             on_mcp_call: None,
             atomic_writes: true,
-            foreign_keys_decide: false,
         })
     }
 
@@ -170,7 +144,7 @@ impl Builder {
     }
 
     /// Builds the schema: the engine is ready to serve.
-    pub fn finish(self) -> Result<Engine, Error> {
+    pub fn finish(mut self) -> Result<Engine, Error> {
         self.check()?;
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
@@ -179,6 +153,9 @@ impl Builder {
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
         let ai_hide = ai_hide(&self.meta, &self.schema, &ai_hidden);
         let keys = rest::keys(&self.meta, &self.schema.objects);
+        let scalars = std::mem::take(&mut self.schema.types.scalars);
+        let scalar_schemas =
+            scalars.into_iter().filter_map(|(name, scalar)| Some((name, scalar.json_schema?))).collect();
         let mcp_tools = self.schema.mutation_fields.iter().filter(|f| f.mcp).map(|f| f.name.clone()).collect();
 
         // transactions rumble opens hold a connection each: no more at once
@@ -217,7 +194,6 @@ impl Builder {
             tx_connections: Default::default(),
             tx_slots: Arc::new(tokio::sync::Semaphore::new(tx_slots)),
             atomic_writes: self.atomic_writes,
-            foreign_keys_decide: self.foreign_keys_decide,
             batcher: Default::default(),
         });
 
@@ -232,6 +208,7 @@ impl Builder {
         Ok(Engine {
             routes: Arc::new(rest::routes(schema.registry())),
             keys: Arc::new(keys),
+            scalar_schemas: Arc::new(scalar_schemas),
             schema,
             inner,
             errors,

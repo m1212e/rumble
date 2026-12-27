@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function};
+use rumble_core::types::TypedName;
 use rumble_core::{Builder, CustomField, Output, ResolveParams, Resolver};
 use send_wrapper::SendWrapper;
 use serde_json::Value;
@@ -27,7 +28,7 @@ pub(super) fn custom_field(
     config: &JsValue,
 ) -> Result<CustomField, JsValue> {
     let resolve = config::function(config, "resolve", &format!("field \"{name}\""))?;
-    let Signature { output, args, description } = signature(b, &name, config)?;
+    let Signature { output, args, description } = signature(b, shared, &name, config)?;
 
     Ok(CustomField {
         resolve: resolver(resolve, shared.clone(), returned_rows(&output)),
@@ -35,7 +36,6 @@ pub(super) fn custom_field(
         name,
         output,
         args,
-        arg_descriptions: vec![],
         description,
     })
 }
@@ -43,12 +43,12 @@ pub(super) fn custom_field(
 /// What GraphQL shows of a field.
 pub(super) struct Signature {
     pub(super) output: Output,
-    pub(super) args: Vec<(String, String)>,
+    pub(super) args: Vec<TypedName>,
     pub(super) description: Option<String>,
 }
 
 /// `type` is a GraphQL type or what `implementObject` returned.
-pub(super) fn signature(b: &Builder, name: &str, config: &JsValue) -> Result<Signature, JsValue> {
+pub(super) fn signature(b: &Builder, shared: &Shared, name: &str, config: &JsValue) -> Result<Signature, JsValue> {
     let ty = js::get(config, "type")?;
     let item = config::list_item(&ty);
     let table = js::text(item.as_ref().unwrap_or(&ty), "table")?;
@@ -59,12 +59,16 @@ pub(super) fn signature(b: &Builder, name: &str, config: &JsValue) -> Result<Sig
             list: item.is_some(),
             nullable: js::get(config, "nullable")?.is_truthy(),
         },
-        None => Output::Type(config::graphql_type(config, &format!("field \"{name}\""))?),
+        None => Output::Type(config::graphql_type(config, &format!("field \"{name}\""), &shared.scalars)?),
     };
 
     Ok(Signature {
         output,
-        args: config::typed_names(&js::get(config, "args")?, &format!("argument of field \"{name}\":"))?,
+        args: config::typed_names(
+            &js::get(config, "args")?,
+            &format!("argument of field \"{name}\":"),
+            &shared.scalars,
+        )?,
         description: js::text(config, "description")?,
     })
 }

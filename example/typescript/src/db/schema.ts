@@ -1,10 +1,12 @@
+import { personName } from "@m1212e/rumble";
 import { integer, pgEnum, pgTable, serial, text } from "drizzle-orm/pg-core";
 
 export const moodEnum = pgEnum("mood_native", ["sad", "ok", "happy"] as const);
 
 export const users = pgTable("users_table", {
   id: serial().primaryKey().notNull(),
-  name: text().notNull(),
+  // the API shows it as the scalar `PersonName`; filters and writes check it
+  name: personName().notNull(),
   moodcol: moodEnum().default("ok"),
 });
 

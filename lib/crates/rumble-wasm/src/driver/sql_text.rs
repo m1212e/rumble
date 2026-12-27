@@ -69,19 +69,30 @@ pub(crate) fn cast_params(sql: &str, params: &[TypedValue]) -> String {
             continue;
         };
 
-        out.push_str(&sql[copied..range.end]);
-        out.push_str("::");
-        out.push_str(&cast);
-        copied = range.end;
-
         // Toasty types a list compared with an array column by its element
-        if matches!(param.value, Value::List(_)) && !cast.ends_with("[]") {
-            out.push_str("[]");
+        let list = if matches!(param.value, Value::List(_)) && !cast.ends_with("[]") { "[]" } else { "" };
+        out.push_str(&sql[copied..range.end]);
+        if is_enum(&param.ty) {
+            // clients don't know the enums of the database: sent as text
+            out.push_str(if cast.ends_with("[]") || !list.is_empty() { "::text[]" } else { "::text" });
         }
+
+        out.push_str(&format!("::{cast}{list}"));
+        copied = range.end;
     }
 
     out.push_str(&sql[copied..]);
     out
+}
+
+/// Whether values of the type are those of a Postgres enum, or lists of them.
+/// The catalog quotes the names of enums, and only those.
+fn is_enum(ty: &db::Type) -> bool {
+    match ty {
+        db::Type::List(item) => is_enum(item),
+        db::Type::Custom(name) => name.starts_with('"'),
+        _ => false,
+    }
 }
 
 /// Postgres' name for the type of a parameter, unless Postgres should find it
@@ -146,6 +157,21 @@ mod tests {
         assert_eq!(
             cast_params("a = $1 AND b = $2 AND c = ANY($3) AND d = ANY($4) AND $9", &params),
             "a = $1::int4 AND b = $2 AND c = ANY($3::int8[]) AND d = ANY($4::uuid[]) AND $9"
+        );
+    }
+
+    #[test]
+    fn enums_are_sent_as_text() {
+        let mood = || db::Type::Custom(r#""app"."mood""#.into());
+        let params = [
+            typed(mood(), Value::String("sad".into())),
+            typed(mood(), Value::List(vec![])),
+            typed(db::Type::List(Box::new(mood())), Value::List(vec![])),
+        ];
+
+        assert_eq!(
+            cast_params("a = $1 AND b @> $2 AND c = $3", &params),
+            r#"a = $1::text::"app"."mood" AND b @> $2::text[]::"app"."mood"[] AND c = $3::text[]::"app"."mood"[]"#
         );
     }
 

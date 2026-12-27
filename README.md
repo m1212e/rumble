@@ -248,10 +248,45 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `r.is_ai()`, `FilterArgs::is_ai` and a second argument of the closure,
   `.when(|me: &Me, is_ai: bool| ...)`.
 - **Own types:** `r.enumType("Mood", { values: ["HAPPY", "SAD"] })`,
-  `r.scalar("Cents", { parse, serialize })`, `r.inputType("PointInput", { fields, validate })`
+  `r.inputType("PointInput", { fields, validate })`
   and `r.objectType("Point", { fields })` return their name as a typed
   string: use it in `args` and `type` (`[Mood]` for a list), and the
   resolver's arguments are typed from it.
+- **Scalars belong to the schema.** State once that a column is an email
+  address, and the API knows it: its type is `EmailAddress`, and filters and
+  writes check and normalize their values. `emailAddress()`, `phoneNumber()`
+  and `personName()` are Drizzle columns; `scalar(name, { parse, serialize })`
+  makes scalars of your own, for columns, `args` and `type`:
+
+  ```ts
+  export const Slug = scalar("Slug", { parse: (v) => String(v).toLowerCase() });
+  export const Euros = scalar("Euros", {
+    parse: (v) => Math.round(Number(v) * 100), // cents in the database and in your code
+    serialize: (cents) => cents / 100,
+    jsonSchema: { type: "number" }, // what clients see, see below
+  });
+
+  export const users = pgTable("users", {
+    id: text().primaryKey(),
+    email: emailAddress().notNull(),
+    slug: Slug.column(),
+    balance: Euros.column({ sqlType: "integer" }).notNull(),
+  });
+
+  r.queryField("isFree", { type: "Boolean", args: { slug: Slug }, resolve });
+  ```
+
+  The descriptions of REST and MCP and the generated client take a scalar's
+  type from its `jsonSchema`, or else from its column. If it has no column, or
+  `serialize` converts it, they allow any JSON (`unknown` in the client, as are
+  objects).
+
+  The columns are `text` unless `sqlType` says otherwise, so turning a `text()`
+  into one needs no migration. Your own Drizzle queries check their values as
+  well: `eq(users.email, "nope")` throws. What the database or a resolver
+  returns is converted by `serialize` and not checked, so an old invalid value
+  doesn't fail the list it is in. `like`, sorting, `search` and your rules work
+  on the stored values. Primary and foreign keys stay an `ID`.
 - **Types are typed and required.** `type` and `args` take the built-in
   scalars (`"String"`, `"Int"`, `"ID"`, `"DateTime"`, …), the types above
   and object refs, nothing else. Everything is required (`String!`) unless
@@ -263,7 +298,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   per-country rules), `PersonName`, `Address` and the validated
   `AddressInput`, in the engine for both languages. `normalizeEmailAddress`,
   `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
-  run the same checks on values from elsewhere (OIDC claims). `BigInt`
+  run the same checks on values from elsewhere (OIDC claims). In Rust the first
+  three are types, `rumble::EmailAddress` and so on. `BigInt`
   arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
   range, TypeScript ones a `number`, so larger values than
   `Number.MAX_SAFE_INTEGER` are refused there. Filters take any size.
@@ -378,6 +414,11 @@ await generateFromSchema({
   outputPath: "./generated",
 });
 ```
+
+The schema of a rumble API, in Rust or TypeScript, also tells the types of your
+own scalars. If you get it by introspection, ask for them with
+`getIntrospectionQuery({ specifiedByUrl: true })`.
+
 This might become handy in separate code bases for api and client.
 
 ## Rust
@@ -419,9 +460,9 @@ The API's names are camelCase: `author_id` is `authorId`, and the model
 
 Field signatures come from the Rust types. Derive `rumble::Args` for
 arguments (doc comments become their descriptions), `rumble::Output`,
-`rumble::Input` and `rumble::Enum` for your own types. Return a model
-(`Post`, `Option<Post>`, `Vec<Post>`) and rumble reads it again through the
-caller's abilities.
+`rumble::Input`, `rumble::Enum` and `rumble::Scalar` for your own types.
+Return a model (`Post`, `Option<Post>`, `Vec<Post>`) and rumble reads it again
+through the caller's abilities.
 
 ```rust
 #[derive(rumble::Args)]
@@ -434,6 +475,48 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
     Ok(format!("Hello {}", r.parent.name).repeat(r.args.times.unwrap_or(1) as usize))
 });
 ```
+
+[Serde](https://serde.rs) reads and writes the values of your own scalars, so
+its attributes can convert or refuse them in both directions. Clients get the
+error's text.
+
+```rust
+/// A lowercase name for URLs.
+#[derive(Clone, Debug, toasty::Embed, serde::Serialize, serde::Deserialize, rumble::Scalar)]
+#[serde(try_from = "String", into = "String")]
+struct Slug(String);
+
+impl TryFrom<String> for Slug {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let slug = text.trim().to_lowercase().replace(' ', "-");
+        if slug.is_empty() { Err("a slug can't be empty") } else { Ok(Self(slug)) }
+    }
+}
+```
+
+`into` also needs an `impl From<Slug> for String`. A newtype without
+these attributes is sent as the value it wraps. REST and MCP describe a scalar
+by the type Serde reads, here a string.
+
+With `toasty::Embed`, a scalar can also be the type of a model's field. The
+column is that scalar in the API then, and filters check and convert their
+values. `rumble::EmailAddress`, `PhoneNumber` and `PersonName` are built in;
+make one with `"ada@example.org".parse()?`.
+
+```rust
+#[derive(Debug, toasty::Model)]
+struct User {
+    #[key]
+    id: String,
+    email: EmailAddress,
+    slug: Option<Slug>,
+}
+```
+
+Toasty reads rows without the checks, so an old invalid value doesn't fail the
+list it is in. Keys stay an `ID`.
 
 Limit a rule to some columns with `columns`, and use `keep` for checks the
 database can't do. A rule that returns `None` grants nothing.
@@ -449,6 +532,7 @@ Embedded types (`#[derive(toasty::Embed)]`) come along with their model:
 - A struct is an object, and clients filter and sort by its fields:
   `where: { address: { city: { eq: "Bonn" } } }`.
 - A newtype (`struct Email(String)`) is the value it wraps, also as a key.
+  With `rumble::Scalar` it is that scalar.
 - An enum without data is a GraphQL enum.
 - An enum with data is an object with `variant` and a field per variant that
   has data: `contact { variant mail { address } }`. Clients filter it by
@@ -459,11 +543,40 @@ Name such a field for `columns` with `rumble::column`:
 `.columns(|u| (u.id(), rumble::column(u.address())))`. An update through
 `r.guarded` replaces an embedded struct as a whole.
 
+Rules compare the fields of an embedded type, or ask for a variant:
+
+```rust
+r.abilities::<User>().allow("read").when(|_: &Me| User::fields().address().city().eq("Bonn"));
+r.abilities::<User>().allow("update").when(|_: &Me| {
+    let mail = User::fields().contact().mail();
+    mail.address().eq("ada@example.org").and(mail.verified().eq(true))
+});
+```
+
+Comparing a whole struct works too, but takes a statement per level of
+relations. A rule that compares a whole enum with data
+(`contact().eq(Contact::None)`) fails the request, as Toasty 0.12 answers it
+wrong: ask for `contact().is_none()`.
+
 `r.guarded` reads and writes through the caller's abilities.
 `find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
 `NOT_FOUND` instead of answering nothing. `update_one` and `delete_one` return
 the row itself, and change nothing unless exactly one row matches. TypeScript
 has the same methods (`updateOrThrow`, `updateOne`).
+
+Deleting is up to your foreign keys, as in TypeScript: `r.guarded` deletes the
+matching rows of that model, and `ON DELETE` in the database decides about the
+rows that refer to them. **Toasty doesn't create foreign keys yet, so write them
+into a migration yourself.** Without one, a deleted user's posts stay and refer
+to a user that is gone.
+
+```sql
+ALTER TABLE "posts"
+    ADD FOREIGN KEY ("author_id") REFERENCES "users" ("id") ON DELETE CASCADE;
+```
+
+Toasty's own `delete` (`tx.toasty`) ignores `ON DELETE`: it deletes the rows of
+a required relation and clears the key of an optional one.
 
 `r.transaction(|tx| ...)` shares one transaction between `tx.guarded` and your own
 Toasty queries on `tx.toasty` (an `Err` rolls back). Fields hidden by a
@@ -506,7 +619,7 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Part                  | Engine (`lib/crates/rumble-core/src`)                                  | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
 | --------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
 | Setup and options     | `builder.rs`, `engine.rs`                                              | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
-| Models                | `catalog.rs`, `meta.rs`, `meta/embedded.rs`                            | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Models                | `meta.rs`, `meta/embedded.rs`                                          | Toasty models                            | `catalog.ts` (from Drizzle)             |
 | Abilities and filters | `abilities.rs`, `filter.rs`, `filter/`, `where_input.rs`               | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                     | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
 | Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx.rs`       | `guarded.rs`, `resolve.rs`               | `tools.ts` (transactions)               |
@@ -514,7 +627,9 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Query subscriptions   | `graphql/subscription.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 
 Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
-mirror the TypeScript side. The other crates know nothing about wasm.
+mirror the TypeScript side. `catalog.rs` there turns the Drizzle schema into
+Toasty models. The other crates know nothing about wasm; only the tests of
+`rumble-core` use the catalog, to describe their models as JSON.
 
 ## Waiting on Toasty
 
@@ -527,9 +642,14 @@ The engine works around these until they are fixed upstream:
   `@>`/`<@` instead.
 - Text array parameters are typed by their element.
 - Deleting a row deletes its has-many rows too, and never ends when a table has
-  a relation to itself: for Drizzle schemas `loader/write.rs` writes the `DELETE`.
+  a relation to itself: `loader/write.rs` writes the `DELETE` itself.
+- Migrations create no foreign keys
+  ([toasty#366](https://github.com/tokio-rs/toasty/issues/366)): Rust apps write
+  them by hand.
 - Null checks in optional embedded values, paths to the variant of an enum with
   data and `a AND b IS NULL` without parentheses: `filter.rs` compares the
   columns behind embedded values instead.
+- Comparing an enum with data as a whole panics or matches the wrong rows:
+  `abilities.rs` refuses such rules.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

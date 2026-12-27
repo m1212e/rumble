@@ -13,9 +13,11 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use rumble_core::{
-    Body, Builder, Catalog, Cors, CountConfig, Ctx, Engine, Error, Grant, HttpRequest, HttpResponse, McpConfig,
-    McpOAuth, ObjectConfig, QueryConfig, RestConfig, Rule, WsOutput, filter,
+    Body, Builder, Cors, CountConfig, Ctx, Engine, Error, Grant, HttpRequest, HttpResponse, McpConfig, McpOAuth,
+    ObjectConfig, QueryConfig, RestConfig, Rule, WsOutput, filter,
 };
+use rumble_wasm::catalog::Catalog;
+use rumble_wasm::filter_path;
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -53,7 +55,7 @@ struct Field<'b> {
     b: &'b mut Builder,
     place: Place,
     name: String,
-    args: Vec<(String, String)>,
+    args: Vec<rumble_core::types::TypedName>,
     output: Option<String>,
     description: Option<String>,
     mcp: bool,
@@ -65,7 +67,7 @@ fn field<'b>(b: &'b mut Builder, place: Place, name: &str) -> Field<'b> {
 
 impl Field<'_> {
     fn arg(mut self, name: &str, ty: &str) -> Self {
-        self.args.push((name.into(), ty.into()));
+        self.args.push(rumble_core::types::TypedName::new(name, ty));
         self
     }
 
@@ -88,7 +90,6 @@ impl Field<'_> {
             name,
             output: rumble_core::Output::Type(output.expect("returns")),
             args,
-            arg_descriptions: vec![],
             description,
             resolve: Arc::new(move |p: rumble_core::ResolveParams| {
                 let fut = f(Call { args: Raw(p.args) });
@@ -119,7 +120,6 @@ impl Field<'_> {
             name,
             output: rumble_core::Output::Type(output.expect("returns")),
             args,
-            arg_descriptions: vec![],
             description,
             subscribe: Arc::new(move |p: rumble_core::ResolveParams| {
                 f(Call { args: Raw(p.args) }).map(|r| r.map(|v| serde_json::to_value(v).unwrap())).boxed()
@@ -160,7 +160,7 @@ fn fresh(name: &str) -> String {
 /// objects, their queries and a post count (no abilities yet).
 async fn builder(url: &str) -> Builder {
     let driver = PostgreSQL::new(url).unwrap();
-    let mut b = Builder::from_catalog(&Catalog::from_json(CATALOG).unwrap(), driver, common::runtime()).await.unwrap();
+    let mut b = Catalog::from_json(CATALOG).unwrap().connect(driver, common::runtime()).await.unwrap();
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
     b.schema.objects.push(ObjectConfig::new(users, "User"));
@@ -982,7 +982,10 @@ async fn rest_methods_arguments_and_errors() {
     assert_eq!(call("GET", "/api/echo", r#"{"zzz":1}"#).await.status, 200);
 
     let res = call("QUERY", "/api/echo", "[1]").await;
-    assert_eq!((res.status, message(&res)), (400, "send the arguments as a JSON object".into()));
+    assert_eq!(
+        (res.status, message(&res)),
+        (400, "invalid request body: invalid type: sequence, expected a map at line 1 column 0".into())
+    );
 
     let res = call("QUERY", "/api/echo", r#"{"zzz":1}"#).await;
     assert_eq!((res.status, message(&res)), (400, "unknown argument `zzz`".into()));
@@ -1136,8 +1139,13 @@ async fn openapi_describes_every_route() {
     assert_eq!(param("b")["schema"], json!({ "type": "boolean" }));
     assert_eq!(param("f")["schema"], json!({ "type": "number" }));
     assert_eq!(param("j")["schema"], json!({}));
-    assert_eq!(param("big")["schema"], json!({ "type": "integer", "format": "int64" }));
-    assert_eq!(param("mail")["schema"], json!({ "type": "string" }), "host scalars are strings");
+
+    // the host's scalars are described once, by name
+    assert_eq!(param("big")["schema"], json!({ "$ref": "#/components/schemas/BigInt" }));
+    assert_eq!(param("mail")["schema"], json!({ "$ref": "#/components/schemas/EmailAddress" }));
+    let scalars = &doc["components"]["schemas"];
+    assert_eq!(scalars["BigInt"], json!({ "type": "integer", "format": "int64", "description": "A 64 bit integer" }));
+    assert_eq!(scalars["EmailAddress"]["type"], "string");
 
     // lists and input objects travel as JSON
     assert_eq!(
@@ -1270,21 +1278,51 @@ async fn webhook_requests_and_terminations() {
     };
 
     for (method, url, body, status, error) in [
-        ("POST", "/api/webhook", "[]", 400, "send a JSON object"),
-        ("POST", "/api/webhook", "", 400, "send a JSON object"),
-        ("POST", "/api/webhook", r#"{"subscription":"users"}"#, 400, "send `subscription` and `url`"),
-        ("POST", "/api/webhook", r#"{"subscription":1,"url":"http://h"}"#, 400, "send `subscription` and `url`"),
+        (
+            "POST",
+            "/api/webhook",
+            "5",
+            400,
+            "invalid request body: invalid type: integer `5`, expected a JSON object at line 1 column 1",
+        ),
+        ("POST", "/api/webhook", "", 400, "invalid request body: EOF while parsing a value at line 1 column 0"),
+        (
+            "POST",
+            "/api/webhook",
+            r#"{"subscription":"users"}"#,
+            400,
+            "invalid request body: missing field `url` at line 1 column 24",
+        ),
+        (
+            "POST",
+            "/api/webhook",
+            r#"{"subscription":1,"url":"http://h"}"#,
+            400,
+            "invalid request body: invalid type: integer `1`, expected a string at line 1 column 17",
+        ),
         (
             "POST",
             "/api/webhook",
             r#"{"subscription":"users","url":"http://h","variables":5}"#,
             400,
-            "`variables` must be an object",
+            "invalid request body: invalid type: integer `5`, expected a map at line 1 column 54",
         ),
         ("POST", "/api/webhook", r#"{"subscription":"nope","url":"http://h"}"#, 404, "no subscription `nope`"),
         ("POST", "/api/webhook/unknown", "{}", 404, "no subscription `unknown`"),
-        ("POST", "/api/webhook/unknown", "1", 400, "send a JSON object"),
-        ("POST", "/api/webhook/unknown", r#"{"variables":[]}"#, 400, "`variables` must be an object"),
+        (
+            "POST",
+            "/api/webhook/unknown",
+            "1",
+            400,
+            "invalid request body: invalid type: integer `1`, expected a JSON object at line 1 column 1",
+        ),
+        (
+            "POST",
+            "/api/webhook/unknown",
+            r#"{"variables":[]}"#,
+            400,
+            "invalid request body: invalid type: sequence, expected a map at line 1 column 13",
+        ),
         ("POST", "/api/webhook/a/b", "{}", 404, "no such route"),
         ("DELETE", "/api/webhook", "", 404, "no such route"),
         ("PUT", "/api/webhook", "{}", 405, "use POST or DELETE"),
@@ -1796,7 +1834,7 @@ async fn mcp_tools_list_and_call() {
             );
 
             let rule = b.abilities.allow(users, vec!["read".into()]);
-            let (p, _) = filter::path(b.meta(), users, &["id"]).unwrap();
+            let (p, _) = filter_path::resolve(b.meta(), users, &["id"]).unwrap();
             b.abilities.set(
                 rule,
                 Rule::Static(Grant {
@@ -1812,11 +1850,10 @@ async fn mcp_tools_list_and_call() {
                 name: "badge".into(),
                 output: rumble_core::Output::Type("String".into()),
                 args: vec![],
-                arg_descriptions: vec![],
                 description: None,
                 resolve: Arc::new(|p: rumble_core::ResolveParams| {
                     Box::pin(async move {
-                        match p.parent().as_ref().and_then(|row| row["id"].as_str()) {
+                        match p.parent()?.as_ref().and_then(|row| row["id"].as_str()) {
                             Some("u2") => Err(Error::new("no badge service")),
                             _ => Ok(json!("gold")),
                         }
@@ -2212,7 +2249,7 @@ async fn mcp_resources_read() {
 
             // only published posts
             let rule = b.abilities.allow(posts, vec!["read".into()]);
-            let (p, _) = filter::path(b.meta(), posts, &["published"]).unwrap();
+            let (p, _) = filter_path::resolve(b.meta(), posts, &["published"]).unwrap();
             b.abilities.set(
                 rule,
                 Rule::Static(Grant {
@@ -2524,6 +2561,7 @@ async fn websocket_protocol_errors_close_the_socket() {
     closes_with(&r, &[], "{nope", 4400, "Invalid message received").await;
     closes_with(&r, &[INIT], r#"{"type":"hello"}"#, 4400, "Invalid message received").await;
     closes_with(&r, &[INIT], r#"{"id":"1"}"#, 4400, "Invalid message received").await;
+    closes_with(&r, &[INIT], r#"{"type":"complete"}"#, 4400, "Invalid message received").await;
     closes_with(&r, &[], &sub("1"), 4401, "Unauthorized").await;
     closes_with(&r, &[INIT], INIT, 4429, "Too many initialisation requests").await;
     closes_with(&r, &[r#"{"type":"connection_init","payload":{"token":"no"}}"#], INIT, 4403, "Forbidden").await;
@@ -2775,7 +2813,7 @@ async fn object_type_fields_mask_internal_errors() {
     let refuse: rumble_core::types::Codec = Arc::new(|_| Err(Error::internal("secret")));
     b.schema.types.scalars.insert(
         "Odd".into(),
-        rumble_core::types::ScalarType { name: "Odd".into(), description: None, parse: None, serialize: Some(refuse) },
+        rumble_core::types::ScalarType { name: "Odd".into(), serialize: Some(refuse), ..Default::default() },
     );
 
     b.schema.types.objects.insert(
@@ -2783,7 +2821,7 @@ async fn object_type_fields_mask_internal_errors() {
         rumble_core::types::ObjectType {
             name: "Thing".into(),
             description: None,
-            fields: vec![("odd".into(), "Odd".into())],
+            fields: vec![rumble_core::types::TypedName::new("odd", "Odd")],
         },
     );
 

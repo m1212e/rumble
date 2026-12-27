@@ -2,7 +2,8 @@
 
 mod common;
 
-use rumble_core::{Builder, Catalog, ObjectConfig, QueryConfig};
+use rumble_core::{ObjectConfig, QueryConfig};
+use rumble_wasm::catalog::Catalog;
 use std::sync::Arc;
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -26,9 +27,7 @@ async fn perf() {
     std::process::Command::new("psql").arg(&db).arg("-c").arg("create table users (id text primary key, first_name text, last_name text, email text not null); insert into users select 'user-'||i, 'F'||i, 'L'||i, 'e'||i from generate_series(0,499) i").output().unwrap();
 
     let mut b =
-        Builder::from_catalog(&Catalog::from_json(CATALOG).unwrap(), PostgreSQL::new(&db).unwrap(), common::runtime())
-            .await
-            .unwrap();
+        Catalog::from_json(CATALOG).unwrap().connect(PostgreSQL::new(&db).unwrap(), common::runtime()).await.unwrap();
 
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into()]);

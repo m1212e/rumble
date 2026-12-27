@@ -55,12 +55,6 @@ pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, E
     }
 }
 
-/// A GraphQL input value as a column value.
-pub fn from_gql_as(ty: &Type, kind: ScalarKind, value: &Gql) -> Result<Value, Error> {
-    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
-    from_json_as(ty, kind, &json)
-}
-
 /// A Toasty value as JSON, for hosts and custom resolvers.
 pub fn to_json(value: &Value) -> Json {
     match value {
@@ -99,6 +93,11 @@ pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Gql {
         (Value::List(items), _) => Gql::List(items.iter().map(|v| to_gql_as(v, kind)).collect()),
         _ => Gql::from_json(to_json_as(value, kind)).unwrap_or(Gql::Null),
     }
+}
+
+/// JSON as a GraphQL output value.
+pub(crate) fn json_to_gql(json: Json) -> Result<Gql, Error> {
+    Gql::from_json(json).map_err(|e| Error::new(e.to_string()))
 }
 
 /// A JSON value as a Toasty value of type `ty`.
@@ -180,10 +179,4 @@ fn int<T: TryFrom<i128>>(json: &Json) -> Option<T> {
     };
 
     T::try_from(n).ok()
-}
-
-/// A GraphQL input value as a Toasty value of type `ty`.
-pub fn from_gql(ty: &Type, value: &Gql) -> Result<Value, Error> {
-    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
-    from_json(ty, &json)
 }

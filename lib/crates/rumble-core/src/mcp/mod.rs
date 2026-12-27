@@ -363,6 +363,7 @@ impl Engine {
     fn ai_view(&self, config: &McpConfig) -> View<'_> {
         View {
             registry: self.schema.registry(),
+            scalars: &self.scalar_schemas,
             keys: &self.keys,
             relation_depth: config.relation_depth,
             hide: Some(&self.ai_hide),

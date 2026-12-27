@@ -273,6 +273,10 @@ impl Guarded {
     /// Deletes the rows of a query the caller may delete; returns them as
     /// the caller could read them before.
     ///
+    /// Your foreign keys decide about the rows that refer to them (`ON
+    /// DELETE`). Toasty doesn't create foreign keys: add them to a migration.
+    /// Without one, rows keep referring to what is gone.
+    ///
     /// ```ignore
     /// let deleted = r.guarded.delete(Post::filter_by_author_id(id)).await?;
     /// ```

@@ -151,7 +151,7 @@ pub struct FilterRows {
 
 impl FilterRows {
     /// The rows as JSON objects.
-    pub fn json(&self) -> Vec<serde_json::Value> {
+    pub fn json(&self) -> Result<Vec<serde_json::Value>, Error> {
         self.rows.iter().map(|r| r.to_json(&self.meta)).collect()
     }
 }
@@ -384,10 +384,13 @@ impl Compiled {
 
 /// OR-merges grants: a row is readable if any grant covers it; a column of a
 /// row is readable if a grant covering the row exposes it.
-fn merge(meta: &Meta, model: ModelId, mut grants: Vec<Grant>) -> Result<Resolved, Error> {
+fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Error> {
     let m = meta.model(model);
-    for grant in &mut grants {
-        grant.filter = grant.filter.take().map(|f| filter::by_column(meta, model, f));
+    if let Some(name) = grants.iter().find_map(|g| filter::whole_enum(meta, model, g.filter.as_ref()?)) {
+        return Err(Error::new(format!(
+            "an ability of `{}` compares a whole `{name}`, an enum with data: check its variant and fields instead",
+            m.name
+        )));
     }
 
     let filter = if grants.iter().any(|g| g.filter.is_none()) {

@@ -1,8 +1,7 @@
-//! A temporary bridge for SQL that Toasty cannot express yet: pg_trgm search,
-//! enum values and tables in a schema. The [`Bridge`] driver rewrites the SQL
-//! Toasty planned, right before it runs.
+//! A temporary bridge for SQL that Toasty cannot express yet: pg_trgm search
+//! and tables in a schema. The [`Bridge`] driver rewrites the SQL Toasty
+//! planned, right before it runs.
 
-mod enums;
 mod table_name;
 mod trigram;
 
@@ -15,7 +14,6 @@ use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecRe
 use toasty_core::schema::Schema;
 use toasty_core::schema::db::AppliedMigration;
 
-use self::enums::{cast_enums, has_enum};
 pub use self::table_name::{split_table_name, table_name};
 use self::trigram::has_marker;
 pub(crate) use self::trigram::{distance_term, match_term};
@@ -89,17 +87,13 @@ fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
 /// The operation with what Toasty can't express written as SQL.
 fn bridged(schema: &Schema, op: Operation) -> Operation {
     match op {
-        Operation::QuerySql(q) if has_marker(&q.params) || has_enum(&q.params) => {
+        Operation::QuerySql(q) if has_marker(&q.params) => {
             let statement = toasty_sql::Statement::from(q.stmt);
             let text = toasty_sql::Serializer::postgresql(&schema.db).serialize(&statement);
             let mut params = q.params;
-            let sql = cast_enums(&rewrite(&text, &mut params), &mut params);
+            let sql = rewrite(&text, &mut params);
             let ret = q.ret.map_or(RawSqlRet::None, RawSqlRet::Types);
             Operation::RawSql(RawSql { sql, params, ret })
-        }
-        Operation::RawSql(mut q) if has_enum(&q.params) => {
-            q.sql = cast_enums(&q.sql, &mut q.params);
-            Operation::RawSql(q)
         }
         op => op,
     }

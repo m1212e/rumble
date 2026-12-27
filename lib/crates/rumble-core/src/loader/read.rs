@@ -175,7 +175,7 @@ impl Session {
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
     pub async fn find(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<serde_json::Value>, Error> {
         let rows = self.find_rows(model, args, action).await?;
-        Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
+        rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
     /// [`find`](Self::find), returning the rows with their column masks.
