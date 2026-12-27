@@ -23,7 +23,7 @@ impl Session {
     }
 
     async fn unmasked_keep(&self, model: ModelId, action: &str, rows: &[Row]) -> Result<Vec<bool>, Error> {
-        if !self.inner.abilities.has_app_filter(model, action) {
+        if !self.shared.abilities.has_app_filter(model, action) {
             return Ok(vec![true; rows.len()]);
         }
 
@@ -41,7 +41,7 @@ impl Session {
             }
 
             let (children, owners) = take_children(&mut rows, &child.key);
-            let keep = self.unmasked_keep(child.relation.target, &self.inner.read_action, &children).await?;
+            let keep = self.unmasked_keep(child.relation.target, &self.shared.read_action, &children).await?;
             let (children, owners): (Vec<Row>, Vec<usize>) =
                 children.into_iter().zip(owners).zip(keep).filter_map(|(pair, k)| k.then_some(pair)).unzip();
 
@@ -54,7 +54,7 @@ impl Session {
 
     /// Whether an application filter applies to `child` or anything below it.
     fn is_filtered(&self, child: &Child) -> bool {
-        self.inner.abilities.has_app_filter(child.relation.target, &self.inner.read_action)
+        self.shared.abilities.has_app_filter(child.relation.target, &self.shared.read_action)
             || child.layout.relations.iter().any(|c| self.is_filtered(c))
     }
 }

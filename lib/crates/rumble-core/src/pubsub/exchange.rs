@@ -7,7 +7,7 @@ use tracing::Instrument;
 
 use super::{Change, Deliver, Forward, PubSubBackend, pack};
 use crate::retry::Retry;
-use crate::session::Inner;
+use crate::shared::Shared;
 use crate::{ErrorReport, Runtime, telemetry};
 
 /// Sends this instance's changes to `on_change` and the backend. Changes made
@@ -64,19 +64,24 @@ async fn publish(backend: &dyn PubSubBackend, instance: &str, message: String, r
 }
 
 /// Delivers the changes other instances announce, until the engine is gone.
-pub(crate) fn listen(backend: Arc<dyn PubSubBackend>, inner: &Arc<Inner>, report: Option<ErrorReport>) {
-    let runtime = inner.runtime.clone();
+pub(crate) fn listen(backend: Arc<dyn PubSubBackend>, shared: &Arc<Shared>, report: Option<ErrorReport>) {
+    let runtime = shared.runtime.clone();
     let retry = Retry::new("pubsub subscription", report);
-    inner.runtime.spawn(listen_until_dropped(backend, Arc::downgrade(inner), runtime, retry));
+    shared.runtime.spawn(listen_until_dropped(backend, Arc::downgrade(shared), runtime, retry));
 }
 
-async fn listen_until_dropped(backend: Arc<dyn PubSubBackend>, inner: Weak<Inner>, runtime: Runtime, mut retry: Retry) {
-    let deliver = deliver(inner.clone());
+async fn listen_until_dropped(
+    backend: Arc<dyn PubSubBackend>,
+    shared: Weak<Shared>,
+    runtime: Runtime,
+    mut retry: Retry,
+) {
+    let deliver = deliver(shared.clone());
     loop {
         let ended = match backend.subscribe(deliver.clone()).await {
             Ok(listening) => {
                 if retry.succeeded() {
-                    announce_all(&inner);
+                    announce_all(&shared);
                 }
 
                 listening.await
@@ -87,7 +92,7 @@ async fn listen_until_dropped(backend: Arc<dyn PubSubBackend>, inner: Weak<Inner
         let Err(e) = ended else { return };
         runtime.sleep(retry.failed(&e)).await;
 
-        if inner.strong_count() == 0 {
+        if shared.strong_count() == 0 {
             return;
         }
     }
@@ -95,19 +100,19 @@ async fn listen_until_dropped(backend: Arc<dyn PubSubBackend>, inner: Weak<Inner
 
 /// After a failure the changes made meanwhile are unknown: announces one of
 /// every model.
-fn announce_all(inner: &Weak<Inner>) {
-    if let Some(inner) = inner.upgrade() {
-        inner.meta.models().for_each(|m| inner.pubsub.notify(Change::any(&m.name)));
+fn announce_all(shared: &Weak<Shared>) {
+    if let Some(shared) = shared.upgrade() {
+        shared.meta.models().for_each(|m| shared.pubsub.notify(Change::any(&m.name)));
     }
 }
 
-fn deliver(inner: Weak<Inner>) -> Deliver {
+fn deliver(shared: Weak<Shared>) -> Deliver {
     Arc::new(move |message: &str| {
-        let Some(inner) = inner.upgrade() else { return };
+        let Some(shared) = shared.upgrade() else { return };
         match message.split_once(':') {
             // this instance's own changes were delivered already
-            Some((from, changes)) if !from.is_empty() && from != inner.instance => {
-                inner.pubsub.receive(&inner.instance, changes)
+            Some((from, changes)) if !from.is_empty() && from != shared.instance => {
+                shared.pubsub.receive(&shared.instance, changes)
             }
             _ => {}
         }

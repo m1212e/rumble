@@ -19,6 +19,7 @@ use toasty_core::schema::db::{AppliedMigration, Migration};
 use tokio::sync::oneshot;
 
 use crate::pubsub::Change;
+use crate::shared::Shared;
 use crate::{Error, Session};
 
 /// The state a transaction session shares.
@@ -29,7 +30,7 @@ pub(crate) struct TxState {
     pub pending: Mutex<Vec<Change>>,
 
     /// The transaction's connection, for savepoints.
-    conn: Shared,
+    conn: SharedConnection,
 
     /// One write at a time in a savepoint: rolling back to a savepoint
     /// would take back a concurrent write's statements, too.
@@ -108,7 +109,7 @@ impl Savepoint {
         let parent = self.parent.clone();
         let (done, result) = oneshot::channel();
 
-        self.session.inner.runtime.spawn(async move {
+        self.session.shared.runtime.spawn(async move {
             let undone = parent.undo_write().await;
             if let Err(e) = &undone
                 && !parent.is_over().await
@@ -179,14 +180,14 @@ pub struct Transaction {
     _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 
     /// The connection, when rumble opened the transaction (not the host).
-    owned: Option<Shared>,
+    owned: Option<SharedConnection>,
 
     done: bool,
 }
 
 /// The transaction's connection; taken out when it ends, so handles that
 /// outlive the transaction fail instead of running outside it.
-type Shared = Arc<tokio::sync::Mutex<Option<Box<dyn Connection>>>>;
+type SharedConnection = Arc<tokio::sync::Mutex<Option<Box<dyn Connection>>>>;
 
 fn over() -> toasty_core::Error {
     toasty_core::Error::invalid_statement("the transaction is over")
@@ -224,17 +225,17 @@ impl Idle {
 impl Session {
     /// Opens a transaction on a new connection.
     pub async fn begin(&self) -> Result<Transaction, Error> {
-        let slot = self.inner.tx_slots.clone().acquire_owned().await.map_err(|e| Error::new(e.to_string()))?;
-        let mut conn = match self.inner.tx_connections.take() {
+        let slot = self.shared.tx_slots.clone().acquire_owned().await.map_err(|e| Error::new(e.to_string()))?;
+        let mut conn = match self.shared.tx_connections.take() {
             Some(conn) => conn,
-            None => self.inner.db.driver().connect(&ConnectContext::default()).await?,
+            None => self.shared.db.driver().connect(&ConnectContext::default()).await?,
         };
 
-        conn.exec(self.inner.db.schema(), TxOp::start().into()).await?;
+        conn.exec(self.shared.db.schema(), TxOp::start().into()).await?;
 
-        let shared: Shared = Arc::new(tokio::sync::Mutex::new(Some(conn)));
-        let mut tx = self.transaction_on(shared.clone()).await?;
-        tx.owned = Some(shared);
+        let conn: SharedConnection = Arc::new(tokio::sync::Mutex::new(Some(conn)));
+        let mut tx = self.transaction_on(conn.clone()).await?;
+        tx.owned = Some(conn);
         tx._slot = Some(slot);
         Ok(tx)
     }
@@ -248,9 +249,9 @@ impl Session {
         self.transaction_on(Arc::new(tokio::sync::Mutex::new(Some(conn)))).await
     }
 
-    async fn transaction_on(&self, conn: Shared) -> Result<Transaction, Error> {
+    async fn transaction_on(&self, conn: SharedConnection) -> Result<Transaction, Error> {
         let mut models = toasty_core::schema::app::ModelSet::new();
-        for model in self.inner.db.schema().app.models.values() {
+        for model in self.shared.db.schema().app.models.values() {
             models.add(model.clone());
         }
 
@@ -263,7 +264,7 @@ impl Session {
             .max_pool_size(1);
 
         let conn_handle = conn.clone();
-        let db = builder.build(Pinned { conn, capability: self.inner.db.driver().capability() }).await?;
+        let db = builder.build(Pinned { conn, capability: self.shared.db.driver().capability() }).await?;
         let state = Arc::new(TxState {
             db,
             pending: Mutex::new(vec![]),
@@ -301,7 +302,7 @@ impl Session {
                     turn: Some(turn),
                 })))
             }
-            None if self.inner.atomic_writes => Ok(WriteScope::Own(self.begin().await?)),
+            None if self.shared.atomic_writes => Ok(WriteScope::Own(self.begin().await?)),
             None => Ok(WriteScope::Pool(self)),
         }
     }
@@ -359,7 +360,7 @@ impl Transaction {
 
         let pending = std::mem::take(&mut *self.state.pending.lock().unwrap());
         for change in pending {
-            self.session.inner.pubsub.publish(change);
+            self.session.shared.pubsub.publish(change);
         }
 
         Ok(())
@@ -376,18 +377,18 @@ impl Transaction {
         Ok(())
     }
 
-    async fn end(&self, conn: Shared, op: TxOp) -> Result<(), Error> {
+    async fn end(&self, conn: SharedConnection, op: TxOp) -> Result<(), Error> {
         let schema = self.state.db.schema().clone();
-        let inner = self.session.inner.clone();
-        finish(conn, schema, op, inner).await
+        let shared = self.session.shared.clone();
+        finish(conn, schema, op, shared).await
     }
 }
 
 /// Ends an owned transaction and keeps its connection for the next one.
-async fn finish(conn: Shared, schema: Arc<Schema>, op: TxOp, inner: Arc<crate::session::Inner>) -> Result<(), Error> {
+async fn finish(conn: SharedConnection, schema: Arc<Schema>, op: TxOp, shared: Arc<Shared>) -> Result<(), Error> {
     let Some(mut conn) = conn.lock().await.take() else { return Ok(()) };
     conn.exec(&schema, op.into()).await?;
-    inner.tx_connections.give_back(conn);
+    shared.tx_connections.give_back(conn);
     Ok(())
 }
 
@@ -397,19 +398,19 @@ impl Drop for Transaction {
         tracing::debug!("transaction dropped without commit: rolling back");
 
         let schema = self.state.db.schema().clone();
-        let inner = self.session.inner.clone();
+        let shared = self.session.shared.clone();
         let rollback = async move {
-            let _ = finish(conn, schema, TxOp::Rollback, inner).await;
+            let _ = finish(conn, schema, TxOp::Rollback, shared).await;
         };
 
-        self.session.inner.runtime.spawn(rollback);
+        self.session.shared.runtime.spawn(rollback);
     }
 }
 
 /// A driver over one connection already in a transaction.
 #[derive(Debug)]
 struct Pinned {
-    conn: Shared,
+    conn: SharedConnection,
     capability: &'static Capability,
 }
 
@@ -437,7 +438,7 @@ impl Driver for Pinned {
 }
 
 #[derive(Debug)]
-struct PinnedConnection(Shared);
+struct PinnedConnection(SharedConnection);
 
 /// Toasty's transactions inside ours are savepoints.
 const SAVEPOINT: &str = "rumble";

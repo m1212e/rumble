@@ -11,7 +11,7 @@ use crate::abilities::{AiHidden, Compiled};
 use crate::engine::Subscriptions;
 use crate::meta::ModelHints;
 use crate::pubsub::exchange;
-use crate::session::Inner;
+use crate::shared::Shared;
 use crate::{
     Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig, TelemetryConfig,
     change_feed, graphql, pubsub, random_id, rest, scalars, ui,
@@ -151,12 +151,14 @@ impl Builder {
         let search = graphql::search_columns(&self.meta, &self.schema)?;
         let access = self.abilities.compile(&self.meta)?;
         let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
-        let ai_hide = ai_hide(&self.meta, &self.schema, &ai_hidden);
-        let keys = rest::keys(&self.meta, &self.schema.objects);
+        let hidden_from_ai = hidden_from_ai(&self.meta, &self.schema, &ai_hidden);
         let scalars = std::mem::take(&mut self.schema.types.scalars);
-        let scalar_schemas =
-            scalars.into_iter().filter_map(|(name, scalar)| Some((name, scalar.json_schema?))).collect();
-        let mcp_tools = self.schema.mutation_fields.iter().filter(|f| f.mcp).map(|f| f.name.clone()).collect();
+        let api = rest::Api {
+            routes: rest::routes(schema.registry(), &self.schema.mutation_fields),
+            keys: rest::keys(&self.meta, &self.schema.objects),
+            scalars: scalars.into_iter().filter_map(|(name, scalar)| Some((name, scalar.json_schema?))).collect(),
+            hidden_from_ai,
+        };
 
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
@@ -175,7 +177,7 @@ impl Builder {
             None => self.on_change,
         };
 
-        let inner = Arc::new(Inner {
+        let shared = Arc::new(Shared {
             db: self.db,
             meta: self.meta,
             abilities: Arc::new(Compiled { access, app_filters: self.abilities.compile_app_filters(), ai_hidden }),
@@ -198,28 +200,24 @@ impl Builder {
         });
 
         if let Some(backend) = self.pubsub {
-            exchange::listen(backend, &inner, report.clone());
+            exchange::listen(backend, &shared, report.clone());
         }
 
         if let Some(feed) = self.change_feed {
-            change_feed::start(&inner, feed, report);
+            change_feed::start(&shared, feed, report);
         }
 
         Ok(Engine {
-            routes: Arc::new(rest::routes(schema.registry())),
-            keys: Arc::new(keys),
-            scalar_schemas: Arc::new(scalar_schemas),
+            api: Arc::new(api),
             schema,
-            inner,
+            shared,
             errors,
             webhooks: Default::default(),
             http: Arc::new(self.http),
-            ai_hide: Arc::new(ai_hide),
             mcp_call_hook: self.on_mcp_call,
-            mcp_tools: Arc::new(mcp_tools),
             subscriptions: Arc::new(Subscriptions {
                 max_lifetime: self.max_subscription_lifetime,
-                active: Default::default(),
+                running: Default::default(),
                 multiplex: self.multiplex_subscriptions,
                 groups: Default::default(),
             }),
@@ -249,7 +247,7 @@ impl Builder {
 }
 
 /// The GraphQL types and fields hidden from AI callers.
-fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, AiHidden<usize>>) -> rest::Hide {
+fn hidden_from_ai(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, AiHidden<usize>>) -> rest::Hide {
     let mut hide = rest::Hide::default();
     for object in &schema.objects {
         match hidden.get(&object.model) {

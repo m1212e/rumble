@@ -36,7 +36,7 @@ use crate::session::Refresh;
 use crate::webhook::WebhookConfig;
 use crate::{Engine, ErrorCode, ui};
 
-pub(crate) use routes::{Hide, Keys, Route, ScalarSchemas, View, keys, named, routes};
+pub(crate) use routes::{Api, Hide, Route, View, keys, named, routes};
 pub(crate) use schema::{named_schemas, type_schema};
 
 /// REST routes next to GraphQL, one per root field.
@@ -122,7 +122,7 @@ impl Engine {
             return self.webhook(config, webhooks, args, incoming).await;
         }
 
-        match self.routes.iter().find(|r| r.kind != OperationType::Subscription && r.serves(name, args)) {
+        match self.api.routes.iter().find(|r| r.kind != OperationType::Subscription && r.serves(name, args)) {
             Some(route) => self.run_route(config, route, args, incoming).await.unwrap_or_else(|refused| refused),
             None => HttpResponse::error(404, format!("no route `{name}`")),
         }
@@ -130,24 +130,28 @@ impl Engine {
 
     /// What the REST routes show of the schema.
     pub(crate) fn rest_view(&self, config: &RestConfig) -> View<'_> {
+        self.view(config.relation_depth, None)
+    }
+
+    pub(crate) fn view<'a>(&'a self, relation_depth: usize, hide: Option<&'a Hide>) -> View<'a> {
         View {
             registry: self.schema.registry(),
-            scalars: &self.scalar_schemas,
-            keys: &self.keys,
-            relation_depth: config.relation_depth,
-            hide: None,
+            scalars: &self.api.scalars,
+            keys: &self.api.keys,
+            relation_depth,
+            hide,
         }
     }
 
     pub(crate) fn has_subscriptions(&self) -> bool {
-        self.routes.iter().any(|r| r.kind == OperationType::Subscription)
+        self.api.routes.iter().any(|r| r.kind == OperationType::Subscription)
     }
 
     /// The description of the routes, which tells as much as introspection and
     /// is served along with it, and the page showing it with the API docs.
     async fn rest_docs(&self, config: &RestConfig, segments: &[String], request: &HttpRequest) -> Option<HttpResponse> {
         let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-        if segments == ["openapi.json"] && self.inner.limits.introspection {
+        if segments == ["openapi.json"] && self.shared.limits.introspection {
             return Some(HttpResponse::json(200, &self.openapi_for(config)));
         }
 

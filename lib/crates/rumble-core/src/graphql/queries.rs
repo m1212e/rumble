@@ -185,7 +185,7 @@ async fn read_list<'a>(
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<Vec<Arc<Row>>, async_graphql::Error> {
-    let action = action.unwrap_or(&session.inner.read_action);
+    let action = action.unwrap_or(&session.shared.read_action);
     let args = session.list_args(model, &field.arguments()?, Some(action)).await.map_err(gql_err)?;
     session.read_as(model, args, Some(&field), action).await.map_err(gql_err)
 }
@@ -206,7 +206,7 @@ async fn may_enter(
         return Ok(true);
     }
 
-    let action = action.unwrap_or(&session.inner.read_action);
+    let action = action.unwrap_or(&session.shared.read_action);
     let arguments = field.arguments().map_err(|e| Error::new(e.message))?;
     let args = session.list_args(model, &arguments, Some(action)).await?;
     let filter = crate::filter::and(vec![
@@ -259,7 +259,7 @@ async fn read_single<'a>(
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<Option<Arc<Row>>, async_graphql::Error> {
-    let action = action.unwrap_or(&session.inner.read_action);
+    let action = action.unwrap_or(&session.shared.read_action);
     let filter = crate::loader::key_filter(model, &session.meta().model(model).primary_key, vec![key]);
     let args = ListArgs { filter: Some(filter), ..Default::default() };
     session.read_first(model, args, Some(&field), action).await.map_err(gql_err)

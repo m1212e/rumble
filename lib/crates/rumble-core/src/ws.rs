@@ -158,7 +158,7 @@ impl Engine {
             operations: SelectAll::new(),
             running: HashMap::new(),
             closed: false,
-            init_timeout: self.inner.limits.connection_init_timeout.map(|t| self.inner.runtime.sleep(t)),
+            init_timeout: self.shared.limits.connection_init_timeout.map(|t| self.shared.runtime.sleep(t)),
         };
 
         stream::unfold(connection, |mut connection| async move { Some((connection.next().await?, connection)) }).boxed()
@@ -219,7 +219,7 @@ where
     }
 
     async fn receive(&mut self, message: &str) -> Option<WsOutput> {
-        if self.engine.inner.limits.max_body_bytes.is_some_and(|max| message.len() > max) {
+        if self.engine.shared.limits.max_body_bytes.is_some_and(|max| message.len() > max) {
             return Some(close(TOO_BIG, "Message too big"));
         }
 

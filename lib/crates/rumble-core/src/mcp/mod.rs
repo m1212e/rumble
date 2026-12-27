@@ -264,7 +264,7 @@ impl Engine {
             "mcp.request",
             otel.name = Empty,
             otel.kind = "server",
-            rumble.instance = self.inner.instance.as_str(),
+            rumble.instance = self.shared.instance.as_str(),
             mcp.method.name = call.method,
             jsonrpc.request.id = %id,
             gen_ai.tool.name = Empty,
@@ -361,13 +361,7 @@ impl Engine {
 
     /// What tools and resources show of the schema: not what is hidden from AI.
     fn ai_view(&self, config: &McpConfig) -> View<'_> {
-        View {
-            registry: self.schema.registry(),
-            scalars: &self.scalar_schemas,
-            keys: &self.keys,
-            relation_depth: config.relation_depth,
-            hide: Some(&self.ai_hide),
-        }
+        self.view(config.relation_depth, Some(&self.api.hidden_from_ai))
     }
 
     /// Runs the root field of a route: its value, and the errors.

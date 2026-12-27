@@ -27,8 +27,8 @@ impl Engine {
         let base = config.base_path.trim_end_matches('/');
         let mut paths = Map::new();
         let mut used = Vec::new();
-        for r in self.routes.iter().filter(|r| r.kind != OperationType::Subscription) {
-            let tag = entity(registry, &self.routes, r);
+        for r in self.api.routes.iter().filter(|r| r.kind != OperationType::Subscription) {
+            let tag = entity(registry, &self.api.routes, r);
             let docs = route_docs(view, r, tag, &mut used);
             paths.insert(format!("{base}{}", r.template()), docs);
         }
@@ -36,13 +36,13 @@ impl Engine {
         let mut schemas = named_schemas(view, used);
         let webhooks = config.webhooks.is_some() && self.has_subscriptions();
         if webhooks {
-            webhook_docs(&self.routes, base, &mut paths, &mut schemas);
+            webhook_docs(&self.api.routes, base, &mut paths, &mut schemas);
         }
 
         json!({
             "openapi": "3.2.0",
             "info": { "title": "rumble API", "version": "1.0.0" },
-            "tags": tags(registry, &self.routes, webhooks),
+            "tags": tags(registry, &self.api.routes, webhooks),
             "paths": paths,
             "components": { "schemas": schemas },
         })

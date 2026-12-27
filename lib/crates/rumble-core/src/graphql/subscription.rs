@@ -270,8 +270,8 @@ impl<'a> QuerySubscription<'a> {
     /// Waits out the debounce window and takes in what arrived meanwhile;
     /// `true` when one of those changes needs a run.
     async fn gather(&mut self, probes: &mut Vec<String>) -> bool {
-        if let Some(window) = self.session.inner.debounce {
-            self.session.inner.runtime.sleep(window).await;
+        if let Some(window) = self.session.shared.debounce {
+            self.session.shared.runtime.sleep(window).await;
         }
 
         let mut run = false;
@@ -312,7 +312,7 @@ pub(super) fn subscription<'a>(
             // one that goes on after an earlier execution had its result
             next: if listening.is_some() { Next::WaitForChange } else { Next::Run },
             // subscribe before the first run so no change slips through
-            changes: listening.unwrap_or_else(|| session.inner.pubsub.subscribe()),
+            changes: listening.unwrap_or_else(|| session.shared.pubsub.subscribe()),
             session,
             event_index: resume.map_or(0, |r| r.earlier),
             parked,

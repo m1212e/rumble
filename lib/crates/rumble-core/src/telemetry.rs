@@ -122,7 +122,7 @@ pub(crate) fn operation_span(
                 otel.status_code = Empty,
                 otel.status_message = Empty,
                 rumble.transport = session.transport,
-                rumble.instance = session.inner.instance.as_str(),
+                rumble.instance = session.shared.instance.as_str(),
                 graphql.operation.name = Empty,
                 graphql.operation.type = Empty,
                 graphql.document = Empty,
@@ -138,7 +138,7 @@ pub(crate) fn operation_span(
     }
 
     if !span.is_disabled() {
-        record_operation(&span, &session.inner.telemetry, request, operation);
+        record_operation(&span, &session.shared.telemetry, request, operation);
     }
 
     span

@@ -6,49 +6,10 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::Error;
-use crate::abilities::{Caller, Compiled, Ctx, RequestAbilities, Resolved};
+use crate::abilities::{Caller, Ctx, RequestAbilities, Resolved};
 use crate::filter;
 use crate::meta::Meta;
-
-pub(crate) struct Inner {
-    pub db: toasty::Db,
-    pub meta: Arc<Meta>,
-    pub abilities: Arc<Compiled>,
-    pub default_limit: Option<i64>,
-    pub read_action: String,
-
-    /// Searchable columns per model.
-    pub search: std::collections::HashMap<ModelId, Vec<usize>>,
-
-    pub search_threshold: Option<f64>,
-    pub search_ready: tokio::sync::OnceCell<()>,
-    pub pubsub: crate::pubsub::PubSub,
-    pub telemetry: crate::telemetry::TelemetryConfig,
-    pub limits: crate::graphql::Limits,
-
-    /// This instance's id (see [`crate::Builder::instance`]).
-    pub instance: String,
-
-    /// Tells AI callers apart, besides requests over MCP.
-    pub ai_detect: Option<crate::AiDetect>,
-
-    pub runtime: crate::Runtime,
-
-    /// The window collecting changes into one query subscription run.
-    pub debounce: Option<std::time::Duration>,
-
-    /// Idle connections for transactions rumble opens.
-    pub tx_connections: crate::tx::Idle,
-
-    /// Transactions rumble may have open at once.
-    pub tx_slots: Arc<tokio::sync::Semaphore>,
-
-    /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
-    pub atomic_writes: bool,
-
-    /// Collects equal planned reads into one statement.
-    pub batcher: crate::batch::Batcher,
-}
+use crate::shared::Shared;
 
 /// Builds the caller's context: for the request, and again for query
 /// subscriptions that outlast it (see [`crate::Engine::session_refreshing`]).
@@ -57,7 +18,7 @@ pub type Refresh = Arc<dyn Fn() -> crate::BoxFuture<Result<Ctx, Error>> + Send +
 /// One request against the engine. Host resolvers receive it to read and
 /// write through the caller's abilities.
 pub struct Session {
-    pub(crate) inner: Arc<Inner>,
+    pub(crate) shared: Arc<Shared>,
     ctx: std::sync::RwLock<Ctx>,
     abilities: std::sync::RwLock<Arc<RequestAbilities>>,
     refresh: Option<Refresh>,
@@ -85,11 +46,11 @@ pub(crate) struct Touched {
 }
 
 impl Session {
-    pub(crate) fn new(inner: Arc<Inner>, ctx: Ctx, transport: &'static str, refresh: Option<Refresh>) -> Self {
-        let abilities = Self::abilities_for(&inner, &ctx, transport);
+    pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: &'static str, refresh: Option<Refresh>) -> Self {
+        let abilities = Self::abilities_for(&shared, &ctx, transport);
 
         Self {
-            inner,
+            shared,
             ctx: std::sync::RwLock::new(ctx),
             abilities: std::sync::RwLock::new(abilities),
             refresh,
@@ -103,14 +64,14 @@ impl Session {
     /// The same session for a caller who is (or is not) an AI, whatever
     /// its transport says: a shared query subscription runs for its members.
     pub(crate) fn with_ai(self, ai: bool) -> Self {
-        *self.abilities.write().unwrap() = Arc::new(RequestAbilities::new(self.inner.abilities.clone(), ai));
+        *self.abilities.write().unwrap() = Arc::new(RequestAbilities::new(self.shared.abilities.clone(), ai));
         self
     }
 
     /// This session's caller inside a transaction.
     pub(crate) fn in_transaction(&self, tx: Arc<crate::tx::TxState>) -> Self {
         Self {
-            inner: self.inner.clone(),
+            shared: self.shared.clone(),
             ctx: std::sync::RwLock::new(self.ctx()),
             abilities: std::sync::RwLock::new(self.current_abilities()),
             refresh: None,
@@ -125,7 +86,7 @@ impl Session {
     pub(crate) fn db(&self) -> toasty::Db {
         match &self.tx {
             Some(tx) => tx.db.clone(),
-            None => self.inner.db.clone(),
+            None => self.shared.db.clone(),
         }
     }
 
@@ -133,13 +94,13 @@ impl Session {
     pub(crate) fn announce(&self, change: crate::pubsub::Change) {
         match &self.tx {
             Some(tx) => tx.pending.lock().unwrap().push(change),
-            None => self.inner.pubsub.publish(change),
+            None => self.shared.pubsub.publish(change),
         }
     }
 
-    fn abilities_for(inner: &Arc<Inner>, ctx: &Ctx, transport: &str) -> Arc<RequestAbilities> {
-        let ai = transport == "mcp" || inner.ai_detect.as_ref().is_some_and(|f| f(ctx));
-        Arc::new(RequestAbilities::new(inner.abilities.clone(), ai))
+    fn abilities_for(shared: &Arc<Shared>, ctx: &Ctx, transport: &str) -> Arc<RequestAbilities> {
+        let ai = transport == "mcp" || shared.ai_detect.as_ref().is_some_and(|f| f(ctx));
+        Arc::new(RequestAbilities::new(shared.abilities.clone(), ai))
     }
 
     /// The caller's context.
@@ -157,7 +118,7 @@ impl Session {
     pub(crate) async fn renew(&self) -> Result<(), Error> {
         if let Some(refresh) = &self.refresh {
             let ctx = refresh().await?;
-            *self.abilities.write().unwrap() = Self::abilities_for(&self.inner, &ctx, self.transport);
+            *self.abilities.write().unwrap() = Self::abilities_for(&self.shared, &ctx, self.transport);
             *self.ctx.write().unwrap() = ctx;
         } else {
             self.refresh_abilities();
@@ -167,7 +128,7 @@ impl Session {
     }
 
     pub fn meta(&self) -> &Meta {
-        &self.inner.meta
+        &self.shared.meta
     }
 
     /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
@@ -186,7 +147,7 @@ impl Session {
         self.touched.lock().unwrap().abilities.insert((model.0, action.to_owned()));
 
         let ctx = self.ctx();
-        self.current_abilities().get(&self.inner.meta, model, action, &ctx).await
+        self.current_abilities().get(&self.shared.meta, model, action, &ctx).await
     }
 
     /// The rows of `model` the caller may `action`, as a filter for a statement
@@ -198,7 +159,7 @@ impl Session {
             return Ok(filter::never());
         }
 
-        Ok(filter::filter_for_toasty(self.meta(), self.inner.db.schema(), model, ability.filter.clone()))
+        Ok(filter::filter_for_toasty(self.meta(), self.shared.db.schema(), model, ability.filter.clone()))
     }
 
     /// Marks the results as depending on host code that sees the context.
@@ -233,7 +194,7 @@ impl Session {
         let mut key = format!("ai={};", self.is_ai());
         for (model, action) in abilities {
             let id = ModelId(*model);
-            if self.inner.abilities.has_app_filter(id, action) {
+            if self.shared.abilities.has_app_filter(id, action) {
                 return None;
             }
 

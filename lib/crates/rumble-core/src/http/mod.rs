@@ -177,7 +177,7 @@ impl Engine {
         let mut response = self.route(&request, context).await;
         self.allow_origin(&request, &mut response);
 
-        let response = response.kept_alive(&self.inner.runtime);
+        let response = response.kept_alive(&self.shared.runtime);
         if self.http.compression { compress(&request, response).secured() } else { response.secured() }
     }
 
@@ -186,7 +186,7 @@ impl Engine {
     /// (a form, `text/plain`), so this keeps cookie sessions safe from
     /// cross-site request forgery.
     fn refuse(&self, request: &HttpRequest) -> Option<HttpResponse> {
-        if let Some(max) = self.inner.limits.max_body_bytes {
+        if let Some(max) = self.shared.limits.max_body_bytes {
             let declared = request.header("content-length").and_then(|l| l.trim().parse::<usize>().ok());
             if request.body.len() > max || declared.is_some_and(|l| l > max) {
                 return Some(HttpResponse::error(413, format!("the request body is larger than {max} bytes")));

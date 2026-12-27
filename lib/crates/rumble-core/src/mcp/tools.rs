@@ -13,12 +13,12 @@ use crate::{Ctx, Engine};
 impl Engine {
     /// The routes offered as tools.
     fn tool_routes<'a>(&'a self, config: &'a McpConfig) -> impl Iterator<Item = &'a Route> {
-        self.routes.iter().filter(move |r| match r.kind {
+        self.api.routes.iter().filter(move |r| match r.kind {
             OperationType::Query => true,
-            OperationType::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
+            OperationType::Mutation => config.mutations || r.mcp,
             OperationType::Subscription => false,
-        } && !self.ai_hide.types.contains(named(&r.ty))
-            && !(r.kind == OperationType::Query && self.ai_hide.counts.contains(&r.field)))
+        } && !self.api.hidden_from_ai.types.contains(named(&r.ty))
+            && !(r.kind == OperationType::Query && self.api.hidden_from_ai.counts.contains(&r.field)))
     }
 
     pub(super) fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {

@@ -243,7 +243,7 @@ impl GroupRun {
 
 impl Engine {
     /// A subscription that shares its runs with equal ones where it can.
-    pub(crate) fn shared(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
+    pub(crate) fn multiplexed(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
         let subscriber = Subscriber { engine: self.clone(), session, spec, results: 0 };
         let alone = subscriber.alone(0, Parked::default());
 
@@ -281,7 +281,7 @@ impl Engine {
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
         // an AI member (over MCP, say) shares runs with AI callers only
-        let session = Session::new(self.inner.clone(), member.ctx(), "shared", None).with_ai(member.is_ai());
+        let session = Session::new(self.shared.clone(), member.ctx(), "shared", None).with_ai(member.is_ai());
         let session = Arc::new(session);
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began
@@ -294,7 +294,7 @@ impl Engine {
         let (sender, receiver) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
         let run = GroupRun { engine: self.clone(), session, span, sender, key, fingerprint };
-        self.inner.runtime.spawn(Abortable::new(run.send_all(results), registration).map(drop));
+        self.shared.runtime.spawn(Abortable::new(run.send_all(results), registration).map(drop));
         Arc::new(Group { results: receiver, stop })
     }
 }

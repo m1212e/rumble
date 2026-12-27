@@ -31,6 +31,7 @@ mod retry;
 mod runtime;
 pub mod scalars;
 mod session;
+mod shared;
 pub mod sql_bridge;
 pub mod telemetry;
 mod tx;

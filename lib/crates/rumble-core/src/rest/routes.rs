@@ -7,8 +7,18 @@ use async_graphql::parser::types::OperationType;
 use async_graphql::registry::{MetaField, MetaType, Registry};
 use serde_json::{Map, Value as Json};
 
-use crate::graphql::ObjectConfig;
+use crate::graphql::{CustomField, ObjectConfig};
 use crate::meta::Meta;
+
+/// The API as REST, MCP and webhooks see it, made once from the schema.
+pub(crate) struct Api {
+    pub(crate) routes: Vec<Route>,
+    pub(crate) keys: Keys,
+    pub(crate) scalars: ScalarSchemas,
+
+    /// What generated selections leave out for AI callers.
+    pub(crate) hidden_from_ai: Hide,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
@@ -26,6 +36,9 @@ pub(crate) struct Route {
 
     /// The HTTP method of a mutation.
     pub(super) method: &'static str,
+
+    /// A mutation offered as an MCP tool even when the others are not.
+    pub(crate) mcp: bool,
 }
 
 impl Route {
@@ -223,7 +236,8 @@ fn mutation_method(name: &str) -> &'static str {
     "POST"
 }
 
-pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
+/// The routes of the schema. `mutations` are the fields the host configured.
+pub(crate) fn routes(registry: &Registry, mutations: &[CustomField]) -> Vec<Route> {
     let mut routes = Vec::new();
     let roots = [(registry.query_type.as_str(), OperationType::Query)]
         .into_iter()
@@ -257,6 +271,7 @@ pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
                 args: f.args.values().map(|a| (a.name.clone(), a.ty.clone())).collect(),
                 ty: f.ty.clone(),
                 method,
+                mcp: mutation && mutations.iter().any(|m| m.mcp && m.name == f.name),
             });
         }
     }

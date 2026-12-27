@@ -65,7 +65,7 @@ impl Session {
         args: ListArgs,
         selection: Option<&SelectionField<'_>>,
     ) -> Result<Vec<Arc<Row>>, Error> {
-        let action = self.inner.read_action.clone();
+        let action = self.shared.read_action.clone();
         self.read_as(model, args, selection, &action).await
     }
 
@@ -78,7 +78,7 @@ impl Session {
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
-        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let rows = self.read_page(model, ListArgs { limit, ..args }, selection, action).await?;
         Ok(rows.into_iter().map(Arc::new).collect())
     }
@@ -105,7 +105,7 @@ impl Session {
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Row>, Error> {
-        if !self.inner.abilities.has_app_filter(model, action) {
+        if !self.shared.abilities.has_app_filter(model, action) {
             return Ok(self.read_stretch(model, &args, selection, action).await?.rows);
         }
 
@@ -241,13 +241,13 @@ impl Session {
 
     /// Counts the rows matching `filter` that the caller may read.
     pub async fn count(&self, model: ModelId, filter: Option<Expr>, action: Option<&str>) -> Result<u64, Error> {
-        let action = action.unwrap_or(&self.inner.read_action);
+        let action = action.unwrap_or(&self.shared.read_action);
         let filter = self.ability(model, action).await?.narrow(filter);
         if filter::is_never(&filter) {
             return Ok(0);
         }
 
-        if self.inner.abilities.has_app_filter(model, action) {
+        if self.shared.abilities.has_app_filter(model, action) {
             return self.count_kept(model, filter, action).await;
         }
 
@@ -322,7 +322,7 @@ impl Session {
     }
 
     pub(super) async fn exec(&self, mut statement: Statement) -> Result<Vec<Value>, Error> {
-        filter::fit_for_toasty(self.meta(), self.inner.db.schema(), &mut statement);
+        filter::fit_for_toasty(self.meta(), self.shared.db.schema(), &mut statement);
 
         let mut db = self.db();
         let response = db.exec_untyped(statement).await?;
@@ -352,7 +352,7 @@ impl Session {
         action: &str,
         rows: &[Row],
     ) -> Result<Option<Vec<bool>>, Error> {
-        let Some(filters) = self.inner.abilities.app_filters.get(&(model, action.to_string())) else {
+        let Some(filters) = self.shared.abilities.app_filters.get(&(model, action.to_string())) else {
             return Ok(None);
         };
 
@@ -366,7 +366,7 @@ impl Session {
             rumble.filters.allowed = tracing::field::Empty,
         );
 
-        let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.inner.meta.clone() };
+        let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.shared.meta.clone() };
         let answers = tracing::Instrument::instrument(
             futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone()))),
             span.clone(),
@@ -431,7 +431,7 @@ impl Session {
             return Ok(());
         }
 
-        let meta = self.inner.meta.clone();
+        let meta = self.shared.meta.clone();
         let m = meta.model(model);
         for child in selection.selection_set() {
             let Some(relation) = m.relation(child.name()) else {
@@ -454,7 +454,7 @@ impl Session {
     ) -> Result<(), Error> {
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
-        let ability = self.ability(relation.target, &self.inner.read_action).await?;
+        let ability = self.ability(relation.target, &self.shared.read_action).await?;
         let mut children = self.related_rows(relation, rows, &args, &ability).await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
 
@@ -463,7 +463,7 @@ impl Session {
             grouped.entry(c.hkey(&relation.target_fields)).or_default().push(Arc::new(c));
         }
 
-        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let limit = limit.map_or(usize::MAX, |l| l.max(0) as usize);
         let offset = args.offset.unwrap_or(0).max(0) as usize;
         for row in rows.iter_mut() {
@@ -508,7 +508,7 @@ impl Session {
 
         let all = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
         let children = self.select(relation.target, all).await?;
-        let mut children = self.app_filter(relation.target, &self.inner.read_action, children).await?;
+        let mut children = self.app_filter(relation.target, &self.shared.read_action, children).await?;
         self.mask(relation.target, ability, &mut children).await?;
         Ok(children)
     }

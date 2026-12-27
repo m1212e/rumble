@@ -106,9 +106,9 @@ impl Session {
         let key = response_name(&child).to_string();
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
-        let ability = self.ability(relation.target, &self.inner.read_action).await?;
-        let app_filtered = self.inner.abilities.has_app_filter(relation.target, &self.inner.read_action);
-        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let ability = self.ability(relation.target, &self.shared.read_action).await?;
+        let app_filtered = self.shared.abilities.has_app_filter(relation.target, &self.shared.read_action);
+        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let offset = args.offset.filter(|o| *o > 0);
         let filter = filter::and(vec![
             args.filter.unwrap_or_else(filter::always),

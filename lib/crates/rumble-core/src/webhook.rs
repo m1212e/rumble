@@ -290,7 +290,8 @@ impl Engine {
         hook: NewHook,
     ) -> Result<(), HttpResponse> {
         let NewHook { url, field, generation, variables, ctx, context } = hook;
-        let Some(route) = self.routes.iter().find(|r| r.kind == OperationType::Subscription && r.field == field) else {
+        let Some(route) = self.api.routes.iter().find(|r| r.kind == OperationType::Subscription && r.field == field)
+        else {
             return Err(HttpResponse::error(404, format!("no subscription `{field}`")));
         };
 
@@ -302,12 +303,13 @@ impl Engine {
         let events = self.execute_stream(self.session_refreshing(ctx, "webhook", context), request);
 
         let lifetime = match config.max_lifetime {
-            Some(lifetime) => self.inner.runtime.sleep(lifetime),
+            Some(lifetime) => self.shared.runtime.sleep(lifetime),
             None => Box::pin(pending()),
         };
 
         let (hooks, config, id) = (self.webhooks.clone(), config.clone(), id.to_owned());
-        let deliveries = Deliveries { deliver: config.deliver.clone(), instance: self.inner.instance.clone(), id, url };
+        let deliveries =
+            Deliveries { deliver: config.deliver.clone(), instance: self.shared.instance.clone(), id, url };
         let task = async move {
             let reason = match select(Box::pin(deliveries.send(events)), lifetime).await {
                 Either::Left((reason, _)) => reason,
@@ -319,7 +321,7 @@ impl Engine {
             }
         };
 
-        self.inner.runtime.spawn(Abortable::new(task, registration).map(drop));
+        self.shared.runtime.spawn(Abortable::new(task, registration).map(drop));
         Ok(())
     }
 }

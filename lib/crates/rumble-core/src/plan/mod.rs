@@ -101,8 +101,8 @@ impl Session {
             return Ok(("FALSE".into(), vec![]));
         }
 
-        let schema = self.inner.db.schema().clone();
-        let mut c = Compiler::new(&self.inner.meta, &schema);
+        let schema = self.shared.db.schema().clone();
+        let mut c = Compiler::new(&self.shared.meta, &schema);
         let scope = Scope { model, alias: table.to_string() };
         let sql = c.expr(&ability.filter, &[scope]).map_err(|e| match e {
             PlanError::Unsupported(what) => Error::new(format!("this ability can't be written as SQL: {what}")),
@@ -119,8 +119,8 @@ impl Session {
         model: ModelId,
         filter: &Expr,
     ) -> Result<Option<toasty::sql::Statement>, Error> {
-        let schema = self.inner.db.schema().clone();
-        let mut c = Compiler::new(&self.inner.meta, &schema);
+        let schema = self.shared.db.schema().clone();
+        let mut c = Compiler::new(&self.shared.meta, &schema);
         let scope = c.scope(model);
         let from = c.from(&scope);
 
@@ -150,8 +150,8 @@ impl Session {
             return Ok(Stretch { rows: vec![], found: 0 });
         }
 
-        let schema = self.inner.db.schema().clone();
-        let mut c = Compiler::new(&self.inner.meta, &schema);
+        let schema = self.shared.db.schema().clone();
+        let mut c = Compiler::new(&self.shared.meta, &schema);
         let level = Level {
             model,
             filter,
@@ -160,7 +160,7 @@ impl Session {
             offset: args.offset,
             ability,
             selection: *selection,
-            unmasked: self.inner.abilities.has_app_filter(model, action),
+            unmasked: self.shared.abilities.has_app_filter(model, action),
             scopes: vec![c.scope(model)],
         };
 
@@ -173,14 +173,14 @@ impl Session {
         let text = match &self.tx {
             None => {
                 let window =
-                    (self.transport == "shared").then_some((&self.inner.runtime, crate::batch::SUBSCRIPTION_WINDOW));
+                    (self.transport == "shared").then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
 
-                self.inner.batcher.read(&self.inner.db, sql, params, window).await?
+                self.shared.batcher.read(&self.shared.db, sql, params, window).await?
             }
             Some(_) => crate::batch::one(&mut self.db(), &sql, params).await?,
         };
 
-        let rows = decode::decode(&self.inner.meta, &layout, &text)?;
+        let rows = decode::decode(&self.shared.meta, &layout, &text)?;
         let found = rows.len();
         let rows = self.app_filter_unmasked(model, action, rows).await?;
         let rows = Box::pin(self.filter_children(&layout, rows)).await?;

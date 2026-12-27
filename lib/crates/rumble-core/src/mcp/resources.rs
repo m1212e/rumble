@@ -29,8 +29,10 @@ const SCHEME: &str = "rumble://";
 impl Engine {
     /// Single-row queries (with keys in their path), offered as resources.
     fn resource_routes(&self) -> impl Iterator<Item = &Route> {
-        self.routes.iter().filter(|r| {
-            r.kind == OperationType::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty))
+        self.api.routes.iter().filter(|r| {
+            r.kind == OperationType::Query
+                && !r.path_args.is_empty()
+                && !self.api.hidden_from_ai.types.contains(named(&r.ty))
         })
     }
 

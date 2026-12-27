@@ -19,7 +19,7 @@ use tracing::Instrument;
 
 use crate::pubsub::{Change, ChangeKind, key_text, merge};
 use crate::retry::Retry;
-use crate::session::Inner;
+use crate::shared::Shared;
 use crate::sql_bridge::split_table_name;
 use crate::{Error, ErrorReport, Runtime, telemetry};
 
@@ -58,9 +58,9 @@ struct Feed {
 }
 
 impl Feed {
-    fn new(inner: &Inner, config: ChangeFeed) -> Self {
-        let schema = inner.db.schema();
-        let tables = inner
+    fn new(shared: &Shared, config: ChangeFeed) -> Self {
+        let schema = shared.db.schema();
+        let tables = shared
             .meta
             .models()
             .map(|m| {
@@ -81,11 +81,11 @@ impl Feed {
     }
 
     /// Reads the slot until the engine is gone, or someone drops the slot.
-    async fn run(self, inner: Weak<Inner>, runtime: Runtime, mut retry: Retry) {
+    async fn run(self, shared: Weak<Shared>, runtime: Runtime, mut retry: Retry) {
         let interval = self.config.interval.max(SHORTEST_INTERVAL);
         let mut schema = None;
         loop {
-            let Some(engine) = inner.upgrade() else { return };
+            let Some(engine) = shared.upgrade() else { return };
             let wait = match self.follow(&engine, &mut schema).await {
                 Ok(()) => {
                     retry.succeeded();
@@ -108,55 +108,55 @@ impl Feed {
 
     /// Announces what the slot collected; the first time it finds the slot
     /// and the `schema` to follow.
-    async fn follow(&self, inner: &Inner, schema: &mut Option<String>) -> Result<(), Error> {
+    async fn follow(&self, shared: &Shared, schema: &mut Option<String>) -> Result<(), Error> {
         let schema = match schema {
             Some(schema) => schema,
             None => {
-                self.ensure_slot(inner).await?;
-                schema.insert(self.schema(inner).await?)
+                self.ensure_slot(shared).await?;
+                schema.insert(self.schema(shared).await?)
             }
         };
 
         let span = telemetry::span!(
             parent: None,
             "rumble.change_feed.read",
-            rumble.instance = inner.instance.as_str(),
+            rumble.instance = shared.instance.as_str(),
             rumble.change_feed.changes = tracing::field::Empty,
         );
 
-        let lines = self.read(inner).instrument(span.clone()).await?;
+        let lines = self.read(shared).instrument(span.clone()).await?;
         let changes = self.changes(schema, &lines);
         span.record("rumble.change_feed.changes", changes.len());
-        changes.into_iter().for_each(|change| inner.pubsub.publish(change));
+        changes.into_iter().for_each(|change| shared.pubsub.publish(change));
         Ok(())
     }
 
     /// Creates the slot if missing.
-    async fn ensure_slot(&self, inner: &Inner) -> Result<(), Error> {
+    async fn ensure_slot(&self, shared: &Shared) -> Result<(), Error> {
         let slot = &self.config.slot;
         let count = "select count(*)::text from pg_replication_slots where slot_name = $1";
-        if text(inner, count, slot).await? != "0" {
+        if text(shared, count, slot).await? != "0" {
             return Ok(());
         }
 
         let create = "select pg_create_logical_replication_slot($1, 'test_decoding')::text";
-        match text(inner, create, slot).await {
+        match text(shared, create, slot).await {
             // another instance was faster
             Err(e) if e.message().contains("already exists") => Ok(()),
             created => created.map(drop),
         }
     }
 
-    async fn schema(&self, inner: &Inner) -> Result<String, Error> {
+    async fn schema(&self, shared: &Shared) -> Result<String, Error> {
         match &self.config.schema {
             Some(schema) => Ok(schema.clone()),
-            None => text(inner, "select current_schema()::text where $1::text is not null", "").await,
+            None => text(shared, "select current_schema()::text where $1::text is not null", "").await,
         }
     }
 
-    async fn read(&self, inner: &Inner) -> Result<Vec<String>, Error> {
+    async fn read(&self, shared: &Shared) -> Result<Vec<String>, Error> {
         let json = text(
-            inner,
+            shared,
             "select coalesce(jsonb_agg(data), '[]')::text from pg_logical_slot_get_changes($1, null, null, 'skip-empty-xacts', '1', 'include-xids', '0')",
             &self.config.slot,
         )
@@ -194,12 +194,12 @@ impl Table {
     }
 }
 
-async fn text(inner: &Inner, sql: &str, param: &str) -> Result<String, Error> {
+async fn text(shared: &Shared, sql: &str, param: &str) -> Result<String, Error> {
     let query = toasty::sql::query(sql.to_owned())
         .column_types([Type::String])
         .bind_typed(Value::String(param.to_owned()), toasty_core::schema::db::Type::Text);
 
-    let mut db = inner.db.clone();
+    let mut db = shared.db.clone();
     let rows = query.exec(&mut db).await?;
     match rows.into_iter().next() {
         Some(Value::Record(r)) => match r.fields.into_iter().next() {
@@ -297,10 +297,10 @@ fn parse_quoted(quoted: &str) -> (Option<String>, &str) {
 }
 
 /// Follows the slot in the background.
-pub(crate) fn start(inner: &Arc<Inner>, config: ChangeFeed, report: Option<ErrorReport>) {
-    let feed = Feed::new(inner, config);
+pub(crate) fn start(shared: &Arc<Shared>, config: ChangeFeed, report: Option<ErrorReport>) {
+    let feed = Feed::new(shared, config);
     let retry = Retry::new("change feed", report);
-    inner.runtime.spawn(feed.run(Arc::downgrade(inner), inner.runtime.clone(), retry));
+    shared.runtime.spawn(feed.run(Arc::downgrade(shared), shared.runtime.clone(), retry));
 }
 
 #[cfg(test)]

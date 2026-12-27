@@ -78,11 +78,11 @@ impl Session {
 
         let mut guard = Guard { abilities: HashMap::new(), hidden: HashMap::new() };
         for m in models {
-            let action = action.filter(|_| m == model).unwrap_or(&self.inner.read_action);
+            let action = action.filter(|_| m == model).unwrap_or(&self.shared.read_action);
             guard.abilities.insert(m, self.ability(m, action).await?);
 
             if self.is_ai()
-                && let Some(AiHidden::Columns(columns)) = self.inner.abilities.ai_hidden.get(&m)
+                && let Some(AiHidden::Columns(columns)) = self.shared.abilities.ai_hidden.get(&m)
             {
                 guard.hidden.insert(m, columns.clone());
             }
@@ -96,7 +96,7 @@ impl Session {
     /// may read on every row: one only some rows expose would tell whether a
     /// hidden value matches.
     async fn search(&self, model: ModelId, input: &Gql, guard: &Guard, out: &mut ListArgs) -> Result<(), Error> {
-        let Some(searchable) = self.inner.search.get(&model) else {
+        let Some(searchable) = self.shared.search.get(&model) else {
             return Ok(());
         };
 
@@ -137,11 +137,11 @@ impl Session {
     /// Installs pg_trgm and sets the similarity threshold, once. Goes on
     /// without the privileges for it: the host may have done both already.
     async fn prepare_search(&self) {
-        let inner = &self.inner;
-        inner
+        let shared = &self.shared;
+        shared
             .search_ready
             .get_or_init(|| async {
-                let mut db = inner.db.clone();
+                let mut db = shared.db.clone();
                 let mut run = async |what: &str, sql: String| {
                     if let Err(e) = toasty::sql::statement(sql).exec(&mut db).await {
                         tracing::warn!(error = %e, "preparing the search failed: {what}");
@@ -150,7 +150,7 @@ impl Session {
 
                 run("installing pg_trgm", "CREATE EXTENSION IF NOT EXISTS pg_trgm".into()).await;
 
-                if let Some(t) = inner.search_threshold {
+                if let Some(t) = shared.search_threshold {
                     // new connections pick it up; the current one right away
                     let database = format!(
                         "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trgm.similarity_threshold = {t}', current_database()); END $$"

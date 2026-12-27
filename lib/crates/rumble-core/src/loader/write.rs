@@ -383,7 +383,7 @@ impl Session {
     fn changed(&self, model: ModelId, kind: ChangeKind, keys: &[Vec<Value>]) {
         let keys = keys.iter().map(|k| key_text(k)).collect();
         self.announce(crate::pubsub::Change {
-            model: self.inner.meta.model(model).name.clone(),
+            model: self.shared.meta.model(model).name.clone(),
             rows: Some((kind, keys)),
         });
     }
