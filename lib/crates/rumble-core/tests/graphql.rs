@@ -820,6 +820,9 @@ async fn equal_query_subscriptions_share_runs() {
 
     // two callers with the same abilities share one group, the third has its own
     assert_eq!(rumble.shared_subscription_groups(), 2);
+    // the groups make their own first run after the members joined; let
+    // them finish, or a change below lands before it and that run is new
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
     // changes within the debounce window cause one run
     rumble.raw("update users set first_name = 'Ann' where id = 'u1'").await.unwrap();
