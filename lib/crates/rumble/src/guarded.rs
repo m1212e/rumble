@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rumble_core::filter;
-use rumble_core::loader::{Assignments, ListArgs, Matches, Row};
+use rumble_core::loader::{Assignments, ListArgs, Matches, Update};
 use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
 use toasty_core::stmt::{Expr, Statement};
@@ -209,12 +209,7 @@ impl Guarded {
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
         M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
     {
-        let (args, set) = (page_of::<M>(query), assignments_of::<M, F>(set));
-
-        GuardedRequest::new(&self.session, "update", move |s, action| async move {
-            let rows = s.update_rows(M::id(), rows_of(args?), set?, vec![], &action, Matches::Any).await?;
-            load_rows(s.meta(), &rows)
-        })
+        self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::Any)
     }
 
     /// Like [`update`](Self::update), but fails with `NOT_FOUND` when no
@@ -247,12 +242,7 @@ impl Guarded {
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
         M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
     {
-        let (args, set) = (page_of::<M>(query), assignments_of::<M, F>(set));
-
-        GuardedRequest::new(&self.session, "update", move |s, action| async move {
-            let rows = s.update_rows(M::id(), rows_of(args?), set?, vec![], &action, Matches::One).await?;
-            only_row(&s, &rows)
-        })
+        self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::One).then(only_row)
     }
 
     /// Deletes the one row of a query and returns it as it was. Deletes
@@ -267,12 +257,7 @@ impl Guarded {
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
     {
-        let args = page_of::<M>(query);
-
-        GuardedRequest::new(&self.session, "delete", move |s, action| async move {
-            let rows = s.delete_rows(M::id(), rows_of(args?), &action, Matches::One).await?;
-            only_row(&s, &rows)
-        })
+        self.delete_matching(page_of::<M>(query), Matches::One).then(only_row)
     }
 
     /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
@@ -296,10 +281,31 @@ impl Guarded {
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
     {
-        let args = page_of::<M>(query);
+        self.delete_matching(page_of::<M>(query), Matches::Any)
+    }
 
+    /// Updates the rows of a query, as many as `matches` says.
+    fn update_matching<M: Model + Send + 'static>(
+        &self,
+        query: Result<ListArgs, Error>,
+        set: Result<Assignments, Error>,
+        matches: Matches,
+    ) -> GuardedRequest<Vec<M>> {
+        GuardedRequest::new(&self.session, "update", move |s, action| async move {
+            let update = Update { filter: rows_of(query?), set: set?, defaults: vec![], action: &action, matches };
+            let rows = s.update_rows(M::id(), update).await?;
+            load_rows(s.meta(), &rows)
+        })
+    }
+
+    /// Deletes the rows of a query, as many as `matches` says.
+    fn delete_matching<M: Model + Send + 'static>(
+        &self,
+        query: Result<ListArgs, Error>,
+        matches: Matches,
+    ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "delete", move |s, action| async move {
-            let rows = s.delete_rows(M::id(), rows_of(args?), &action, Matches::Any).await?;
+            let rows = s.delete_rows(M::id(), rows_of(query?), &action, matches).await?;
             load_rows(s.meta(), &rows)
         })
     }
@@ -316,9 +322,8 @@ fn rows_of(query: ListArgs) -> Expr {
 }
 
 /// The row of a write with [`Matches::One`].
-fn only_row<M: Model>(s: &Session, rows: &[Arc<Row>]) -> Result<M, Error> {
-    let row = rows.first().ok_or_else(|| Error::internal("the written row is missing"))?;
-    load_row(s.meta(), row)
+fn only_row<M: Model>(rows: Vec<M>) -> Result<M, Error> {
+    rows.into_iter().next().ok_or_else(|| Error::internal("the written row is missing"))
 }
 
 /// The columns `set` sets on the model's update builder.

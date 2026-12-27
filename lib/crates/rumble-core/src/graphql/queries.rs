@@ -114,7 +114,8 @@ fn single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, n
         FieldFuture::new(async move {
             let session = session(&ctx)?;
             let key = single_key(session, model, &pk, &ctx)?;
-            let row = read_single(session, model, key, ctx.field(), action.as_deref(), &not_found).await?;
+            let row = read_single(session, model, key, ctx.field(), action.as_deref()).await?;
+            let row = row.ok_or_else(|| gql_err(Error::not_found(&*not_found)))?;
             Ok(Some(FieldValue::owned_any(RowRef(row))))
         })
     })
@@ -137,7 +138,8 @@ fn single_subscription(
             let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
 
             Box::pin(async move {
-                let row = read_single(&session, model, key?, field, action.as_deref(), &not_found).await?;
+                let row = read_single(&session, model, key?, field, action.as_deref()).await?;
+                let row = row.ok_or_else(|| gql_err(Error::not_found(&*not_found)))?;
                 Ok((FieldValue::owned_any(RowRef(row.clone())), vec![row]))
             })
         });
@@ -183,9 +185,9 @@ async fn read_list<'a>(
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<Vec<Arc<Row>>, async_graphql::Error> {
-    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
-    let args = session.list_args(model, &field.arguments()?, Some(&action)).await.map_err(gql_err)?;
-    session.read_as(model, args, false, Some(&field), &action).await.map_err(gql_err)
+    let action = action.unwrap_or(&session.inner.read_action);
+    let args = session.list_args(model, &field.arguments()?, Some(action)).await.map_err(gql_err)?;
+    session.read_as(model, args, Some(&field), action).await.map_err(gql_err)
 }
 
 /// Whether a row of `model` with one of `keys` passes the list query's
@@ -203,15 +205,15 @@ async fn may_enter(
         return Ok(true);
     }
 
-    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
+    let action = action.unwrap_or(&session.inner.read_action);
     let arguments = field.arguments().map_err(|e| Error::new(e.message))?;
-    let args = session.list_args(model, &arguments, Some(&action)).await?;
+    let args = session.list_args(model, &arguments, Some(action)).await?;
     let filter = crate::filter::and(vec![
         args.filter.unwrap_or_else(crate::filter::always),
         crate::loader::key_filter(model, &m.primary_key, keys),
     ]);
 
-    Ok(session.count(model, Some(filter), Some(&action)).await? > 0)
+    Ok(session.count(model, Some(filter), Some(action)).await? > 0)
 }
 
 /// A key as changes name it (see [`crate::pubsub::key_text`]), as values.
@@ -255,20 +257,9 @@ async fn read_single<'a>(
     key: Vec<toasty_core::stmt::Value>,
     field: SelectionField<'a>,
     action: Option<&str>,
-    not_found: &str,
-) -> Result<Arc<Row>, async_graphql::Error> {
-    let action = action.map(str::to_string).unwrap_or_else(|| session.inner.read_action.clone());
-    let pk_fields = session.meta().model(model).primary_key.clone();
-    let rows = session
-        .read_as(
-            model,
-            ListArgs { filter: Some(crate::loader::key_filter(model, &pk_fields, vec![key])), ..Default::default() },
-            true,
-            Some(&field),
-            &action,
-        )
-        .await
-        .map_err(gql_err)?;
-
-    rows.into_iter().next().ok_or_else(|| gql_err(Error::not_found(not_found)))
+) -> Result<Option<Arc<Row>>, async_graphql::Error> {
+    let action = action.unwrap_or(&session.inner.read_action);
+    let filter = crate::loader::key_filter(model, &session.meta().model(model).primary_key, vec![key]);
+    let args = ListArgs { filter: Some(filter), ..Default::default() };
+    session.read_first(model, args, Some(&field), action).await.map_err(gql_err)
 }

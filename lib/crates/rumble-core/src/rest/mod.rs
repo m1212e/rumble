@@ -24,6 +24,7 @@ mod openapi;
 mod routes;
 mod schema;
 
+use async_graphql::parser::types::OperationType;
 use async_graphql::registry::{MetaType, Registry};
 use async_graphql::{Request, Variables};
 use serde_json::{Map, Value as Json, json};
@@ -35,7 +36,7 @@ use crate::session::Refresh;
 use crate::webhook::WebhookConfig;
 use crate::{Engine, ErrorCode, ui};
 
-pub(crate) use routes::{Hide, Keys, Kind, Route, keys, named, routes};
+pub(crate) use routes::{Hide, Keys, Route, View, keys, named, routes};
 pub(crate) use schema::{named_schemas, type_schema};
 
 /// REST routes next to GraphQL, one per root field.
@@ -87,15 +88,16 @@ impl RestConfig {
     }
 }
 
+/// A request, and how to build the context of its caller.
+pub(crate) struct Incoming<'a> {
+    pub(crate) request: &'a HttpRequest,
+    pub(crate) context: Refresh,
+}
+
 impl Engine {
     /// Answers a request for `path` below the base path.
-    pub(crate) async fn rest(
-        &self,
-        config: &RestConfig,
-        path: &str,
-        request: &HttpRequest,
-        context: Refresh,
-    ) -> HttpResponse {
+    pub(crate) async fn rest(&self, config: &RestConfig, path: &str, incoming: Incoming<'_>) -> HttpResponse {
+        let request = incoming.request;
         let segments = segments(path);
         if request.is("GET")
             && let Some(docs) = self.rest_docs(config, &segments, request).await
@@ -111,19 +113,22 @@ impl Engine {
             && name == "webhook"
             && self.has_subscriptions()
         {
-            return self.webhook(config, webhooks, args, request, context).await;
+            return self.webhook(config, webhooks, args, incoming).await;
         }
 
-        match self.routes.iter().find(|r| r.kind != Kind::Subscription && r.serves(name, args)) {
-            Some(route) => {
-                self.run_route(config, route, args, request, context).await.unwrap_or_else(|refused| refused)
-            }
+        match self.routes.iter().find(|r| r.kind != OperationType::Subscription && r.serves(name, args)) {
+            Some(route) => self.run_route(config, route, args, incoming).await.unwrap_or_else(|refused| refused),
             None => HttpResponse::error(404, format!("no route `{name}`")),
         }
     }
 
+    /// What the REST routes show of the schema.
+    pub(crate) fn rest_view(&self, config: &RestConfig) -> View<'_> {
+        View { registry: self.schema.registry(), keys: &self.keys, relation_depth: config.relation_depth, hide: None }
+    }
+
     pub(crate) fn has_subscriptions(&self) -> bool {
-        self.routes.iter().any(|r| r.kind == Kind::Subscription)
+        self.routes.iter().any(|r| r.kind == OperationType::Subscription)
     }
 
     /// The description of the routes, which tells as much as introspection and
@@ -149,18 +154,18 @@ impl Engine {
         config: &RestConfig,
         route: &Route,
         path_args: &[String],
-        request: &HttpRequest,
-        context: Refresh,
+        incoming: Incoming<'_>,
     ) -> Result<HttpResponse, HttpResponse> {
+        let Incoming { request, context } = incoming;
         let methods = route.methods();
         if !methods.iter().any(|method| request.is(method)) {
             let allow = methods.join(", ");
             return Err(HttpResponse::method_not_allowed(format!("use {allow}"), &allow));
         }
 
-        let registry = self.schema.registry();
-        let variables = route_variables(registry, route, request, path_args)?;
-        let query = route.operation(registry, &self.keys, config.relation_depth, &variables);
+        let view = self.rest_view(config);
+        let variables = route_variables(view.registry, route, request, path_args)?;
+        let query = route.operation(view, &variables);
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let gql = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
         let response = self.execute(self.session_via(ctx, "rest"), gql).await;
@@ -194,7 +199,7 @@ fn route_variables(
     let unknown = |k: &str| HttpResponse::error(400, format!("unknown argument `{k}`"));
     let mut variables = Map::new();
     for (k, v) in query_params(&request.url) {
-        let Some((_, ty)) = route.args.iter().find(|(n, _)| *n == k) else {
+        let Some(ty) = route.argument(&k) else {
             return Err(unknown(&k));
         };
 
@@ -209,7 +214,7 @@ fn route_variables(
             return Err(HttpResponse::error(400, "send the arguments as a JSON object"));
         };
 
-        if let Some(k) = body.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+        if let Some(k) = body.keys().find(|k| route.argument(k).is_none()) {
             return Err(unknown(k));
         }
 

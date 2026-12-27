@@ -18,6 +18,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_graphql::parser::types::OperationType;
 use async_graphql::{Request, Response, Variables};
 use futures_util::future::{AbortHandle, Abortable, Either, pending, select};
 use futures_util::stream::BoxStream;
@@ -27,7 +28,7 @@ use tracing::Instrument;
 
 use crate::http::url::host;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::rest::Kind;
+use crate::rest::Incoming;
 use crate::session::Refresh;
 use crate::{BoxFuture, Ctx, Engine, Error, RestConfig, telemetry};
 
@@ -195,12 +196,12 @@ impl Engine {
         rest: &RestConfig,
         config: &WebhookConfig,
         segments: &[String],
-        request: &HttpRequest,
-        context: Refresh,
+        incoming: Incoming<'_>,
     ) -> HttpResponse {
+        let request = incoming.request;
         let answered = match segments {
-            [] if request.is("POST") => self.create_hook(rest, config, request, context).await,
-            [id] if request.is("POST") => self.restart_hook(rest, config, id, request, context).await,
+            [] if request.is("POST") => self.create_hook(rest, config, incoming).await,
+            [id] if request.is("POST") => self.restart_hook(rest, config, id, incoming).await,
             [id] if request.is("DELETE") => Ok(self.stop_hook(config, id).await),
             _ if request.is("POST") || request.is("DELETE") => Err(HttpResponse::error(404, "no such route")),
             _ => Err(HttpResponse::method_not_allowed("use POST or DELETE", "POST, DELETE")),
@@ -216,9 +217,9 @@ impl Engine {
         &self,
         rest: &RestConfig,
         config: &WebhookConfig,
-        request: &HttpRequest,
-        context: Refresh,
+        incoming: Incoming<'_>,
     ) -> Result<String, HttpResponse> {
+        let Incoming { request, context } = incoming;
         let mut body = json_object(request)?;
         let (Some(Json::String(field)), Some(Json::String(url))) = (body.remove("subscription"), body.remove("url"))
         else {
@@ -242,9 +243,9 @@ impl Engine {
         rest: &RestConfig,
         config: &WebhookConfig,
         id: &str,
-        request: &HttpRequest,
-        context: Refresh,
+        incoming: Incoming<'_>,
     ) -> Result<String, HttpResponse> {
+        let Incoming { request, context } = incoming;
         let variables = variables(&mut json_object(request)?)?;
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let Some(old) = self.webhooks.take(id, None) else {
@@ -277,11 +278,11 @@ impl Engine {
         hook: NewHook,
     ) -> Result<(), HttpResponse> {
         let NewHook { url, field, generation, variables, ctx, context } = hook;
-        let Some(route) = self.routes.iter().find(|r| r.kind == Kind::Subscription && r.field == field) else {
+        let Some(route) = self.routes.iter().find(|r| r.kind == OperationType::Subscription && r.field == field) else {
             return Err(HttpResponse::error(404, format!("no subscription `{field}`")));
         };
 
-        let query = route.operation(self.schema.registry(), &self.keys, rest.relation_depth, &variables);
+        let query = route.operation(self.rest_view(rest), &variables);
         let request = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
         let (abort, registration) = AbortHandle::new_pair();
         self.webhooks.add(id, Hook { url: url.clone(), field, generation, abort }, config.max_active)?;

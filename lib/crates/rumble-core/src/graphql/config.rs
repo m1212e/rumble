@@ -116,8 +116,14 @@ pub enum SearchColumns {
 
 /// Fuzzy search with pg_trgm on list queries and relations.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct Search {
     /// The similarity (0 to 1) a row needs to match; Postgres defaults to 0.3.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
     pub threshold: Option<f64>,
 }
 

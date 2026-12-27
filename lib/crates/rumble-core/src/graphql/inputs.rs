@@ -18,33 +18,10 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
 
     for object in &config.objects {
         let m = meta.model(object.model);
-        let searchable = |c: &ColumnMeta| c.text && !c.list;
-        let columns: Vec<usize> = match &object.search {
-            SearchColumns::Off => continue,
-            SearchColumns::Text => m.columns.iter().filter(|c| searchable(c)).map(|c| c.index).collect(),
-            SearchColumns::Only(names) => {
-                if names.is_empty() {
-                    return Err(Error::new(format!("search on `{}` names no columns; turn it off instead", m.name)));
-                }
-
-                names
-                    .iter()
-                    .map(|n| {
-                        let c = m.column(n).ok_or_else(|| {
-                            Error::new(format!("search on `{}` names `{n}`, which it does not have", m.name))
-                        })?;
-
-                        if !searchable(c) {
-                            return Err(Error::new(format!(
-                                "search on `{}` names `{n}`, which is not a text column",
-                                m.name
-                            )));
-                        }
-
-                        Ok(c.index)
-                    })
-                    .collect::<Result<_, _>>()?
-            }
+        let columns = match &object.search {
+            SearchColumns::Off => vec![],
+            SearchColumns::Text => m.columns.iter().filter(|c| is_searchable(c)).map(|c| c.index).collect(),
+            SearchColumns::Only(names) => named_search_columns(m, names)?,
         };
 
         if !columns.is_empty() {
@@ -53,6 +30,24 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
     }
 
     Ok(out)
+}
+
+fn is_searchable(column: &ColumnMeta) -> bool {
+    column.text && !column.list
+}
+
+fn named_search_columns(m: &ModelMeta, names: &[String]) -> Result<Vec<usize>, Error> {
+    if names.is_empty() {
+        return Err(Error::new(format!("search on `{}` names no columns; turn it off instead", m.name)));
+    }
+
+    let searchable = |name: &String| match m.column(name) {
+        Some(column) if is_searchable(column) => Ok(column.index),
+        Some(_) => Err(Error::new(format!("search on `{}` names `{name}`, which is not a text column", m.name))),
+        None => Err(Error::new(format!("search on `{}` names `{name}`, which it does not have", m.name))),
+    };
+
+    names.iter().map(searchable).collect()
 }
 
 /// The input types that name the columns of an object type.

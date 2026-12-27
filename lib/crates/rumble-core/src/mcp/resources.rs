@@ -1,5 +1,6 @@
 //! Rows as resources (`rumble://post/{id}`), read and followed by agents.
 
+use async_graphql::parser::types::OperationType;
 use async_graphql::{Request, Response, Variables};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
@@ -15,7 +16,7 @@ use super::McpConfig;
 use super::protocol::{Call, Fail, to_json};
 use crate::http::url::decode;
 use crate::http::{HttpResponse, error_code};
-use crate::rest::{Kind, Route, named};
+use crate::rest::{Route, named};
 use crate::session::Refresh;
 use crate::{Ctx, Engine};
 
@@ -28,9 +29,9 @@ const SCHEME: &str = "rumble://";
 impl Engine {
     /// Single-row queries (with keys in their path), offered as resources.
     fn resource_routes(&self) -> impl Iterator<Item = &Route> {
-        self.routes
-            .iter()
-            .filter(|r| r.kind == Kind::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty)))
+        self.routes.iter().filter(|r| {
+            r.kind == OperationType::Query && !r.path_args.is_empty() && !self.ai_hide.types.contains(named(&r.ty))
+        })
     }
 
     pub(super) fn resource_templates(&self) -> Vec<ResourceTemplate> {
@@ -113,7 +114,12 @@ impl Engine {
 
         let ack = SubscriptionsAcknowledgedNotificationParams::new(accepted).with_meta(tag.clone());
         let ack = ServerJsonRpcMessage::notification(SubscriptionsAcknowledgedNotification::new(ack).into());
-        let updates = followed.into_iter().map(|uri| self.resource_updates(config, uri, &tag, &ctx, &context));
+        let updates = followed.into_iter().map(|uri| {
+            let mut updated = ResourceUpdatedNotificationParam::new(uri);
+            updated.meta = Some(tag.clone());
+            self.resource_updates(config, updated, &ctx, &context)
+        });
+
         let closed = ServerJsonRpcMessage::response(SubscriptionsListenResult::complete(id.clone()).into(), id.clone());
         let messages = stream::once(async move { ack })
             .chain(stream::select_all(updates))
@@ -122,31 +128,27 @@ impl Engine {
         Ok(HttpResponse::event_stream(messages.map(|message| format!("data: {}\n\n", to_json(&message)).into_bytes())))
     }
 
-    /// A notification for each change of a resource, tagged with the
-    /// subscription they belong to.
+    /// The notification `updated` for each change of the resource it names.
     fn resource_updates(
         &self,
         config: &McpConfig,
-        uri: String,
-        tag: &NotificationMetaObject,
+        updated: ResourceUpdatedNotificationParam,
         ctx: &Ctx,
         context: &Refresh,
     ) -> BoxStream<'static, ServerJsonRpcMessage> {
-        let Some((route, args)) = self.resource(&uri) else { return stream::empty().boxed() };
-        let query = self.route_operation(config, route, &args).replacen("query", "subscription", 1);
+        let Some((route, args)) = self.resource(&updated.uri) else { return stream::empty().boxed() };
+        let query = route.operation(self.ai_view(config), &args).replacen("query", "subscription", 1);
         let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
-        let mut params = ResourceUpdatedNotificationParam::new(&uri);
-        params.meta = Some(tag.clone());
 
         // the first result is the row as it is now: only later ones are updates
         let session = self.session_refreshing(ctx.clone(), "mcp", context.clone());
         let results = self.execute_stream(session, request).skip(1);
-        let updated = move |response: Response| {
-            let notification = ResourceUpdatedNotification::new(params.clone());
+        let notification = move |response: Response| {
+            let notification = ResourceUpdatedNotification::new(updated.clone());
             is_update(&response).then(|| ServerJsonRpcMessage::notification(notification.into()))
         };
 
-        results.filter_map(move |response| std::future::ready(updated(response))).boxed()
+        results.filter_map(move |response| std::future::ready(notification(response))).boxed()
     }
 }
 

@@ -100,34 +100,37 @@ impl Types {
                 other => Ok(Json::Array(vec![self.parse(inner, other)?])),
             },
             Shape::Named(name) => {
-                if let Some(s) = self.scalars.get(name) {
-                    return match &s.parse {
+                if let Some(scalar) = self.scalars.get(name) {
+                    return match &scalar.parse {
                         Some(parse) => parse(value),
                         None => Ok(value),
                     };
                 }
 
-                if let Some(input) = self.inputs.get(name) {
-                    let Json::Object(mut fields) = value else {
-                        return Err(Error::new(format!("expected an object for `{name}`")));
-                    };
-
-                    for (field, field_ty) in &input.fields {
-                        if let Some(v) = fields.remove(field) {
-                            fields.insert(field.clone(), self.parse(field_ty, v)?);
-                        }
-                    }
-
-                    let value = Json::Object(fields);
-
-                    return match &input.validate {
-                        Some(validate) => validate(value),
-                        None => Ok(value),
-                    };
+                match self.inputs.get(name) {
+                    Some(input) => self.parse_input(name, input, value),
+                    None => Ok(value),
                 }
-
-                Ok(value)
             }
+        }
+    }
+
+    fn parse_input(&self, name: &str, input: &InputType, value: Json) -> Result<Json, Error> {
+        let Json::Object(mut fields) = value else {
+            return Err(Error::new(format!("expected an object for `{name}`")));
+        };
+
+        for (field, ty) in &input.fields {
+            if let Some(value) = fields.get_mut(field) {
+                *value = self.parse(ty, value.take())?;
+            }
+        }
+
+        let value = Json::Object(fields);
+
+        match &input.validate {
+            Some(validate) => validate(value),
+            None => Ok(value),
         }
     }
 
@@ -155,23 +158,26 @@ impl Types {
                     return Ok(Some(FieldValue::owned_any(ObjectValue(value))));
                 }
 
-                if let Some(e) = self.enums.get(name) {
-                    return match value {
-                        Json::String(v) if e.values.contains(&v) => {
-                            Ok(Some(FieldValue::value(Gql::Enum(async_graphql::Name::new(v)))))
-                        }
-                        other => Err(Error::new(format!("`{other}` is not a value of `{name}`"))),
-                    };
-                }
-
-                let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
-                    Some(serialize) => serialize(value)?,
-                    None => built_in(name, value),
-                };
-
-                Ok(Some(FieldValue::value(Gql::from_json(value).map_err(|e| Error::new(e.to_string()))?)))
+                self.output_leaf(name, value).map(|value| Some(FieldValue::value(value)))
             }
         }
+    }
+
+    /// An enum or scalar value of a resolver's result.
+    fn output_leaf(&self, name: &str, value: Json) -> Result<Gql, Error> {
+        if let Some(e) = self.enums.get(name) {
+            return match value {
+                Json::String(v) if e.values.contains(&v) => Ok(Gql::Enum(async_graphql::Name::new(v))),
+                other => Err(Error::new(format!("`{other}` is not a value of `{name}`"))),
+            };
+        }
+
+        let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
+            Some(serialize) => serialize(value)?,
+            None => built_in(name, value),
+        };
+
+        Gql::from_json(value).map_err(|e| Error::new(e.to_string()))
     }
 
     /// Adds the host's types to the schema.

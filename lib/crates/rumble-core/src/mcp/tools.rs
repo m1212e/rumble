@@ -1,12 +1,12 @@
 //! Root fields as tools.
 
-use async_graphql::registry::Registry;
+use async_graphql::parser::types::OperationType;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorCode, Tool, ToolAnnotations};
 use serde_json::{Map, Value as Json, json};
 
 use super::protocol::Fail;
 use super::{McpCall, McpConfig};
-use crate::rest::{Hide, Kind, Route, named, named_schemas, type_schema};
+use crate::rest::{Route, View, named, named_schemas, type_schema};
 use crate::session::Refresh;
 use crate::{Ctx, Engine};
 
@@ -14,15 +14,15 @@ impl Engine {
     /// The routes offered as tools.
     fn tool_routes<'a>(&'a self, config: &'a McpConfig) -> impl Iterator<Item = &'a Route> {
         self.routes.iter().filter(move |r| match r.kind {
-            Kind::Query => true,
-            Kind::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
-            Kind::Subscription => false,
+            OperationType::Query => true,
+            OperationType::Mutation => config.mutations || self.mcp_tools.contains(&r.field),
+            OperationType::Subscription => false,
         } && !self.ai_hide.types.contains(named(&r.ty))
-            && !(r.kind == Kind::Query && self.ai_hide.counts.contains(&r.field)))
+            && !(r.kind == OperationType::Query && self.ai_hide.counts.contains(&r.field)))
     }
 
     pub(super) fn mcp_tools(&self, config: &McpConfig) -> Vec<Tool> {
-        self.tool_routes(config).map(|route| tool(self.schema.registry(), route, &self.ai_hide)).collect()
+        self.tool_routes(config).map(|route| tool(self.ai_view(config), route)).collect()
     }
 
     pub(super) async fn call_tool(
@@ -58,7 +58,7 @@ impl Engine {
         let failed =
             |message: String| (CallToolResult::error(vec![ContentBlock::text(message.clone())]), Some(message));
 
-        if let Some(k) = args.keys().find(|k| !route.args.iter().any(|(n, _)| n == *k)) {
+        if let Some(k) = args.keys().find(|k| route.argument(k).is_none()) {
             return failed(format!("unknown argument `{k}`"));
         }
 
@@ -79,8 +79,8 @@ impl Engine {
     }
 }
 
-fn tool(registry: &Registry, route: &Route, hide: &Hide) -> Tool {
-    let query = route.kind == Kind::Query;
+fn tool(view: View<'_>, route: &Route) -> Tool {
+    let query = route.kind == OperationType::Query;
     let description = route.description.clone().unwrap_or_else(|| {
         let does = if query { "Reads" } else { "Runs the mutation" };
         format!("{does} `{}`, returning {}.", route.field, route.ty)
@@ -88,16 +88,16 @@ fn tool(registry: &Registry, route: &Route, hide: &Hide) -> Tool {
 
     // clients may ask the user before they run a destructive one
     let annotations = ToolAnnotations::new().read_only(query).idempotent(query).destructive(!query).open_world(false);
-    Tool::new(route.field.clone(), description, input_schema(registry, route, hide)).with_annotations(annotations)
+    Tool::new(route.field.clone(), description, input_schema(view, route)).with_annotations(annotations)
 }
 
 /// The arguments of a route as JSON Schema, without what is hidden from AI.
-fn input_schema(registry: &Registry, route: &Route, hide: &Hide) -> Map<String, Json> {
+fn input_schema(view: View<'_>, route: &Route) -> Map<String, Json> {
     let mut used = Vec::new();
     let mut properties = Map::new();
     let mut required = Vec::new();
     for (name, ty) in &route.args {
-        properties.insert(name.clone(), type_schema(registry, ty, &mut used));
+        properties.insert(name.clone(), type_schema(view.registry, ty, &mut used));
 
         if ty.ends_with('!') {
             required.push(name);
@@ -105,7 +105,7 @@ fn input_schema(registry: &Registry, route: &Route, hide: &Hide) -> Map<String, 
     }
 
     let mut input = json!({ "type": "object", "properties": properties, "required": required });
-    let definitions = named_schemas(registry, used, hide);
+    let definitions = named_schemas(view, used);
     if !definitions.is_empty() {
         input["$defs"] = Json::Object(definitions);
     }

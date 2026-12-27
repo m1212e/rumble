@@ -8,7 +8,7 @@ use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use crate::abilities::Compiled;
+use crate::abilities::{AiHidden, Compiled};
 use crate::engine::Subscriptions;
 use crate::meta::ColumnHints;
 use crate::pubsub::exchange;
@@ -270,15 +270,15 @@ impl Builder {
 }
 
 /// The GraphQL types and fields hidden from AI callers.
-fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, Option<Vec<usize>>>) -> rest::Hide {
+fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, AiHidden<usize>>) -> rest::Hide {
     let mut hide = rest::Hide::default();
     for object in &schema.objects {
         match hidden.get(&object.model) {
-            Some(None) => {
+            Some(AiHidden::Model) => {
                 hide.types.insert(object.type_name.clone());
                 hide.types.extend(graphql::input_names(&object.type_name));
             }
-            Some(Some(columns)) => {
+            Some(AiHidden::Columns(columns)) => {
                 let m = meta.model(object.model);
                 for c in m.columns.iter().filter(|c| columns.contains(&c.index)) {
                     let types = [vec![object.type_name.clone()], graphql::input_names(&object.type_name)].concat();
@@ -289,7 +289,7 @@ fn ai_hide(meta: &Meta, schema: &SchemaConfig, hidden: &HashMap<ModelId, Option<
         }
     }
 
-    for c in schema.counts.iter().filter(|c| matches!(hidden.get(&c.model), Some(None))) {
+    for c in schema.counts.iter().filter(|c| matches!(hidden.get(&c.model), Some(AiHidden::Model))) {
         hide.counts.insert(graphql::count_name(meta, c));
     }
 

@@ -10,7 +10,7 @@ use super::custom::custom_field;
 use super::inputs::list_inputs;
 use super::{Names, ObjectConfig, RowRef, gql_err, row, rows_value, session, singular};
 use crate::Error;
-use crate::loader::Related;
+use crate::loader::{Related, response_name};
 use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta};
 
 pub(super) fn object_type(meta: &Meta, m: &ModelMeta, config: &ObjectConfig, names: &Names) -> Result<Object, Error> {
@@ -67,15 +67,14 @@ fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, names: &
         FieldFuture::new(async move {
             let parent = &row(&ctx)?.0;
             let field = ctx.field();
-            let key = field.alias().unwrap_or(field.name());
+            let key = response_name(&field);
             let related = match parent.related.get(key) {
                 Some(r) => r.clone(),
                 None => {
                     // not planned ahead (e.g. a row from a custom field): load it alone
                     let session = session(&ctx)?;
-                    let args = session.list_args(rel.target, &field.arguments()?, None).await.map_err(gql_err)?;
                     let mut rows = [(**parent).clone()];
-                    session.load_relation(&rel, &mut rows, key, args, &field).await.map_err(gql_err)?;
+                    session.load_relation(&rel, &mut rows, &field).await.map_err(gql_err)?;
                     let [mut row] = rows;
                     row.related.remove(key).expect("the relation was loaded")
                 }

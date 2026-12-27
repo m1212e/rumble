@@ -8,6 +8,11 @@ use crate::http::{HttpRequest, HttpResponse};
 
 /// The endpoint as an OAuth protected resource.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct McpOAuth {
     /// The endpoint's public URL, which tokens must be issued for, e.g.
     /// `https://app.example.org/mcp`.
@@ -20,6 +25,7 @@ pub struct McpOAuth {
     pub scopes_supported: Vec<String>,
 
     /// A name for the resource that sign-in screens show.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
     pub resource_name: Option<String>,
 }
 
@@ -55,11 +61,10 @@ impl McpOAuth {
             doc["resource_name"] = json!(name);
         }
 
-        let mut res = HttpResponse::new(200, "application/json", doc.to_string());
-        res.headers.push(("cache-control".into(), "max-age=3600".into()));
         // any client may read it, browsers included
-        res.headers.push(("access-control-allow-origin".into(), "*".into()));
-        res
+        HttpResponse::new(200, "application/json", doc.to_string())
+            .with_header("cache-control", "max-age=3600")
+            .with_header("access-control-allow-origin", "*")
     }
 
     /// Asks the client to sign in: an answer of 401 gets the challenge.

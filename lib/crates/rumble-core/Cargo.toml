@@ -7,6 +7,10 @@ version.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# TypeScript types for the options that hosts take over as they are
+typescript = ["dep:tsify", "dep:wasm-bindgen"]
+
 [dependencies]
 toasty.workspace = true
 toasty-core.workspace = true
@@ -18,7 +22,7 @@ async-graphql.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
-indexmap = "2"
+base64 = "0.22"
 pluralizer = "0.6"
 flate2.workspace = true
 phonenumber = { version = "0.3.10", default-features = false }
@@ -28,6 +32,8 @@ regex-lite = "0.1"
 nanoid = "0.5"
 # only the protocol's types (`rmcp::model`); its server needs a tokio runtime
 rmcp = { version = "3.17", default-features = false }
+tsify = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 toasty-driver-postgresql.workspace = true

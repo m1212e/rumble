@@ -47,12 +47,7 @@ impl Engine {
     /// or delete; `keys`: primary keys, arrays for composite ones).
     #[wasm_bindgen(js_name = changedRows)]
     pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
-        let kind = match kind {
-            "insert" => ChangeKind::Insert,
-            "update" => ChangeKind::Update,
-            "delete" => ChangeKind::Delete,
-            other => return Err(err(format!("unknown change `{other}`"))),
-        };
+        let kind = ChangeKind::from_name(kind).ok_or_else(|| err(format!("unknown change `{kind}`")))?;
 
         let keys = keys.dyn_into::<Array>().unwrap_or_else(|key| Array::of1(&key));
         let columns = &self.shared.tables.columns;

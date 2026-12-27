@@ -59,83 +59,84 @@ fn aliases(set: &SelectionSet) -> usize {
         .sum()
 }
 
-/// The GraphQL tokens of `src` (names, numbers, strings, punctuators),
+/// The GraphQL tokens of `document` (names, numbers, strings, punctuators),
 /// counting stops past `max`.
-pub(crate) fn tokens(src: &str, max: usize) -> usize {
-    let b = src.as_bytes();
-    let (mut i, mut n) = (0, 0);
-    while i < b.len() && n <= max {
-        match b[i] {
-            b' ' | b'\t' | b'\n' | b'\r' | b',' => i += 1,
-            b'#' => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'"' if b[i..].starts_with(b"\"\"\"") => {
-                n += 1;
-                i += 3;
-
-                while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
-                    i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
-                }
-
-                i += 3;
-            }
-            b'"' => {
-                n += 1;
-                i += 1;
-
-                while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-
-                i += 1;
-            }
-            b'.' if b[i..].starts_with(b"...") => {
-                n += 1;
-                i += 3;
-            }
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                n += 1;
-
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                    i += 1;
-                }
-            }
-            c if c.is_ascii_digit() || c == b'-' => {
-                n += 1;
-                i = number_end(b, i);
-            }
-            _ => {
-                n += 1;
-                i += 1;
-            }
-        }
+pub(crate) fn tokens(document: &str, max: usize) -> usize {
+    let mut rest = document.as_bytes();
+    let mut count = 0;
+    while !rest.is_empty() && count <= max {
+        let ignored = ignored_length(rest);
+        let length = if ignored > 0 { ignored } else { token_length(rest) };
+        count += usize::from(ignored == 0);
+        // a string that is not closed ends past the document
+        rest = rest.get(length..).unwrap_or_default();
     }
 
-    n
+    count
 }
 
-/// Where the number starting at `start` ends, e.g. `-1.5e+3`. Only a digit
-/// after the dot makes it part of the number: `1...F` is a number and a spread.
-fn number_end(b: &[u8], start: usize) -> usize {
-    let digits = |from: usize| from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let digit_at = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+/// The length of what stands before the next token: a separator or a comment.
+fn ignored_length(rest: &[u8]) -> usize {
+    match rest[0] {
+        b' ' | b'\t' | b'\n' | b'\r' | b',' => 1,
+        b'#' => length_while(rest, |c| c != b'\n'),
+        _ => 0,
+    }
+}
 
-    let mut i = digits(start + 1);
-    if b.get(i) == Some(&b'.') && digit_at(i + 1) {
-        i = digits(i + 1);
+fn token_length(rest: &[u8]) -> usize {
+    match rest[0] {
+        b'"' if rest.starts_with(b"\"\"\"") => block_string_length(rest),
+        b'"' => string_length(rest),
+        b'.' if rest.starts_with(b"...") => 3,
+        c if c.is_ascii_alphabetic() || c == b'_' => length_while(rest, |c| c.is_ascii_alphanumeric() || c == b'_'),
+        c if c.is_ascii_digit() || c == b'-' => number_length(rest),
+        _ => 1,
+    }
+}
+
+fn length_while(rest: &[u8], belongs: impl Fn(u8) -> bool) -> usize {
+    rest.iter().take_while(|c| belongs(**c)).count()
+}
+
+fn block_string_length(rest: &[u8]) -> usize {
+    let mut end = 3;
+    while end < rest.len() && !rest[end..].starts_with(b"\"\"\"") {
+        end += if rest[end..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
     }
 
-    if matches!(b.get(i), Some(b'e' | b'E')) {
-        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
-        if digit_at(i + 1 + sign) {
-            i = digits(i + 1 + sign);
+    end + 3
+}
+
+/// A string ends at its line, also when it is not closed.
+fn string_length(rest: &[u8]) -> usize {
+    let mut end = 1;
+    while end < rest.len() && rest[end] != b'"' && rest[end] != b'\n' {
+        end += if rest[end] == b'\\' { 2 } else { 1 };
+    }
+
+    end + 1
+}
+
+/// The length of a number, e.g. `-1.5e+3`. Only a digit after the dot makes it
+/// part of the number: `1...F` is a number and a spread.
+fn number_length(rest: &[u8]) -> usize {
+    let digits_end = |from: usize| from + rest[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let digit_at = |at: usize| rest.get(at).is_some_and(u8::is_ascii_digit);
+
+    let mut end = digits_end(1);
+    if rest.get(end) == Some(&b'.') && digit_at(end + 1) {
+        end = digits_end(end + 1);
+    }
+
+    if matches!(rest.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(rest.get(end + 1), Some(b'+' | b'-')));
+        if digit_at(end + 1 + sign) {
+            end = digits_end(end + 1 + sign);
         }
     }
 
-    i
+    end
 }
 
 #[cfg(test)]

@@ -10,6 +10,23 @@ pub enum ChangeKind {
     Delete,
 }
 
+impl ChangeKind {
+    const ALL: [Self; 3] = [Self::Insert, Self::Update, Self::Delete];
+
+    /// `insert`, `update` or `delete`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
 /// A change to rows of a model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -89,13 +106,7 @@ impl Change {
     /// `post;update;["p1","p2"]`.
     pub fn encode(&self) -> String {
         let Some((kind, keys)) = &self.rows else { return self.model.clone() };
-        let kind = match kind {
-            ChangeKind::Insert => "insert",
-            ChangeKind::Update => "update",
-            ChangeKind::Delete => "delete",
-        };
-
-        let message = format!("{};{kind};{}", self.model, Json::from(keys.clone()));
+        let message = format!("{};{};{}", self.model, kind.name(), Json::from(keys.clone()));
         if message.len() > MAX_MESSAGE {
             return self.model.clone();
         }
@@ -106,12 +117,7 @@ impl Change {
     pub fn decode(message: &str) -> Self {
         let mut parts = message.splitn(3, ';');
         let model = parts.next().unwrap_or_default().to_owned();
-        let kind = match parts.next() {
-            Some("insert") => ChangeKind::Insert,
-            Some("update") => ChangeKind::Update,
-            Some("delete") => ChangeKind::Delete,
-            _ => return Self::any(model),
-        };
+        let Some(kind) = parts.next().and_then(ChangeKind::from_name) else { return Self::any(model) };
 
         match parts.next().and_then(|k| serde_json::from_str::<Vec<String>>(k).ok()) {
             Some(keys) => Self { model, rows: Some((kind, keys)) },

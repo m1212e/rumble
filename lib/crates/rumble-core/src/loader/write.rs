@@ -42,6 +42,39 @@ impl Matches {
     }
 }
 
+/// An update of the rows of a model.
+pub struct Update<'a> {
+    pub filter: Expr,
+
+    /// The new values.
+    pub set: Assignments,
+
+    /// What the host fills in. The caller needs no right to set these columns.
+    pub defaults: Assignments,
+
+    /// The action whose ability has to allow the update.
+    pub action: &'a str,
+
+    pub matches: Matches,
+}
+
+/// An update checked against the caller's ability, ready to run.
+struct AllowedUpdate {
+    model: ModelMeta,
+    ability: Arc<Resolved>,
+
+    /// The columns the caller may set on some rows only, with a filter for
+    /// these rows.
+    partly_granted: Vec<(String, Expr)>,
+
+    assignments: Assignments,
+    action: String,
+    matches: Matches,
+
+    /// Runs in a transaction, which takes the changes back when it fails.
+    atomic: bool,
+}
+
 impl Session {
     /// Inserts rows the caller may `action` (usually `create`), returning
     /// them as the caller may read them. Each row must match the action's
@@ -156,8 +189,7 @@ impl Session {
         self.atomically(move |s, _| {
             Box::pin(async move {
                 let pk = &m.primary_key;
-                let targets = s.select_all(model, filter).await?;
-                matches.check(targets.len(), &m, &action)?;
+                let targets = s.targets(&m, filter, &action, matches).await?;
                 if targets.is_empty() {
                     return Ok(vec![]);
                 }
@@ -213,78 +245,85 @@ impl Session {
         set: &JsonRow,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.update_rows(model, filter, self.assignments(model, set)?, vec![], action, Matches::Any).await?;
+        let set = self.assignments(model, set)?;
+        let update = Update { filter, set, defaults: vec![], action, matches: Matches::Any };
+        let rows = self.update_rows(model, update).await?;
         Ok(rows.iter().map(|r| r.to_json(self.meta())).collect())
     }
 
     /// [`update`](Self::update) of as many rows as `matches` says, with the
-    /// new values by field index and what the host fills in (`defaults`: the
-    /// caller needs no right to set those columns). Returns the rows as the
-    /// caller may read them.
-    pub async fn update_rows(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        set: Assignments,
-        defaults: Assignments,
-        action: &str,
-        matches: Matches,
-    ) -> Result<Vec<Arc<Row>>, Error> {
+    /// new values by field index. Returns the rows as the caller may read them.
+    pub async fn update_rows(&self, model: ModelId, update: Update<'_>) -> Result<Vec<Arc<Row>>, Error> {
+        let Update { filter, set, defaults, action, matches } = update;
         let ability = self.ability(model, action).await?;
         let m = self.meta().model(model).clone();
-        let granted_on = grants_to_set(&m, &ability, &set)?;
-        let assignments = [defaults, set].concat();
         let filter = ability.narrow(Some(filter));
+        let partly_granted = grants_to_set(&m, &ability, &set)?;
+        let assignments = [defaults, set].concat();
         let action = action.to_string();
 
         self.atomically(move |s, atomic| {
-            Box::pin(async move {
-                let pk = &m.primary_key;
-                let targets = s.select_all(model, filter).await?;
-                matches.check(targets.len(), &m, &action)?;
-                if targets.is_empty() {
-                    return Ok(vec![]);
-                }
-
-                let keys = keys_of(&targets, pk);
-                let by_key = key_filter(model, pk, keys.clone());
-                for (name, granted) in &granted_on {
-                    let granted = filter::and(vec![by_key.clone(), granted.clone()]);
-                    if s.select_all(model, granted).await?.len() != keys.len() {
-                        return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
-                    }
-                }
-
-                // what allows the write once more: the rows may have changed since
-                let allowed = ability.narrow(Some(by_key));
-                let write = granted_on.into_iter().map(|(_, granted)| granted).chain([allowed.clone()]).collect();
-                let updated = s.update_unchecked(&m, filter::and(write), &assignments).await?;
-
-                // every row, and as updated they must still be rows the caller may change
-                let kept = updated.len() == keys.len() && s.select_all(model, allowed).await?.len() == keys.len();
-                if !kept {
-                    if !atomic {
-                        s.undo_update(&m, &targets, &updated, &assignments).await?;
-                    }
-
-                    return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
-                }
-
-                let rows = s.read_by_keys(model, keys.clone(), None).await;
-                if let Err(e) = rows.as_ref().map_or(Ok(()), |rows| matches.check(rows.len(), &m, &action)) {
-                    if !atomic {
-                        s.undo_update(&m, &targets, &updated, &assignments).await?;
-                    }
-
-                    return Err(e);
-                }
-
-                // the rows did change, even when reading them again failed
-                s.changed(model, ChangeKind::Update, &keys);
-                rows
-            })
+            let update = AllowedUpdate { model: m, ability, partly_granted, assignments, action, matches, atomic };
+            Box::pin(async move { s.run_update(filter, &update).await })
         })
         .await
+    }
+
+    async fn run_update(&self, filter: Expr, update: &AllowedUpdate) -> Result<Vec<Arc<Row>>, Error> {
+        let AllowedUpdate { model: m, matches, action, .. } = update;
+        let before = self.targets(m, filter, action, *matches).await?;
+        if before.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let keys = keys_of(&before, &m.primary_key);
+        let by_key = key_filter(m.id, &m.primary_key, keys.clone());
+        self.check_partly_granted(update, &by_key, keys.len()).await?;
+
+        // what allows the write once more: the rows may have changed since
+        let still_allowed = update.ability.narrow(Some(by_key));
+        let granted = update.partly_granted.iter().map(|(_, granted)| granted.clone());
+        let write = granted.chain([still_allowed.clone()]).collect();
+        let updated = self.update_unchecked(m, filter::and(write), &update.assignments).await?;
+
+        // every row, and as updated they must still be rows the caller may change
+        if updated.len() != keys.len() || self.select_all(m.id, still_allowed).await?.len() != keys.len() {
+            self.undo_update(update, &before, &updated).await?;
+            return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
+        }
+
+        let rows = self.read_by_keys(m.id, keys.clone(), None).await;
+        if let Ok(rows) = &rows
+            && let Err(refused) = matches.check(rows.len(), m, action)
+        {
+            self.undo_update(update, &before, &updated).await?;
+            return Err(refused);
+        }
+
+        // the rows did change, even when reading them again failed
+        self.changed(m.id, ChangeKind::Update, &keys);
+        rows
+    }
+
+    /// The rows a write goes to, as many as `matches` says.
+    async fn targets(&self, m: &ModelMeta, filter: Expr, action: &str, matches: Matches) -> Result<Vec<Row>, Error> {
+        let targets = self.select_all(m.id, filter).await?;
+        matches.check(targets.len(), m, action)?;
+        Ok(targets)
+    }
+
+    /// Refuses to set a column that is not granted on all of the `count` rows
+    /// matching `rows`.
+    async fn check_partly_granted(&self, update: &AllowedUpdate, rows: &Expr, count: usize) -> Result<(), Error> {
+        let m = &update.model;
+        for (column, granted) in &update.partly_granted {
+            let granted = filter::and(vec![rows.clone(), granted.clone()]);
+            if self.select_all(m.id, granted).await?.len() != count {
+                return Err(not_allowed_to_set(column, m));
+            }
+        }
+
+        Ok(())
     }
 
     /// Updates the rows matching `filter`; their primary keys.
@@ -312,19 +351,19 @@ impl Session {
             .collect()
     }
 
-    /// Puts back what an update of `set` changed, where no transaction can be
-    /// rolled back. `before` holds the rows as they were.
-    async fn undo_update(
-        &self,
-        m: &ModelMeta,
-        before: &[Row],
-        updated: &[Vec<Value>],
-        set: &[(usize, Expr)],
-    ) -> Result<(), Error> {
+    /// Puts back what an update changed, where no transaction does. `before`
+    /// holds the rows as they were.
+    async fn undo_update(&self, update: &AllowedUpdate, before: &[Row], updated: &[Vec<Value>]) -> Result<(), Error> {
+        if update.atomic {
+            return Ok(());
+        }
+
+        let m = &update.model;
         let updated: HashSet<String> = updated.iter().map(|key| super::hkey(key)).collect();
         for row in before.iter().filter(|r| updated.contains(&r.hkey(&m.primary_key))) {
             let this = key_filter(m.id, &m.primary_key, vec![row.key(&m.primary_key)]);
-            let old: Assignments = set.iter().map(|(i, _)| (*i, Expr::Value(row.values[*i].clone()))).collect();
+            let old = |(index, _): &(usize, Expr)| (*index, Expr::Value(row.values[*index].clone()));
+            let old: Assignments = update.assignments.iter().map(old).collect();
             self.update_unchecked(m, this, &old).await?;
         }
 
@@ -357,6 +396,10 @@ fn keys_of(rows: &[Row], pk: &[usize]) -> Vec<Vec<Value>> {
     rows.iter().map(|r| r.key(pk)).collect()
 }
 
+fn not_allowed_to_set(column: &str, m: &ModelMeta) -> Error {
+    Error::forbidden(format!("Not allowed to set `{column}` of `{}`", m.name))
+}
+
 /// A new row of `m`: what the host fills in, then what the caller sets.
 fn new_record(m: &ModelMeta, ability: &Resolved, defaults: Assignments, row: Assignments) -> Result<Expr, Error> {
     let mut fields = vec![Expr::Default; m.field_count];
@@ -367,7 +410,7 @@ fn new_record(m: &ModelMeta, ability: &Resolved, defaults: Assignments, row: Ass
     for (index, value) in row {
         let c = m.column_at(index)?;
         if !filter::is_always(&where_input::visible(ability, index)) {
-            return Err(Error::forbidden(format!("Not allowed to set `{}` of `{}`", c.name, m.name)));
+            return Err(not_allowed_to_set(&c.name, m));
         }
 
         fields[index] = value;
@@ -392,7 +435,7 @@ fn grants_to_set(m: &ModelMeta, ability: &Resolved, set: &Assignments) -> Result
 
         let granted = where_input::visible(ability, *index);
         if filter::is_never(&granted) {
-            return Err(Error::forbidden(format!("Not allowed to set `{name}` of `{}`", m.name)));
+            return Err(not_allowed_to_set(name, m));
         }
 
         if !filter::is_always(&granted) {

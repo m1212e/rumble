@@ -5,7 +5,7 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rumble_core::{Builder, change_feed};
+use rumble_core::{Builder, Cors, McpConfig, Search, change_feed};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -98,15 +98,15 @@ impl Options {
     pub fn apply(self, b: &mut Builder) {
         b.default_limit = self.default_limit;
         if let Some(search) = self.search {
-            b.schema.search = search.options().map(Into::into);
+            b.schema.search = search.options();
         }
 
         b.schema.limits = self.limits.unwrap_or_default().into();
 
-        b.http.cors = self.cors.map(Into::into);
+        b.http.cors = self.cors;
         b.http.compression = self.compression.unwrap_or(true);
         b.http.rest = self.rest.and_then(Toggle::options).map(Into::into);
-        b.http.mcp = self.mcp.and_then(Toggle::options).map(Into::into);
+        b.http.mcp = self.mcp.and_then(Toggle::options);
 
         b.max_subscription_lifetime = self.max_subscription_lifetime_seconds.and_then(duration);
         if let Some(ms) = self.subscription_debounce_ms {
@@ -169,21 +169,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Toggle<T> {
         }
 
         de.deserialize_any(ToggleVisitor(PhantomData))
-    }
-}
-
-/// Fuzzy search with pg_trgm on list queries and relations.
-#[derive(Default, Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Search {
-    /// The similarity (0 to 1) a row needs to match; Postgres defaults to 0.3.
-    #[tsify(optional)]
-    pub threshold: Option<f64>,
-}
-
-impl From<Search> for rumble_core::Search {
-    fn from(Search { threshold }: Search) -> Self {
-        Self { threshold }
     }
 }
 
@@ -267,34 +252,6 @@ impl From<Limits> for rumble_core::Limits {
     }
 }
 
-/// Which other origins may call the API.
-#[derive(Default, Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Cors {
-    /// Allowed origins, `*` for any (never combined with credentials). `*`
-    /// covers HTTP requests only: WebSocket connections and the MCP
-    /// endpoint accept listed origins (and the server's own) only, since
-    /// browsers send cookies along with those whatever CORS says.
-    pub origins: Vec<String>,
-
-    /// Lets the browser send cookies and authorization headers.
-    pub credentials: bool,
-
-    /// Request headers the browser may send (default: whatever it asks for).
-    #[tsify(optional)]
-    pub allowed_headers: Option<Vec<String>>,
-
-    /// Seconds a preflight answer may be cached.
-    #[tsify(optional)]
-    pub max_age: Option<u32>,
-}
-
-impl From<Cors> for rumble_core::Cors {
-    fn from(Cors { origins, credentials, allowed_headers, max_age }: Cors) -> Self {
-        Self { origins, credentials, allowed_headers, max_age }
-    }
-}
-
 /// REST routes next to GraphQL, one per root field.
 #[derive(Deserialize, Serialize, Tsify)]
 #[serde(rename_all = "camelCase", default)]
@@ -319,105 +276,6 @@ impl Default for RestConfig {
 impl From<RestConfig> for rumble_core::RestConfig {
     fn from(RestConfig { base_path, relation_depth }: RestConfig) -> Self {
         Self { base_path, relation_depth, webhooks: None }
-    }
-}
-
-/// The MCP endpoint.
-#[derive(Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct McpConfig {
-    /// Where the endpoint is served (default `/mcp`).
-    pub path: String,
-
-    /// Offers mutation fields as tools too (default: queries only).
-    pub mutations: bool,
-
-    /// Levels of relations returned in full before related rows come as
-    /// their keys (default 1).
-    pub relation_depth: usize,
-
-    /// The server name agents see (default `rumble`).
-    pub name: String,
-
-    /// The server version agents see.
-    pub version: String,
-
-    /// Tells agents how to use the tools.
-    #[tsify(optional)]
-    pub instructions: Option<String>,
-
-    /// Browser origins that may call the endpoint, besides the listed CORS
-    /// origins (`*` does not count). MCP clients that are programs send no
-    /// origin and need none.
-    pub allowed_origins: Vec<String>,
-
-    /// Sign-in with OAuth 2.1: the endpoint becomes a protected resource
-    /// (RFC 9728), so MCP clients find your authorization server and send
-    /// its access tokens. Checking a token stays in your context function:
-    /// fail it with an unauthenticated error and the client is asked to
-    /// sign in again. Only requests to this endpoint count as AI callers
-    /// by themselves: a context function that accepts these tokens on the
-    /// GraphQL and REST endpoints too should check the token's audience,
-    /// or mark its callers with `isAI`, so what is hidden from AI stays
-    /// hidden there.
-    #[tsify(optional)]
-    pub oauth: Option<McpOAuth>,
-}
-
-impl Default for McpConfig {
-    fn default() -> Self {
-        let mcp = rumble_core::McpConfig::default();
-
-        Self {
-            path: mcp.path,
-            mutations: mcp.mutations,
-            relation_depth: mcp.relation_depth,
-            name: mcp.name,
-            version: mcp.version,
-            instructions: None,
-            allowed_origins: vec![],
-            oauth: None,
-        }
-    }
-}
-
-impl From<McpConfig> for rumble_core::McpConfig {
-    fn from(mcp: McpConfig) -> Self {
-        Self {
-            path: mcp.path,
-            mutations: mcp.mutations,
-            relation_depth: mcp.relation_depth,
-            name: mcp.name,
-            version: mcp.version,
-            instructions: mcp.instructions,
-            allowed_origins: mcp.allowed_origins,
-            oauth: mcp.oauth.map(Into::into),
-        }
-    }
-}
-
-/// The endpoint as an OAuth protected resource.
-#[derive(Default, Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct McpOAuth {
-    /// The endpoint's public URL, which tokens must be issued for, e.g.
-    /// `https://app.example.org/mcp`.
-    pub resource: String,
-
-    /// Issuer URLs of the authorization servers that sign callers in.
-    pub authorization_servers: Vec<String>,
-
-    /// Scopes clients may ask for.
-    pub scopes_supported: Vec<String>,
-
-    /// A name for the resource that sign-in screens show.
-    #[tsify(optional)]
-    pub resource_name: Option<String>,
-}
-
-impl From<McpOAuth> for rumble_core::McpOAuth {
-    fn from(McpOAuth { resource, authorization_servers, scopes_supported, resource_name }: McpOAuth) -> Self {
-        Self { resource, authorization_servers, scopes_supported, resource_name }
     }
 }
 

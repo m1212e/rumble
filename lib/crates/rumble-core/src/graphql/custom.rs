@@ -6,7 +6,7 @@ use async_graphql::dynamic::{
     Field, FieldFuture, FieldValue, InputValue, ObjectAccessor, SubscriptionField, SubscriptionFieldFuture, TypeRef,
 };
 use async_graphql::{Error as GqlError, SelectionField, Value as Gql};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde_json::Value as Json;
 
 use super::{
@@ -151,33 +151,34 @@ pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result
 
             let events = subscribe(ResolveParams { session: session.clone(), row: None, args });
 
-            Ok(events
-                .enumerate()
-                .then(move |(index, event)| {
-                    let (session, output, types) = (session.clone(), output.clone(), types.clone());
+            let results = events.enumerate().then(move |(index, event)| {
+                let (session, output, types) = (session.clone(), output.clone(), types.clone());
 
-                    async move {
-                        if index > 0 {
-                            session.renew().await.map_err(gql_err)?;
-                        }
-
-                        let value = event.map_err(gql_err)?;
-                        Ok(custom_output(&session, &output, &types, value, field).await?.unwrap_or(FieldValue::NULL))
-                    }
-                })
-                // a failed event (a revoked context, too) ends the stream
-                .scan(false, |failed, item: Result<FieldValue<'_>, GqlError>| {
-                    let out = (!*failed).then_some(item);
-                    if let Some(Err(_)) = &out {
-                        *failed = true;
+                async move {
+                    if index > 0 {
+                        session.renew().await.map_err(gql_err)?;
                     }
 
-                    futures_util::future::ready(out)
-                }))
+                    let value = event.map_err(gql_err)?;
+                    Ok(custom_output(&session, &output, &types, value, field).await?.unwrap_or(FieldValue::NULL))
+                }
+            });
+
+            // a failed event (a revoked context, too) ends the stream
+            Ok(until_failed(results))
         })
     });
 
     Ok(with_args(field, &def.args, &def.arg_descriptions, &def.description))
+}
+
+/// The results up to and with the first error.
+fn until_failed<T, E>(results: impl Stream<Item = Result<T, E>>) -> impl Stream<Item = Result<T, E>> {
+    results.scan(false, |failed, result| {
+        let out = (!*failed).then_some(result);
+        *failed |= matches!(out, Some(Err(_)));
+        futures_util::future::ready(out)
+    })
 }
 
 fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {

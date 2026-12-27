@@ -142,23 +142,12 @@ impl Engine {
         Some(Operation { kind: operation.node.ty, name: name.map(|n| n.to_string()) })
     }
 
-    pub(crate) fn operation_span(
-        &self,
-        session: &Session,
-        request: &Request,
-        operation: Option<&Operation>,
-        parent: Parent,
-    ) -> tracing::Span {
-        let inner = &self.inner;
-        telemetry::operation_span(&inner.telemetry, request, operation, session.transport, &inner.instance, parent)
-    }
-
     /// Executes a GraphQL request.
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         let trace = session.errors.clone();
         let mut request = request.into();
         let operation = self.operation(&mut request);
-        let span = self.operation_span(&session, &request, operation.as_ref(), Parent::Current);
+        let span = telemetry::operation_span(&session, &request, operation.as_ref(), Parent::Current);
         let query = operation.is_some_and(|o| o.kind == OperationType::Query);
         let timeout = self.inner.limits.query_timeout.filter(|_| query);
         let run = self.schema.execute(request.data(session)).instrument(span.clone());
@@ -182,7 +171,7 @@ impl Engine {
         let trace = session.errors.clone();
         let mut request = request.into();
         let operation = self.operation(&mut request);
-        let span = self.operation_span(&session, &request, operation.as_ref(), Parent::Current);
+        let span = telemetry::operation_span(&session, &request, operation.as_ref(), Parent::Current);
         let stream = if operation.is_some_and(|o| o.kind == OperationType::Subscription) {
             self.limited(self.shared(session, multiplex::Spec::of(&request)))
         } else {

@@ -3,24 +3,18 @@
 
 use std::collections::{HashMap, HashSet};
 
+use async_graphql::parser::types::OperationType;
 use async_graphql::registry::{MetaField, MetaType, Registry};
 use serde_json::{Map, Value as Json};
 
 use crate::graphql::ObjectConfig;
 use crate::meta::Meta;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Query,
-    Mutation,
-
-    /// Not a route: served through webhooks.
-    Subscription,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
-    pub(crate) kind: Kind,
+    /// Subscriptions are not routes: they are served through webhooks.
+    pub(crate) kind: OperationType,
+
     pub(crate) field: String,
     pub(crate) description: Option<String>,
 
@@ -35,20 +29,14 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    /// The GraphQL operation for this route with the given variables.
-    pub(crate) fn operation(
-        &self,
-        registry: &Registry,
-        keys: &Keys,
-        relation_depth: usize,
-        variables: &Map<String, Json>,
-    ) -> String {
-        self.operation_hiding(registry, keys, relation_depth, variables, &Hide::default())
-    }
-
     /// Whether the route answers `field` with these path arguments.
     pub(super) fn serves(&self, field: &str, path_args: &[String]) -> bool {
         self.field == field && self.path_args.len() == path_args.len()
+    }
+
+    /// The GraphQL type of an argument, `None` for one the route doesn't take.
+    pub(crate) fn argument(&self, name: &str) -> Option<&str> {
+        self.args.iter().find(|(known, _)| known == name).map(|(_, ty)| ty.as_str())
     }
 
     /// The path below the base path, with the path arguments as `{name}`.
@@ -60,20 +48,13 @@ impl Route {
     /// The HTTP methods the route answers.
     pub(super) fn methods(&self) -> &[&'static str] {
         match self.kind {
-            Kind::Mutation => std::slice::from_ref(&self.method),
+            OperationType::Mutation => std::slice::from_ref(&self.method),
             _ => &["QUERY", "GET"],
         }
     }
 
-    /// The operation, leaving out what `hide` names.
-    pub(crate) fn operation_hiding(
-        &self,
-        registry: &Registry,
-        keys: &Keys,
-        relation_depth: usize,
-        variables: &Map<String, Json>,
-        hide: &Hide,
-    ) -> String {
+    /// The GraphQL operation for this route with the given variables.
+    pub(crate) fn operation(&self, view: View<'_>, variables: &Map<String, Json>) -> String {
         // required arguments are always passed, so a missing one is reported
         let given: Vec<&(String, String)> =
             self.args.iter().filter(|(n, t)| variables.contains_key(n) || t.ends_with('!')).collect();
@@ -83,17 +64,13 @@ impl Route {
 
         format!(
             "{} {}{} {{ {}{} {} }}",
-            match self.kind {
-                Kind::Query => "query",
-                Kind::Mutation => "mutation",
-                Kind::Subscription => "subscription",
-            },
+            self.kind,
             // names the operation in spans and logs
             self.field,
             if decls.is_empty() { String::new() } else { format!("({})", decls.join(", ")) },
             self.field,
             if pass.is_empty() { String::new() } else { format!("({})", pass.join(", ")) },
-            selection(registry, keys, &self.ty, 0, relation_depth, hide),
+            view.selection(&self.ty, view.top()),
         )
     }
 }
@@ -110,13 +87,8 @@ pub(crate) struct Hide {
 }
 
 impl Hide {
-    /// Whether to leave out the field `name` of the type `parent`.
-    pub(crate) fn field(&self, parent: &str, name: &str, ty: &str) -> bool {
-        self.types.contains(named(ty)) || self.member(parent, name)
-    }
-
-    /// Whether to leave out a member of `parent` by its name, e.g. an enum value.
-    pub(super) fn member(&self, parent: &str, name: &str) -> bool {
+    /// Whether to leave out a member of `parent` by its name.
+    fn member(&self, parent: &str, name: &str) -> bool {
         self.fields.contains(&(parent.to_string(), name.to_string()))
     }
 }
@@ -139,12 +111,34 @@ pub(crate) fn keys(meta: &Meta, objects: &[ObjectConfig]) -> Keys {
     objects.iter().map(|object| (object.type_name.clone(), key(object))).collect()
 }
 
+/// What routes show of the schema.
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    pub(crate) registry: &'a Registry,
+    pub(crate) keys: &'a Keys,
+
+    /// Levels of relations shown in full before related rows are their keys.
+    pub(crate) relation_depth: usize,
+
+    /// What to leave out.
+    pub(crate) hide: Option<&'a Hide>,
+}
+
+/// Where an object sits below the one a route returns.
+#[derive(Clone, Copy)]
+pub(super) struct Nesting {
+    depth: usize,
+
+    /// Levels of relations still shown in full.
+    relations: usize,
+}
+
 /// How a route shows a field of an object type.
 pub(super) enum Shape<'a> {
     Leaf,
 
     /// An embedded object, or a relation still within the relation depth.
-    Expand,
+    Expand(Nesting),
 
     /// A relation past the relation depth: the related rows' keys.
     Keys(&'a [String]),
@@ -152,52 +146,64 @@ pub(super) enum Shape<'a> {
     Skip,
 }
 
-pub(super) fn shape<'a>(
-    registry: &Registry,
-    keys: &'a Keys,
-    f: &MetaField,
-    depth: usize,
-    relations: usize,
-) -> Shape<'a> {
-    if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
-        return Shape::Skip;
+impl<'a> View<'a> {
+    /// The object a route returns.
+    pub(super) fn top(self) -> Nesting {
+        Nesting { depth: 0, relations: self.relation_depth }
     }
 
-    match registry.types.get(named(&f.ty)) {
-        Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => Shape::Leaf,
-        Some(MetaType::Object { .. }) => match keys.get(named(&f.ty)) {
-            Some(_) if relations > 0 => Shape::Expand,
-            Some(key) => Shape::Keys(key),
-            None if f.args.is_empty() && depth < 3 => Shape::Expand,
-            None => Shape::Skip,
-        },
-        _ => Shape::Skip,
+    /// Whether to leave out the field `name` of the type `parent`.
+    pub(super) fn hides_field(self, parent: &str, name: &str, ty: &str) -> bool {
+        self.hide.is_some_and(|hide| hide.types.contains(named(ty)) || hide.member(parent, name))
     }
-}
 
-/// What a route selects of a type (see the module docs).
-fn selection(registry: &Registry, keys: &Keys, ty: &str, depth: usize, relations: usize, hide: &Hide) -> String {
-    let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) else {
-        return String::new();
-    };
+    /// Whether to leave out a value of an enum.
+    pub(super) fn hides_value(self, type_name: &str, value: &str) -> bool {
+        self.hide.is_some_and(|hide| hide.member(type_name, value))
+    }
 
-    let mut out = Vec::new();
-    for f in fields.values().filter(|f| !hide.field(named(ty), &f.name, &f.ty)) {
-        match shape(registry, keys, f, depth, relations) {
-            Shape::Leaf => out.push(f.name.clone()),
-            Shape::Keys(key) => out.push(format!("{} {{ {} }}", f.name, key.join(" "))),
-            Shape::Expand => {
-                let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
-                let inner = selection(registry, keys, &f.ty, depth + 1, relations, hide);
-                if !inner.is_empty() {
-                    out.push(format!("{} {inner}", f.name));
-                }
-            }
-            Shape::Skip => {}
+    /// How to show the field `f` of an object at `at`.
+    pub(super) fn shape(self, f: &MetaField, at: Nesting) -> Shape<'a> {
+        if f.name.starts_with("__") || f.args.values().any(|a| a.ty.ends_with('!')) {
+            return Shape::Skip;
+        }
+
+        let depth = at.depth + 1;
+        match self.registry.types.get(named(&f.ty)) {
+            Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => Shape::Leaf,
+            Some(MetaType::Object { .. }) => match self.keys.get(named(&f.ty)) {
+                Some(_) if at.relations > 0 => Shape::Expand(Nesting { depth, relations: at.relations - 1 }),
+                Some(key) => Shape::Keys(key),
+                None if f.args.is_empty() && at.depth < 3 => Shape::Expand(Nesting { depth, ..at }),
+                None => Shape::Skip,
+            },
+            _ => Shape::Skip,
         }
     }
 
-    if out.is_empty() { String::new() } else { format!("{{ {} }}", out.join(" ")) }
+    /// What a route selects of a type (see the module docs).
+    fn selection(self, ty: &str, at: Nesting) -> String {
+        let Some(MetaType::Object { fields, .. }) = self.registry.types.get(named(ty)) else {
+            return String::new();
+        };
+
+        let mut out = Vec::new();
+        for f in fields.values().filter(|f| !self.hides_field(named(ty), &f.name, &f.ty)) {
+            match self.shape(f, at) {
+                Shape::Leaf => out.push(f.name.clone()),
+                Shape::Keys(key) => out.push(format!("{} {{ {} }}", f.name, key.join(" "))),
+                Shape::Expand(below) => {
+                    let inner = self.selection(&f.ty, below);
+                    if !inner.is_empty() {
+                        out.push(format!("{} {inner}", f.name));
+                    }
+                }
+                Shape::Skip => {}
+            }
+        }
+
+        if out.is_empty() { String::new() } else { format!("{{ {} }}", out.join(" ")) }
+    }
 }
 
 /// The HTTP method a mutation's name asks for, `POST` otherwise.
@@ -215,13 +221,13 @@ fn mutation_method(name: &str) -> &'static str {
 
 pub(crate) fn routes(registry: &Registry) -> Vec<Route> {
     let mut routes = Vec::new();
-    let roots = [(registry.query_type.as_str(), Kind::Query)]
+    let roots = [(registry.query_type.as_str(), OperationType::Query)]
         .into_iter()
-        .chain(registry.mutation_type.as_deref().map(|m| (m, Kind::Mutation)))
-        .chain(registry.subscription_type.as_deref().map(|s| (s, Kind::Subscription)));
+        .chain(registry.mutation_type.as_deref().map(|m| (m, OperationType::Mutation)))
+        .chain(registry.subscription_type.as_deref().map(|s| (s, OperationType::Subscription)));
 
     for (root, kind) in roots {
-        let mutation = kind == Kind::Mutation;
+        let mutation = kind == OperationType::Mutation;
         let Some(MetaType::Object { fields, .. }) = registry.types.get(root) else {
             continue;
         };

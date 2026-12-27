@@ -11,6 +11,6 @@ publish.workspace = true
 proc-macro = true
 
 [dependencies]
-syn = { version = "3", features = ["full"] }
+syn = "3"
 quote = "1"
 proc-macro2 = "1"

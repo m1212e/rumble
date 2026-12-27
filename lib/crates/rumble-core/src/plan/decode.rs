@@ -8,6 +8,7 @@ use toasty_core::stmt::Value;
 
 use super::{Layout, PlanError, Result};
 use crate::Error;
+use crate::abilities::Mask;
 use crate::loader::{Related, Row};
 use crate::meta::Meta;
 
@@ -121,22 +122,7 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
                 .map_err(|e| A::Error::custom(format!("`{}`: {}", c.name, e.message())))?;
         }
 
-        let hidden = match &layout.mask {
-            None => None,
-            Some(mask) => {
-                let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|v| !v).collect();
-                for (_, cols) in &mask.groups {
-                    if seq.next_element::<Option<bool>>()?.flatten() == Some(true) {
-                        for c in cols {
-                            hidden[*c] = false;
-                        }
-                    }
-                }
-
-                Some(hidden)
-            }
-        };
-
+        let hidden = layout.mask.as_ref().map(|mask| read_hidden(&mut seq, mask)).transpose()?;
         let mut related = HashMap::with_capacity(layout.relations.len());
         for child in &layout.relations {
             let value = if child.relation.many {
@@ -154,4 +140,21 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
         while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
         Ok(Row { model: layout.model, values, hidden, related })
     }
+}
+
+/// The columns the row hides, from whether it matched each group of `mask`.
+fn read_hidden<'de, A: serde::de::SeqAccess<'de>>(
+    seq: &mut A,
+    mask: &Mask,
+) -> std::result::Result<Vec<bool>, A::Error> {
+    let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|visible| !visible).collect();
+    for (_, columns) in &mask.groups {
+        if seq.next_element::<Option<bool>>()?.flatten() == Some(true) {
+            for column in columns {
+                hidden[*column] = false;
+            }
+        }
+    }
+
+    Ok(hidden)
 }

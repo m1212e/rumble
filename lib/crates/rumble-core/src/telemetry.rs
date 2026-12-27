@@ -35,7 +35,7 @@ use std::sync::Arc;
 use async_graphql::parser::types::OperationType;
 use serde_json::Value as Json;
 
-use crate::Operation;
+use crate::{Operation, Session};
 
 /// What operation spans carry.
 #[derive(Clone)]
@@ -107,11 +107,9 @@ pub(crate) enum Parent {
 /// The span of a whole operation, `graphql.subscribe` for a subscription,
 /// `graphql.execute` otherwise.
 pub(crate) fn operation_span(
-    config: &TelemetryConfig,
+    session: &Session,
     request: &async_graphql::Request,
     operation: Option<&Operation>,
-    transport: &str,
-    instance: &str,
     parent: Parent,
 ) -> tracing::Span {
     use tracing::field::Empty;
@@ -123,8 +121,8 @@ pub(crate) fn operation_span(
                 $name,
                 otel.status_code = Empty,
                 otel.status_message = Empty,
-                rumble.transport = transport,
-                rumble.instance = instance,
+                rumble.transport = session.transport,
+                rumble.instance = session.inner.instance.as_str(),
                 graphql.operation.name = Empty,
                 graphql.operation.type = Empty,
                 graphql.document = Empty,
@@ -140,7 +138,7 @@ pub(crate) fn operation_span(
     }
 
     if !span.is_disabled() {
-        record_operation(&span, config, request, operation);
+        record_operation(&span, &session.inner.telemetry, request, operation);
     }
 
     span
@@ -157,13 +155,7 @@ fn record_operation(
             span.record("graphql.operation.name", name.as_str());
         }
 
-        let kind = match kind {
-            OperationType::Query => "query",
-            OperationType::Mutation => "mutation",
-            OperationType::Subscription => "subscription",
-        };
-
-        span.record("graphql.operation.type", kind);
+        span.record("graphql.operation.type", kind.to_string().as_str());
     }
 
     if config.include_document {

@@ -30,9 +30,7 @@ pub(crate) async fn serve(assets: &Assets, name: &str) -> HttpResponse {
     let mut res = HttpResponse::new(200, ty, String::new());
     res.body = Body::Bytes(bytes);
     // every browser takes gzip
-    res.headers.push(("content-encoding".into(), "gzip".into()));
-    res.headers.push(("cache-control".into(), "public, max-age=86400".into()));
-    res
+    res.with_header("content-encoding", "gzip").with_header("cache-control", "public, max-age=86400")
 }
 
 /// The asset name of a request path, if it asks for one.

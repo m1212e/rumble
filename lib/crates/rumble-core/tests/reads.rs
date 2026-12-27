@@ -1828,7 +1828,6 @@ async fn sessions_read_find_and_count_through_abilities() {
                 order: vec![(rank.clone().into_stmt(), toasty_core::stmt::Direction::Asc)],
                 ..Default::default()
             },
-            false,
             None,
         )
         .await
@@ -1844,8 +1843,8 @@ async fn sessions_read_find_and_count_through_abilities() {
     assert_eq!(rows[1].key(&[id]), [toasty_core::stmt::Value::from("p2")]);
     assert_eq!(rows[1].hkey(&[id]), rumble_core::loader::hkey(&[toasty_core::stmt::Value::from("p2")]));
 
-    let single = s.read(posts, ListArgs::default(), true, None).await.unwrap();
-    assert_eq!(single.len(), 1, "a single read reads one row");
+    let first = s.read_first(posts, ListArgs::default(), None, "read").await.unwrap();
+    assert!(first.is_some(), "a single read finds a row");
 
     // by keys, in the order of the keys; keys the caller can't read are left out
     let keys = ["p3", "nope", "p1"].map(|k| vec![toasty_core::stmt::Value::from(k)]).to_vec();
@@ -2563,11 +2562,6 @@ mod values {
         );
 
         assert_eq!(to_gql_as(&V::F64(f64::NAN), K::Float), Gql::Null);
-        assert_eq!(to_gql(&V::Null), Gql::Null);
-        assert_eq!(to_gql(&V::Bool(false)), Gql::Boolean(false));
-        assert_eq!(to_gql(&V::from("s")), Gql::from("s"));
-        assert_eq!(to_gql(&V::U16(9)), Gql::from(9));
-        assert_eq!(to_gql(&V::List(vec![V::I32(1)])), Gql::List(vec![Gql::from(1)]));
     }
 
     #[test]
@@ -3522,10 +3516,7 @@ fn rank_between_any(b: &Builder, model: &str) -> Option<toasty_core::stmt::Expr>
 
 #[test]
 fn rules_register_and_refine() {
-    use rumble_core::abilities::{Outcome, RuleId};
-
-    let id = RuleId::from_index(3);
-    assert_eq!(id.index(), 3);
+    use rumble_core::abilities::Outcome;
 
     assert!(
         matches!(Outcome::from(Grant { limit: Some(1), ..Default::default() }), Outcome::Grant(g) if g.limit == Some(1))
@@ -3548,10 +3539,12 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
     let counted = calls.clone();
     let rule = b.abilities.allow(users, vec!["read".into()]);
     // refine a registered rule in place
-    *b.abilities.rule_mut(rule) = Rule::Dynamic(Arc::new(move |_| {
+    let dynamic = Rule::Dynamic(Arc::new(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(rumble_core::Outcome::Allow) })
     }));
+
+    b.abilities.set(rule, dynamic);
 
     // two grants exposing the same columns share one mask group
     let posts = b.model("posts").unwrap();

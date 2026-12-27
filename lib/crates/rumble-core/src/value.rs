@@ -66,21 +66,16 @@ pub fn to_json(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
-        Value::I8(n) => Json::Number((*n).into()),
-        Value::I16(n) => Json::Number((*n).into()),
-        Value::I32(n) => Json::Number((*n).into()),
-        Value::I64(n) => Json::Number((*n).into()),
-        Value::U8(n) => Json::Number((*n).into()),
-        Value::U16(n) => Json::Number((*n).into()),
-        Value::U32(n) => Json::Number((*n).into()),
-        Value::U64(n) => Json::Number((*n).into()),
         // the shortest text that means this `f32`: 0.1 and not 0.10000000149011612
         Value::F32(n) => n.to_string().parse().ok().and_then(Number::from_f64).map(Json::Number).unwrap_or(Json::Null),
         Value::F64(n) => Number::from_f64(*n).map(Json::Number).unwrap_or(Json::Null),
         Value::String(s) => Json::String(s.clone()),
         Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
         Value::Record(r) => Json::Array(r.fields.iter().map(to_json).collect()),
-        other => Json::String(format!("{other:?}")),
+        other => match integer(other).and_then(Number::from_i128) {
+            Some(n) => Json::Number(n),
+            None => Json::String(format!("{other:?}")),
+        },
     }
 }
 
@@ -95,16 +90,6 @@ pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Gql {
         (Value::I64(n), ScalarKind::Int) => Gql::Number((*n).into()),
         (Value::List(items), _) => Gql::List(items.iter().map(|v| to_gql_as(v, kind)).collect()),
         _ => Gql::from_json(to_json_as(value, kind)).unwrap_or(Gql::Null),
-    }
-}
-
-/// A Toasty value as a GraphQL output value.
-pub fn to_gql(value: &Value) -> Gql {
-    match value {
-        Value::Null => Gql::Null,
-        Value::Bool(b) => Gql::Boolean(*b),
-        Value::String(s) => Gql::String(s.clone()),
-        other => Gql::from_json(to_json(other)).unwrap_or(Gql::Null),
     }
 }
 

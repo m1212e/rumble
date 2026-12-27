@@ -1,5 +1,6 @@
 //! The protocol: versions, headers and JSON-RPC messages.
 
+use base64::prelude::{BASE64_STANDARD_NO_PAD, Engine as _};
 use rmcp::model::{
     CallToolRequestMethod, ConstString, DiscoverResult, ErrorCode, ErrorData, Implementation, MetaObject,
     ProtocolVersion, ReadResourceRequestMethod, RequestId, RequestMetaObject, ServerCapabilities, ServerJsonRpcMessage,
@@ -93,32 +94,9 @@ fn decode_header(value: &str) -> String {
         return value.to_owned();
     };
 
-    base64_decode(encoded).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
-}
-
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut buf, mut bits) = (0u32, 0u32);
-    for c in input.bytes().filter(|c| *c != b'=') {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        } as u32;
-
-        buf = (buf << 6) | v;
-        bits += 6;
-
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-
-    Some(out)
+    // either alphabet, padded or not
+    let encoded = encoded.trim_end_matches('=').replace('-', "+").replace('_', "/");
+    BASE64_STANDARD_NO_PAD.decode(encoded).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default()
 }
 
 pub(super) fn supported_versions() -> Vec<ProtocolVersion> {

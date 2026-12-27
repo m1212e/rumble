@@ -8,6 +8,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr, Path, Value};
 
 use crate::Error;
+use crate::abilities::AiHidden;
 use crate::filter;
 use crate::meta::Meta;
 use crate::session::Session;
@@ -82,7 +83,7 @@ impl Session {
             guard.abilities.insert(m, self.ability(m, action).await?);
 
             if self.is_ai()
-                && let Some(Some(columns)) = self.inner.abilities.ai_hidden.get(&m)
+                && let Some(AiHidden::Columns(columns)) = self.inner.abilities.ai_hidden.get(&m)
             {
                 guard.hidden.insert(m, columns.clone());
             }

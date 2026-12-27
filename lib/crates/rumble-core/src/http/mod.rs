@@ -21,6 +21,7 @@ use serde_json::{Value as Json, json};
 use self::compression::compress;
 use self::url::query_params;
 use crate::error::INTERNAL_SERVER_ERROR;
+use crate::rest::Incoming;
 use crate::session::Refresh;
 use crate::{Ctx, Engine, Error, ErrorCode, Session, ui};
 
@@ -117,30 +118,31 @@ impl HttpResponse {
         Self { status, headers: vec![("content-type".into(), content_type.into())], body: Body::Bytes(body.into()) }
     }
 
+    pub(crate) fn with_header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
     pub(crate) fn json(status: u16, body: &Json) -> Self {
         Self::new(status, JSON, body.to_string())
     }
 
     /// A page, which may only load this server's files and can't be framed.
     pub(crate) fn html(page: String) -> Self {
-        let mut res = Self::new(200, "text/html; charset=utf-8", page);
-        res.headers.push(("content-security-policy".into(), ui::CSP.into()));
-        res.headers.push(("x-frame-options".into(), "DENY".into()));
-        res.headers.push(("referrer-policy".into(), "no-referrer".into()));
-        res
+        Self::new(200, "text/html; charset=utf-8", page)
+            .with_header("content-security-policy", ui::CSP)
+            .with_header("x-frame-options", "DENY")
+            .with_header("referrer-policy", "no-referrer")
     }
 
     /// Adds the headers every response gets.
-    fn secured(mut self) -> Self {
-        self.headers.push(("x-content-type-options".into(), "nosniff".into()));
-        self
+    fn secured(self) -> Self {
+        self.with_header("x-content-type-options", "nosniff")
     }
 
     /// 405 with the methods the route takes.
     pub(crate) fn method_not_allowed(message: impl Into<String>, allow: &str) -> Self {
-        let mut res = Self::error(405, message);
-        res.headers.push(("allow".into(), allow.into()));
-        res
+        Self::error(405, message).with_header("allow", allow)
     }
 
     /// A JSON body with one error, as GraphQL answers.
@@ -215,7 +217,7 @@ impl Engine {
         if let Some(rest) = &self.http.rest
             && let Some(path) = rest.path_below(&request.url)
         {
-            return self.rest(rest, path, request, context).await;
+            return self.rest(rest, path, Incoming { request, context }).await;
         }
 
         self.graphql(request, context).await

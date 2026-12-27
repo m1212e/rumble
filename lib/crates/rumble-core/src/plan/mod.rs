@@ -134,19 +134,18 @@ impl Session {
     }
 
     /// Reads `model` with the relations `selection` asks for in one
-    /// statement. See the module docs. `limit` and the offset count the rows
+    /// statement. See the module docs. The limit and offset count the rows
     /// before the application filters.
     pub(crate) async fn read_planned(
         &self,
         model: ModelId,
         args: &ListArgs,
-        limit: Option<i64>,
         selection: &SelectionField<'_>,
         action: &str,
     ) -> Result<Stretch> {
         let ability = self.ability(model, action).await?;
         let filter = ability.narrow(args.filter.clone());
-        if filter::is_never(&filter) || limit == Some(0) {
+        if filter::is_never(&filter) || args.limit == Some(0) {
             return Ok(Stretch { rows: vec![], found: 0 });
         }
 
@@ -156,15 +155,15 @@ impl Session {
             model,
             filter,
             order: args.order.clone(),
-            limit,
+            limit: args.limit,
             offset: args.offset,
             ability,
             selection: *selection,
             unmasked: self.inner.abilities.has_app_filter(model, action),
+            scopes: vec![c.scope(model)],
         };
 
-        let scope = c.scope(model);
-        let (rows_sql, layout) = Box::pin(self.level(&mut c, level, &scope, &[], None)).await?;
+        let (rows_sql, layout) = Box::pin(self.level(&mut c, level, None)).await?;
         let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
         let params = c.params;
 

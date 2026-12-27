@@ -63,11 +63,10 @@ impl Session {
         &self,
         model: ModelId,
         args: ListArgs,
-        single: bool,
         selection: Option<&SelectionField<'_>>,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let action = self.inner.read_action.clone();
-        self.read_as(model, args, single, selection, &action).await
+        self.read_as(model, args, selection, &action).await
     }
 
     /// [`read`](Self::read) under another action, e.g. a list query's.
@@ -75,34 +74,45 @@ impl Session {
         &self,
         model: ModelId,
         args: ListArgs,
-        single: bool,
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
-        let limit = if single { Some(1) } else { resolve_limit(ability.limit, args.limit, self.inner.default_limit) };
-        let rows = self.read_page(model, args, limit, selection, action).await?;
+        let limit = resolve_limit(ability.limit, args.limit, self.inner.default_limit);
+        let rows = self.read_page(model, ListArgs { limit, ..args }, selection, action).await?;
         Ok(rows.into_iter().map(Arc::new).collect())
     }
 
-    /// Reads up to `limit` rows from the offset of `args` on, both counting
-    /// only rows the application filters keep.
+    /// The first row [`read_as`](Self::read_as) finds. The limits of
+    /// abilities are for lists and don't apply.
+    pub async fn read_first(
+        &self,
+        model: ModelId,
+        args: ListArgs,
+        selection: Option<&SelectionField<'_>>,
+        action: &str,
+    ) -> Result<Option<Arc<Row>>, Error> {
+        let rows = self.read_page(model, ListArgs { limit: Some(1), ..args }, selection, action).await?;
+        Ok(rows.into_iter().next().map(Arc::new))
+    }
+
+    /// Reads the page of `args`, whose limit and offset count only rows the
+    /// application filters keep.
     async fn read_page(
         &self,
         model: ModelId,
         mut args: ListArgs,
-        limit: Option<i64>,
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Row>, Error> {
         if !self.inner.abilities.has_app_filter(model, action) {
-            return Ok(self.read_stretch(model, &args, limit, selection, action).await?.rows);
+            return Ok(self.read_stretch(model, &args, selection, action).await?.rows);
         }
 
         let offset = args.offset.take().unwrap_or(0).max(0);
         let skip = usize::try_from(offset).unwrap_or(usize::MAX);
-        let Some(limit) = limit else {
-            let all = self.read_stretch(model, &args, None, selection, action).await?;
+        let Some(limit) = args.limit else {
+            let all = self.read_stretch(model, &args, selection, action).await?;
             return Ok(all.rows.into_iter().skip(skip).collect());
         };
 
@@ -115,8 +125,8 @@ impl Session {
         let mut stretches = Stretches::new(wanted);
         let mut rows = Vec::new();
         loop {
-            args.offset = Some(stretches.offset);
-            let read = self.read_stretch(model, &args, Some(stretches.size), selection, action).await?;
+            (args.limit, args.offset) = (Some(stretches.size), Some(stretches.offset));
+            let read = self.read_stretch(model, &args, selection, action).await?;
             rows.extend(read.rows);
 
             if rows.len() as i64 >= wanted || !stretches.advance(read.found) {
@@ -129,32 +139,28 @@ impl Session {
     }
 
     /// Reads rows with one statement if the planner can, else level by level.
-    /// `limit` and the offset count the rows before the application filters.
+    /// The limit and offset count the rows before the application filters.
     async fn read_stretch(
         &self,
         model: ModelId,
         args: &ListArgs,
-        limit: Option<i64>,
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Stretch, Error> {
-        // covers the level by level read when the planner can't
-        let mut _fallback = None;
-        if let Some(selection) = selection {
-            match self.read_planned(model, args, limit, selection, action).await {
-                Ok(read) => return Ok(read),
-                Err(PlanError::Failed(e)) => return Err(e),
-                Err(PlanError::Unsupported(why)) => {
-                    _fallback = Some(crate::telemetry::span!("rumble.plan.fallback", rumble.plan.reason = %why));
-                }
-            }
-        }
+        let Some(selection) = selection else {
+            return self.read_level(model, args, action).await;
+        };
 
-        let mut read = self.read_level(model, args, action, limit).await?;
-        if let Some(selection) = selection {
-            Box::pin(self.attach(model, &mut read.rows, selection)).await?;
-        }
+        let unsupported = match self.read_planned(model, args, selection, action).await {
+            Ok(read) => return Ok(read),
+            Err(PlanError::Failed(e)) => return Err(e),
+            Err(PlanError::Unsupported(why)) => why,
+        };
 
+        // covers the level by level read
+        let _fallback = crate::telemetry::span!("rumble.plan.fallback", rumble.plan.reason = %unsupported);
+        let mut read = self.read_level(model, args, action).await?;
+        Box::pin(self.attach(model, &mut read.rows, selection)).await?;
         Ok(read)
     }
 
@@ -175,19 +181,14 @@ impl Session {
     pub async fn find_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
         let limit = resolve_limit(ability.limit, args.limit, None);
-        self.read_page(model, args, limit, None, action).await
+        self.read_page(model, ListArgs { limit, ..args }, None, action).await
     }
 
     /// Rows of one model, filtered and masked, without their relations.
-    async fn read_level(
-        &self,
-        model: ModelId,
-        args: &ListArgs,
-        action: &str,
-        limit: Option<i64>,
-    ) -> Result<Stretch, Error> {
+    async fn read_level(&self, model: ModelId, args: &ListArgs, action: &str) -> Result<Stretch, Error> {
         let ability = self.ability(model, action).await?;
-        let rows = self.select(model, ability.narrow(args.filter.clone()), &args.order, limit, args.offset).await?;
+        let filter = Some(ability.narrow(args.filter.clone()));
+        let rows = self.select(model, ListArgs { filter, ..args.clone() }).await?;
         let found = rows.len();
         let mut rows = self.app_filter(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
@@ -208,7 +209,7 @@ impl Session {
             ..Default::default()
         };
 
-        let rows = self.read(model, args, false, selection).await?;
+        let rows = self.read(model, args, selection).await?;
 
         // keep the order the keys came in
         let by_key: HashMap<String, Arc<Row>> = rows.into_iter().map(|r| (r.hkey(&pk), r)).collect();
@@ -271,12 +272,13 @@ impl Session {
     /// Counts the rows matching `filter` that the application filters keep,
     /// which takes reading them.
     async fn count_kept(&self, model: ModelId, filter: Expr, action: &str) -> Result<u64, Error> {
-        let order: Vec<_> = self.key_order(model).collect();
+        let order = self.key_order(model).collect();
+        let mut args = ListArgs { filter: Some(filter), order, ..Default::default() };
         let mut stretches = Stretches::new(Stretches::LARGEST);
         let mut count = 0;
         loop {
-            let (limit, offset) = (Some(stretches.size), Some(stretches.offset));
-            let rows = self.select(model, filter.clone(), &order, limit, offset).await?;
+            (args.limit, args.offset) = (Some(stretches.size), Some(stretches.offset));
+            let rows = self.select(model, args.clone()).await?;
             let found = rows.len();
             count += self.app_filter(model, action, rows).await?.len() as u64;
 
@@ -288,18 +290,13 @@ impl Session {
 
     /// Every row matching `filter`, without any checks.
     pub(super) async fn select_all(&self, model: ModelId, filter: Expr) -> Result<Vec<Row>, Error> {
-        self.select(model, filter, &[], None, None).await
+        self.select(model, ListArgs { filter: Some(filter), ..Default::default() }).await
     }
 
     /// Runs a select, without any checks.
-    async fn select(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        order: &[(Expr, Direction)],
-        limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Row>, Error> {
+    async fn select(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
+        let ListArgs { filter, order, limit, offset } = args;
+        let filter = filter.unwrap_or_else(filter::always);
         if filter::is_never(&filter) || limit == Some(0) {
             return Ok(vec![]);
         }
@@ -308,9 +305,8 @@ impl Session {
         query.single = false;
 
         if !order.is_empty() {
-            query.order_by = Some(OrderBy {
-                exprs: order.iter().map(|(e, d)| OrderByExpr { expr: e.clone(), order: Some(*d) }).collect(),
-            });
+            let exprs = order.into_iter().map(|(expr, direction)| OrderByExpr { expr, order: Some(direction) });
+            query.order_by = Some(OrderBy { exprs: exprs.collect() });
         }
 
         if limit.is_some() || offset.is_some() {
@@ -441,24 +437,22 @@ impl Session {
                 continue;
             };
 
-            let key = child.alias().unwrap_or(child.name());
-            let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
-            let args = self.list_args(relation.target, &arguments, None).await?;
-            self.load_relation(relation, rows, key, args, &child).await?;
+            self.load_relation(relation, rows, &child).await?;
         }
 
         Ok(())
     }
 
-    /// Loads the rows of `relation` for all of `rows`, under `key`.
+    /// Loads the rows of `relation` that `child` asks for onto all of `rows`,
+    /// under the name `child` has in the response.
     pub(crate) async fn load_relation(
         &self,
         relation: &RelationMeta,
         rows: &mut [Row],
-        key: &str,
-        args: ListArgs,
         child: &SelectionField<'_>,
     ) -> Result<(), Error> {
+        let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
+        let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.inner.read_action).await?;
         let mut children = self.related_rows(relation, rows, &args, &ability).await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
@@ -481,7 +475,7 @@ impl Session {
                 Related::One(group.next())
             };
 
-            row.related.insert(key.to_string(), related);
+            row.related.insert(response_name(child).to_string(), related);
         }
 
         Ok(())
@@ -511,11 +505,17 @@ impl Session {
             relation.rows(),
         ]);
 
-        let children = self.select(relation.target, filter, &args.order, None, None).await?;
+        let all = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
+        let children = self.select(relation.target, all).await?;
         let mut children = self.app_filter(relation.target, &self.inner.read_action, children).await?;
         self.mask(relation.target, ability, &mut children).await?;
         Ok(children)
     }
+}
+
+/// The name of a field in the response: its alias, if it has one.
+pub(crate) fn response_name<'a>(field: &SelectionField<'a>) -> &'a str {
+    field.alias().unwrap_or(field.name())
 }
 
 /// Rows hiding the columns a relation joins on must not reveal it.

@@ -1,10 +1,11 @@
 //! The OpenAPI 3 description of the REST routes.
 
+use async_graphql::parser::types::OperationType;
 use async_graphql::registry::{MetaType, Registry};
 use serde_json::{Map, Value as Json, json};
 
 use super::RestConfig;
-use super::routes::{Hide, Keys, Kind, Route, named};
+use super::routes::{Route, View, named};
 use super::schema::{named_schemas, output_schema, type_schema};
 use crate::Engine;
 
@@ -21,17 +22,18 @@ impl Engine {
     }
 
     pub(super) fn openapi_for(&self, config: &RestConfig) -> Json {
-        let registry = self.schema.registry();
+        let view = self.rest_view(config);
+        let registry = view.registry;
         let base = config.base_path.trim_end_matches('/');
         let mut paths = Map::new();
         let mut used = Vec::new();
-        for r in self.routes.iter().filter(|r| r.kind != Kind::Subscription) {
+        for r in self.routes.iter().filter(|r| r.kind != OperationType::Subscription) {
             let tag = entity(registry, &self.routes, r);
-            let docs = route_docs(registry, &self.keys, config, r, tag, &mut used);
+            let docs = route_docs(view, r, tag, &mut used);
             paths.insert(format!("{base}{}", r.template()), docs);
         }
 
-        let mut schemas = named_schemas(registry, used, &Hide::default());
+        let mut schemas = named_schemas(view, used);
         let webhooks = config.webhooks.is_some() && self.has_subscriptions();
         if webhooks {
             webhook_docs(&self.routes, base, &mut paths, &mut schemas);
@@ -49,27 +51,20 @@ impl Engine {
 
 /// The OpenAPI path item of a route: the mutation's method, or QUERY with
 /// a body and GET with query parameters.
-fn route_docs(
-    registry: &Registry,
-    keys: &Keys,
-    config: &RestConfig,
-    r: &Route,
-    tag: String,
-    used: &mut Vec<String>,
-) -> Json {
+fn route_docs(view: View<'_>, r: &Route, tag: String, used: &mut Vec<String>) -> Json {
     let mut path_params = Vec::new();
     let mut query_params = Vec::new();
     let mut body = Map::new();
     let mut required = Vec::new();
     for (name, ty) in &r.args {
-        let schema = type_schema(registry, ty, used);
+        let schema = type_schema(view.registry, ty, used);
         if r.path_args.contains(name) {
             path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
             continue;
         }
 
         let complex =
-            ty.starts_with('[') || matches!(registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
+            ty.starts_with('[') || matches!(view.registry.types.get(named(ty)), Some(MetaType::InputObject { .. }));
 
         let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
         if complex {
@@ -86,7 +81,7 @@ fn route_docs(
         }
     }
 
-    let output = output_schema(registry, keys, &r.ty, 0, config.relation_depth, used, &Hide::default());
+    let output = output_schema(view, &r.ty, view.top(), used);
     let op = |id: String, parameters: Vec<Json>, with_body: bool| {
         let mut op = json!({
             "operationId": id,
@@ -113,7 +108,7 @@ fn route_docs(
     };
 
     let mut item = Map::new();
-    if r.kind == Kind::Mutation {
+    if r.kind == OperationType::Mutation {
         item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params, true));
     } else {
         item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
@@ -126,7 +121,7 @@ fn route_docs(
 
 fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, schemas: &mut Map<String, Json>) {
     let subscriptions: Vec<&str> =
-        routes.iter().filter(|r| r.kind == Kind::Subscription).map(|r| r.field.as_str()).collect();
+        routes.iter().filter(|r| r.kind == OperationType::Subscription).map(|r| r.field.as_str()).collect();
 
     let id = json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } });
     let answer = json!({ "200": { "description": "The subscription", "content": { "application/json": {
@@ -204,7 +199,7 @@ fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
 
     routes
         .iter()
-        .filter(|r| r.kind == Kind::Query && r.field != route.field && route.field.starts_with(&r.field))
+        .filter(|r| r.kind == OperationType::Query && r.field != route.field && route.field.starts_with(&r.field))
         .max_by_key(|r| r.field.len())
         .and_then(|r| object(&r.ty))
         .unwrap_or_else(|| OTHER.to_owned())
@@ -213,7 +208,7 @@ fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
 /// One tag per entity, described by its type's description.
 fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
     let mut names: Vec<String> =
-        routes.iter().filter(|r| r.kind != Kind::Subscription).map(|r| entity(registry, routes, r)).collect();
+        routes.iter().filter(|r| r.kind != OperationType::Subscription).map(|r| entity(registry, routes, r)).collect();
 
     names.sort();
     names.dedup();

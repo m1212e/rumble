@@ -4,18 +4,17 @@
 use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use serde_json::{Map, Value as Json, json};
 
-use super::routes::{Hide, Keys, Shape, named, shape};
+use super::routes::{Nesting, Shape, View, named};
 
-/// The schemas of the types that `used` names, and of those they refer to,
-/// without what `hide` names.
-pub(crate) fn named_schemas(registry: &Registry, mut used: Vec<String>, hide: &Hide) -> Map<String, Json> {
+/// The schemas of the types that `used` names, and of those they refer to.
+pub(crate) fn named_schemas(view: View<'_>, mut used: Vec<String>) -> Map<String, Json> {
     let mut schemas = Map::new();
     let mut next = 0;
     // describing a type adds the types of its fields
     while let Some(name) = used.get(next).cloned() {
         next += 1;
 
-        if let Some(schema) = named_schema(registry, &name, &mut used, hide) {
+        if let Some(schema) = named_schema(view, &name, &mut used) {
             schemas.insert(name, schema);
         }
     }
@@ -67,18 +66,18 @@ pub(crate) fn type_schema(registry: &Registry, ty: &str, used: &mut Vec<String>)
     }
 }
 
-fn named_schema(registry: &Registry, name: &str, used: &mut Vec<String>, hide: &Hide) -> Option<Json> {
-    match registry.types.get(name)? {
+fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Json> {
+    match view.registry.types.get(name)? {
         MetaType::Enum { enum_values, description, .. } => Some(json!({
             "type": "string",
-            "enum": enum_values.keys().filter(|value| !hide.member(name, value)).collect::<Vec<_>>(),
+            "enum": enum_values.keys().filter(|value| !view.hides_value(name, value)).collect::<Vec<_>>(),
             "description": description,
         })),
         MetaType::InputObject { input_fields, description, .. } => {
             let mut props = Map::new();
             let mut required = Vec::new();
-            for f in input_fields.values().filter(|f| !hide.field(name, &f.name, &f.ty)) {
-                props.insert(f.name.clone(), input_field_schema(registry, f, used));
+            for f in input_fields.values().filter(|f| !view.hides_field(name, &f.name, &f.ty)) {
+                props.insert(f.name.clone(), input_field_schema(view.registry, f, used));
 
                 if f.ty.ends_with('!') {
                     required.push(f.name.clone());
@@ -107,44 +106,22 @@ fn input_field_schema(registry: &Registry, f: &MetaInputValue, used: &mut Vec<St
     s
 }
 
-/// The schema of a route's response: the fields [`selection`] picks.
-pub(crate) fn output_schema(
-    registry: &Registry,
-    keys: &Keys,
-    ty: &str,
-    depth: usize,
-    relations: usize,
-    used: &mut Vec<String>,
-    hide: &Hide,
-) -> Json {
+/// The schema of a route's response: the fields its operation selects.
+pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Vec<String>) -> Json {
     if let Some(inner) = list_item(ty) {
-        return json!({ "type": "array", "items": output_schema(registry, keys, inner, depth, relations, used, hide) });
+        return json!({ "type": "array", "items": output_schema(view, inner, at, used) });
     }
 
-    let Some(MetaType::Object { fields, description, .. }) = registry.types.get(named(ty)) else {
-        return type_schema(registry, ty, used);
+    let Some(MetaType::Object { fields, description, .. }) = view.registry.types.get(named(ty)) else {
+        return type_schema(view.registry, ty, used);
     };
 
     let mut props = Map::new();
-    for f in fields.values().filter(|f| !hide.field(named(ty), &f.name, &f.ty)) {
-        let schema = match shape(registry, keys, f, depth, relations) {
-            Shape::Leaf => type_schema(registry, &f.ty, used),
-            Shape::Keys(key) => {
-                let Some(MetaType::Object { fields: target, .. }) = registry.types.get(named(&f.ty)) else { continue };
-                let mut item = Map::new();
-                for k in key {
-                    if let Some(kf) = target.get(k.as_str()) {
-                        item.insert(k.clone(), type_schema(registry, &kf.ty, used));
-                    }
-                }
-
-                let item = json!({ "type": "object", "properties": item });
-                if f.ty.starts_with('[') { json!({ "type": "array", "items": item }) } else { item }
-            }
-            Shape::Expand => {
-                let relations = if keys.contains_key(named(&f.ty)) { relations - 1 } else { relations };
-                output_schema(registry, keys, &f.ty, depth + 1, relations, used, hide)
-            }
+    for f in fields.values().filter(|f| !view.hides_field(named(ty), &f.name, &f.ty)) {
+        let schema = match view.shape(f, at) {
+            Shape::Leaf => type_schema(view.registry, &f.ty, used),
+            Shape::Keys(key) => key_schema(view.registry, &f.ty, key, used),
+            Shape::Expand(below) => output_schema(view, &f.ty, below, used),
             Shape::Skip => continue,
         };
 
@@ -152,4 +129,17 @@ pub(crate) fn output_schema(
     }
 
     json!({ "type": "object", "properties": props, "description": description })
+}
+
+/// The schema of related rows shown as their keys.
+fn key_schema(registry: &Registry, ty: &str, key: &[String], used: &mut Vec<String>) -> Json {
+    let mut properties = Map::new();
+    if let Some(MetaType::Object { fields, .. }) = registry.types.get(named(ty)) {
+        for field in key.iter().filter_map(|name| fields.get(name)) {
+            properties.insert(field.name.clone(), type_schema(registry, &field.ty, used));
+        }
+    }
+
+    let row = json!({ "type": "object", "properties": properties });
+    if ty.starts_with('[') { json!({ "type": "array", "items": row }) } else { row }
 }

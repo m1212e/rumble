@@ -23,9 +23,7 @@ pub(super) fn compress(request: &HttpRequest, mut response: HttpResponse) -> Htt
     let Ok(gz) = encoder.write_all(bytes).and_then(|_| encoder.finish()) else { return response };
     response.body = Body::Bytes(gz);
     response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
-    response.headers.push(("content-encoding".into(), "gzip".into()));
-    response.headers.push(("vary".into(), "Accept-Encoding".into()));
-    response
+    response.with_header("content-encoding", "gzip").with_header("vary", "Accept-Encoding")
 }
 
 /// Whether `Accept-Encoding` allows gzip (`gzip`, `x-gzip` or `*`, q > 0).

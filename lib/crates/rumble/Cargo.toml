@@ -56,12 +56,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 futures-util = { workspace = true, features = ["std"] }
 futures-channel.workspace = true
 tower = { version = "0.5", features = ["util"] }
-tokio-tungstenite = "0.30"
+# the version axum uses
+tokio-tungstenite = "0.29"
 tracing-subscriber.workspace = true
 axum = { version = "0.8", features = ["ws"] }
-http-body = "1"
-http-body-util = "0.1"
-bytes = "1"
 
 [[test]]
 name = "api"

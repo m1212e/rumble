@@ -50,7 +50,7 @@ use self::protocol::{
 };
 use crate::http::url::path;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::rest::Route;
+use crate::rest::{Route, View};
 use crate::session::Refresh;
 use crate::{Ctx, Engine, telemetry};
 
@@ -64,6 +64,11 @@ const CONTEXT_FAILED: ErrorCode = ErrorCode(-32000);
 
 /// The MCP endpoint.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct McpConfig {
     /// Where the endpoint is served (default `/mcp`).
     pub path: String,
@@ -82,6 +87,7 @@ pub struct McpConfig {
     pub version: String,
 
     /// Tells agents how to use the tools.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
     pub instructions: Option<String>,
 
     /// Browser origins that may call the endpoint, besides the listed CORS
@@ -96,8 +102,9 @@ pub struct McpConfig {
     /// sign in again. Only requests to this endpoint count as AI callers
     /// by themselves: a context function that accepts these tokens on the
     /// GraphQL and REST endpoints too should check the token's audience,
-    /// or mark its callers as AI ([`crate::Builder::ai_detect`]), so what is
-    /// hidden from AI stays hidden there.
+    /// or mark its callers as AI (`ai_detect` in Rust, `isAI` in TypeScript),
+    /// so what is hidden from AI stays hidden there.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
     pub oauth: Option<McpOAuth>,
 }
 
@@ -191,9 +198,7 @@ impl Engine {
         }
 
         if !request.is("POST") {
-            let mut res = HttpResponse::new(405, "text/plain; charset=utf-8", "use POST");
-            res.headers.push(("allow".into(), "POST".into()));
-            return res;
+            return HttpResponse::new(405, "text/plain; charset=utf-8", "use POST").with_header("allow", "POST");
         }
 
         let Ok(Json::Object(body)) = serde_json::from_slice::<Json>(&request.body) else {
@@ -354,9 +359,14 @@ impl Engine {
         })
     }
 
-    /// The operation behind a tool or resource, without what is hidden from AI.
-    fn route_operation(&self, config: &McpConfig, route: &Route, args: &Map<String, Json>) -> String {
-        route.operation_hiding(self.schema.registry(), &self.keys, config.relation_depth, args, &self.ai_hide)
+    /// What tools and resources show of the schema: not what is hidden from AI.
+    fn ai_view(&self, config: &McpConfig) -> View<'_> {
+        View {
+            registry: self.schema.registry(),
+            keys: &self.keys,
+            relation_depth: config.relation_depth,
+            hide: Some(&self.ai_hide),
+        }
     }
 
     /// Runs the root field of a route: its value, and the errors.
@@ -367,7 +377,7 @@ impl Engine {
         args: Map<String, Json>,
         ctx: Ctx,
     ) -> (Json, Vec<ServerError>) {
-        let query = self.route_operation(config, route, &args);
+        let query = route.operation(self.ai_view(config), &args);
         let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
         let response = self.execute(self.session_via(ctx, "mcp"), request).await;
         let mut data = response.data.into_json().unwrap_or(Json::Null);

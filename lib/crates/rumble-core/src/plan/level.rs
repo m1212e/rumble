@@ -10,7 +10,7 @@ use toasty_core::stmt::{Direction, Expr};
 use super::compile::{Compiler, Scope, json_array};
 use super::{Child, Layout, Page, Result};
 use crate::abilities::{ColumnAccess, Resolved};
-use crate::loader::resolve_limit;
+use crate::loader::{resolve_limit, response_name};
 use crate::meta::{ColumnMeta, ModelMeta, RelationMeta};
 use crate::session::Session;
 use crate::{Error, filter, where_input};
@@ -28,11 +28,24 @@ pub(super) struct Level<'s> {
     /// Application filters see the rows before masking: read hidden
     /// columns too (they are hidden after the filters ran).
     pub unmasked: bool,
+
+    /// The tables an expression may name: those of the levels around this one,
+    /// then its own.
+    pub scopes: Vec<Scope>,
+}
+
+impl Level<'_> {
+    /// The table of the level's rows.
+    fn scope(&self) -> &Scope {
+        self.scopes.last().expect("a level has its own scope")
+    }
 }
 
 /// The row a level's rows belong to, and the relation leading to them.
 pub(super) struct Parent<'a> {
-    scope: &'a Scope,
+    /// The scopes of the parent's level, its own last.
+    scopes: &'a [Scope],
+
     relation: &'a RelationMeta,
     ability: &'a Resolved,
 }
@@ -44,13 +57,9 @@ impl Session {
         &self,
         c: &mut Compiler<'_>,
         level: Level<'_>,
-        scope: &Scope,
-        outer: &[Scope],
         parent: Option<Parent<'_>>,
     ) -> Result<(String, Layout)> {
         let m = c.meta.model(level.model);
-        let mut scopes = outer.to_vec();
-        scopes.push(scope.clone());
 
         // the row: columns (masked ones only where visible), then relations
         let mask = match &level.ability.columns {
@@ -62,28 +71,27 @@ impl Session {
         let read: Vec<&ColumnMeta> =
             m.columns.iter().filter(|col| needed.as_ref().is_none_or(|n| n.contains(&col.index))).collect();
 
-        let mut items =
-            read.iter().map(|col| column_item(c, &level, col, scope, &scopes)).collect::<Result<Vec<_>>>()?;
+        let mut items = read.iter().map(|col| column_item(c, &level, col)).collect::<Result<Vec<_>>>()?;
 
         let columns = read.iter().map(|col| col.index).collect();
         // whether each mask group matched, to tell hidden from null
         if let Some(mask) = &mask {
             for (group, _) in &mask.groups {
-                items.push(format!("coalesce({}, FALSE)", c.expr(group, &scopes)?));
+                items.push(format!("coalesce({}, FALSE)", c.expr(group, &level.scopes)?));
             }
         }
 
         let mut relations = Vec::new();
         for child in level.selection.selection_set() {
             let Some(relation) = m.relation(child.name()) else { continue };
-            let parent = Parent { scope, relation, ability: &level.ability };
-            let (item, child) = self.relation_item(c, child, parent, &scopes).await?;
+            let parent = Parent { scopes: &level.scopes, relation, ability: &level.ability };
+            let (item, child) = self.relation_item(c, child, parent).await?;
             items.push(item);
             relations.push(child);
         }
 
-        let conditions = row_conditions(c, &level, scope, &scopes, parent)?;
-        let sql = rows_sql(c, &level, scope, &scopes, &items, &conditions)?;
+        let conditions = row_conditions(c, &level, parent)?;
+        let sql = rows_sql(c, &level, &items, &conditions)?;
         Ok((sql, Layout { model: level.model, columns, mask, relations }))
     }
 
@@ -93,10 +101,9 @@ impl Session {
         c: &mut Compiler<'_>,
         child: SelectionField<'_>,
         parent: Parent<'_>,
-        scopes: &[Scope],
     ) -> Result<(String, Child)> {
         let relation = parent.relation;
-        let key = child.alias().unwrap_or(child.name()).to_string();
+        let key = response_name(&child).to_string();
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.inner.read_action).await?;
@@ -120,7 +127,6 @@ impl Session {
             }
         };
 
-        let child_scope = c.scope(relation.target);
         let child_level = Level {
             model: relation.target,
             filter,
@@ -130,9 +136,10 @@ impl Session {
             ability,
             selection: child,
             unmasked: app_filtered,
+            scopes: [parent.scopes, &[c.scope(relation.target)]].concat(),
         };
 
-        let (rows_sql, layout) = Box::pin(self.level(c, child_level, &child_scope, scopes, Some(parent))).await?;
+        let (rows_sql, layout) = Box::pin(self.level(c, child_level, Some(parent))).await?;
         let item = if relation.many {
             format!("(SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json) FROM ({rows_sql}) t)")
         } else {
@@ -145,14 +152,8 @@ impl Session {
 
 /// One column of the row; masked columns are `NULL` where hidden. Keys
 /// identify rows, so they are always read (and hidden in the output).
-fn column_item(
-    c: &mut Compiler<'_>,
-    level: &Level<'_>,
-    col: &ColumnMeta,
-    scope: &Scope,
-    scopes: &[Scope],
-) -> Result<String> {
-    let value = c.output(scope, col)?;
+fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta) -> Result<String> {
+    let value = c.output(level.scope(), col)?;
     if level.unmasked || c.meta.model(level.model).primary_key.contains(&col.index) {
         return Ok(value);
     }
@@ -166,27 +167,21 @@ fn column_item(
         return Ok("NULL".into());
     }
 
-    Ok(format!("CASE WHEN {} THEN {value} END", c.expr(&visible, scopes)?))
+    Ok(format!("CASE WHEN {} THEN {value} END", c.expr(&visible, &level.scopes)?))
 }
 
 /// The level's filter and, for relations, the join to the parent row.
-fn row_conditions(
-    c: &mut Compiler<'_>,
-    level: &Level<'_>,
-    scope: &Scope,
-    scopes: &[Scope],
-    parent: Option<Parent<'_>>,
-) -> Result<Vec<String>> {
-    let mut conditions = vec![c.expr(&level.filter, scopes)?];
+fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent<'_>>) -> Result<Vec<String>> {
+    let mut conditions = vec![c.expr(&level.filter, &level.scopes)?];
     if let Some(parent) = parent {
-        conditions.push(c.join(parent.relation, parent.scope, scope)?);
+        let parent_scope = parent.scopes.last().expect("a level has its own scope");
+        conditions.push(c.join(parent.relation, parent_scope, level.scope())?);
 
         // a row hiding the columns a relation joins on must not reveal it
-        let parent_scopes = &scopes[..scopes.len() - 1];
         for f in &parent.relation.source_fields {
             let visible = where_input::visible(parent.ability, *f);
             if !filter::is_always(&visible) {
-                conditions.push(c.expr(&visible, parent_scopes)?);
+                conditions.push(c.expr(&visible, parent.scopes)?);
             }
         }
     }
@@ -194,19 +189,12 @@ fn row_conditions(
     Ok(conditions)
 }
 
-fn rows_sql(
-    c: &mut Compiler<'_>,
-    level: &Level<'_>,
-    scope: &Scope,
-    scopes: &[Scope],
-    items: &[String],
-    conditions: &[String],
-) -> Result<String> {
+fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], conditions: &[String]) -> Result<String> {
     let order = level
         .order
         .iter()
         .map(|(e, d)| {
-            let (sql, _) = c.operand(e, scopes, None)?;
+            let (sql, _) = c.operand(e, &level.scopes, None)?;
             Ok(format!("{sql} {}", if *d == Direction::Desc { "DESC" } else { "ASC" }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -218,7 +206,7 @@ fn rows_sql(
     let mut sql = format!(
         "SELECT {} AS r, {position} AS o FROM {} WHERE {}",
         json_array(items),
-        c.from(scope),
+        c.from(level.scope()),
         conditions.join(" AND ")
     );
 

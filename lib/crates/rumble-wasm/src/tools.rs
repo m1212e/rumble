@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise};
-use rumble_core::loader::{Assignments, ListArgs, Matches, Row};
+use rumble_core::loader::{Assignments, ListArgs, Matches, Row, Update};
 use rumble_core::{Error, ErrorCode};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
@@ -52,125 +52,73 @@ impl Session {
     /// Reads the matching rows the caller may read.
     #[wasm_bindgen(js_name = findMany)]
     pub fn find_many(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.find(table, options, None)?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.rows(rows.await?) })
-        })
+        self.start(self.find(table, options, None), Shared::rows)
     }
 
     /// Reads the first one; `undefined` when there is none.
     #[wasm_bindgen(js_name = findFirst)]
     pub fn find_first(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.find(table, options, Some(1))?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.first(rows.await?) })
-        })
+        self.start(self.find(table, options, Some(1)), Shared::first)
     }
 
     #[wasm_bindgen(js_name = findFirstOrThrow)]
     pub fn find_first_or_throw(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.find(table, options, Some(1))?;
-            let (shared, table) = (s.shared.clone(), table.to_owned());
-            Ok(async move { shared.first(some(rows.await?, &table, "read")?) })
-        })
+        let name = table.to_owned();
+        self.start(self.find(table, options, Some(1)), move |shared, rows| shared.first(some(rows, &name, "read")?))
     }
 
     pub fn count(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let Options { model, filter, .. } = s.options(table, options, "read")?;
-            let session = s.inner.clone();
-
-            Ok(async move {
-                let n = session.count(model, filter, None).await.map_err(rumble_err)?;
-                Ok(JsValue::from_f64(n as f64))
-            })
-        })
+        self.start(self.count_rows(table, options), |_, count| Ok(JsValue::from_f64(count as f64)))
     }
 
     /// Updates the matching rows the caller may update with `options.set`;
     /// resolves to them.
     pub fn update(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_update(table, options, Matches::Any)?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.rows(rows.await?) })
-        })
+        self.start(self.write_update(table, options, Matches::Any), Shared::rows)
     }
 
     /// Updates the one matching row; resolves to it. Fails when there is none or
     /// there are several.
     #[wasm_bindgen(js_name = updateOne)]
     pub fn update_one(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_update(table, options, Matches::One)?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.first(rows.await?) })
-        })
+        self.start(self.write_update(table, options, Matches::One), Shared::first)
     }
 
     #[wasm_bindgen(js_name = updateOrThrow)]
     pub fn update_or_throw(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_update(table, options, Matches::Any)?;
-            let (shared, table) = (s.shared.clone(), table.to_owned());
-            Ok(async move { shared.rows(some(rows.await?, &table, "update")?) })
+        let name = table.to_owned();
+        self.start(self.write_update(table, options, Matches::Any), move |shared, rows| {
+            shared.rows(some(rows, &name, "update")?)
         })
     }
 
     /// Inserts a row or a list of rows; resolves to the same as the caller may
     /// read it.
     pub fn insert(&self, table: &str, values: &JsValue, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let many = Array::is_array(values);
-            let Options { model, action, .. } = s.options(table, options, "create")?;
-            let rows = if many { values.unchecked_ref::<Array>().clone() } else { Array::of1(values) };
-            let columns = &s.shared.tables.columns;
-            let rows = rows.iter().map(|row| columns.assignments(model, table, &row)).collect::<Result<Vec<_>, _>>()?;
-            let defaults = rows
-                .iter()
-                .map(|row| s.defaults(model, |c| c.on_insert.as_ref(), row))
-                .collect::<Result<Vec<_>, _>>()?;
-
-            let (session, shared) = (s.inner.clone(), s.shared.clone());
-
-            Ok(async move {
-                let rows = session.insert_records(model, rows, defaults, &action).await.map_err(rumble_err)?;
-                let rows = Rows { model, rows };
-                if many { shared.rows(rows) } else { shared.first(rows) }
-            })
-        })
+        let many = Array::is_array(values);
+        let rows = if many { values.unchecked_ref::<Array>().clone() } else { Array::of1(values) };
+        let finish = if many { Shared::rows } else { Shared::first };
+        self.start(self.write_insert(table, &rows, options), finish)
     }
 
     /// Deletes the matching rows the caller may delete; resolves to them as
     /// they were.
     pub fn delete(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_delete(table, options, Matches::Any)?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.rows(rows.await?) })
-        })
+        self.start(self.write_delete(table, options, Matches::Any), Shared::rows)
     }
 
     /// Deletes the one matching row; resolves to it as it was. Fails when there
     /// is none or there are several.
     #[wasm_bindgen(js_name = deleteOne)]
     pub fn delete_one(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_delete(table, options, Matches::One)?;
-            let shared = s.shared.clone();
-            Ok(async move { shared.first(rows.await?) })
-        })
+        self.start(self.write_delete(table, options, Matches::One), Shared::first)
     }
 
     #[wasm_bindgen(js_name = deleteOrThrow)]
     pub fn delete_or_throw(&self, table: &str, options: &JsValue) -> Promise {
-        self.start(|s| {
-            let rows = s.write_delete(table, options, Matches::Any)?;
-            let (shared, table) = (s.shared.clone(), table.to_owned());
-            Ok(async move { shared.rows(some(rows.await?, &table, "delete")?) })
+        let name = table.to_owned();
+        self.start(self.write_delete(table, options, Matches::Any), move |shared, rows| {
+            shared.rows(some(rows, &name, "delete")?)
         })
     }
 
@@ -245,13 +193,20 @@ impl Shared {
 type Written = Rows<Arc<Row>>;
 
 impl Session {
-    /// Runs what `prepare` returns. `prepare` itself runs right away: it reads
-    /// the arguments, which the caller may change afterwards.
-    fn start<F>(&self, prepare: impl FnOnce(&Self) -> Result<F, JsValue>) -> Promise
-    where
-        F: Future<Output = Result<JsValue, JsValue>> + 'static,
-    {
-        prepare(self).map_or_else(|e| Promise::reject(&e), runtime::spawn)
+    /// Runs prepared `work` and hands its answer to JS through `finish`.
+    /// Preparing it reads the arguments right away, as the caller may change
+    /// them afterwards.
+    fn start<T: 'static>(
+        &self,
+        work: Result<impl Future<Output = Result<T, JsValue>> + 'static, JsValue>,
+        finish: impl FnOnce(&Shared, T) -> Result<JsValue, JsValue> + 'static,
+    ) -> Promise {
+        let shared = self.shared.clone();
+
+        match work {
+            Ok(work) => runtime::spawn(async move { finish(&shared, work.await?) }),
+            Err(e) => Promise::reject(&e),
+        }
     }
 
     fn options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
@@ -298,6 +253,38 @@ impl Session {
         })
     }
 
+    fn count_rows(
+        &self,
+        table: &str,
+        options: &JsValue,
+    ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
+        let Options { model, filter, .. } = self.options(table, options, "read")?;
+        let session = self.inner.clone();
+        Ok(async move { session.count(model, filter, None).await.map_err(rumble_err) })
+    }
+
+    fn write_insert(
+        &self,
+        table: &str,
+        rows: &Array,
+        options: &JsValue,
+    ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
+        let Options { model, action, .. } = self.options(table, options, "create")?;
+        let columns = &self.shared.tables.columns;
+        let rows = rows.iter().map(|row| columns.assignments(model, table, &row)).collect::<Result<Vec<_>, _>>()?;
+        let defaults = rows
+            .iter()
+            .map(|row| self.defaults(model, |c| c.on_insert.as_ref(), row))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let session = self.inner.clone();
+
+        Ok(async move {
+            let rows = session.insert_records(model, rows, defaults, &action).await.map_err(rumble_err)?;
+            Ok(Rows { model, rows })
+        })
+    }
+
     fn write_update(
         &self,
         table: &str,
@@ -318,8 +305,9 @@ impl Session {
         let session = self.inner.clone();
 
         Ok(async move {
-            let rows = session.update_rows(model, filter, set, defaults, &options.action, matches).await;
-            Ok(Rows { model, rows: rows.map_err(rumble_err)? })
+            let update = Update { filter, set, defaults, action: &options.action, matches };
+            let rows = session.update_rows(model, update).await.map_err(rumble_err)?;
+            Ok(Rows { model, rows })
         })
     }
 

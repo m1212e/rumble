@@ -261,83 +261,78 @@ impl Catalog {
 
 impl CatalogModel {
     fn build(&self, id: ModelId, names: &Names, hints: &mut ColumnHints) -> Result<Model, Error> {
-        let mut fields = Vec::new();
-        let mut pk = Vec::new();
-        let mut fk_fields = Vec::new();
-        for (j, f) in self.fields.iter().enumerate() {
-            let field_id = FieldId { model: id, index: j };
-            let (ty, deferred) = if let Some(bt) = &f.belongs_to {
-                let ty = belongs_to(id, bt, names)?;
-                if let FieldTy::BelongsTo(b) = &ty {
-                    fk_fields.push(b.foreign_key.fields[0].source);
-                }
+        let fields = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| self.field(FieldId { model: id, index }, field, names, hints))
+            .collect::<Result<Vec<_>, _>>()?;
 
-                (ty, true)
-            } else if let Some(has) = f.has_many.as_ref().or(f.has_one.as_ref()) {
-                (has_relation(has, f.has_many.is_some(), names)?, true)
-            } else {
-                let ty = f.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", f.name)))?;
-                let dimensions = ty.matches("[]").count();
-                if dimensions > 1 {
-                    let column = f.column.as_ref().unwrap_or(&f.name);
-                    return Err(Error::new(format!(
-                        "column \"{column}\" has {dimensions} dimensions; only one is supported"
-                    )));
-                }
-
-                let primitive = primitive(ty, f.enum_.as_ref(), hints)
-                    .map_err(|e| Error::new(format!("{}.{}: {}", self.name, f.name, e.message())))?;
-
-                hints.kinds.insert((id, j), primitive.1);
-                (FieldTy::Primitive(primitive.0), false)
-            };
-
-            if f.primary_key {
-                pk.push(field_id);
-            }
-
-            fields.push(Field {
-                id: field_id,
-                name: FieldName { app: Some(f.name.clone()), storage: f.column.clone() },
-                comment: None,
-                ty,
-                nullable: f.nullable,
-                primary_key: f.primary_key,
-                auto: f.auto.then_some(AutoStrategy::Increment),
-                versionable: false,
-                deferred,
-                constraints: vec![],
-                variant: None,
-                shared: None,
-            });
-        }
-
-        if pk.is_empty() {
+        let primary_key: Vec<FieldId> = fields.iter().filter(|f| f.primary_key).map(|f| f.id).collect();
+        if primary_key.is_empty() {
             return Err(Error::new(format!("table \"{}\" has no primary key", self.name)));
         }
+
+        let foreign_keys = fields.iter().filter_map(|field| match &field.ty {
+            FieldTy::BelongsTo(relation) => Some(relation.foreign_key.fields[0].source),
+            _ => None,
+        });
 
         Ok(Model::Root(ModelRoot {
             id,
             name: Name::new(&self.name),
             comment: None,
+            indices: indices(id, primary_key.clone(), foreign_keys.collect()),
+            primary_key: PrimaryKey { fields: primary_key, index: IndexId { model: id, index: 0 } },
             fields,
-            primary_key: PrimaryKey { fields: pk.clone(), index: IndexId { model: id, index: 0 } },
             table_name: crate::sql_bridge::table_name(self.schema.as_deref(), &self.table),
-            indices: indices(id, pk, fk_fields),
             version_field: None,
         }))
     }
-}
 
-/// A plain column, and its GraphQL kind.
-fn primitive(
-    ty: &str,
-    enum_: Option<&CatalogEnum>,
-    hints: &mut ColumnHints,
-) -> Result<(FieldPrimitive, ScalarKind), Error> {
-    let enum_kind = enum_.map(|e| ScalarKind::Enum(hints.enum_index(e)));
-    let (ty, storage_ty, kind) = column_type(ty, enum_kind)?;
-    Ok((FieldPrimitive { ty, storage_ty, serialize: None }, kind))
+    fn field(&self, id: FieldId, field: &CatalogField, names: &Names, hints: &mut ColumnHints) -> Result<Field, Error> {
+        let ty = if let Some(relation) = &field.belongs_to {
+            belongs_to(id.model, relation, names)?
+        } else if let Some(relation) = &field.has_many {
+            has_relation(relation, true, names)?
+        } else if let Some(relation) = &field.has_one {
+            has_relation(relation, false, names)?
+        } else {
+            FieldTy::Primitive(self.column(id, field, hints)?)
+        };
+
+        Ok(Field {
+            id,
+            name: FieldName { app: Some(field.name.clone()), storage: field.column.clone() },
+            comment: None,
+            deferred: !matches!(ty, FieldTy::Primitive(_)),
+            ty,
+            nullable: field.nullable,
+            primary_key: field.primary_key,
+            auto: field.auto.then_some(AutoStrategy::Increment),
+            versionable: false,
+            constraints: vec![],
+            variant: None,
+            shared: None,
+        })
+    }
+
+    /// The type of a plain column. Its GraphQL kind goes into `hints`.
+    fn column(&self, id: FieldId, field: &CatalogField, hints: &mut ColumnHints) -> Result<FieldPrimitive, Error> {
+        let ty = field.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", field.name)))?;
+        let dimensions = ty.matches("[]").count();
+        if dimensions > 1 {
+            let column = field.column.as_ref().unwrap_or(&field.name);
+            return Err(Error::new(format!("column \"{column}\" has {dimensions} dimensions; only one is supported")));
+        }
+
+        let enum_kind = field.enum_.as_ref().map(|e| ScalarKind::Enum(hints.enum_index(e)));
+        let (ty, storage_ty, kind) = column_type(ty, enum_kind)
+            .map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
+
+        hints.kinds.insert((id.model, id.index), kind);
+        Ok(FieldPrimitive { ty, storage_ty, serialize: None })
+    }
 }
 
 impl ColumnHints {

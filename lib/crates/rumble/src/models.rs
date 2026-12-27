@@ -69,13 +69,14 @@ pub struct ObjectBuilder<'r, M> {
 }
 
 impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
+    fn set(self, call: &str, change: impl FnOnce(&mut ObjectConfig)) -> Self {
+        self.r.configure(call, |b| change(&mut b.schema.objects[self.index]));
+        self
+    }
+
     /// Renames the GraphQL type (default: the struct's name).
     pub fn name(self, name: &str) -> Self {
-        self.r.configure("name()", |b| {
-            b.schema.objects[self.index].type_name = name.into();
-        });
-
-        self
+        self.set("name()", |object| object.type_name = name.into())
     }
 
     /// Searches only these columns (default: every text column).
@@ -85,17 +86,12 @@ impl<'r, M: Model + Send + 'static> ObjectBuilder<'r, M> {
     /// ```
     pub fn search<K: Columns<M>>(self, pick: impl FnOnce(M::Path<M>) -> K) -> Self {
         let columns = columns::names::<M, K>(pick);
-        self.r.configure("search()", |b| b.schema.objects[self.index].search = SearchColumns::Only(columns));
-        self
+        self.set("search()", |object| object.search = SearchColumns::Only(columns))
     }
 
     /// Leaves out the `search` argument for this type.
     pub fn no_search(self) -> Self {
-        self.r.configure("no_search()", |b| {
-            b.schema.objects[self.index].search = SearchColumns::Off;
-        });
-
-        self
+        self.set("no_search()", |object| object.search = SearchColumns::Off)
     }
 
     /// Adds a field next to the model's columns and relations; its resolver
@@ -118,40 +114,29 @@ pub struct QueryBuilder<'r> {
 }
 
 impl QueryBuilder<'_> {
+    fn set(self, call: &str, change: impl FnOnce(&mut QueryConfig)) -> Self {
+        self.r.configure(call, |b| change(&mut b.schema.queries[self.index]));
+        self
+    }
+
     /// Renames the list query (default: the plural, `posts`).
     pub fn list_name(self, name: &str) -> Self {
-        self.r.configure("list_name()", |b| {
-            b.schema.queries[self.index].list_name = Some(name.into());
-        });
-
-        self
+        self.set("list_name()", |query| query.list_name = Some(name.into()))
     }
 
     /// Renames the single query (default: the singular, `post`).
     pub fn single_name(self, name: &str) -> Self {
-        self.r.configure("single_name()", |b| {
-            b.schema.queries[self.index].single_name = Some(name.into());
-        });
-
-        self
+        self.set("single_name()", |query| query.single_name = Some(name.into()))
     }
 
     /// The action the list query checks (default `read`).
     pub fn list_action(self, action: impl Action) -> Self {
-        self.r.configure("list_action()", |b| {
-            b.schema.queries[self.index].list_action = Some(action.name().into());
-        });
-
-        self
+        self.set("list_action()", |query| query.list_action = Some(action.name().into()))
     }
 
     /// The action the single query checks (default `read`).
     pub fn read_action(self, action: impl Action) -> Self {
-        self.r.configure("read_action()", |b| {
-            b.schema.queries[self.index].read_action = Some(action.name().into());
-        });
-
-        self
+        self.set("read_action()", |query| query.read_action = Some(action.name().into()))
     }
 }
 
@@ -162,22 +147,19 @@ pub struct CountBuilder<'r> {
 }
 
 impl CountBuilder<'_> {
+    fn set(self, call: &str, change: impl FnOnce(&mut CountConfig)) -> Self {
+        self.r.configure(call, |b| change(&mut b.schema.counts[self.index]));
+        self
+    }
+
     /// Renames the query (default: `postsCount`).
     pub fn name(self, name: &str) -> Self {
-        self.r.configure("name()", |b| {
-            b.schema.counts[self.index].name = Some(name.into());
-        });
-
-        self
+        self.set("name()", |count| count.name = Some(name.into()))
     }
 
     /// The action whose rules decide what is counted (default `read`).
     pub fn list_action(self, action: impl Action) -> Self {
-        self.r.configure("list_action()", |b| {
-            b.schema.counts[self.index].list_action = Some(action.name().into());
-        });
-
-        self
+        self.set("list_action()", |count| count.list_action = Some(action.name().into()))
     }
 
     /// Lets only callers `allowed` approves count at all. It gets the context
@@ -189,11 +171,7 @@ impl CountBuilder<'_> {
     /// ```
     pub fn is_allowed<K>(self, allowed: impl IntoGuard<K>) -> Self {
         let allowed = allowed.into_guard();
-        self.r.configure("is_allowed()", |b| {
-            b.schema.counts[self.index].is_allowed = Some(allowed);
-        });
-
-        self
+        self.set("is_allowed()", |count| count.is_allowed = Some(allowed))
     }
 }
 

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use toasty_core::schema::app::{FieldTy, ModelId, ModelRoot, Schema};
+use toasty_core::schema::app::{BelongsTo, Field, FieldPrimitive, FieldTy, Has, ModelId, ModelRoot, Schema};
 use toasty_core::stmt::{Expr, Type};
 
 use crate::Error;
@@ -104,6 +104,22 @@ pub struct ColumnMeta {
 }
 
 impl ColumnMeta {
+    fn read(field: &Field, column: &FieldPrimitive, name: String, hints: &ColumnHints) -> Self {
+        let kind = hints.kinds.get(&(field.id.model, field.id.index)).copied();
+        let kind = kind.unwrap_or_else(|| ScalarKind::from_type(&column.ty));
+
+        Self {
+            index: field.id.index,
+            name,
+            kind,
+            list: matches!(column.ty, Type::List(_)),
+            text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
+            ty: column.ty.clone(),
+            nullable: field.nullable,
+            primary_key: field.primary_key,
+        }
+    }
+
     /// The type of the column, or of its items when it holds a list.
     pub fn item_type(&self) -> &Type {
         match &self.ty {
@@ -142,6 +158,43 @@ pub struct RelationMeta {
 }
 
 impl RelationMeta {
+    /// A relation whose keys are on `model`.
+    fn belongs_to(model: &ModelRoot, field: &Field, relation: &BelongsTo, name: String) -> Self {
+        let keys = &relation.foreign_key.fields;
+
+        Self {
+            index: field.id.index,
+            name,
+            target: relation.target,
+            many: false,
+            nullable: field.nullable || keys.iter().any(|key| model.fields[key.source.index].nullable),
+            source_fields: keys.iter().map(|key| key.source.index).collect(),
+            target_fields: keys.iter().map(|key| key.target.index).collect(),
+            filter: None,
+        }
+    }
+
+    /// A relation whose keys are those of the belongs-to on the other side.
+    fn has(schema: &Schema, field: &Field, relation: &Has, name: String) -> Result<Self, Error> {
+        let pair = &schema.model(relation.target).fields()[relation.pair_id.index];
+        let FieldTy::BelongsTo(pair) = &pair.ty else {
+            return Err(Error::new(format!("the pair of `{name}` is not a belongs-to relation")));
+        };
+
+        let keys = &pair.foreign_key.fields;
+
+        Ok(Self {
+            index: field.id.index,
+            name,
+            target: relation.target,
+            many: relation.is_many(),
+            nullable: !relation.is_many(),
+            source_fields: keys.iter().map(|key| key.target.index).collect(),
+            target_fields: keys.iter().map(|key| key.source.index).collect(),
+            filter: None,
+        })
+    }
+
     /// [`RelationMeta::filter`], matching every row without one.
     pub(crate) fn rows(&self) -> Expr {
         self.filter.clone().unwrap_or_else(crate::filter::always)
@@ -212,62 +265,17 @@ pub struct ColumnHints {
 
 impl ModelMeta {
     fn read(schema: &Schema, root: &ModelRoot, name: String, hints: &ColumnHints) -> Result<Self, Error> {
-        let id = root.id;
-        let fields = &root.fields;
         let mut columns = Vec::new();
         let mut relations = Vec::new();
-        for (index, field) in fields.iter().enumerate() {
-            let name = field.name.app.clone().unwrap_or_else(|| format!("field{index}"));
-            let name = if hints.host_names { name } else { camel_case(&name) };
+        for field in &root.fields {
+            let field_name = field.name.app.clone().unwrap_or_else(|| format!("field{}", field.id.index));
+            let field_name = if hints.host_names { field_name } else { camel_case(&field_name) };
             match &field.ty {
-                FieldTy::Primitive(p) => {
-                    let kind = hints.kinds.get(&(id, index)).copied().unwrap_or_else(|| ScalarKind::from_type(&p.ty));
-
-                    columns.push(ColumnMeta {
-                        index,
-                        name,
-                        kind,
-                        list: matches!(p.ty, Type::List(_)),
-                        text: p.ty == Type::String && kind == ScalarKind::String && p.storage_ty.is_none(),
-                        ty: p.ty.clone(),
-                        nullable: field.nullable,
-                        primary_key: field.primary_key,
-                    })
+                FieldTy::Primitive(column) => columns.push(ColumnMeta::read(field, column, field_name, hints)),
+                FieldTy::BelongsTo(relation) => {
+                    relations.push(RelationMeta::belongs_to(root, field, relation, field_name));
                 }
-                FieldTy::BelongsTo(bt) => {
-                    let keys = &bt.foreign_key.fields;
-
-                    relations.push(RelationMeta {
-                        index,
-                        name,
-                        target: bt.target,
-                        many: false,
-                        nullable: field.nullable || keys.iter().any(|f| fields[f.source.index].nullable),
-                        source_fields: keys.iter().map(|f| f.source.index).collect(),
-                        target_fields: keys.iter().map(|f| f.target.index).collect(),
-                        filter: None,
-                    })
-                }
-                FieldTy::Has(has) => {
-                    // the keys are those of the belongs-to on the other side
-                    let pair = &schema.model(has.target).fields()[has.pair_id.index];
-                    let FieldTy::BelongsTo(bt) = &pair.ty else {
-                        return Err(Error::new(format!("the pair of `{name}` is not a belongs-to relation")));
-                    };
-
-                    let keys = &bt.foreign_key.fields;
-
-                    relations.push(RelationMeta {
-                        index,
-                        name,
-                        target: has.target,
-                        many: has.is_many(),
-                        nullable: !has.is_many(),
-                        source_fields: keys.iter().map(|f| f.target.index).collect(),
-                        target_fields: keys.iter().map(|f| f.source.index).collect(),
-                        filter: None,
-                    })
-                }
+                FieldTy::Has(relation) => relations.push(RelationMeta::has(schema, field, relation, field_name)?),
                 #[allow(unreachable_patterns)]
                 _ => {}
             }
@@ -276,12 +284,12 @@ impl ModelMeta {
         mark_keys(&mut columns, &relations);
 
         Ok(Self {
-            id,
+            id: root.id,
             name,
             columns,
             relations,
             primary_key: root.primary_key_fields().map(|f| f.id.index).collect(),
-            field_count: fields.len(),
+            field_count: root.fields.len(),
         })
     }
 }

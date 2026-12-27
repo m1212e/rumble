@@ -26,6 +26,8 @@ futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tsify = { version = "0.5", default-features = false, features = ["js"] }
+wasm-bindgen = "=0.2.130"
 
 [profile.release]
 opt-level = "s"
