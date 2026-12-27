@@ -79,6 +79,14 @@ pub fn to_json(value: &Value) -> Json {
     }
 }
 
+/// The value of a key column as JSON, taken out of its newtypes.
+pub fn key_to_json(value: &Value) -> Json {
+    match value {
+        Value::Record(record) if record.fields.len() == 1 => key_to_json(&record.fields[0]),
+        value => to_json(value),
+    }
+}
+
 /// A Toasty value read as `kind` as a GraphQL output value, without a
 /// JSON detour for the common column types.
 pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Gql {

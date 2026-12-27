@@ -99,7 +99,7 @@ pub use rumble_core::{
 
 pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};
 pub use action::{Action, Actions};
-pub use columns::Columns;
+pub use columns::{Columns, column};
 pub use context::RequestHead;
 pub use fields::{FieldBuilder, FieldKind, MutationField, ObjectField, QueryField, SubscriptionBuilder};
 pub use guarded::{Guarded, GuardedRequest};

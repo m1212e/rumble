@@ -66,7 +66,7 @@ impl Row {
                 continue;
             }
 
-            out.insert(c.name.clone(), c.to_json(&self.values[c.index]));
+            out.insert(c.name.clone(), c.to_json(meta, &self.values[c.index]));
         }
 
         serde_json::Value::Object(out)
@@ -75,7 +75,7 @@ impl Row {
 
 /// A key as changes name it (see [`crate::pubsub::key_text`]).
 pub fn key_text(values: &[Value]) -> String {
-    crate::pubsub::key_text(&values.iter().map(crate::value::to_json).collect::<Vec<_>>())
+    crate::pubsub::key_text(&values.iter().map(crate::value::key_to_json).collect::<Vec<_>>())
 }
 
 /// The key as a hashable string, as Toasty values are not `Hash`. Integers
@@ -93,13 +93,35 @@ pub fn hkey(values: &[Value]) -> String {
 /// A filter matching the rows whose `fields` equal one of `keys`.
 pub fn key_filter(model: ModelId, fields: &[usize], keys: Vec<Vec<Value>>) -> Expr {
     if let [field] = fields {
-        let values = keys.into_iter().map(|mut k| k.remove(0)).collect();
-        return filter::in_list(Path::field(model, *field), values);
+        let path = keys.first().map_or(Path::field(model, *field), |key| key_path(model, *field, &key[0]));
+        let values = keys.into_iter().map(|mut k| inside(k.remove(0))).collect();
+        return filter::in_list(path, values);
     }
 
     let equals = |key: Vec<Value>| {
-        filter::and(fields.iter().zip(key).map(|(f, v)| Expr::eq(Path::field(model, *f).into_stmt(), v)).collect())
+        let columns = fields.iter().zip(key);
+        filter::and(columns.map(|(f, v)| Expr::eq(key_path(model, *f, &v).into_stmt(), inside(v))).collect())
     };
 
     filter::or(keys.into_iter().map(equals).collect())
+}
+
+/// The path to the value inside of the newtypes (`struct UserId(String)`)
+/// around `key`, of which Toasty makes records of one field.
+fn key_path(model: ModelId, field: usize, mut key: &Value) -> Path {
+    let mut path = Path::field(model, field);
+    while let Value::Record(record) = key {
+        path.projection.push(0);
+        key = &record.fields[0];
+    }
+
+    path
+}
+
+/// The value inside of the newtypes around `key`.
+fn inside(key: Value) -> Value {
+    match key {
+        Value::Record(record) => record.fields.into_iter().next().map_or(Value::Null, inside),
+        key => key,
+    }
 }

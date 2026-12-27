@@ -83,7 +83,7 @@ pub(crate) fn assignments(statement: Statement) -> Result<Vec<(usize, Expr)>, Er
         .into_iter()
         .map(|(projection, assignment)| match (projection.as_ref(), assignment) {
             ([index], Assignment::Set(expr)) => Ok((*index, expr)),
-            _ => Err(Error::new("`guarded` only sets whole columns")),
+            _ => Err(Error::new("`guarded` only sets whole columns, and embedded structs as a whole")),
         })
         .collect()
 }

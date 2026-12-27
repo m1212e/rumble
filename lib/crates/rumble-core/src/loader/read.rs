@@ -9,7 +9,7 @@ use toasty::Executor;
 use toasty_core::driver::Rows;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{
-    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning, Statement, Value,
+    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Query, Returning, Statement, Value,
 };
 
 use super::{ListArgs, Related, Row, hkey, key_filter, resolve_limit};
@@ -167,8 +167,9 @@ impl Session {
     /// Orders by primary key, so that rows equal in the caller's order can't
     /// show up in two stretches of a list, or in none.
     fn key_order(&self, model: ModelId) -> impl Iterator<Item = (Expr, Direction)> {
-        let key = self.meta().model(model).primary_key.iter();
-        key.map(move |field| (Path::field(model, *field).into_stmt(), Direction::Asc))
+        let m = self.meta().model(model);
+        let key = m.primary_key.iter().filter_map(|field| m.column_by_index(*field));
+        key.map(move |column| (column.path(model).into_stmt(), Direction::Asc))
     }
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
@@ -233,7 +234,7 @@ impl Session {
                     _ => return Err(Error::new("expected an object")),
                 };
 
-                c.from_json(v)
+                c.from_json(self.meta(), v)
             })
             .collect()
     }
@@ -321,7 +322,7 @@ impl Session {
     }
 
     pub(super) async fn exec(&self, mut statement: Statement) -> Result<Vec<Value>, Error> {
-        filter::ask_for_null_rows(self.meta(), &mut statement);
+        filter::fit_for_toasty(self.meta(), self.inner.db.schema(), &mut statement);
 
         let mut db = self.db();
         let response = db.exec_untyped(statement).await?;

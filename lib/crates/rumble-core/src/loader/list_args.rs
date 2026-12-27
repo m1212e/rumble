@@ -10,10 +10,9 @@ use toasty_core::stmt::{Direction, Expr, Path, Value};
 use crate::Error;
 use crate::abilities::AiHidden;
 use crate::filter;
-use crate::meta::Meta;
+use crate::meta::{ColumnMeta, EmbeddedShape, Meta, ScalarKind};
 use crate::session::Session;
 use crate::sql_bridge::{trigram_distance, trigram_match};
-use crate::value::from_gql;
 use crate::where_input::{self, Guard};
 
 /// Sorting, paging and filtering asked for by the caller.
@@ -117,7 +116,7 @@ impl Session {
         let columns: Vec<Path> = searchable
             .iter()
             .filter(|c| is_requested(**c) && filter::is_always(&guard.visible(model, **c)))
-            .map(|c| Path::field(model, *c))
+            .filter_map(|c| Some(m.column_by_index(*c)?.path(model)))
             .collect();
 
         // nothing the caller may search: no row matches, rather than every one
@@ -174,12 +173,9 @@ fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<V
     let mut order = Vec::new();
     for (name, direction) in fields {
         let c = m.column(name.as_str()).ok_or_else(|| Error::new(format!("cannot order by `{name}`")))?;
-        let direction = match direction {
-            Gql::Null => continue,
-            Gql::Enum(e) if e.as_str() == "desc" => Direction::Desc,
-            Gql::String(s) if s == "desc" => Direction::Desc,
-            _ => Direction::Asc,
-        };
+        if matches!(direction, Gql::Null) {
+            continue;
+        }
 
         guard.usable(model, meta, c.index, "sort")?;
 
@@ -193,10 +189,43 @@ fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<V
             return Err(Error::new(format!("cannot sort by `{name}`: it is readable on some rows only")));
         }
 
-        order.push((Path::field(model, c.index).into_stmt(), direction));
+        sort_keys(meta, c, c.path(model), direction, &mut order)?;
     }
 
     Ok(order)
+}
+
+/// Sorts by the column at `path`, or by the named fields of an embedded struct.
+fn sort_keys(
+    meta: &Meta,
+    c: &ColumnMeta,
+    path: Path,
+    direction: &Gql,
+    order: &mut Vec<(Expr, Direction)>,
+) -> Result<(), Error> {
+    let ScalarKind::Embedded(i) = c.kind else {
+        let descending = match direction {
+            Gql::Null => return Ok(()),
+            Gql::Enum(e) => e.as_str() == "desc",
+            Gql::String(s) => s == "desc",
+            _ => false,
+        };
+
+        order.push((path.into_stmt(), if descending { Direction::Desc } else { Direction::Asc }));
+        return Ok(());
+    };
+
+    let (EmbeddedShape::Struct(columns), Gql::Object(fields)) = (&meta.embedded[i].shape, direction) else {
+        return Err(Error::new(format!("cannot order by `{}`", c.name)));
+    };
+
+    for (name, direction) in fields {
+        let field = columns.iter().find(|f| f.name == name.as_str());
+        let field = field.ok_or_else(|| Error::new(format!("cannot order by `{name}` of `{}`", c.name)))?;
+        sort_keys(meta, field, field.path_from(path.clone()), direction, order)?;
+    }
+
+    Ok(())
 }
 
 /// The names in a list of enum values or strings.
@@ -240,5 +269,6 @@ pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Optio
 pub fn column_value(meta: &Meta, model: ModelId, column: &str, value: &Gql) -> Result<Value, Error> {
     let m = meta.model(model);
     let c = m.column(column).ok_or_else(|| Error::new(format!("unknown column `{column}` on `{}`", m.name)))?;
-    from_gql(&c.ty, value)
+    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
+    c.from_json(meta, &json)
 }

@@ -20,12 +20,16 @@ fn table(name: &str, key: &[&str], columns: &[&str], relations: Value) -> Value 
     json!({ "name": name, "table": name, "fields": fields, "relations": relations })
 }
 
+fn join(name: &str, target: &str, many: bool, from: &[&str], to: &[&str]) -> Value {
+    json!({ "name": name, "target": target, "many": many, "from": from, "to": to })
+}
+
 fn one(name: &str, target: &str, from: &str, to: &str) -> Value {
-    json!({ "name": name, "target": target, "many": false, "from": [from], "to": [to] })
+    join(name, target, false, &[from], &[to])
 }
 
 fn many(name: &str, target: &str, from: &str, to: &str) -> Value {
-    json!({ "name": name, "target": target, "many": true, "from": [from], "to": [to] })
+    join(name, target, true, &[from], &[to])
 }
 
 fn field<'c>(c: &'c Catalog, model: &str, name: &str) -> &'c CatalogField {
@@ -33,10 +37,15 @@ fn field<'c>(c: &'c Catalog, model: &str, name: &str) -> &'c CatalogField {
     model.fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name}"))
 }
 
-/// Target, key and references of a belongs-to.
-fn belongs_to<'c>(c: &'c Catalog, model: &str, name: &str) -> (&'c str, &'c str, &'c str) {
+/// Target, key and references of a belongs-to, several columns with commas
+/// between them.
+fn belongs_to(c: &Catalog, model: &str, name: &str) -> (String, String, String) {
     let b = field(c, model, name).belongs_to.as_ref().unwrap();
-    (&b.target, &b.key, &b.references)
+    (b.target.clone(), b.key.join(","), b.references.join(","))
+}
+
+fn joined(target: &str, key: &str, references: &str) -> (String, String, String) {
+    (target.into(), key.into(), references.into())
 }
 
 /// Target and pair of a has-many.
@@ -69,17 +78,17 @@ fn relations_become_fields_with_their_back_relation() {
     ]))
     .unwrap();
 
-    assert_eq!(belongs_to(&c, "posts", "author"), ("users", "authorId", "id"));
+    assert_eq!(belongs_to(&c, "posts", "author"), joined("users", "authorId", "id"));
     assert!(!field(&c, "posts", "author").nullable);
     assert_eq!(has_many(&c, "users", "posts"), ("posts", "author"));
 
     // no `one` back: a hidden one
     assert_eq!(has_many(&c, "users", "notes"), ("notes", "__users_notes"));
-    assert_eq!(belongs_to(&c, "notes", "__users_notes"), ("users", "userId", "id"));
+    assert_eq!(belongs_to(&c, "notes", "__users_notes"), joined("users", "userId", "id"));
 
     // a `one` from a primary key to a non key
     assert_eq!(has_one(&c, "users", "profile"), ("profiles", "__users_profile"));
-    assert_eq!(belongs_to(&c, "profiles", "__users_profile"), ("users", "userId", "id"));
+    assert_eq!(belongs_to(&c, "profiles", "__users_profile"), joined("users", "userId", "id"));
 
     assert!(c.models.iter().all(|m| m.relations.is_empty()));
     c.build().unwrap();
@@ -156,7 +165,7 @@ fn a_one_between_two_primary_keys_may_find_no_row() {
     ]))
     .unwrap();
 
-    assert_eq!(belongs_to(&c, "users", "note"), ("notes", "id", "id"));
+    assert_eq!(belongs_to(&c, "users", "note"), joined("notes", "id", "id"));
     assert!(field(&c, "users", "note").nullable);
 }
 
@@ -173,12 +182,43 @@ fn part_of_a_composite_key_is_no_key_of_its_own() {
 }
 
 #[test]
+fn relations_join_several_columns() {
+    let members = |relations| table("members", &["team", "user"], &["bossTeam", "bossUser"], relations);
+    let tasks = |relations| table("tasks", &["id"], &["team", "user"], relations);
+    let c = catalog(json!([
+        members(json!([
+            // in another order than the relation back
+            join("tasks", "tasks", true, &["user", "team"], &["user", "team"]),
+            join("boss", "members", false, &["bossTeam", "bossUser"], &["team", "user"]),
+        ])),
+        tasks(json!([join("member", "members", false, &["team", "user"], &["team", "user"])])),
+    ]))
+    .unwrap();
+
+    assert_eq!(belongs_to(&c, "tasks", "member"), joined("members", "team,user", "team,user"));
+    assert_eq!(belongs_to(&c, "members", "boss"), joined("members", "bossTeam,bossUser", "team,user"));
+    assert_eq!(has_many(&c, "members", "tasks"), ("tasks", "member"));
+    c.build().unwrap();
+
+    // from one whole key to another, each table's part of it in its own order
+    let c = catalog(json!([
+        members(json!([join("seat", "seats", false, &["team", "user"], &["team", "user"])])),
+        table("seats", &["user", "team"], &[], json!([])),
+    ]))
+    .unwrap();
+
+    assert_eq!(belongs_to(&c, "members", "seat"), joined("seats", "team,user", "team,user"));
+    assert!(field(&c, "members", "seat").nullable);
+    c.build().unwrap();
+}
+
+#[test]
 fn relations_that_cannot_work_are_refused() {
-    let composite = json!([{ "name": "parent", "target": "a", "many": false, "from": ["x", "y"], "to": ["x", "y"] }]);
-    assert_eq!(
-        refused(json!([table("a", &["x", "y"], &[], composite)])),
-        "relation a.parent: composite keys are not supported yet"
-    );
+    let message = "relation a.parent has to join at least one column, and as many in `from` as in `to`";
+    for (from, to) in [(&["x", "y"][..], &["x"][..]), (&[], &[])] {
+        let relations = json!([join("parent", "a", false, from, to)]);
+        assert_eq!(refused(json!([table("a", &["x", "y"], &[], relations)])), message);
+    }
 
     assert_eq!(refused(json!([table("a", &["id"], &[], json!([one("b", "zz", "id", "id")]))])), "unknown model `zz`");
 }

@@ -118,7 +118,8 @@ impl<'de> serde::de::Visitor<'de> for OneRow<'_> {
         for index in &layout.columns {
             let c = m.column_by_index(*index).expect("a column");
             let json: Json = seq.next_element()?.unwrap_or(Json::Null);
-            values[*index] = crate::value::from_json_owned(&c.ty, json)
+            values[*index] = c
+                .read_planned(self.meta, json)
                 .map_err(|e| A::Error::custom(format!("`{}`: {}", c.name, e.message())))?;
         }
 

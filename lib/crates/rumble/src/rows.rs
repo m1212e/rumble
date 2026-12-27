@@ -65,14 +65,14 @@ pub(crate) fn key_of<M: IntoExpr<M>>(model: &M) -> Result<Vec<Value>, Error> {
 pub(crate) fn key_json<M: Model + IntoExpr<M>>(model: &M) -> Result<Json, Error> {
     let key = key_of(model)?;
     if let [single] = key.as_slice() {
-        return Ok(value::to_json(single));
+        return Ok(value::key_to_json(single));
     }
 
     let schema = M::schema();
     let root = schema.as_root_unwrap();
     let mut out = JsonMap::new();
     for (field, value) in root.primary_key_fields().zip(&key) {
-        out.insert(camel_case(field.name.app.as_deref().unwrap_or_default()), value::to_json(value));
+        out.insert(camel_case(field.name.app.as_deref().unwrap_or_default()), value::key_to_json(value));
     }
 
     Ok(Json::Object(out))

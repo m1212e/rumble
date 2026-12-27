@@ -7,7 +7,8 @@ use toasty_core::schema::mapping;
 use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Type, Value};
 
 use super::{Result, unsupported};
-use crate::meta::{ColumnMeta, Meta, RelationMeta};
+use crate::filter::constant;
+use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, Meta, RelationMeta, ScalarKind};
 use crate::{filter, sql_bridge};
 
 /// A table in scope: its model and SQL alias.
@@ -25,12 +26,24 @@ pub(super) struct Compiler<'a> {
     aliases: usize,
 }
 
-/// A column at the end of a belongs-to path, with the joins to reach it.
+/// A column at the end of a path.
 struct Path {
-    from: String,
-    join: String,
+    /// The tables of the belongs-to relations it follows, and what joins them
+    /// to the row the path starts from.
+    related: Option<(String, String)>,
+
     column: String,
     ty: db::Type,
+}
+
+/// What to know about a field that may be embedded.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    /// Its value, which takes one that is a single column.
+    Value,
+
+    /// Whether it is there: the column that is null when it is not.
+    Presence,
 }
 
 impl<'a> Compiler<'a> {
@@ -60,37 +73,62 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn column(&self, model: ModelId, index: usize) -> Result<&'a db::Column> {
-        match &self.schema.mapping_for(model).fields[index] {
-            mapping::Field::Primitive(p) => Ok(self.schema.db.column(p.column)),
-            _ => unsupported("a field that is not a column"),
+    /// The database column at `steps`: a field of `model`, and from there the
+    /// way into an embedded struct.
+    fn column(&self, model: ModelId, steps: &[usize], part: Part) -> Result<&'a db::Column> {
+        let [index, inside @ ..] = steps else { return unsupported("a path that ends on a relation") };
+        match column_in(&self.schema.mapping_for(model).fields[*index], inside, part) {
+            Some(column) => Ok(self.schema.db.column(column)),
+            None => unsupported("a field that is not one column"),
         }
     }
 
     fn col(&self, scope: &Scope, index: usize) -> Result<String> {
-        Ok(format!("{}.{}", scope.alias, quote(&self.column(scope.model, index)?.name)))
+        Ok(self.named(scope, self.column(scope.model, &[index], Part::Value)?))
     }
 
-    fn param(&mut self, value: Value, ty: Option<&db::Type>) -> String {
+    fn named(&self, scope: &Scope, column: &db::Column) -> String {
+        format!("{}.{}", scope.alias, quote(&column.name))
+    }
+
+    fn param(&mut self, value: Value, ty: Option<&db::Type>) -> Result<String> {
+        let value = scalar(value)?;
         let ty = match ty {
             Some(ty) if !matches!(value, Value::Null) => ty.clone(),
             _ => infer(&value),
         };
 
         self.params.push(TypedValue { value, ty });
-        format!("${}", self.params.len())
+        Ok(format!("${}", self.params.len()))
     }
 
-    /// The SQL of a column value as the engine reads it.
+    /// The SQL of a column value as the engine reads it (see
+    /// [`ColumnMeta::read_planned`]).
     pub(super) fn output(&self, scope: &Scope, c: &ColumnMeta) -> Result<String> {
-        let sql = self.col(scope, c.index)?;
+        self.output_of(scope, &self.schema.mapping_for(scope.model).fields[c.index], c)
+    }
+
+    /// [`output`](Self::output) of a column or a field of an embedded struct,
+    /// kept as `field` says.
+    fn output_of(&self, scope: &Scope, field: &mapping::Field, c: &ColumnMeta) -> Result<String> {
+        if let ScalarKind::Embedded(i) = c.kind {
+            let field = (0..c.wrapped).try_fold(field, |field, _| field.as_struct()?.fields.first());
+            return self.output_embedded(scope, field, &self.meta.embedded[i]);
+        }
+
+        let Some(column) = column_in(field, &[], Part::Value) else {
+            return unsupported("a field that is not one column");
+        };
+
+        let column = self.schema.db.column(column);
+        let sql = self.named(scope, column);
         if !decodable(&c.ty) {
             return unsupported(format!("column type {:?}", c.ty));
         }
 
         let or_null = |f: String, x: &str| format!("CASE WHEN {x} IS NULL THEN NULL ELSE {f} END");
 
-        Ok(match &self.column(scope.model, c.index)?.storage_ty {
+        Ok(match &column.storage_ty {
             db::Type::List(item) => match as_text(item, "x")? {
                 Some(f) => {
                     let item = or_null(f, "x");
@@ -106,6 +144,46 @@ impl<'a> Compiler<'a> {
                 None => sql,
             },
         })
+    }
+
+    /// The fields of an embedded struct as an array. For an enum with data, the
+    /// variant and then its fields, or the variant alone when it has none.
+    fn output_embedded(
+        &self,
+        scope: &Scope,
+        field: Option<&mapping::Field>,
+        embedded: &EmbeddedMeta,
+    ) -> Result<String> {
+        let named = |id| self.named(scope, self.schema.db.column(id));
+        let outputs = |fields: &[mapping::Field], columns: &[ColumnMeta]| {
+            columns.iter().map(|c| self.output_of(scope, &fields[c.index], c)).collect::<Result<Vec<_>>>()
+        };
+
+        match (field, &embedded.shape) {
+            (Some(mapping::Field::Struct(s)), EmbeddedShape::Struct(columns)) => {
+                let fields = json_array(&outputs(&s.fields, columns)?);
+
+                Ok(match s.presence {
+                    Some(presence) => format!("CASE WHEN {} IS NULL THEN NULL ELSE {fields} END", named(presence)),
+                    None => fields,
+                })
+            }
+            (Some(mapping::Field::Enum(e)), EmbeddedShape::Enum { variants, .. }) => {
+                let stored = named(e.discriminant.column);
+                let mut cases = String::new();
+                for v in variants {
+                    let Some(mapped) = e.variants.iter().find(|m| m.discriminant == v.stored) else {
+                        return unsupported("a variant without columns");
+                    };
+
+                    let items = [vec![stored.clone()], outputs(&mapped.fields, &v.fields)?].concat();
+                    cases.push_str(&format!(" WHEN {stored} = {} THEN {}", literal(&v.stored)?, json_array(&items)));
+                }
+
+                Ok(format!("CASE{cases} ELSE to_json({stored}) END"))
+            }
+            _ => unsupported("an embedded struct in a JSON column"),
+        }
     }
 
     /// `inner` rows of `relation` belonging to the `outer` row.
@@ -130,7 +208,11 @@ impl<'a> Compiler<'a> {
             Expr::Or(or) => self.or(&or.operands, scopes)?,
             Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
             Expr::IsNull(n) => {
-                let (sql, _) = self.operand(&n.expr, scopes, None)?;
+                let sql = match filter::steps(&n.expr) {
+                    Some((nesting, steps)) => self.field(nesting, &steps, Part::Presence, scopes)?.0,
+                    None => self.operand(&n.expr, scopes, None)?.0,
+                };
+
                 format!("({sql} IS {}NULL)", if n.negated { "NOT " } else { "" })
             }
             Expr::BinaryOp(b) => self.binary_op(b, scopes)?,
@@ -174,11 +256,10 @@ impl<'a> Compiler<'a> {
             other => return unsupported(format!("operator {other:?}")),
         };
 
+        let is_value = |e| constant(e).is_some_and(|value| !value.is_null());
         match (b.lhs.as_ref(), b.rhs.as_ref()) {
-            (Expr::Project(p), v @ Expr::Value(value)) if !value.is_null() => {
-                return self.projected_compare(p, op, v, scopes);
-            }
-            (v @ Expr::Value(value), Expr::Project(p)) if !value.is_null() && matches!(op, "=" | "<>") => {
+            (Expr::Project(p), v) if is_value(v) => return self.projected_compare(p, op, v, scopes),
+            (v, Expr::Project(p)) if is_value(v) && matches!(op, "=" | "<>") => {
                 return self.projected_compare(p, op, v, scopes);
             }
             _ => {}
@@ -190,28 +271,19 @@ impl<'a> Compiler<'a> {
 
     fn in_list(&mut self, i: &stmt::ExprInList, scopes: &[Scope]) -> Result<String> {
         let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
-        let items: Vec<Value> = match i.list.as_ref() {
-            Expr::Value(Value::List(items)) => items.clone(),
-            Expr::List(list) => list
-                .items
-                .iter()
-                .map(|e| match e {
-                    Expr::Value(v) => Ok(v.clone()),
-                    _ => unsupported("an IN list of expressions"),
-                })
-                .collect::<Result<_>>()?,
-            _ => return unsupported("IN with a non-list"),
+        let Some(Value::List(items)) = constant(&i.list) else {
+            return unsupported("IN with something else than a list of values");
         };
 
         if items.is_empty() {
             return Ok("FALSE".into());
         }
 
-        if items.iter().any(|v| matches!(v, Value::Record(_) | Value::List(_))) {
-            return unsupported("IN with records");
+        if items.iter().any(|v| matches!(v, Value::List(_))) {
+            return unsupported("IN with lists");
         }
 
-        let params: Vec<String> = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect();
+        let params = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect::<Result<Vec<_>>>()?;
         Ok(format!("({lhs} IN ({}))", params.join(", ")))
     }
 
@@ -219,7 +291,7 @@ impl<'a> Compiler<'a> {
     fn like(&mut self, l: &stmt::ExprLike, scopes: &[Scope]) -> Result<String> {
         if let Some(term) = text(&l.pattern).and_then(sql_bridge::match_term) {
             let (lhs, _) = self.operand(&l.expr, scopes, None)?;
-            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text));
+            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
             return Ok(format!("({lhs} % {p})"));
         }
 
@@ -237,7 +309,7 @@ impl<'a> Compiler<'a> {
     fn starts_with(&mut self, s: &stmt::ExprStartsWith, scopes: &[Scope]) -> Result<String> {
         if let Some(term) = text(&s.prefix).and_then(sql_bridge::distance_term) {
             let (lhs, _) = self.operand(&s.expr, scopes, None)?;
-            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text));
+            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
             return Ok(format!("COALESCE({lhs}::text <-> {p}, 1)"));
         }
 
@@ -257,7 +329,7 @@ impl<'a> Compiler<'a> {
 
     /// Two operands, values typed like the column on the other side.
     fn pair(&mut self, lhs: &Expr, rhs: &Expr, scopes: &[Scope]) -> Result<(String, String)> {
-        if matches!(lhs, Expr::Value(_)) {
+        if constant(lhs).is_some() {
             let (r, ty) = self.operand(rhs, scopes, None)?;
             let (l, _) = self.operand(lhs, scopes, ty.as_ref())?;
             Ok((l, r))
@@ -277,25 +349,31 @@ impl<'a> Compiler<'a> {
         scopes: &[Scope],
         hint: Option<&db::Type>,
     ) -> Result<(String, Option<db::Type>)> {
-        match e {
-            Expr::Value(v) => {
-                let hint = match (v, hint) {
-                    // an element compared with an array column
-                    (Value::List(_), Some(t)) if !matches!(t, db::Type::List(_)) => {
-                        Some(db::Type::List(Box::new(t.clone())))
-                    }
-                    (v, Some(db::Type::List(inner))) if !matches!(v, Value::List(_)) => Some(inner.as_ref().clone()),
-                    (_, h) => h.cloned(),
-                };
+        if let Some(value) = constant(e) {
+            let hint = match (&value, hint) {
+                // an element compared with an array column
+                (Value::List(_), Some(t)) if !matches!(t, db::Type::List(_)) => {
+                    Some(db::Type::List(Box::new(t.clone())))
+                }
+                (v, Some(db::Type::List(inner))) if !matches!(v, Value::List(_)) => Some(inner.as_ref().clone()),
+                (_, h) => h.cloned(),
+            };
 
-                Ok((self.param(v.clone(), hint.as_ref()), None))
-            }
+            return Ok((self.param(value, hint.as_ref())?, None));
+        }
+
+        match e {
             Expr::Reference(ExprReference::Field { nesting, index }) => {
-                let scope = scope_at(scopes, *nesting)?;
-                let column = self.column(scope.model, *index)?;
-                Ok((format!("{}.{}", scope.alias, quote(&column.name)), Some(column.storage_ty.clone())))
+                let (sql, ty) = self.field(*nesting, &[*index], Part::Value, scopes)?;
+                Ok((sql, Some(ty)))
             }
-            Expr::Project(p) => self.projected(p, scopes),
+            Expr::Project(p) => match filter::projected_steps(p) {
+                Some((nesting, steps)) => {
+                    let (sql, ty) = self.field(nesting, &steps, Part::Value, scopes)?;
+                    Ok((sql, Some(ty)))
+                }
+                None => unsupported("a projection of something else than a field"),
+            },
             Expr::Length(l) => {
                 let (sql, _) = self.operand(&l.expr, scopes, None)?;
                 Ok((format!("cardinality({sql})"), Some(db::Type::Integer(8))))
@@ -308,34 +386,40 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// A column reached through single relations: `post.author.name`.
-    fn projected(&mut self, p: &stmt::ExprProject, scopes: &[Scope]) -> Result<(String, Option<db::Type>)> {
-        let path = self.path(p, scopes)?;
-        let sql = format!("(SELECT {} FROM {} WHERE {} LIMIT 1)", path.column, path.from, path.join);
-        Ok((sql, Some(path.ty)))
+    /// A column of a row in scope, or one reached through single relations:
+    /// `post.author.name`.
+    fn field(&mut self, nesting: usize, steps: &[usize], part: Part, scopes: &[Scope]) -> Result<(String, db::Type)> {
+        let path = self.path(nesting, steps, part, scopes)?;
+        let sql = match &path.related {
+            Some((from, join)) => format!("(SELECT {} FROM {from} WHERE {join} LIMIT 1)", path.column),
+            None => path.column,
+        };
+
+        Ok((sql, path.ty))
     }
 
     /// `post.author.name = $1` as `EXISTS (...)`: Postgres turns it into a
     /// semi-join, where the scalar subquery runs once per row.
     fn projected_compare(&mut self, p: &stmt::ExprProject, op: &str, value: &Expr, scopes: &[Scope]) -> Result<String> {
-        let path = self.path(p, scopes)?;
-        let (v, _) = self.operand(value, scopes, Some(&path.ty))?;
-        Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {} {op} {v})", path.from, path.join, path.column))
-    }
-
-    fn path(&mut self, p: &stmt::ExprProject, scopes: &[Scope]) -> Result<Path> {
         let Some((nesting, steps)) = filter::projected_steps(p) else {
             return unsupported("a projection of something else than a field");
         };
 
-        let (last, steps) = steps.split_last().expect("at least the base");
+        let path = self.path(nesting, &steps, Part::Value, scopes)?;
+        let (v, _) = self.operand(value, scopes, Some(&path.ty))?;
+        let condition = format!("{} {op} {v}", path.column);
+
+        Ok(match path.related {
+            Some((from, join)) => format!("EXISTS (SELECT 1 FROM {from} WHERE {join} AND {condition})"),
+            None => format!("({condition})"),
+        })
+    }
+
+    fn path(&mut self, nesting: usize, steps: &[usize], part: Part, scopes: &[Scope]) -> Result<Path> {
         let mut current = scope_at(scopes, nesting)?.clone();
         let mut from = Vec::new();
         let mut first_join = String::new();
-        let Some(relations) = self.follow(current.model, steps) else {
-            return unsupported("a path through a column");
-        };
-
+        let (relations, column) = self.meta.split_path(current.model, steps);
         if relations.iter().any(|r| r.many) {
             return unsupported("a path through a has-many relation");
         }
@@ -353,25 +437,13 @@ impl<'a> Compiler<'a> {
             current = next;
         }
 
+        let column = self.column(current.model, column, part)?;
+
         Ok(Path {
-            from: from.join(" "),
-            join: first_join,
-            column: self.col(&current, *last)?,
-            ty: self.column(current.model, *last)?.storage_ty.clone(),
+            related: (!from.is_empty()).then(|| (from.join(" "), first_join)),
+            column: self.named(&current, column),
+            ty: column.storage_ty.clone(),
         })
-    }
-
-    /// The relations `steps` lead through from `model` on; `None` when one of
-    /// them is a column.
-    fn follow(&self, mut model: ModelId, steps: &[usize]) -> Option<Vec<&'a RelationMeta>> {
-        let mut relations = Vec::with_capacity(steps.len());
-        for step in steps {
-            let r = self.meta.model(model).relation_by_index(*step)?;
-            model = r.target;
-            relations.push(r);
-        }
-
-        Some(relations)
     }
 
     /// `EXISTS` for "a related row matches": the relation field of the
@@ -384,7 +456,7 @@ impl<'a> Compiler<'a> {
         };
 
         let mut current = scope_at(scopes, nesting)?.clone();
-        let Some(relations) = self.follow(current.model, &steps) else {
+        let (relations, []) = self.meta.split_path(current.model, &steps) else {
             return unsupported("IN with a subquery on a column");
         };
 
@@ -415,6 +487,51 @@ impl<'a> Compiler<'a> {
         };
 
         Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))
+    }
+}
+
+/// The column behind `steps` in a field: an enum has one for its variant, and
+/// a struct of one field (`struct Email(String)`) is that field.
+pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> Option<db::ColumnId> {
+    match (field, steps, part) {
+        (mapping::Field::Primitive(p), [], _) => Some(p.column),
+        (mapping::Field::Struct(s), [step, inside @ ..], _) => column_in(s.fields.get(*step)?, inside, part),
+        (mapping::Field::Struct(s), [], Part::Presence) if s.presence.is_some() => s.presence,
+        (mapping::Field::Struct(s), [], _) => match &s.fields[..] {
+            [field] => column_in(field, &[], part),
+            _ => None,
+        },
+        (mapping::Field::Enum(e), [0], _) | (mapping::Field::Enum(e), [], Part::Presence) => {
+            Some(e.discriminant.column)
+        }
+        // the data of a variant, see `filter::by_column`
+        (mapping::Field::Enum(e), [variant, field, inside @ ..], _) => {
+            column_in(e.variants.get(variant.checked_sub(1)?)?.fields.get(*field)?, inside, part)
+        }
+        (mapping::Field::Enum(e), [], Part::Value) => {
+            e.variants.iter().all(|v| v.fields.is_empty()).then_some(e.discriminant.column)
+        }
+        _ => None,
+    }
+}
+
+/// A value a single column holds, taken out of its newtypes.
+fn scalar(value: Value) -> Result<Value> {
+    match value {
+        Value::Record(record) if record.fields.len() == 1 => {
+            scalar(record.fields.into_iter().next().unwrap_or_default())
+        }
+        Value::Record(_) | Value::Object(_) => unsupported("a value of several columns"),
+        value => Ok(value),
+    }
+}
+
+/// The stored value of an enum variant.
+fn literal(value: &Value) -> Result<String> {
+    match value {
+        Value::I64(n) => Ok(n.to_string()),
+        Value::String(s) => Ok(format!("'{}'", s.replace('\'', "''"))),
+        other => unsupported(format!("the enum variant {other:?}")),
     }
 }
 

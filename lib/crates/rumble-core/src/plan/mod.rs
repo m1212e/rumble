@@ -28,6 +28,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use self::compile::{Compiler, Scope};
+pub(crate) use self::compile::{Part, column_in};
 use self::level::Level;
 use crate::abilities::Mask;
 use crate::loader::{ListArgs, Stretch};

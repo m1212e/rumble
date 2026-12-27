@@ -200,7 +200,8 @@ async fn may_enter(
     keys: &[String],
 ) -> Result<bool, Error> {
     let m = session.meta().model(model);
-    let keys: Vec<Vec<toasty_core::stmt::Value>> = keys.iter().filter_map(|k| parse_key(m, k)).collect();
+    let keys: Vec<Vec<toasty_core::stmt::Value>> =
+        keys.iter().filter_map(|k| parse_key(session.meta(), m, k)).collect();
     if keys.is_empty() {
         return Ok(true);
     }
@@ -217,7 +218,7 @@ async fn may_enter(
 }
 
 /// A key as changes name it (see [`crate::pubsub::key_text`]), as values.
-fn parse_key(m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
+fn parse_key(meta: &Meta, m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
     let parts: Vec<String> =
         if m.primary_key.len() == 1 { vec![key.to_owned()] } else { serde_json::from_str(key).ok()? };
 
@@ -231,7 +232,7 @@ fn parse_key(m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::s
         .map(|(i, part)| {
             let c = m.column_by_index(*i)?;
             let text = serde_json::Value::String(part.clone());
-            c.from_json(&text).ok().or_else(|| c.from_json(&serde_json::from_str(&part).ok()?).ok())
+            c.from_json(meta, &text).ok().or_else(|| c.from_json(meta, &serde_json::from_str(&part).ok()?).ok())
         })
         .collect()
 }

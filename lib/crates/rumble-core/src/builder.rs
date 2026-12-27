@@ -119,6 +119,8 @@ impl Builder {
         let meta = Meta::from_schema(&db.schema().app, names, hints)?;
         let mut schema = SchemaConfig { search: Some(graphql::Search::default()), ..Default::default() };
         scalars::register(&mut schema.types);
+        // an embedded `Address` takes the place of the built-in type
+        meta.embedded_names().for_each(|name| schema.types.remove(name));
 
         Ok(Self {
             db,

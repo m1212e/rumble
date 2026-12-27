@@ -84,6 +84,21 @@ fn shape(ty: &str) -> Shape<'_> {
 }
 
 impl Types {
+    /// Whether one of them is called `name`.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.scalars.contains_key(name)
+            || self.inputs.contains_key(name)
+            || self.objects.contains_key(name)
+            || self.enums.contains_key(name)
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.scalars.remove(name);
+        self.inputs.remove(name);
+        self.objects.remove(name);
+        self.enums.remove(name);
+    }
+
     /// Parses an argument value of type `ty`: scalars through their `parse`,
     /// input objects field by field and then through `validate`.
     pub fn parse(&self, ty: &str, value: Json) -> Result<Json, Error> {

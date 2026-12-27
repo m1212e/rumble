@@ -62,13 +62,13 @@ export interface CatalogEnum {
 export interface CatalogBelongsTo {
   target: string;
   /**
-   * Field on this model holding the foreign key.
+   * Fields on this model holding the foreign key.
    */
-  key: string;
+  key: string[];
   /**
-   * Field on the target model the key references.
+   * Fields on the target model the key references, one for each of `key`.
    */
-  references: string;
+  references: string[];
 }
 
 export interface CatalogHasMany {

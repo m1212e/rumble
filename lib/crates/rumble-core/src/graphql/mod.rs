@@ -11,15 +11,16 @@ use async_graphql::{ServerError, Value as Gql};
 use toasty_core::schema::app::ModelId;
 
 use self::custom::{custom_field, subscription_field};
-use self::inputs::{order_input, scalar_filter, search_types, where_input};
+use self::inputs::{column_filters, order_input, search_types, where_input};
 use self::objects::object_type;
 use crate::Error;
 use crate::loader::Row;
-use crate::meta::{Meta, ScalarKind};
+use crate::meta::Meta;
 use crate::session::Session;
 
 mod config;
 mod custom;
+mod embedded;
 mod inputs;
 mod objects;
 mod queries;
@@ -132,7 +133,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     let names = Names {
         types: config.objects.iter().map(|o| (o.model, o.type_name.clone())).collect(),
         search: search_columns(&meta, config)?,
-        host_types: Arc::new(config.types.clone()),
+        host_types: Arc::new(embedded::with_embedded_types(&meta, config)?),
     };
 
     let has_mutation = !config.mutation_fields.is_empty();
@@ -206,22 +207,16 @@ fn register_shared_types(
 
     builder = names.host_types.register(builder);
 
-    for e in &meta.enums {
+    // those of embedded enums are among the host's types
+    for e in meta.enums.iter().filter(|e| e.stored.is_empty()) {
         let gql = e.values.iter().fold(Enum::new(&e.name), |gql, v| gql.item(v.clone()));
         builder = builder.register(gql);
     }
 
-    // built-in scalars always get a filter, other column types when used
-    let mut filters: Vec<(ScalarKind, bool)> = ScalarKind::BUILT_IN.iter().map(|k| (*k, false)).collect();
-    for object in &config.objects {
-        for c in &meta.model(object.model).columns {
-            if !filters.contains(&(c.kind, c.list)) {
-                filters.push((c.kind, c.list));
-            }
-        }
-    }
-
-    filters.into_iter().fold(builder, |b, (kind, list)| b.register(scalar_filter(meta, kind, list)))
+    column_filters(meta, config)
+        .into_iter()
+        .chain(embedded::inputs(meta, config))
+        .fold(builder, SchemaBuilder::register)
 }
 
 /// Per exposed model: its object type, its where, order and search inputs.
@@ -236,7 +231,7 @@ fn register_model_types(
         builder = builder
             .register(object_type(meta, m, object, names)?)
             .register(where_input(meta, m, names, &object.type_name))
-            .register(order_input(m, &object.type_name));
+            .register(order_input(meta, m, &object.type_name));
 
         if let Some(columns) = names.search.get(&object.model) {
             let (e, input) = search_types(m, &object.type_name, columns);

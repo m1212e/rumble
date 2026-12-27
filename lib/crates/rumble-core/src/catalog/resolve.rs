@@ -20,9 +20,9 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
     let mut edges = Vec::new();
     for (model, m) in catalog.models.iter_mut().enumerate() {
         for relation in std::mem::take(&mut m.relations) {
-            if relation.from.len() != 1 || relation.to.len() != 1 {
+            if relation.from.is_empty() || relation.from.len() != relation.to.len() {
                 return Err(Error::new(format!(
-                    "relation {}.{}: composite keys are not supported yet",
+                    "relation {}.{} has to join at least one column, and as many in `from` as in `to`",
                     m.name, relation.name
                 )));
             }
@@ -33,20 +33,18 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
 
     // a `one` belongs to its target, unless it goes from a primary key to a non key
     let (belongs_to, has): (Vec<_>, Vec<_>) = edges.into_iter().partition(|e| {
-        let from_key = is_key(&catalog.models[e.model], &e.relation.from[0]);
-        !e.relation.many && (!from_key || is_key(&catalog.models[e.target], &e.relation.to[0]))
+        let from_key = is_key(&catalog.models[e.model], &e.relation.from);
+        !e.relation.many && (!from_key || is_key(&catalog.models[e.target], &e.relation.to))
     });
 
     // first, so the has relations can name their pair
     for Edge { model, relation, .. } in belongs_to {
         let model = &mut catalog.models[model];
-        let [key, references] = [&relation.from[0], &relation.to[0]].map(String::clone);
-
         model.fields.push(CatalogField {
             name: relation.name,
             // a key shared by both tables: the other row may not exist
-            nullable: is_key(model, &key),
-            belongs_to: Some(CatalogBelongsTo { target: relation.target, key, references }),
+            nullable: is_key(model, &relation.from),
+            belongs_to: Some(CatalogBelongsTo { target: relation.target, key: relation.from, references: relation.to }),
             ..Default::default()
         });
     }
@@ -74,10 +72,12 @@ fn back_relation(catalog: &mut Catalog, edge: &Edge, paired: &mut HashSet<Place>
     let Edge { model, target, relation } = edge;
     let from = catalog.models[*model].name.clone();
     let fields = &mut catalog.models[*target].fields;
-    let back = CatalogBelongsTo { target: from, key: relation.to[0].clone(), references: relation.from[0].clone() };
+    let back = CatalogBelongsTo { target: from, key: relation.to.clone(), references: relation.from.clone() };
 
     let index = (0..fields.len())
-        .find(|i| fields[*i].belongs_to.as_ref() == Some(&back) && !paired.contains(&(*target, *i)))
+        .find(|i| {
+            fields[*i].belongs_to.as_ref().is_some_and(|b| same_join(b, &back)) && !paired.contains(&(*target, *i))
+        })
         .unwrap_or_else(|| {
             let name = format!("__{}_{}", back.target, relation.name);
             fields.push(CatalogField { name, belongs_to: Some(back), ..Default::default() });
@@ -88,10 +88,19 @@ fn back_relation(catalog: &mut Catalog, edge: &Edge, paired: &mut HashSet<Place>
     fields[index].name.clone()
 }
 
-/// Whether `column` alone is the primary key.
-fn is_key(model: &CatalogModel, column: &str) -> bool {
-    let mut key = model.fields.iter().filter(|f| f.primary_key);
-    key.next().is_some_and(|f| f.name == column) && key.next().is_none()
+/// Whether both join the same columns of the same models, in any order.
+fn same_join(a: &CatalogBelongsTo, b: &CatalogBelongsTo) -> bool {
+    a.target == b.target && pairs(a) == pairs(b)
+}
+
+fn pairs(relation: &CatalogBelongsTo) -> HashSet<(&String, &String)> {
+    relation.key.iter().zip(&relation.references).collect()
+}
+
+/// Whether `columns` are the primary key, all of it and in any order.
+fn is_key(model: &CatalogModel, columns: &[String]) -> bool {
+    let key: HashSet<&String> = model.fields.iter().filter(|f| f.primary_key).map(|f| &f.name).collect();
+    key == columns.iter().collect()
 }
 
 /// Names the enums that have no GraphQL name after their database name. Those

@@ -201,7 +201,7 @@ impl Session {
             return Ok(filter::never());
         }
 
-        Ok(filter::ask_for_null_rows_in(self.meta(), model, ability.filter.clone()))
+        Ok(filter::filter_for_toasty(self.meta(), self.inner.db.schema(), model, ability.filter.clone()))
     }
 
     /// Marks the results as depending on host code that sees the context.

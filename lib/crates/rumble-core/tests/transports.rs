@@ -30,7 +30,7 @@ const CATALOG: &str = r#"{"models":[
    {"name":"title","type":"string","nullable":true},
    {"name":"published","type":"bool"},
    {"name":"ownerId","column":"owner_id","type":"string","nullable":true},
-   {"name":"author","belongsTo":{"target":"users","key":"ownerId","references":"id"}}]}
+   {"name":"author","belongsTo":{"target":"users","key":["ownerId"],"references":["id"]}}]}
 ]}"#;
 
 // ---------------------------------------------------------------------------

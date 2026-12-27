@@ -5,13 +5,12 @@ use std::sync::Arc;
 
 use async_graphql::Value as Gql;
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::{Expr, Path};
+use toasty_core::stmt::{Expr, Path, Value};
 
 use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter::{self, Op};
-use crate::meta::{ColumnMeta, Meta, RelationMeta};
-use crate::value::from_gql_as;
+use crate::meta::{ColumnMeta, EmbeddedMeta, Meta, RelationMeta, ScalarKind};
 
 /// Restricts client filters to what the caller may read: masking hides
 /// values after a query ran, but a filter or sort runs on the real values.
@@ -137,8 +136,8 @@ fn guarded(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard, negated: boo
                 let (visible, condition) = if let Some(column) = m.column(key) {
                     guard.usable(model, meta, column.index, "filter")?;
 
-                    let path = Path::field(model, column.index);
-                    (guard.visible(model, column.index), column_filter(&path, column, value)?)
+                    let path = column.path(model);
+                    (guard.visible(model, column.index), column_filter(meta, &path, column, value)?)
                 } else if let Some(r) = m.relation(key) {
                     (guard.visible_all(model, &r.source_fields), related(meta, model, r, value, guard)?)
                 } else {
@@ -147,7 +146,7 @@ fn guarded(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard, negated: boo
 
                 // a null here would survive the `NOT` for some of the hidden
                 // values and not for others, which tells them apart
-                let visible = if negated { filter::null_as_false(visible) } else { visible };
+                let visible = if negated { filter::null_as_false(meta, model, visible) } else { visible };
                 operands.push(filter::and(vec![visible, condition]));
             }
         }
@@ -175,10 +174,15 @@ fn list(value: &Gql, f: impl Fn(&Gql) -> Result<Expr, Error>) -> Result<Vec<Expr
     }
 }
 
-fn values(c: &ColumnMeta, value: &Gql) -> Result<Vec<toasty_core::stmt::Value>, Error> {
+fn operand(meta: &Meta, c: &ColumnMeta, value: &Gql) -> Result<Value, Error> {
+    let json = value.clone().into_json().map_err(|e| Error::new(e.to_string()))?;
+    c.operand(meta, &json)
+}
+
+fn list_operand(meta: &Meta, c: &ColumnMeta, value: &Gql) -> Result<Vec<Value>, Error> {
     match value {
-        Gql::List(items) => items.iter().map(|v| from_gql_as(&c.ty, c.kind, v)).collect(),
-        other => Ok(vec![from_gql_as(&c.ty, c.kind, other)?]),
+        Gql::List(items) => items.iter().map(|v| operand(meta, c, v)).collect(),
+        other => Ok(vec![operand(meta, c, other)?]),
     }
 }
 
@@ -192,23 +196,34 @@ fn string(value: &Gql) -> Result<String, Error> {
 /// The array column holds the elements of `value`, as many as it has.
 /// (Toasty 0.12 reads lists inside `IN` as records, so `in` on array columns
 /// compares this way instead of by equality.)
-fn same_elements(path: Path, value: toasty_core::stmt::Value) -> Expr {
+fn same_elements(path: Path, value: Value) -> Expr {
     let len = match &value {
-        toasty_core::stmt::Value::List(items) => items.len() as i64,
+        Value::List(items) => items.len() as i64,
         _ => 1,
     };
 
     filter::and(vec![
         Expr::array_is_superset(path.clone().into_stmt(), value.clone()),
         Expr::array_is_superset(value, path.clone().into_stmt()),
-        Expr::eq(Expr::array_length(path.into_stmt()), toasty_core::stmt::Value::I64(len)),
+        Expr::eq(Expr::array_length(path.into_stmt()), Value::I64(len)),
     ])
 }
 
 /// A column's operator object, e.g. `{ eq: 1 }` or `{ in: [1, 2], NOT: {...} }`.
 /// A bare value is shorthand for `eq`.
-pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, Error> {
-    let one = |v: &Gql| from_gql_as(&c.ty, c.kind, v);
+pub fn column_filter(meta: &Meta, path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, Error> {
+    field_filter(meta, path, None, c, value)
+}
+
+/// [`column_filter`] of a column, or of a field of an embedded struct. `outer`
+/// is the innermost struct around it that may be null.
+fn field_filter(meta: &Meta, path: &Path, outer: Option<&Path>, c: &ColumnMeta, value: &Gql) -> Result<Expr, Error> {
+    if let ScalarKind::Embedded(i) = c.kind {
+        let nullable = if c.nullable { Some(path) } else { outer };
+        return embedded_filter(meta, path, nullable, &meta.embedded[i], value);
+    }
+
+    let one = |v: &Gql| operand(meta, c, v);
     let Gql::Object(ops) = value else {
         return Ok(filter::compare(path.clone(), Op::Eq, one(value)?));
     };
@@ -222,12 +237,14 @@ pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, E
         let p = || path.clone();
         operands.push(match op.as_str() {
             "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => filter::compare(p(), Op::parse(op.as_str())?, one(arg)?),
-            "in" if c.list => filter::or(values(c, arg)?.into_iter().map(|v| same_elements(p(), v)).collect()),
-            "notIn" if c.list => {
-                filter::and(values(c, arg)?.into_iter().map(|v| filter::not(same_elements(p(), v))).collect())
+            "in" if c.list => {
+                filter::or(list_operand(meta, c, arg)?.into_iter().map(|v| same_elements(p(), v)).collect())
             }
-            "in" => filter::in_list(p(), values(c, arg)?),
-            "notIn" => filter::not_in_list(p(), values(c, arg)?),
+            "notIn" if c.list => filter::and(
+                list_operand(meta, c, arg)?.into_iter().map(|v| filter::not(same_elements(p(), v))).collect(),
+            ),
+            "in" => filter::in_list(p(), list_operand(meta, c, arg)?),
+            "notIn" => filter::not_in_list(p(), list_operand(meta, c, arg)?),
             // array columns
             "arrayContains" => Expr::array_is_superset(p().into_stmt(), one(arg)?),
             "arrayContained" => Expr::array_is_superset(one(arg)?, p().into_stmt()),
@@ -244,10 +261,47 @@ pub fn column_filter(path: &Path, c: &ColumnMeta, value: &Gql) -> Result<Expr, E
                 Gql::Boolean(false) => filter::is_null(p()),
                 _ => filter::is_not_null(p()),
             },
-            "AND" => filter::and(list(arg, |v| column_filter(path, c, v))?),
-            "OR" => filter::or(list(arg, |v| column_filter(path, c, v))?),
-            "NOT" => filter::not(column_filter(path, c, arg)?),
+            "AND" => filter::and(list(arg, |v| column_filter(meta, path, c, v))?),
+            "OR" => filter::or(list(arg, |v| column_filter(meta, path, c, v))?),
+            "NOT" => filter::not(column_filter(meta, path, c, arg)?),
             other => return Err(Error::new(format!("unknown filter operator `{other}`"))),
+        });
+    }
+
+    Ok(filter::and(operands))
+}
+
+/// Conditions on the fields of an embedded struct, or on the variant of an
+/// enum with data. `nullable` is the path whose null means there is none.
+fn embedded_filter(
+    meta: &Meta,
+    path: &Path,
+    nullable: Option<&Path>,
+    embedded: &EmbeddedMeta,
+    value: &Gql,
+) -> Result<Expr, Error> {
+    let nested = |v: &Gql| embedded_filter(meta, path, nullable, embedded, v);
+    let is_null = || nullable.map_or_else(filter::never, |path| filter::is_null(path.clone()));
+    let Gql::Object(fields) = value else {
+        return Err(Error::new(format!("expected conditions on the fields of `{}`, got {value}", embedded.name)));
+    };
+
+    let mut operands = Vec::new();
+    for (key, value) in fields {
+        operands.push(match (key.as_str(), value) {
+            (_, Gql::Null) => continue,
+            ("AND", _) => filter::and(list(value, nested)?),
+            ("OR", _) => filter::or(list(value, nested)?),
+            ("NOT", _) => filter::not(nested(value)?),
+            ("isNull", Gql::Boolean(false)) | ("isNotNull", Gql::Boolean(true)) => filter::not(is_null()),
+            ("isNull" | "isNotNull", _) => is_null(),
+            (name, _) => {
+                let field = embedded.filterable().iter().find(|f| f.name == name);
+                let field = field
+                    .ok_or_else(|| Error::new(format!("unknown field `{name}` in a filter of `{}`", embedded.name)))?;
+
+                field_filter(meta, &field.path_from(path.clone()), nullable, field, value)?
+            }
         });
     }
 

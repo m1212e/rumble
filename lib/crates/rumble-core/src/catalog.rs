@@ -104,15 +104,15 @@ pub struct CatalogEnum {
     pub values: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct CatalogBelongsTo {
     pub target: String,
 
-    /// Field on this model holding the foreign key.
-    pub key: String,
+    /// Fields on this model holding the foreign key.
+    pub key: Vec<String>,
 
-    /// Field on the target model the key references.
-    pub references: String,
+    /// The field on the target model that each of `key` references.
+    pub references: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,7 +274,7 @@ impl CatalogModel {
         }
 
         let foreign_keys = fields.iter().filter_map(|field| match &field.ty {
-            FieldTy::BelongsTo(relation) => Some(relation.foreign_key.fields[0].source),
+            FieldTy::BelongsTo(relation) => Some(relation.foreign_key.fields.iter().map(|f| f.source).collect()),
             _ => None,
         });
 
@@ -342,21 +342,26 @@ impl ColumnHints {
             return i;
         }
 
-        self.enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone() });
+        self.enums.push(EnumMeta { name: e.name.clone(), values: e.values.clone(), stored: vec![] });
         self.enums.len() - 1
     }
 }
 
 fn belongs_to(model: ModelId, bt: &CatalogBelongsTo, names: &Names) -> Result<FieldTy, Error> {
     let target = names.model(&bt.target)?;
-    let source = FieldId { model, index: names.field(model, &bt.key)? };
-    let target_field = FieldId { model: target, index: names.field(target, &bt.references)? };
+    let field = |model, name| Ok::<_, Error>(FieldId { model, index: names.field(model, name)? });
+    let fields = bt
+        .key
+        .iter()
+        .zip(&bt.references)
+        .map(|(key, reference)| Ok(ForeignKeyField { source: field(model, key)?, target: field(target, reference)? }))
+        .collect::<Result<_, Error>>()?;
 
     Ok(FieldTy::BelongsTo(BelongsTo {
         target,
         expr_ty: stmt::Type::Model(target),
         pair: None,
-        foreign_key: ForeignKey { fields: vec![ForeignKeyField { source, target: target_field }] },
+        foreign_key: ForeignKey { fields },
     }))
 }
 
@@ -376,8 +381,8 @@ fn has_relation(has: &CatalogHasMany, many: bool, names: &Names) -> Result<Field
 /// The primary key index, then one per foreign key: Toasty only queries a
 /// has-many through an index on the foreign key. The index is app-level
 /// metadata here (rumble never pushes the schema), so every belongs-to key
-/// gets one, unless the primary key is that column.
-fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<Index> {
+/// gets one, unless the primary key has the same columns.
+fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<Vec<FieldId>>) -> Vec<Index> {
     let index = |index: usize, fields: Vec<FieldId>, primary_key: bool| Index {
         id: IndexId { model, index },
         name: None,
@@ -390,8 +395,7 @@ fn indices(model: ModelId, pk: Vec<FieldId>, foreign_keys: Vec<FieldId>) -> Vec<
     };
 
     let mut indexed = vec![pk];
-    for field in foreign_keys {
-        let fields = vec![field];
+    for fields in foreign_keys {
         if !indexed.contains(&fields) {
             indexed.push(fields);
         }

@@ -5,10 +5,15 @@
 use std::collections::HashMap;
 
 use toasty_core::schema::app::{BelongsTo, Field, FieldPrimitive, FieldTy, Has, ModelId, ModelRoot, Schema};
-use toasty_core::stmt::{Expr, Type};
+use toasty_core::stmt::{self, Expr, Path, Type, Value};
+
+mod embedded;
+
+pub use embedded::{EmbeddedMeta, EmbeddedShape, VariantMeta};
 
 use crate::Error;
 use crate::graphql::camel_case;
+use embedded::Reader;
 
 /// The scalar kinds rumble maps to GraphQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,6 +36,9 @@ pub enum ScalarKind {
 
     /// One of [`Meta::enums`], by index.
     Enum(usize),
+
+    /// One of [`Meta::embedded`], by index.
+    Embedded(usize),
 
     /// A primary or foreign key: `ID`, sent as a string whatever the
     /// column's type.
@@ -71,17 +79,45 @@ impl ScalarKind {
 
     /// Supports `gt`, `lt` and friends.
     pub(crate) fn ordered(self) -> bool {
-        !matches!(self, ScalarKind::Boolean | ScalarKind::Json | ScalarKind::Enum(_) | ScalarKind::Id)
+        !matches!(
+            self,
+            ScalarKind::Boolean | ScalarKind::Json | ScalarKind::Enum(_) | ScalarKind::Embedded(_) | ScalarKind::Id
+        )
     }
 }
 
 /// A database enum, exposed as a GraphQL enum.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EnumMeta {
     /// The GraphQL type name, e.g. `MoodEnum`.
     pub name: String,
 
     pub values: Vec<String>,
+
+    /// What the database holds for each of `values`; empty when that is the
+    /// value itself.
+    pub stored: Vec<Value>,
+}
+
+impl EnumMeta {
+    fn to_json(&self, stored: &Value) -> serde_json::Value {
+        match self.stored.iter().position(|s| s == stored) {
+            Some(i) => self.values[i].clone().into(),
+            None => crate::value::to_json(stored),
+        }
+    }
+
+    /// What the database holds for `json`: a value by its name, or as it is
+    /// stored, which is how keys name it.
+    fn parse(&self, json: &serde_json::Value) -> Result<Value, Error> {
+        let is_stored = |s: &Value| crate::value::to_json(s) == *json;
+        let index = self.values.iter().position(|v| json == v).or_else(|| self.stored.iter().position(is_stored));
+
+        match index {
+            Some(i) => Ok(self.stored[i].clone()),
+            None => Err(Error::new(format!("{json} is not a value of `{}`", self.name))),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +128,11 @@ pub struct ColumnMeta {
     pub name: String,
     pub ty: Type,
     pub kind: ScalarKind,
+
+    /// How many newtypes (`struct Email(String)`) are around the value. `ty`
+    /// and `kind` are those of the value inside; Toasty has a record of one
+    /// field per newtype around it.
+    pub wrapped: usize,
 
     /// Holds an array of `kind`.
     pub list: bool,
@@ -104,22 +145,6 @@ pub struct ColumnMeta {
 }
 
 impl ColumnMeta {
-    fn read(field: &Field, column: &FieldPrimitive, name: String, hints: &ColumnHints) -> Self {
-        let kind = hints.kinds.get(&(field.id.model, field.id.index)).copied();
-        let kind = kind.unwrap_or_else(|| ScalarKind::from_type(&column.ty));
-
-        Self {
-            index: field.id.index,
-            name,
-            kind,
-            list: matches!(column.ty, Type::List(_)),
-            text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
-            ty: column.ty.clone(),
-            nullable: field.nullable,
-            primary_key: field.primary_key,
-        }
-    }
-
     /// The type of the column, or of its items when it holds a list.
     pub fn item_type(&self) -> &Type {
         match &self.ty {
@@ -128,14 +153,83 @@ impl ColumnMeta {
         }
     }
 
-    /// The value as JSON: JSON documents parsed, everything else as is.
-    pub fn to_json(&self, value: &toasty_core::stmt::Value) -> serde_json::Value {
-        crate::value::to_json_as(value, self.kind)
+    /// Whether Toasty has a record for the value: a newtype, or an embedded
+    /// type of several values.
+    pub(crate) fn is_embedded(&self) -> bool {
+        self.wrapped > 0 || (matches!(self.kind, ScalarKind::Embedded(_)) && !self.list)
+    }
+
+    /// The path to the value from the `model` that has the column.
+    pub fn path(&self, model: ModelId) -> Path {
+        self.path_from(Path::model(model))
+    }
+
+    /// The path to the value from the path to what has the column.
+    pub(crate) fn path_from(&self, mut parent: Path) -> Path {
+        parent.projection.push(self.index);
+        (0..self.wrapped).for_each(|_| parent.projection.push(0));
+        parent
+    }
+
+    /// The value inside of its newtypes.
+    pub(crate) fn unwrap<'v>(&self, value: &'v Value) -> &'v Value {
+        (0..self.wrapped).fold(value, |value, _| match value {
+            Value::Record(record) => &record.fields[0],
+            other => other,
+        })
+    }
+
+    fn wrap(&self, value: Value) -> Value {
+        if value.is_null() {
+            return value;
+        }
+
+        (0..self.wrapped).fold(value, |value, _| Value::Record(stmt::ValueRecord::from_vec(vec![value])))
+    }
+
+    /// The value as JSON, the way the API shows it: JSON documents parsed,
+    /// embedded structs as objects, everything else as is.
+    pub fn to_json(&self, meta: &Meta, value: &Value) -> serde_json::Value {
+        let value = self.unwrap(value);
+        let one = |value: &Value| match self.kind {
+            _ if value.is_null() => serde_json::Value::Null,
+            ScalarKind::Embedded(i) => meta.embedded[i].to_json(meta, value),
+            ScalarKind::Enum(i) => meta.enums[i].to_json(value),
+            kind => crate::value::to_json_as(value, kind),
+        };
+
+        match value {
+            Value::List(items) => items.iter().map(one).collect(),
+            value => one(value),
+        }
     }
 
     /// A JSON value as a value of this column.
-    pub fn from_json(&self, json: &serde_json::Value) -> Result<toasty_core::stmt::Value, Error> {
-        crate::value::from_json_as(&self.ty, self.kind, json)
+    pub fn from_json(&self, meta: &Meta, json: &serde_json::Value) -> Result<Value, Error> {
+        Ok(self.wrap(self.operand(meta, json)?))
+    }
+
+    /// A JSON value to compare what is at [`path`](Self::path) with.
+    pub(crate) fn operand(&self, meta: &Meta, json: &serde_json::Value) -> Result<Value, Error> {
+        match self.kind {
+            _ if json.is_null() => Ok(Value::Null),
+            ScalarKind::Embedded(_) => {
+                Err(Error::new(format!("`{}` holds several values: it can't be set or compared as one", self.name)))
+            }
+            ScalarKind::Enum(i) if !meta.enums[i].stored.is_empty() => meta.enums[i].parse(json),
+            kind => crate::value::from_json_as(&self.ty, kind, json),
+        }
+    }
+
+    /// The value from what the planner's SQL returns for it.
+    pub(crate) fn read_planned(&self, meta: &Meta, json: serde_json::Value) -> Result<Value, Error> {
+        let value = match self.kind {
+            _ if json.is_null() => Value::Null,
+            ScalarKind::Embedded(i) => meta.embedded[i].read_planned(meta, json)?,
+            _ => crate::value::from_json_owned(&self.ty, json)?,
+        };
+
+        Ok(self.wrap(value))
     }
 }
 
@@ -246,8 +340,13 @@ impl ModelMeta {
 #[derive(Debug, Clone, Default)]
 pub struct Meta {
     models: Vec<ModelMeta>,
+
+    /// Where each model is in `models`: embedded types have ids, too.
+    positions: HashMap<ModelId, usize>,
+
     by_name: HashMap<String, ModelId>,
     pub enums: Vec<EnumMeta>,
+    pub embedded: Vec<EmbeddedMeta>,
 }
 
 /// What the Toasty schema does not say about a column, from a catalog.
@@ -264,20 +363,18 @@ pub struct ColumnHints {
 }
 
 impl ModelMeta {
-    fn read(schema: &Schema, root: &ModelRoot, name: String, hints: &ColumnHints) -> Result<Self, Error> {
+    fn read(schema: &Schema, root: &ModelRoot, name: String, reader: &mut Reader<'_>) -> Result<Self, Error> {
         let mut columns = Vec::new();
         let mut relations = Vec::new();
         for field in &root.fields {
-            let field_name = field.name.app.clone().unwrap_or_else(|| format!("field{}", field.id.index));
-            let field_name = if hints.host_names { field_name } else { camel_case(&field_name) };
             match &field.ty {
-                FieldTy::Primitive(column) => columns.push(ColumnMeta::read(field, column, field_name, hints)),
                 FieldTy::BelongsTo(relation) => {
-                    relations.push(RelationMeta::belongs_to(root, field, relation, field_name));
+                    relations.push(RelationMeta::belongs_to(root, field, relation, reader.name(field)));
                 }
-                FieldTy::Has(relation) => relations.push(RelationMeta::has(schema, field, relation, field_name)?),
-                #[allow(unreachable_patterns)]
-                _ => {}
+                FieldTy::Has(relation) => {
+                    relations.push(RelationMeta::has(schema, field, relation, reader.name(field))?);
+                }
+                _ => columns.extend(reader.column(field)?),
             }
         }
 
@@ -299,21 +396,19 @@ impl Meta {
     /// addressed by (a host may keep its own, e.g. `blogPosts`);
     /// otherwise it is the model's name in camel case.
     pub fn from_schema(schema: &Schema, names: &HashMap<ModelId, String>, hints: &ColumnHints) -> Result<Self, Error> {
+        let mut reader = Reader::new(schema, hints);
         let mut models = Vec::new();
-        for model in schema.models() {
-            let Some(root) = model.as_root() else { continue };
-            let name = names.get(&model.id()).cloned().unwrap_or_else(|| camel_case(&model.name().snake_case()));
-            models.push(ModelMeta::read(schema, root, name, hints)?);
+        for root in schema.models().filter_map(|model| model.as_root()) {
+            let name = names.get(&root.id).cloned().unwrap_or_else(|| camel_case(&root.name.snake_case()));
+            models.push(ModelMeta::read(schema, root, name, &mut reader)?);
         }
 
         models.sort_by_key(|m| m.id.0);
 
-        if models.iter().enumerate().any(|(i, m)| m.id.0 != i) {
-            return Err(Error::new("embedded models are not supported yet"));
-        }
-
+        let positions = models.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
         let by_name = models.iter().map(|m| (m.name.clone(), m.id)).collect();
-        Ok(Self { models, by_name, enums: hints.enums.clone() })
+        let Reader { enums, embedded, .. } = reader;
+        Ok(Self { models, positions, by_name, enums, embedded })
     }
 
     /// The GraphQL type name of a scalar kind.
@@ -328,12 +423,13 @@ impl Meta {
             ScalarKind::DateTime => "DateTime",
             ScalarKind::Date => "Date",
             ScalarKind::Enum(i) => &self.enums[i].name,
+            ScalarKind::Embedded(i) => &self.embedded[i].name,
             ScalarKind::Id => "ID",
         }
     }
 
     pub fn model(&self, id: ModelId) -> &ModelMeta {
-        &self.models[id.0]
+        &self.models[self.positions[&id]]
     }
 
     pub fn by_name(&self, name: &str) -> Result<&ModelMeta, Error> {
@@ -342,7 +438,7 @@ impl Meta {
 
     /// Limits a relation to the related rows `filter` matches.
     pub(crate) fn filter_relation(&mut self, model: ModelId, name: &str, filter: Expr) -> Result<(), Error> {
-        let m = &mut self.models[model.0];
+        let m = &mut self.models[self.positions[&model]];
         let relation = m
             .relations
             .iter_mut()
@@ -357,6 +453,28 @@ impl Meta {
 
     pub fn models(&self) -> impl Iterator<Item = &ModelMeta> {
         self.models.iter()
+    }
+
+    /// The GraphQL names of the embedded types.
+    pub(crate) fn embedded_names(&self) -> impl Iterator<Item = &str> {
+        let objects = self.embedded.iter().flat_map(|e| e.type_names());
+        let enums = self.enums.iter().filter(|e| !e.stored.is_empty()).map(|e| e.name.as_str());
+        objects.chain(enums)
+    }
+
+    /// Splits the fields a path leads through from `model` on: the relations
+    /// it follows, and the column after them with its way into that column.
+    pub(crate) fn split_path<'s>(&self, model: ModelId, steps: &'s [usize]) -> (Vec<&RelationMeta>, &'s [usize]) {
+        let mut model = model;
+        let mut relations = Vec::new();
+        for step in steps {
+            let Some(relation) = self.model(model).relation_by_index(*step) else { break };
+            model = relation.target;
+            relations.push(relation);
+        }
+
+        let column = &steps[relations.len()..];
+        (relations, column)
     }
 }
 

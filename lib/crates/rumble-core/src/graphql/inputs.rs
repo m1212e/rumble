@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use async_graphql::dynamic::{Enum, InputObject, InputValue, TypeRef};
 use toasty_core::schema::app::ModelId;
 
+use super::embedded::embedded_types;
 use super::{Names, SchemaConfig, SearchColumns};
 use crate::Error;
-use crate::meta::{ColumnMeta, Meta, ModelMeta, ScalarKind};
+use crate::meta::{ColumnMeta, EmbeddedShape, Meta, ModelMeta, ScalarKind};
 
 /// The searchable columns per model, for the models that have search.
 pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashMap<ModelId, Vec<usize>>, Error> {
@@ -94,8 +95,23 @@ fn scalar_filter_name(meta: &Meta, kind: ScalarKind, list: bool) -> String {
     format!("{}{array}WhereInputArgument", meta.type_name(kind))
 }
 
+/// The filters of columns: built-in scalars always get one, other column types
+/// when used.
+pub(super) fn column_filters(meta: &Meta, config: &SchemaConfig) -> Vec<InputObject> {
+    let mut filters: Vec<(ScalarKind, bool)> = ScalarKind::BUILT_IN.iter().map(|k| (*k, false)).collect();
+    let embedded = embedded_types(meta, config).into_iter().flat_map(|i| meta.embedded[i].filterable());
+    let columns = config.objects.iter().flat_map(|object| &meta.model(object.model).columns);
+    for c in columns.chain(embedded) {
+        if !matches!(c.kind, ScalarKind::Embedded(_)) && !filters.contains(&(c.kind, c.list)) {
+            filters.push((c.kind, c.list));
+        }
+    }
+
+    filters.into_iter().map(|(kind, list)| scalar_filter(meta, kind, list)).collect()
+}
+
 /// The input object filtering one scalar (or array) column.
-pub(super) fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
+fn scalar_filter(meta: &Meta, kind: ScalarKind, list: bool) -> InputObject {
     let name = scalar_filter_name(meta, kind, list);
     let t = meta.type_name(kind);
     let (value, values) = if list {
@@ -156,10 +172,8 @@ pub(super) fn list_inputs(target: &str, many: bool, search: bool) -> Vec<InputVa
 
 pub(super) fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> InputObject {
     let name = where_name(type_name);
-    let mut o = InputObject::new(&name);
-    for c in &m.columns {
-        o = o.field(InputValue::new(c.name.clone(), TypeRef::named(scalar_filter_name(meta, c.kind, c.list))));
-    }
+    let mut o =
+        m.columns.iter().filter_map(|c| filter_field(meta, c)).fold(InputObject::new(&name), InputObject::field);
 
     for r in m.relations.iter().filter(|r| !r.name.starts_with("__")) {
         if let Some(t) = names.ty(r.target) {
@@ -172,11 +186,31 @@ pub(super) fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: 
         .field(InputValue::new("NOT", TypeRef::named(&name)))
 }
 
-pub(super) fn order_input(m: &ModelMeta, type_name: &str) -> InputObject {
-    let mut o = InputObject::new(order_name(type_name));
-    for c in &m.columns {
-        o = o.field(InputValue::new(c.name.clone(), TypeRef::named("SortingParameter")));
-    }
+/// The field that filters by a column. Lists of structs have none.
+pub(super) fn filter_field(meta: &Meta, c: &ColumnMeta) -> Option<InputValue> {
+    let embedded_list = c.list && matches!(c.kind, ScalarKind::Embedded(_));
+    let filter = || TypeRef::named(scalar_filter_name(meta, c.kind, c.list));
+    (!embedded_list).then(|| InputValue::new(c.name.clone(), filter()))
+}
 
-    o
+pub(super) fn order_input(meta: &Meta, m: &ModelMeta, type_name: &str) -> InputObject {
+    m.columns
+        .iter()
+        .filter_map(|c| order_field(meta, c))
+        .fold(InputObject::new(order_name(type_name)), InputObject::field)
+}
+
+/// The field that sorts by a column, or by the fields of an embedded struct.
+/// Enums with data and lists of structs have none.
+pub(super) fn order_field(meta: &Meta, c: &ColumnMeta) -> Option<InputValue> {
+    let ty = match c.kind {
+        ScalarKind::Embedded(_) if c.list => return None,
+        ScalarKind::Embedded(i) => match &meta.embedded[i].shape {
+            EmbeddedShape::Struct(_) => order_name(&meta.embedded[i].name),
+            EmbeddedShape::Enum { .. } => return None,
+        },
+        _ => "SortingParameter".into(),
+    };
+
+    Some(InputValue::new(c.name.clone(), TypeRef::named(ty)))
 }

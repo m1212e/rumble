@@ -14,7 +14,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value as Json;
-use toasty_core::schema::mapping;
 use toasty_core::stmt::{Type, Value};
 use tracing::Instrument;
 
@@ -68,10 +67,9 @@ impl Feed {
                 let keys = m
                     .primary_key
                     .iter()
-                    .filter_map(|i| match &schema.mapping_for(m.id).fields[*i] {
-                        mapping::Field::Primitive(p) => Some(schema.db.column(p.column).name.clone()),
-                        _ => None,
-                    })
+                    // one column, also when it is a newtype or an enum
+                    .filter_map(|i| schema.mapping_for(m.id).fields[*i].columns().next())
+                    .map(|(column, _)| schema.db.column(column).name.clone())
                     .collect();
 
                 let (in_schema, table) = split_table_name(&schema.table_for(m.id).name);

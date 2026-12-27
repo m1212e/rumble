@@ -384,8 +384,12 @@ impl Compiled {
 
 /// OR-merges grants: a row is readable if any grant covers it; a column of a
 /// row is readable if a grant covering the row exposes it.
-fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Error> {
+fn merge(meta: &Meta, model: ModelId, mut grants: Vec<Grant>) -> Result<Resolved, Error> {
     let m = meta.model(model);
+    for grant in &mut grants {
+        grant.filter = grant.filter.take().map(|f| filter::by_column(meta, model, f));
+    }
+
     let filter = if grants.iter().any(|g| g.filter.is_none()) {
         filter::always()
     } else {

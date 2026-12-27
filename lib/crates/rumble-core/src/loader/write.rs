@@ -377,7 +377,7 @@ impl Session {
         row.iter()
             .map(|(name, value)| {
                 let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
-                Ok((c.index, Expr::Value(c.from_json(value)?)))
+                Ok((c.index, Expr::Value(c.from_json(self.meta(), value)?)))
             })
             .collect()
     }
@@ -403,6 +403,11 @@ fn not_allowed_to_set(column: &str, m: &ModelMeta) -> Error {
 /// A new row of `m`: what the host fills in, then what the caller sets.
 fn new_record(m: &ModelMeta, ability: &Resolved, defaults: Assignments, row: Assignments) -> Result<Expr, Error> {
     let mut fields = vec![Expr::Default; m.field_count];
+    // Toasty has no default for these
+    for c in m.columns.iter().filter(|c| c.nullable && c.is_embedded()) {
+        fields[c.index] = Expr::Value(Value::Null);
+    }
+
     for (index, value) in defaults {
         fields[index] = value;
     }
@@ -414,6 +419,10 @@ fn new_record(m: &ModelMeta, ability: &Resolved, defaults: Assignments, row: Ass
         }
 
         fields[index] = value;
+    }
+
+    if let Some(c) = m.columns.iter().find(|c| c.is_embedded() && matches!(fields[c.index], Expr::Default)) {
+        return Err(Error::bad_request(format!("`{}` of a new `{}` is missing", c.name, m.name)));
     }
 
     Ok(Expr::record_from_vec(fields))

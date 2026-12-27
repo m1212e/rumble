@@ -444,6 +444,21 @@ r.abilities::<Post>().allow("update").when(|me: &Me| me.user_id.map(|id| Post::f
 r.abilities::<Post>().filter("read").keep(|me: &Me, post| me.may_see(&post.title));
 ```
 
+Embedded types (`#[derive(toasty::Embed)]`) come along with their model:
+
+- A struct is an object, and clients filter and sort by its fields:
+  `where: { address: { city: { eq: "Bonn" } } }`.
+- A newtype (`struct Email(String)`) is the value it wraps, also as a key.
+- An enum without data is a GraphQL enum.
+- An enum with data is an object with `variant` and a field per variant that
+  has data: `contact { variant mail { address } }`. Clients filter it by
+  `variant` only, and can't sort by it.
+- A `#[document]` field reads like a struct. A list of structs has no filter.
+
+Name such a field for `columns` with `rumble::column`:
+`.columns(|u| (u.id(), rumble::column(u.address())))`. An update through
+`r.guarded` replaces an embedded struct as a whole.
+
 `r.guarded` reads and writes through the caller's abilities.
 `find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
 `NOT_FOUND` instead of answering nothing. `update_one` and `delete_one` return
@@ -491,8 +506,8 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Part                  | Engine (`lib/crates/rumble-core/src`)                                  | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
 | --------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
 | Setup and options     | `builder.rs`, `engine.rs`                                              | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
-| Models                | `catalog.rs`, `meta.rs`                                                | Toasty models                            | `catalog.ts` (from Drizzle)             |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `where_input.rs`                          | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| Models                | `catalog.rs`, `meta.rs`, `meta/embedded.rs`                            | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities.rs`, `filter.rs`, `filter/`, `where_input.rs`               | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                     | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
 | Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx.rs`       | `guarded.rs`, `resolve.rs`               | `tools.ts` (transactions)               |
 | Transports            | `http/`, `rest/`, `mcp/`, `ws.rs`, `webhook.rs`, `ui.rs`               | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
@@ -513,5 +528,8 @@ The engine works around these until they are fixed upstream:
 - Text array parameters are typed by their element.
 - Deleting a row deletes its has-many rows too, and never ends when a table has
   a relation to itself: for Drizzle schemas `loader/write.rs` writes the `DELETE`.
+- Null checks in optional embedded values, paths to the variant of an enum with
+  data and `a AND b IS NULL` without parentheses: `filter.rs` compares the
+  columns behind embedded values instead.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

@@ -53,7 +53,9 @@ impl Watch {
 
         for child in field.selection_set() {
             if let Some(relation) = m.relation(child.name()) {
-                let by_key = relation.target_fields == meta.model(relation.target).primary_key;
+                let key = &meta.model(relation.target).primary_key;
+                let joined = &relation.target_fields;
+                let by_key = joined.len() == key.len() && key.iter().all(|field| joined.contains(field));
                 if !by_key || relation.filter.is_some() {
                     self.joinable.insert(meta.model(relation.target).name.clone());
                 }

@@ -550,7 +550,7 @@ async fn array_filters() {
 async fn ids_are_strings_and_reject_what_is_not_a_key() {
     let r = things("types_ids").await;
     assert_eq!(run(&r, r#"{ thing(id: "2") { id name } }"#).await["thing"], json!({ "id": "2", "name": "second" }));
-    assert_eq!(errors(&r, r#"{ thing(id: "two") { id } }"#).await, [r#"expected a value of type I32, got "two""#]);
+    assert_eq!(errors(&r, r#"{ thing(id: "two") { id } }"#).await, ["`two` is not a valid id"]);
     assert_eq!(errors(&r, r#"{ things(where: { id: { eq: "x" } }) { id } }"#).await, ["`x` is not a valid id"]);
     assert_eq!(errors(&r, r#"{ thing(id: "9") { id } }"#).await, ["thing not found"]);
 }
@@ -600,7 +600,7 @@ const BLOG: &str = r#"{"models":[
    {"name":"id","type":"string","primaryKey":true},
    {"name":"userId","column":"user_id","type":"string","nullable":true},
    {"name":"bio","type":"string","nullable":true},
-   {"name":"user","belongsTo":{"target":"users","key":"userId","references":"id"}}]},
+   {"name":"user","belongsTo":{"target":"users","key":["userId"],"references":["id"]}}]},
  {"name":"posts","table":"posts","fields":[
    {"name":"id","type":"string","primaryKey":true},
    {"name":"title","type":"string"},
@@ -611,7 +611,7 @@ const BLOG: &str = r#"{"models":[
    {"name":"rating","type":"f64","nullable":true},
    {"name":"labels","type":"string[]"},
    {"name":"rank","type":"i32"},
-   {"name":"author","belongsTo":{"target":"users","key":"ownerId","references":"id"}},
+   {"name":"author","belongsTo":{"target":"users","key":["ownerId"],"references":["id"]}},
    {"name":"comments","hasMany":{"target":"comments","pair":"post"}}]},
  {"name":"comments","table":"comments","fields":[
    {"name":"id","type":"string","primaryKey":true},
@@ -619,8 +619,8 @@ const BLOG: &str = r#"{"models":[
    {"name":"authorId","column":"author_id","type":"string","nullable":true},
    {"name":"text","type":"string"},
    {"name":"rank","type":"i32"},
-   {"name":"post","belongsTo":{"target":"posts","key":"postId","references":"id"}},
-   {"name":"author","belongsTo":{"target":"users","key":"authorId","references":"id"}}]}
+   {"name":"post","belongsTo":{"target":"posts","key":["postId"],"references":["id"]}},
+   {"name":"author","belongsTo":{"target":"users","key":["authorId"],"references":["id"]}}]}
 ]}"#;
 
 const MODELS: [(&str, &str); 4] =
@@ -2139,13 +2139,25 @@ async fn the_planner_writes_expressions_as_sql() {
 
     assert_eq!(
         cant(sql_of(&r, "posts", Expr::in_list(title(), Expr::list([title()]))).await),
-        "an IN list of expressions"
+        "IN with something else than a list of values"
     );
 
-    assert_eq!(cant(sql_of(&r, "posts", Expr::in_list(title(), title())).await), "IN with a non-list");
+    assert_eq!(
+        cant(sql_of(&r, "posts", Expr::in_list(title(), title())).await),
+        "IN with something else than a list of values"
+    );
 
-    let record = V::Record(toasty_core::stmt::ValueRecord::from_vec(vec![V::from("a")]));
-    assert_eq!(cant(sql_of(&r, "posts", Expr::in_list(title(), V::List(vec![record]))).await), "IN with records");
+    // a record of one field is a newtype around the value
+    let record = |values: &[&str]| {
+        let values = values.iter().map(|v| V::from(*v)).collect();
+        V::List(vec![V::Record(toasty_core::stmt::ValueRecord::from_vec(values))])
+    };
+
+    let (sql, params) = ok(sql_of(&r, "posts", Expr::in_list(title(), record(&["a"]))).await);
+    assert_eq!((sql.as_str(), params), (r#"(t."title" IN ($1))"#, vec!["Text String(\"a\")".to_string()]));
+
+    let two = cant(sql_of(&r, "posts", Expr::in_list(title(), record(&["a", "b"]))).await);
+    assert_eq!(two, "a value of several columns");
 
     // LIKE with an escape character, quoted
     let like = |escape| {
@@ -3170,7 +3182,7 @@ async fn a_search_looks_at_the_columns_it_names() {
      {"name":"authors","table":"authors","fields":[{"name":"id","type":"string","primaryKey":true}]},
      {"name":"notes","table":"notes","fields":[
        {"name":"id","type":"string","primaryKey":true},
-       {"name":"author","belongsTo":{"target":"authors","key":"authorId","references":"id"}},
+       {"name":"author","belongsTo":{"target":"authors","key":["authorId"],"references":["id"]}},
        {"name":"body","type":"string"},
        {"name":"authorId","column":"author_id","type":"string","nullable":true}]}
     ]}"#;
@@ -3209,7 +3221,7 @@ async fn relations_join_integers_of_different_widths() {
        {"name":"orders","hasMany":{"target":"orders","pair":"customer"}}]},
      {"name":"orders","table":"orders","fields":[
        {"name":"id","type":"i32","primaryKey":true},
-       {"name":"customer","belongsTo":{"target":"customers","key":"customerId","references":"id"}},
+       {"name":"customer","belongsTo":{"target":"customers","key":["customerId"],"references":["id"]}},
        {"name":"note","type":"string"},
        {"name":"customerId","column":"customer_id","type":"i32"}]}
     ]}"#;
@@ -3265,14 +3277,14 @@ fn catalogs_refuse_what_they_cannot_build() {
 
     assert_eq!(
         build(&model(
-            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"zz","key":"id","references":"id"}}"#
+            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"zz","key":["id"],"references":["id"]}}"#
         )),
         "unknown model `zz`"
     );
 
     assert_eq!(
         build(&model(
-            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"a","key":"nope","references":"id"}}"#
+            r#"{"name":"id","type":"i32","primaryKey":true},{"name":"b","belongsTo":{"target":"a","key":["nope"],"references":["id"]}}"#
         )),
         "unknown field `nope` on model 0"
     );
@@ -3308,7 +3320,7 @@ async fn catalog_types_schemas_and_enums() {
       {"name":"levels","type":"shop.level[]","enum":{"name":"Level","values":["low","high"]}},
       {"name":"net","type":"cidr","nullable":true},
       {"name":"parentId","column":"parent_id","type":"i64","nullable":true},
-      {"name":"parent","belongsTo":{"target":"items","key":"parentId","references":"id"}},
+      {"name":"parent","belongsTo":{"target":"items","key":["parentId"],"references":["id"]}},
       {"name":"children","hasMany":{"target":"items","pair":"parent"}}
     ]}]}"#;
 
@@ -3317,7 +3329,11 @@ async fn catalog_types_schemas_and_enums() {
     let m = b.meta().model(items).clone();
     assert_eq!(
         b.meta().enums,
-        [rumble_core::meta::EnumMeta { name: "Level".into(), values: vec!["low".into(), "high".into()] }]
+        [rumble_core::meta::EnumMeta {
+            name: "Level".into(),
+            values: vec!["low".into(), "high".into()],
+            stored: vec![]
+        }]
     );
 
     assert_eq!(m.column("level").unwrap().kind, m.column("levels").unwrap().kind, "one enum, registered once");
