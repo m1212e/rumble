@@ -173,9 +173,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Toggle<T> {
 }
 
 /// Protects the API from expensive or abusive requests; `null` lifts a
-/// limit. The defaults suit production, as graphql-armor's: depth 6
+/// limit. The defaults suit production, like graphql-armor's: depth 6
 /// (counting every field), complexity 5000, 50 directives, 15 aliases,
-/// 1000 tokens, no introspection and no "did you mean" hints. API docs mode
+/// 16 KiB per document, no introspection and no "did you mean" hints. API docs mode
 /// lifts these; the request limits (body size, timeout, WebSocket
 /// initialisation) always apply.
 #[derive(Deserialize, Serialize, Tsify)]
@@ -198,9 +198,10 @@ pub struct Limits {
     #[tsify(optional, type = "number | null")]
     pub max_aliases: Option<usize>,
 
-    /// Most tokens in one document, checked before it is parsed.
+    /// Longest document in bytes, checked before it is parsed. Variables don't
+    /// count, so long texts belong there. Default 16 KiB.
     #[tsify(optional, type = "number | null")]
-    pub max_tokens: Option<usize>,
+    pub max_document_bytes: Option<usize>,
 
     /// Largest request body (and WebSocket message) in bytes; larger ones
     /// get 413. Default 1 MiB.
@@ -228,7 +229,7 @@ impl Default for Limits {
             max_complexity: limits.max_complexity,
             max_directives: limits.max_directives,
             max_aliases: limits.max_aliases,
-            max_tokens: limits.max_tokens,
+            max_document_bytes: limits.max_document_bytes,
             max_body_bytes: limits.max_body_bytes,
             query_timeout_ms: limits.query_timeout.map(ms),
             connection_init_timeout_ms: limits.connection_init_timeout.map(ms),
@@ -243,7 +244,7 @@ impl From<Limits> for rumble_core::Limits {
             max_complexity: limits.max_complexity,
             max_directives: limits.max_directives,
             max_aliases: limits.max_aliases,
-            max_tokens: limits.max_tokens,
+            max_document_bytes: limits.max_document_bytes,
             max_body_bytes: limits.max_body_bytes,
             query_timeout: limits.query_timeout_ms.map(Duration::from_millis),
             connection_init_timeout: limits.connection_init_timeout_ms.map(Duration::from_millis),
@@ -331,7 +332,7 @@ mod tests {
     fn what_is_left_out_is_the_engines_default() {
         let limits = options(json!({ "limits": { "maxDepth": 3, "maxAliases": null } })).limits.unwrap();
         let limits = rumble_core::Limits::from(limits);
-        assert_eq!((limits.max_depth, limits.max_aliases, limits.max_tokens), (Some(3), None, Some(1000)));
+        assert_eq!((limits.max_depth, limits.max_aliases, limits.max_document_bytes), (Some(3), None, Some(16 * 1024)));
         assert_eq!(limits.query_timeout, Some(Duration::from_secs(30)));
 
         let rest = options(json!({ "rest": { "relationDepth": 1 } })).rest.and_then(Toggle::options).unwrap();

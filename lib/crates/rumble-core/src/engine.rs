@@ -12,9 +12,8 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, Stream, StreamExt};
 use tracing::Instrument;
 
-use crate::guard::tokens;
 use crate::pubsub::{Change, ChangeKind};
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
 use crate::telemetry::Parent;
 use crate::{
@@ -127,27 +126,27 @@ impl Engine {
 
     /// Starts a request for the caller described by `ctx`.
     pub fn session(&self, ctx: Ctx) -> Arc<Session> {
-        self.session_via(ctx, "direct")
+        self.session_via(ctx, Transport::Direct)
     }
 
     /// Starts a request that arrived through `transport` (reported as
     /// `rumble.transport` in traces).
-    pub fn session_via(&self, ctx: Ctx, transport: &'static str) -> Arc<Session> {
+    pub fn session_via(&self, ctx: Ctx, transport: Transport) -> Arc<Session> {
         Arc::new(Session::new(self.shared.clone(), ctx, transport, None))
     }
 
     /// A session whose query subscriptions build the context again with `refresh`
     /// before each run, so they follow the caller's current rights (a
     /// revoked token ends them). Subscriptions get one on every transport.
-    pub fn session_refreshing(&self, ctx: Ctx, transport: &'static str, refresh: Refresh) -> Arc<Session> {
+    pub fn session_refreshing(&self, ctx: Ctx, transport: Transport, refresh: Refresh) -> Arc<Session> {
         Arc::new(Session::new(self.shared.clone(), ctx, transport, Some(refresh)))
     }
 
     /// Which operation a request runs. The request keeps the parsed document,
     /// so the schema does not parse it again. `None` for a document the schema
-    /// will refuse, one with too many tokens included.
+    /// will refuse, one that is too long included.
     pub(crate) fn operation(&self, request: &mut Request) -> Option<Operation> {
-        if self.shared.limits.max_tokens.is_some_and(|max| tokens(&request.query, max) > max) {
+        if self.shared.limits.max_document_bytes.is_some_and(|max| request.query.len() > max) {
             return None;
         }
 

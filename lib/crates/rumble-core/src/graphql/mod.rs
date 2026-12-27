@@ -259,5 +259,8 @@ fn apply_limits(mut builder: SchemaBuilder, limits: &Limits) -> SchemaBuilder {
         builder = builder.disable_introspection().disable_suggestions();
     }
 
-    builder.extension(crate::guard::Guard { max_tokens: limits.max_tokens, max_aliases: limits.max_aliases })
+    builder.extension(crate::guard::Guard {
+        max_document_bytes: limits.max_document_bytes,
+        max_aliases: limits.max_aliases,
+    })
 }

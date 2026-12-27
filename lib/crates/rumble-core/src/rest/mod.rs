@@ -32,7 +32,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::error::INTERNAL_SERVER_ERROR;
 use crate::http::url::{path, query_params, segments};
 use crate::http::{HttpRequest, HttpResponse, error_code};
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::webhook::WebhookConfig;
 use crate::{Engine, ErrorCode, ui};
 
@@ -184,7 +184,7 @@ impl Engine {
         let query = route.operation(view, &variables);
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
         let gql = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
-        let response = self.execute(self.session_via(ctx, "rest"), gql).await;
+        let response = self.execute(self.session_via(ctx, Transport::Rest), gql).await;
         if !response.errors.is_empty() {
             return Ok(HttpResponse::json(status_of(&response.errors), &json!({ "errors": response.errors })));
         }

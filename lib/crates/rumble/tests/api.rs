@@ -973,7 +973,7 @@ fn limits_for_development_lift_document_limits_only() {
     let dev = rumble::Limits::development();
     let prod = rumble::Limits::default();
     assert_eq!(
-        (dev.max_depth, dev.max_complexity, dev.max_directives, dev.max_aliases, dev.max_tokens),
+        (dev.max_depth, dev.max_complexity, dev.max_directives, dev.max_aliases, dev.max_document_bytes),
         (None, None, None, None, None)
     );
 
@@ -1033,10 +1033,14 @@ async fn custom_fields_returning_rows_read_them_through_abilities() {
 // --------------------------------------------------------------- limits
 
 #[tokio::test(flavor = "multi_thread")]
-async fn document_limits_count_aliases_tokens_and_depth() {
+async fn document_limits_count_aliases_length_and_depth() {
     let url = database("guard");
-    let limits =
-        rumble::Limits { max_aliases: Some(2), max_tokens: Some(60), max_depth: Some(3), ..Default::default() };
+    let limits = rumble::Limits {
+        max_aliases: Some(2),
+        max_document_bytes: Some(150),
+        max_depth: Some(3),
+        ..Default::default()
+    };
 
     let b = setup!(&url).limits(limits).connect().await.unwrap();
     b.abilities::<User>().allow("read");
@@ -1065,7 +1069,7 @@ async fn document_limits_count_aliases_tokens_and_depth() {
     assert_eq!(errors(two).await, Vec::<String>::new());
 
     let long = "{ users { id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name id name } }";
-    assert_eq!(errors(long).await, ["the document has more than 60 tokens"]);
+    assert_eq!(errors(long).await, ["the document is longer than 150 bytes"]);
 
     let deep = errors("{ users { posts { owner { id } } } }").await;
     assert_eq!(deep.len(), 1, "{deep:?}");

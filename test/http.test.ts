@@ -296,7 +296,7 @@ describe("secure defaults", () => {
   const sizes = (r: Awaited<ReturnType<typeof instance>>["r"], query: string) =>
     r.execute({ query }, {});
 
-  test("documents with too many aliases or tokens are refused, without hints", async () => {
+  test("documents with too many aliases or bytes are refused, without hints", async () => {
     const { r } = await instance({ apiDocs: false });
     const aliases = Array.from(
       { length: 16 },
@@ -306,8 +306,8 @@ describe("secure defaults", () => {
     const many = await sizes(r, `{ ${aliases.join(" ")} }`);
     expect(many.errors?.[0]?.message).toContain("more than 15 aliases");
 
-    const long = await sizes(r, `{ users { ${"id ".repeat(1000)} } }`);
-    expect(long.errors?.[0]?.message).toContain("more than 1000 tokens");
+    const long = await sizes(r, `{ users { ${"id ".repeat(6000)} } }`);
+    expect(long.errors?.[0]?.message).toContain("longer than 16384 bytes");
 
     // no "did you mean" in production: the schema stays private
     const typo = await sizes(r, "{ usrs { id } }");

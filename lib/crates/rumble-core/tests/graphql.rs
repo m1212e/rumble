@@ -1231,7 +1231,7 @@ async fn ai_callers_share_query_subscription_runs() {
 
     let rumble = b.finish().unwrap();
     let query = r#"subscription { posts(orderBy: {id: asc}) { id title } }"#;
-    let member = || rumble.execute_stream(rumble.session_via(Arc::new(()), "mcp"), query);
+    let member = || rumble.execute_stream(rumble.session_via(Arc::new(()), rumble_core::Transport::Mcp), query);
 
     async fn next(
         s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,

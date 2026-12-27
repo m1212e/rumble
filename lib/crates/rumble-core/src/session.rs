@@ -15,6 +15,47 @@ use crate::shared::Shared;
 /// subscriptions that outlast it (see [`crate::Engine::session_refreshing`]).
 pub type Refresh = Arc<dyn Fn() -> crate::BoxFuture<Result<Ctx, Error>> + Send + Sync>;
 
+/// The way a request came in. All of them run the same GraphQL schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// The host's own code, without a request.
+    Direct,
+
+    /// GraphQL over HTTP.
+    GraphQl,
+
+    Rest,
+
+    /// An AI agent: what is hidden from AI is not shown.
+    Mcp,
+
+    WebSocket,
+
+    /// Server-sent events.
+    Sse,
+
+    Webhook,
+
+    /// The common run of equal query subscriptions.
+    Shared,
+}
+
+impl Transport {
+    /// Its name in traces (`rumble.transport`).
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::GraphQl => "graphql",
+            Self::Rest => "rest",
+            Self::Mcp => "mcp",
+            Self::WebSocket => "websocket",
+            Self::Sse => "sse",
+            Self::Webhook => "webhook",
+            Self::Shared => "shared",
+        }
+    }
+}
+
 /// One request against the engine. Host resolvers receive it to read and
 /// write through the caller's abilities.
 pub struct Session {
@@ -24,8 +65,7 @@ pub struct Session {
     refresh: Option<Refresh>,
     pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
 
-    /// How the request arrived (`graphql`, `rest`, `websocket`, ...), for tracing.
-    pub(crate) transport: &'static str,
+    pub(crate) transport: Transport,
 
     /// What the request's results depend on, to share query subscription reads.
     touched: std::sync::Mutex<Touched>,
@@ -46,7 +86,7 @@ pub(crate) struct Touched {
 }
 
 impl Session {
-    pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: &'static str, refresh: Option<Refresh>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: Transport, refresh: Option<Refresh>) -> Self {
         let abilities = Self::abilities_for(&shared, &ctx, transport);
 
         Self {
@@ -98,8 +138,8 @@ impl Session {
         }
     }
 
-    fn abilities_for(shared: &Arc<Shared>, ctx: &Ctx, transport: &str) -> Arc<RequestAbilities> {
-        let ai = transport == "mcp" || shared.ai_detect.as_ref().is_some_and(|f| f(ctx));
+    fn abilities_for(shared: &Arc<Shared>, ctx: &Ctx, transport: Transport) -> Arc<RequestAbilities> {
+        let ai = transport == Transport::Mcp || shared.ai_detect.as_ref().is_some_and(|f| f(ctx));
         Arc::new(RequestAbilities::new(shared.abilities.clone(), ai))
     }
 

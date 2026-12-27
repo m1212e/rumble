@@ -51,7 +51,7 @@ use self::protocol::{
 use crate::http::url::path;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::rest::{Route, View};
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::{Ctx, Engine, telemetry};
 
 pub use self::oauth::McpOAuth;
@@ -374,7 +374,7 @@ impl Engine {
     ) -> (Json, Vec<ServerError>) {
         let query = route.operation(self.ai_view(config), &args);
         let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
-        let response = self.execute(self.session_via(ctx, "mcp"), request).await;
+        let response = self.execute(self.session_via(ctx, Transport::Mcp), request).await;
         let mut data = response.data.into_json().unwrap_or(Json::Null);
         let value = data.get_mut(&route.field).map(Json::take).unwrap_or(Json::Null);
         (value, response.errors)

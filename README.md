@@ -328,8 +328,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   and the operation span keeps the real message, so log lines and traces
   find each other. In Rust, internal errors are `tracing` error events, and
   `on_error` runs inside the operation span (`tracing::Span::current()`).
-- **Secure by default:** document limits as graphql-armor's (depth 6,
-  complexity 5000, 50 directives, 15 aliases, 1000 tokens, no introspection
+- **Secure by default:** document limits like graphql-armor's (depth 6,
+  complexity 5000, 50 directives, 15 aliases, 16 KiB per document, no introspection
   and no "did you mean" hints; `apiDocs` lifts them), request bodies and
   WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
   504 over REST), POSTs only as JSON (a cross-site form can't run a

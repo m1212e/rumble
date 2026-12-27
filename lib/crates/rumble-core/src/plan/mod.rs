@@ -33,7 +33,7 @@ use self::level::Level;
 use crate::abilities::Mask;
 use crate::loader::{ListArgs, Stretch};
 use crate::meta::RelationMeta;
-use crate::session::Session;
+use crate::session::{Session, Transport};
 use crate::{Error, filter};
 
 /// Why a selection was not read with one statement.
@@ -172,8 +172,8 @@ impl Session {
         // one round trip (see `batch`)
         let text = match &self.tx {
             None => {
-                let window =
-                    (self.transport == "shared").then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
+                let window = (self.transport == Transport::Shared)
+                    .then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
 
                 self.shared.batcher.read(&self.shared.db, sql, params, window).await?
             }

@@ -23,7 +23,7 @@ use self::compression::compress;
 use self::url::query_params;
 use crate::error::INTERNAL_SERVER_ERROR;
 use crate::rest::Incoming;
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::{Ctx, Engine, Error, ErrorCode, Session, ui};
 
 pub use self::cors::Cors;
@@ -262,10 +262,10 @@ impl Engine {
         };
 
         if subscription {
-            return self.sse(self.session_refreshing(ctx, "sse", context), gql);
+            return self.sse(self.session_refreshing(ctx, Transport::Sse, context), gql);
         }
 
-        let response = self.execute(self.session_via(ctx, "graphql"), gql).await;
+        let response = self.execute(self.session_via(ctx, Transport::GraphQl), gql).await;
         graphql_response(request, &response)
     }
 

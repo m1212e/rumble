@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::never_ran;
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::{BoxFuture, Ctx, Engine, Error};
 
 /// The `Sec-WebSocket-Protocol` this module speaks.
@@ -276,7 +276,7 @@ where
 
         let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
         let refresh: Refresh = Arc::new(move || Box::pin(context(params.clone())));
-        let session = self.engine.session_refreshing(ctx, "websocket", refresh);
+        let session = self.engine.session_refreshing(ctx, Transport::WebSocket, refresh);
         let results = self.engine.execute_stream(session, request);
 
         let (result_id, done) = (id.clone(), Event::Done(id.clone()));

@@ -196,9 +196,9 @@ impl Default for ErrorConfig {
 }
 
 /// Protects the API from expensive or abusive requests; `None` lifts a
-/// limit. The defaults suit production, as graphql-armor's: depth 6
+/// limit. The defaults suit production, like graphql-armor's: depth 6
 /// (counting every field), complexity 5000, 50 directives, 15 aliases,
-/// 1000 tokens, no introspection and no "did you mean" hints.
+/// 16 KiB per document, no introspection and no "did you mean" hints.
 /// [`crate::Builder::disclose_api`] lifts these; the request limits (body
 /// size, timeout, WebSocket initialisation) always apply.
 #[derive(Clone, Debug)]
@@ -216,8 +216,9 @@ pub struct Limits {
     /// expensive field many times over.
     pub max_aliases: Option<usize>,
 
-    /// Most tokens in one document, checked before it is parsed.
-    pub max_tokens: Option<usize>,
+    /// Longest document in bytes, checked before it is parsed. Variables don't
+    /// count, so long texts belong there. Default 16 KiB.
+    pub max_document_bytes: Option<usize>,
 
     /// Largest request body (and WebSocket message) in bytes; larger ones
     /// get 413. Default 1 MiB.
@@ -243,7 +244,7 @@ impl Default for Limits {
             max_complexity: Some(5000),
             max_directives: Some(50),
             max_aliases: Some(15),
-            max_tokens: Some(1000),
+            max_document_bytes: Some(16 * 1024),
             max_body_bytes: Some(1024 * 1024),
             query_timeout: Some(Duration::from_secs(30)),
             connection_init_timeout: Some(Duration::from_secs(3)),
@@ -266,7 +267,7 @@ impl Limits {
             max_complexity: None,
             max_directives: None,
             max_aliases: None,
-            max_tokens: None,
+            max_document_bytes: None,
             introspection: true,
             ..self
         }

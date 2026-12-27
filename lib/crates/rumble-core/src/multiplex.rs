@@ -21,7 +21,7 @@ use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
 use crate::graphql::server_error;
-use crate::session::Session;
+use crate::session::{Session, Transport};
 use crate::telemetry::{self, Parent};
 use crate::{Engine, clone_response};
 
@@ -281,7 +281,7 @@ impl Engine {
         // the group's own session: the same context and abilities, but no
         // refresh, so one member's revoked context can't end the others
         // an AI member (over MCP, say) shares runs with AI callers only
-        let session = Session::new(self.shared.clone(), member.ctx(), "shared", None).with_ai(member.is_ai());
+        let session = Session::new(self.shared.clone(), member.ctx(), Transport::Shared, None).with_ai(member.is_ai());
         let session = Arc::new(session);
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began

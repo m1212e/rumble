@@ -121,7 +121,7 @@ pub(crate) fn operation_span(
                 $name,
                 otel.status_code = Empty,
                 otel.status_message = Empty,
-                rumble.transport = session.transport,
+                rumble.transport = session.transport.name(),
                 rumble.instance = session.shared.instance.as_str(),
                 graphql.operation.name = Empty,
                 graphql.operation.type = Empty,

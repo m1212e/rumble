@@ -17,7 +17,7 @@ use super::protocol::{Call, Fail, to_json};
 use crate::http::url::decode;
 use crate::http::{HttpResponse, error_code};
 use crate::rest::{Route, named};
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::{Ctx, Engine};
 
 /// Resources one `subscriptions/listen` request may follow.
@@ -143,7 +143,7 @@ impl Engine {
         let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
 
         // the first result is the row as it is now: only later ones are updates
-        let session = self.session_refreshing(ctx.clone(), "mcp", context.clone());
+        let session = self.session_refreshing(ctx.clone(), Transport::Mcp, context.clone());
         let results = self.execute_stream(session, request).skip(1);
         let notification = move |response: Response| {
             let notification = ResourceUpdatedNotification::new(updated.clone());

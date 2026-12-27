@@ -30,7 +30,7 @@ use tracing::Instrument;
 use crate::http::HttpResponse;
 use crate::http::url::host;
 use crate::rest::Incoming;
-use crate::session::Refresh;
+use crate::session::{Refresh, Transport};
 use crate::{BoxFuture, Ctx, Engine, Error, RestConfig, telemetry};
 
 /// See [`WebhookConfig::max_active`].
@@ -300,7 +300,7 @@ impl Engine {
         let (abort, registration) = AbortHandle::new_pair();
         self.webhooks.add(id, Hook { url: url.clone(), field, generation, abort }, config.max_active)?;
 
-        let events = self.execute_stream(self.session_refreshing(ctx, "webhook", context), request);
+        let events = self.execute_stream(self.session_refreshing(ctx, Transport::Webhook, context), request);
 
         let lifetime = match config.max_lifetime {
             Some(lifetime) => self.shared.runtime.sleep(lifetime),
