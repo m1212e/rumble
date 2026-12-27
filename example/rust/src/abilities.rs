@@ -10,7 +10,7 @@ use crate::models::{Comment, Post, User};
 
 pub fn define(r: &Rumble) {
     // everyone reads the names of users
-    r.abilities::<User>().allow("read").columns(|user, is_ai| (user.id(), user.name()));
+    r.abilities::<User>().allow("read").columns(|user| (user.id(), user.name()));
 
     // a condition limits a rule to some rows: users read all of themselves, and
     // update themselves; `None` grants nothing
