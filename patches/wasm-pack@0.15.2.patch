@@ -1,0 +1,19 @@
+diff --git a/binary.js b/binary.js
+index 7df256bc4612abd5a016258d37c4382d08929488..ddc95dd4c39555046927efc778b9894340ceb606 100644
+--- a/binary.js
++++ b/binary.js
+@@ -69,12 +69,8 @@ const httpsGetFollow = (url, maxRedirects = 5) => new Promise((resolve, reject)
+ 
+ const downloadAndExtract = async (url, installDirectory) => {
+   const stream = await httpsGetFollow(url);
+-  await new Promise((resolve, reject) => {
+-    stream
+-      .pipe(tar.x({ strip: 1, C: installDirectory }))
+-      .on("finish", resolve)
+-      .on("error", reject);
+-  });
++  // tar 8 reads the stream itself
++  await tar.extract({ input: stream, strip: 1, cwd: installDirectory });
+ };
+ 
+ const install = async () => {

@@ -25,7 +25,7 @@ jobs:
       REDIS_URL: redis://localhost:6379
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # service containers take no command: set wal_level for the change feed tests and restart
       - name: Enable logical decoding
         run: |
@@ -63,7 +63,7 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/build-wasm
       - name: Install the newest drizzle-orm on the line
         if: matrix.drizzle != 'pinned'

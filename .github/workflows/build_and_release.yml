@@ -22,8 +22,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       # before the engine build, which compiles the data in
       - name: Download address data
         run: bun run generate:address-data
@@ -35,7 +35,7 @@ jobs:
       - name: Run typecheck
         run: bun run typecheck
       - name: Run Trivy scanner on fs
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "fs"
           scan-ref: "."
@@ -51,7 +51,7 @@ jobs:
       - name: Check the packed package in plain Node
         run: bun run test:pack
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-build-output
           path: |
@@ -61,7 +61,7 @@ jobs:
             README.md
             LICENSE
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         if: github.ref_type == 'tag'
         with:
           generate_release_notes: true
@@ -82,7 +82,7 @@ jobs:
     needs: [test_and_build]
     steps:
       - name: Download build output
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: client-build-output
           path: .
@@ -96,7 +96,7 @@ jobs:
           if [[ "${{ matrix.registry-url }}" == "https://registry.npmjs.org" ]]; then
             echo "token=${{ secrets.NPM_TOKEN }}" >> $GITHUB_OUTPUT
           fi
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: ${{ matrix.registry-url }}

@@ -101,7 +101,6 @@
     "graphql": "^17.1.0",
     "lefthook": "^2.3.3",
     "mitata": "^1.0.34",
-    "nanoid": "^6.0.2",
     "pg": "^8.23.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",
@@ -112,7 +111,13 @@
     "wasm-pack": "0.15.2",
     "workerd": "^1.20261217.1"
   },
+  "overrides": {
+    "tar": "^8.0.2"
+  },
   "trustedDependencies": [
     "wasm-pack"
-  ]
+  ],
+  "patchedDependencies": {
+    "wasm-pack@0.15.2": "patches/wasm-pack@0.15.2.patch"
+  }
 }

@@ -1,12 +1,19 @@
-import { customAlphabet } from "nanoid";
+import { randomInt } from "node:crypto";
 
 const nanoidLength = 30;
 
 /**
- * A random id without lookalike characters or accidental words.
+ * No lookalike characters or accidental words.
  * https://github.com/CyberAP/nanoid-dictionary?tab=readme-ov-file#nolookalikessafe
  */
-export const nanoid = customAlphabet(
-  "6789BCDGHJKLMNPQRTWbcdghjkmnpqrtwz",
-  nanoidLength,
-);
+const alphabet = "6789BCDGHJKLMNPQRTWbcdghjkmnpqrtwz";
+
+/**
+ * A random id, as the engine makes them.
+ */
+export function nanoid(): string {
+  return Array.from(
+    { length: nanoidLength },
+    () => alphabet[randomInt(alphabet.length)],
+  ).join("");
+}
