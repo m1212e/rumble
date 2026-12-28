@@ -4,6 +4,7 @@ import * as pg from "drizzle-orm/pg-core";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
 import { serve } from "./serve";
+import { until } from "./until";
 
 // REST routes derived from the schema (what createSofa did before).
 
@@ -498,6 +499,62 @@ describe("webhooks", () => {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
 
+  test("stopping doesn't wait for a target that hangs", async () => {
+    let release = () => {};
+    const hanging = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const server = await serve(async () => {
+      calls += 1;
+      if (calls > 1) {
+        await hanging;
+      }
+
+      return new Response();
+    });
+
+    const r = await makeInstance({ webhooks: { terminationMessage: true } });
+    const start = await json(r, "POST", "/api/webhook", {
+      subscription: "book",
+      variables: { id: "b1" },
+      url: `${server.url}/`,
+    });
+    const { id } = (await start.json()) as { id: string };
+    await until(() => calls === 1);
+
+    const stopped = json(r, "DELETE", `/api/webhook/${id}`);
+    const late = new Promise((resolve) => setTimeout(resolve, 2000, "late"));
+    const answer = await Promise.race([stopped, late]);
+    // the last message is still on its way
+    await until(() => calls === 2);
+    release();
+    await server.stop();
+    expect(answer).toHaveProperty("status", 200);
+  });
+
+  test("a redirect is not followed and ends the subscription", async () => {
+    const paths: string[] = [];
+    const server = await serve(async (req) => {
+      const { pathname } = new URL(req.url);
+      paths.push(pathname);
+      const headers = { location: "/internal" };
+      return new Response(null, { status: 307, headers });
+    });
+
+    const r = await makeInstance({ webhooks: { terminationMessage: true } });
+    await json(r, "POST", "/api/webhook", {
+      subscription: "book",
+      variables: { id: "b1" },
+      url: `${server.url}/hook`,
+    });
+
+    // the event, and that the subscription ended
+    await until(() => paths.length === 2);
+    await server.stop();
+    expect(paths).toEqual(["/hook", "/hook"]);
+  });
+
   test("delivers events, restarts with new variables and stops", async () => {
     const hook = await receiver();
     const r = await makeInstance({ webhooks: { terminationMessage: true } });
@@ -655,4 +712,33 @@ describe("webhooks", () => {
       ).status,
     ).toBe(404);
   });
+});
+
+test("a table called `webhooks` is read next to webhook subscriptions", async () => {
+  const webhooks = pg.pgTable("webhooks", {
+    id: pg.text().primaryKey(),
+    url: pg.text(),
+  });
+  const db = await makeDBForTest(
+    `create table webhooks (id text primary key, url text);
+     insert into webhooks values ('w1', 'x');`,
+    defineRelations({ webhooks }, () => ({})),
+  );
+
+  const r: any = await rumble({ db, rest: { webhooks: true } });
+  r.abilities.webhooks.allow("read");
+  r.implementObject({ table: "webhooks" });
+  r.implementQuery({ table: "webhooks" });
+
+  const ask = (method: string, path: string) =>
+    r.handle(new Request(`http://localhost/api/${path}`, { method }));
+  const row = await ask("GET", "webhook/w1");
+  expect(row.status).toBe(200);
+  expect(await row.json()).toEqual({ id: "w1", url: "x" });
+  expect((await ask("DELETE", "webhook/unknown")).status).toBe(200);
+
+  const { paths } = r.openapi();
+  expect(Object.keys(paths["/api/webhook/{id}"]).sort()).toEqual(
+    expect.arrayContaining(["delete", "get", "post"]),
+  );
 });

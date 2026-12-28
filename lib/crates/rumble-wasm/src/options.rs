@@ -140,7 +140,12 @@ pub struct WebhookOptions {
 
     /// Delivers a message to the webhook URL. Throw to end the subscription.
     ///
-    /// @default a JSON `POST` with `fetch`
+    /// The URL comes from the caller: whoever may subscribe can make the server
+    /// `POST` to any http(s) address. Refuse the ones that only this server
+    /// should reach (`localhost`, private networks) here.
+    ///
+    /// @default a JSON `POST` with `fetch`, which follows no redirects and ends
+    /// after 30 seconds
     #[tsify(optional, type = "(url: string, body: unknown) => Promise<void>")]
     pub send: Option<Js<Function>>,
 }

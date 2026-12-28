@@ -284,9 +284,6 @@ impl<'d> Size<'d> {
 pub(crate) struct Rewritten {
     pub prepared: Prepared,
 
-    /// Variables the operation uses.
-    pub used: Vec<String>,
-
     /// The document already was as it should be.
     pub unchanged: bool,
 }
@@ -332,14 +329,13 @@ fn rewrite_operation(
         registry,
         variables: HashMap::new(),
         values_left: 0,
-        used: vec![],
         unchanged: operation.node.variable_definitions.is_empty(),
         has_stand_ins: false,
     };
 
     rewriter.read_variables(&operation.node, &request.variables)?;
     let selection_set = rewriter.merge(vec![&operation.node.selection_set], root)?;
-    let Rewriter { used, unchanged, has_stand_ins, .. } = rewriter;
+    let Rewriter { unchanged, has_stand_ins, .. } = rewriter;
 
     let prepared = if unchanged {
         Prepared {
@@ -369,7 +365,7 @@ fn rewrite_operation(
         }
     };
 
-    Ok(Rewritten { prepared, used, unchanged })
+    Ok(Rewritten { prepared, unchanged })
 }
 
 struct Rewriter<'d> {
@@ -382,7 +378,6 @@ struct Rewriter<'d> {
     /// See [`MAX_VALUES`].
     values_left: usize,
 
-    used: Vec<String>,
     unchanged: bool,
     has_stand_ins: bool,
 }
@@ -594,7 +589,6 @@ impl<'d> Rewriter<'d> {
 
         Some(match written {
             Written::Variable(name) => {
-                self.used.push(name.to_string());
                 return self.variables.get(name.as_str())?.as_ref().map(|variable| variable.value.clone());
             }
             Written::Null => Value::Null,
@@ -717,8 +711,35 @@ fn remove_stand_ins(data: &mut Value) {
 /// Data of a request that is only to be checked.
 pub(crate) struct ValidateOnly;
 
-/// Whether `error` is about a variable that is used after all: async-graphql
-/// overlooks the directives of `__typename`.
+/// The variables in directives of `__typename`, which async-graphql overlooks.
+/// Those in selections that are skipped count, too.
+pub(crate) fn variables_of_typenames(document: &ExecutableDocument) -> Vec<String> {
+    let operations = document.operations.iter().map(|(_, operation)| &operation.node.selection_set.node);
+    let fragments = document.fragments.values().map(|fragment| &fragment.node.selection_set.node);
+    let mut sets: Vec<&SelectionSet> = operations.chain(fragments).collect();
+
+    let mut found = Vec::new();
+    while let Some(set) = sets.pop() {
+        for selection in &set.items {
+            match &selection.node {
+                Selection::Field(field) if field.node.name.node == "__typename" => {
+                    let arguments = field.node.directives.iter().flat_map(|directive| &directive.node.arguments);
+                    found.extend(arguments.filter_map(|(_, value)| match &value.node {
+                        Written::Variable(name) => Some(name.to_string()),
+                        _ => None,
+                    }));
+                }
+                Selection::Field(field) => sets.push(&field.node.selection_set.node),
+                Selection::InlineFragment(fragment) => sets.push(&fragment.node.selection_set.node),
+                Selection::FragmentSpread(_) => {}
+            }
+        }
+    }
+
+    found
+}
+
+/// Whether `error` is about a variable that is `used` after all.
 pub(crate) fn is_used_after_all(error: &ServerError, used: &[String]) -> bool {
     let unused = error.message.strip_prefix("Variable \"$").filter(|_| error.message.contains("not used"));
     unused.and_then(|rest| rest.split('"').next()).is_some_and(|name| used.iter().any(|used| used == name))

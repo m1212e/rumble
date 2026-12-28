@@ -3077,9 +3077,9 @@ async fn list_arguments_from_clients() {
     assert_eq!(ok(find(json!({ "where": { "labels": { "in": [["tech"]] } } })).await), ["p2"]);
 
     assert_eq!(
-        err(find(json!({ "where": { "labels": { "in": ["tech"] } } })).await),
-        r#"expected a value of type List(String), got "tech""#,
-        "an array column's `in` takes arrays"
+        ok(find(json!({ "where": { "labels": { "in": ["tech"] } } })).await),
+        ["p2"],
+        "a single value of an array column is an array of one"
     );
 
     assert_eq!(ok(find(json!({ "where": { "views": { "OR": { "lt": 5 } } } })).await), ["p4"]);

@@ -51,6 +51,9 @@ pub(crate) struct Shared {
 
     /// Known once the engine is built.
     results: OnceCell<Results>,
+
+    /// The tables of `filter()`s whose `by` was not called yet.
+    pub(crate) unfinished_filters: RefCell<Vec<Rc<String>>>,
 }
 
 impl Shared {
@@ -159,7 +162,13 @@ pub fn create_setup(
         let columns = Rc::new(Columns::new(builder.meta(), &catalog, columns));
         let tables = Tables { builder: Rc::new(RefCell::new(Some(builder))), built: Rc::default(), columns };
         Ok(Setup {
-            shared: Rc::new(Shared { tables, fields: Rc::default(), scalars, results: OnceCell::new() }),
+            shared: Rc::new(Shared {
+                tables,
+                fields: Rc::default(),
+                scalars,
+                results: OnceCell::new(),
+                unfinished_filters: RefCell::default(),
+            }),
             options,
         }
         .into())
@@ -343,6 +352,12 @@ impl Setup {
     }
 
     pub fn build(&self) -> Result<Engine, JsValue> {
+        if let Some(table) = self.shared.unfinished_filters.borrow().first() {
+            return Err(setup_error(format!(
+                "abilities.{table}.filter() filters nothing until `by` gets its function"
+            )));
+        }
+
         let mut builder =
             self.shared.tables.builder.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
         let _ = self.shared.tables.built.set(builder.meta().clone());

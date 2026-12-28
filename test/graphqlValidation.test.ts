@@ -374,4 +374,23 @@ describe("a variable", () => {
       data: { book: { id: "1", __typename: "Book" } },
     });
   });
+
+  test("may be used in a selection that is skipped", async () => {
+    const query = `query ($full: Boolean!, $names: Boolean!) {
+      book(id: 1) @include(if: $full) { id __typename @include(if: $names) }
+      author(id: "a1") { id ...Name @include(if: $full) }
+    }
+    fragment Name on Author { ... { name __typename @skip(if: $names) } }`;
+
+    const variables = { full: false, names: true };
+    expect(await api.r.execute({ query, variables }, {})).toEqual({
+      data: { author: { id: "a1" } },
+    });
+  });
+
+  test("has to be used somewhere", async () => {
+    const query = "query ($names: Boolean) { book(id: 1) { id } }";
+    const { errors } = await api.r.execute({ query, variables: {} }, {});
+    expect(errors?.[0]?.message).toContain('"$names" is not used');
+  });
 });

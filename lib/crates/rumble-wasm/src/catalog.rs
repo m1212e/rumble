@@ -373,7 +373,10 @@ impl CatalogModel {
 
         Ok(Field {
             id,
-            name: FieldName { app: Some(field.name.clone()), storage: field.column.clone() },
+            name: FieldName {
+                app: Some(field.name.clone()),
+                storage: Some(sql_bridge::escaped(field.column.as_ref().unwrap_or(&field.name))),
+            },
             comment: None,
             deferred: !matches!(ty, FieldTy::Primitive(_)),
             ty,

@@ -248,7 +248,8 @@ async fn a_commit_that_postgres_turns_into_a_rollback_fails() {
     insert(tx.session(), "n1").await.unwrap();
 
     // the host goes on after its own statement failed
-    let twice = toasty::sql::statement("insert into users values ('u1', 'again')").exec(&mut tx.db()).await;
+    let twice =
+        toasty::sql::statement("insert into users values ('u1', 'again')").exec(&mut tx.db().await.unwrap()).await;
     assert!(twice.unwrap_err().to_string().contains("duplicate key"));
 
     let committed = tx.commit().await;

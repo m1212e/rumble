@@ -270,6 +270,16 @@ async fn a_filter_on_a_column_finds_the_value_it_shows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_number_no_column_can_hold_is_a_bad_request() {
+    let (_database, r) = with_items("too_large").await;
+    for filter in ["tiny: { eq: 128 }", "unsignedSmall: { eq: -1 }", r#"unsignedBig: { eq: "9223372036854775808" }"#] {
+        let answer = r.execute(r.session(ctx()), format!("{{ items(where: {{ {filter} }}) {{ id }} }}")).await;
+        let answer = serde_json::to_value(&answer).unwrap();
+        assert_eq!(answer["errors"][0]["extensions"]["code"], "BAD_REQUEST", "{filter}: {answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_column_sorts_both_ways_with_missing_values_last_going_up() {
     let (_database, r) = with_items("sorts").await;
     data(&r, ctx(), "mutation { add }").await;

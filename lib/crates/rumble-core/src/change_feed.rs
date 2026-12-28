@@ -14,8 +14,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value as Json;
+use toasty_core::stmt::Type;
 use tracing::Instrument;
 
+use crate::meta::ScalarKind;
 use crate::pubsub::{Change, ChangeKind, key_text, merge};
 use crate::retry::Retry;
 use crate::shared::Shared;
@@ -63,6 +65,10 @@ const SKIP: &str = "select pg_replication_slot_advance($1, pg_current_wal_lsn())
 struct Table {
     model: String,
     keys: Vec<String>,
+
+    /// The keys here read as the engine has them. Postgres writes a time
+    /// differently, and bytes; every row may have changed then.
+    legible: bool,
 }
 
 struct Feed {
@@ -87,8 +93,11 @@ impl Feed {
                     .map(|(column, _)| schema.db.column(column).name.clone())
                     .collect();
 
-                let (in_schema, table) = split_table_name(&schema.table_for(m.id).name);
-                ((in_schema.map(str::to_string), table.to_string()), Table { model: m.name.clone(), keys })
+                let (in_schema, name) = split_table_name(&schema.table_for(m.id).name);
+                let mut columns = m.primary_key.iter().filter_map(|i| m.column_by_index(*i));
+                let legible = columns.all(|c| c.kind != ScalarKind::DateTime && c.ty != Type::Bytes);
+                let table = Table { model: m.name.clone(), keys, legible };
+                ((in_schema.map(str::to_string), name.to_string()), table)
             })
             .collect();
 
@@ -216,7 +225,8 @@ impl Feed {
 
 impl Table {
     fn change(&self, line: &Line<'_>) -> Change {
-        let keys = line.rows.iter().map(|row| self.key(row)).collect::<Option<Vec<_>>>();
+        let keys = || line.rows.iter().map(|row| self.key(row)).collect::<Option<Vec<_>>>();
+        let keys = if self.legible { keys() } else { None };
         Change { model: self.model.clone(), rows: line.kind.zip(keys) }
     }
 

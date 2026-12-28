@@ -253,7 +253,7 @@ fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], condition
 /// The keys of an `ORDER BY`; empty without any.
 pub(super) fn order_by(c: &mut Compiler<'_>, order: &[(Expr, Direction)], scopes: &[Scope]) -> Result<String> {
     let keys = order.iter().map(|(e, direction)| {
-        let (sql, _) = c.operand(e, scopes, None)?;
+        let (sql, _) = c.compared(e, scopes, None)?;
         Ok(format!("{sql} {}", if *direction == Direction::Desc { "DESC" } else { "ASC" }))
     });
 

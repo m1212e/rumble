@@ -19,7 +19,7 @@ use toasty_core::stmt::{Type, Value};
 use crate::Error;
 
 pub(crate) use self::null_items::marked;
-pub use self::table_name::{split_table_name, table_name};
+pub use self::table_name::{escaped, split_table_name, table_name, unescaped};
 use self::trigram::has_marker;
 pub(crate) use self::trigram::{distance_term, match_term};
 pub use self::trigram::{rewrite, trigram_distance, trigram_match};

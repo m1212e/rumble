@@ -87,3 +87,35 @@ describe("a rule grants no secret", () => {
     });
   }
 });
+
+describe("a filter that could never run is refused", () => {
+  const mistakes: Record<string, [(notes: any) => void, string]> = {
+    "for an action nothing allows": [
+      (notes) => notes.filter("raed").by(() => []),
+      'a filter of `notes` for "raed" never runs',
+    ],
+    "without an action": [
+      (notes) => notes.filter([]).by(() => []),
+      "a filter of `notes` needs an action",
+    ],
+    "without `by`": [
+      (notes) => notes.filter("read"),
+      "abilities.notes.filter() filters nothing until `by`",
+    ],
+    "with only a prefetch": [
+      (notes) => notes.filter("read").prefetch(() => 1),
+      "abilities.notes.filter() filters nothing until `by`",
+    ],
+  };
+
+  for (const [name, [write, message]] of Object.entries(mistakes)) {
+    test(name, async () => {
+      const r: any = await rumble({ db });
+      r.abilities.notes.allow("read");
+      write(r.abilities.notes);
+      r.implementObject({ table: "notes" });
+      r.implementQuery({ table: "notes" });
+      expect(() => r.sdl()).toThrow(message);
+    });
+  }
+});

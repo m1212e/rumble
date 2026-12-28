@@ -244,7 +244,7 @@ fn object<'a>(input: &'a Gql, name: &str) -> Result<impl Iterator<Item = (&'a Na
 }
 
 /// The items of a list, or a single value, which GraphQL reads as a list of one.
-fn items(value: &Gql) -> &[Gql] {
+pub(crate) fn items(value: &Gql) -> &[Gql] {
     match value {
         Gql::List(items) => items,
         single => std::slice::from_ref(single),

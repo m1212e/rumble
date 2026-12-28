@@ -138,7 +138,13 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
     let answer = json!({ "200": { "description": "The subscription", "content": { "application/json": {
         "schema": { "$ref": "#/components/schemas/WebhookDetailResponse" } } } } });
 
-    paths.insert(
+    // a table called `webhooks` may have them, too
+    let mut add = |path: String, methods: Json| match (paths.entry(path).or_insert_with(|| json!({})), methods) {
+        (Json::Object(known), Json::Object(methods)) => known.extend(methods),
+        (known, methods) => *known = methods,
+    };
+
+    add(
         format!("{base}/webhook"),
         json!({ "post": {
         "operationId": "webhook_create",
@@ -150,7 +156,7 @@ fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, sch
     } }),
     );
 
-    paths.insert(
+    add(
         format!("{base}/webhook/{{id}}"),
         json!({
             "post": {

@@ -5,7 +5,7 @@ use std::time::Duration;
 use js_sys::{Array, Function, Promise};
 use rumble_core::{BoxFuture, Error};
 use wasm_bindgen::prelude::*;
-use web_sys::{Headers, RequestInit, Response};
+use web_sys::{AbortSignal, Headers, RequestInit, RequestRedirect, Response};
 
 use crate::call::boxed;
 use crate::errors::js_error;
@@ -52,7 +52,11 @@ pub fn sleep(d: Duration) -> BoxFuture<()> {
     })
 }
 
-/// POSTs `body` as JSON; fails unless the answer is a 2xx.
+/// How long the target of a webhook may take to answer, in milliseconds.
+const DELIVERY_TIMEOUT: u32 = 30_000;
+
+/// POSTs `body` as JSON; fails unless the answer is a 2xx. A redirect is none:
+/// whoever gave the address could send the server elsewhere with it.
 pub async fn post_json(url: String, body: serde_json::Value) -> Result<(), Error> {
     let response = post(&url, &body.to_string()).await.map_err(js_error)?;
     if !response.ok() {
@@ -71,6 +75,8 @@ async fn post(url: &str, body: &str) -> Result<Response, JsValue> {
     init.set_method("POST");
     init.set_headers(&headers);
     init.set_body(&JsValue::from_str(body));
+    init.set_redirect(RequestRedirect::Manual);
+    init.set_signal(Some(&AbortSignal::timeout_with_u32(DELIVERY_TIMEOUT)));
 
     let response: Response = runtime::await_js(fetch(url, &init)?).await?.dyn_into()?;
     if let Some(body) = response.body() {

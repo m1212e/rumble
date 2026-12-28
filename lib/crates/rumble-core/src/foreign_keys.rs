@@ -11,7 +11,7 @@ use toasty_core::schema::app::ModelId;
 use crate::Error;
 use crate::pubsub::{Change, ChangeKind};
 use crate::shared::Shared;
-use crate::sql_bridge::{self, split_table_name};
+use crate::sql_bridge::{self, split_table_name, unescaped};
 
 /// A table as the connection sees it.
 #[derive(Deserialize)]
@@ -98,7 +98,7 @@ impl Table {
     fn models(&self, shared: &Shared) -> impl Iterator<Item = ModelId> {
         shared.meta.models().map(|m| m.id).filter(|id| {
             let (schema, name) = split_table_name(&shared.db.schema().table_for(*id).name);
-            name == self.name && schema.map_or(self.visible, |schema| schema == self.schema)
+            unescaped(name) == self.name && schema.map_or(self.visible, |schema| unescaped(schema) == self.schema)
         })
     }
 }

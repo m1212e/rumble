@@ -62,7 +62,8 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
     {
         running::refuse_inside(&self.session, "transaction")?;
         let tx = self.session.begin().await?;
-        let tools = Tx { context: self.context.clone(), guarded: Guarded::new(tx.session().clone()), toasty: tx.db() };
+        let toasty = tx.db().await?;
+        let tools = Tx { context: self.context.clone(), guarded: Guarded::new(tx.session().clone()), toasty };
 
         let (result, announced) = running::inside(&self.session, f(tools)).await;
         match result {

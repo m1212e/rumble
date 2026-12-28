@@ -97,6 +97,9 @@ pub(crate) struct Column {
     encoding: Encoding,
     pub(crate) on_insert: Option<Js<Function>>,
     pub(crate) on_update: Option<Js<Function>>,
+
+    /// Equal values are equal text.
+    is_exact: bool,
 }
 
 /// How the driver value of a write becomes the text of a JSON column.
@@ -236,6 +239,12 @@ impl Columns {
         }
     }
 
+    /// Whether a value of the primary key of `model` always has the same text.
+    /// A `numeric` may come as `1.5` and be held as `1.50`.
+    pub(crate) fn has_exact_key(&self, model: ModelId) -> bool {
+        self.of(model).iter().filter(|c| c.meta.primary_key).all(|c| c.is_exact)
+    }
+
     /// A primary key an app announces a change of; a list for composite ones.
     pub(crate) fn announced_key(&self, model: ModelId, key: &JsValue) -> Result<serde_json::Value, JsValue> {
         let columns = self.of(model).iter().filter(|c| c.meta.primary_key);
@@ -287,6 +296,9 @@ impl Column {
             from_driver: drizzle.from_driver,
             to_driver: drizzle.to_driver,
             encoding,
+            is_exact: matches!(meta.kind, ScalarKind::Enum(_))
+                || matches!(meta.item_type(), Type::Bool | Type::I16 | Type::I32 | Type::I64)
+                || ["text", "varchar", "character varying", "uuid"].iter().any(|exact| ty.starts_with(exact)),
             on_insert: drizzle.on_insert,
             on_update: drizzle.on_update,
         }

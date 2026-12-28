@@ -482,6 +482,55 @@ async fn a_transaction_refuses_the_writes_outside_of_it() {
     assert_eq!(found["data"]["post"], json!({ "title": "inside", "published": false }));
 }
 
+/// Renames a post in a transaction of Toasty's own inside of rumble's: the title a
+/// guarded read finds before the inner one ends, and the title after the commit.
+async fn titles_beside_an_inner_transaction(name: &str, commit: bool) -> (serde_json::Value, serde_json::Value) {
+    let url = database(name);
+    let rumble = engine_with(&url, true, |b| {
+        b.abilities::<Post>().allow(["read", "update"]);
+        b.mutation_field("run").returns("JSON").resolve(move |r: rumble::Resolve<(), rumble::Raw>| async move {
+            let found = r
+                .transaction(|tx| async move {
+                    let mut toasty = tx.toasty.clone();
+                    let mut inner = toasty.transaction().await?;
+                    Post::filter_by_id("p1").update().title("inner").exec(&mut inner).await?;
+                    let found = tx.guarded.find_first_or_throw(Post::filter_by_id("p1")).await?;
+                    if commit {
+                        inner.commit().await?;
+                    } else {
+                        drop(inner);
+                    }
+
+                    Ok(found.title)
+                })
+                .await?;
+
+            Ok(rumble::Raw(json!(found)))
+        });
+    })
+    .await;
+
+    let run = rumble.execute(rumble.session(Arc::new(())), "mutation { run }");
+    let res = tokio::time::timeout(Duration::from_secs(10), run).await.expect("the read waits for the transaction");
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let after = rumble.execute(rumble.session(Arc::new(())), r#"{ post(id: "p1") { title } }"#).await;
+    let title = after.data.into_json().unwrap()["post"]["title"].take();
+    (res.data.into_json().unwrap()["run"].take(), title)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_read_runs_while_a_transaction_of_toasty_is_open() {
+    let (inside, after) = titles_beside_an_inner_transaction("live_inner_kept", true).await;
+    assert_eq!((inside, after), (json!("inner"), json!("inner")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_transaction_of_toasty_is_taken_back_before_the_commit() {
+    let (inside, after) = titles_beside_an_inner_transaction("live_inner_dropped", false).await;
+    assert_eq!(inside, json!("inner"));
+    assert_ne!(after, json!("inner"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_announced_in_a_transaction_arrives_once_it_is_committed() {
     let url = database("live_announced");

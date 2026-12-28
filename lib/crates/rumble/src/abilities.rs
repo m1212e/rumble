@@ -241,6 +241,7 @@ impl<'r, M: Model + IntoExpr<M> + Send + 'static> ModelAbilities<'r, M> {
 }
 
 /// A filter in your own code, from [`ModelAbilities::filter`].
+#[must_use = "a filter does nothing until `by` or `keep` gets its function"]
 pub struct FilterBuilder<'r, M> {
     r: &'r Rumble,
     actions: Vec<String>,
@@ -248,6 +249,7 @@ pub struct FilterBuilder<'r, M> {
 }
 
 /// A filter with what it loads first, from [`FilterBuilder::prefetch`].
+#[must_use = "a filter does nothing until `by` or `keep` gets its function"]
 pub struct PrefetchedFilter<'r, M, C, P> {
     filter: FilterBuilder<'r, M>,
     prefetch: Prefetch<C, P>,

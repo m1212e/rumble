@@ -195,6 +195,9 @@ pub struct Transaction {
     exposed: bool,
 
     done: bool,
+
+    /// See [`Transaction::db`].
+    host_db: tokio::sync::OnceCell<toasty::Db>,
 }
 
 /// Counts as one open transaction until it is dropped.
@@ -287,7 +290,7 @@ impl Session {
         });
 
         let session = Arc::new(self.in_transaction(state.clone()));
-        Ok(Transaction { session, state, _slot: None, owned: false, exposed, done: false })
+        Ok(Transaction { session, state, _slot: None, owned: false, exposed, done: false, host_db: Default::default() })
     }
 
     /// Toasty over the one connection of a transaction.
@@ -368,9 +371,11 @@ impl Transaction {
         &self.session
     }
 
-    /// A Toasty handle inside the transaction, for your own queries.
-    pub fn db(&self) -> toasty::Db {
-        self.state.db.clone()
+    /// A Toasty handle inside the transaction, for your own queries. It has a
+    /// pool of its own over the connection: rumble's statements run while a
+    /// transaction of yours is open on it.
+    pub async fn db(&self) -> Result<toasty::Db, Error> {
+        self.host_db.get_or_try_init(|| self.session.pinned(self.state.conn.clone())).await.cloned()
     }
 
     /// Ends the engine's part in a transaction of the host, before the host
@@ -396,6 +401,11 @@ impl Transaction {
         self.state.unbroken()?;
 
         if self.owned && self.exposed {
+            // a transaction of the host that was dropped is rolled back first
+            if let Some(db) = self.host_db.get() {
+                toasty::sql::statement("SELECT 1").exec(&mut db.clone()).await?;
+            }
+
             self.state.probe().await?;
         }
 

@@ -12,9 +12,9 @@ mod embedded;
 
 pub use embedded::{EmbeddedMeta, EmbeddedShape, VariantMeta};
 
-use crate::Error;
 use crate::graphql::camel_case;
 use crate::types::{Codec, ScalarType};
+use crate::{Error, ErrorCode, time_text};
 use embedded::Reader;
 
 /// The scalar kinds rumble maps to GraphQL.
@@ -163,6 +163,9 @@ pub struct ColumnMeta {
     /// Plain text that fuzzy search can look at.
     pub text: bool,
 
+    /// A `uuid` in the database, whose values are text here.
+    pub uuid: bool,
+
     pub nullable: bool,
     pub primary_key: bool,
 }
@@ -246,17 +249,33 @@ impl ColumnMeta {
     /// A client's value to compare what is at [`path`](Self::path) with.
     pub(crate) fn client_operand(&self, meta: &Meta, json: serde_json::Value) -> Result<Value, Error> {
         let parse = self.scalar.as_ref().and_then(|s| s.parse.as_ref());
-        let stored = match json {
-            serde_json::Value::Array(items) if self.list => {
-                items.into_iter().map(|item| convert(parse, item)).collect::<Result<_, _>>()?
+        let one = |json| match (self.kind, json) {
+            (ScalarKind::DateTime, serde_json::Value::String(text)) => {
+                let text = time_text::in_utc(&text).unwrap_or(text);
+                Ok(serde_json::Value::String(time_text::for_postgres(text)))
             }
-            serde_json::Value::String(text) if self.kind == ScalarKind::DateTime => {
-                serde_json::Value::String(crate::time_text::in_utc(&text).unwrap_or(text))
+            (ScalarKind::Date, serde_json::Value::String(text)) => {
+                Ok(serde_json::Value::String(time_text::for_postgres(text)))
             }
-            json => convert(parse, json)?,
+            (_, serde_json::Value::String(text)) if self.uuid && parse.is_none() && !is_uuid(&text) => {
+                Err(Error::bad_request(format!("\"{text}\" is not a uuid")))
+            }
+            (_, json) => convert(parse, json),
         };
 
-        self.operand(meta, &stored)
+        let stored = match json {
+            serde_json::Value::Array(items) if self.list => items.into_iter().map(one).collect::<Result<_, _>>()?,
+            // GraphQL reads a single value as a list of one
+            json if self.list && !json.is_null() => serde_json::Value::Array(vec![one(json)?]),
+            json => one(json)?,
+        };
+
+        let value = self.operand(meta, &stored).map_err(|e| match e.code() {
+            None if !e.is_internal() => e.with_code(ErrorCode::BadRequest),
+            _ => e,
+        })?;
+
+        if fits_postgres(&value) { Ok(value) } else { Err(Error::bad_request(format!("{stored} is too large"))) }
     }
 
     /// A JSON value as a value of this column.
@@ -571,4 +590,32 @@ fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
             c.scalar = None;
         }
     }
+}
+/// Whether the largest integer type of Postgres holds `value`.
+fn fits_postgres(value: &Value) -> bool {
+    match value {
+        Value::U64(n) => i64::try_from(*n).is_ok(),
+        Value::List(items) => items.iter().all(fits_postgres),
+        _ => true,
+    }
+}
+
+/// Whether Postgres reads `text` as a uuid: 32 digits, in braces or not, with
+/// hyphens after any four of them.
+fn is_uuid(text: &str) -> bool {
+    let inside = text.strip_prefix('{').and_then(|text| text.strip_suffix('}')).unwrap_or(text);
+    let mut digits = 0;
+    let mut after_hyphen = true;
+    for c in inside.chars() {
+        match c {
+            '-' if digits % 4 == 0 && !after_hyphen => after_hyphen = true,
+            c if c.is_ascii_hexdigit() => {
+                digits += 1;
+                after_hyphen = false;
+            }
+            _ => return false,
+        }
+    }
+
+    digits == 32 && !after_hyphen
 }

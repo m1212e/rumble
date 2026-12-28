@@ -63,9 +63,10 @@ impl Registry {
 
     /// Sorts what was registered, and refuses what contradicts itself.
     pub(crate) fn compile(&self, meta: &Meta) -> Result<Compiled, Error> {
+        let access = self.compile_rules(meta)?;
         Ok(Compiled {
-            access: self.compile_rules(meta)?,
-            app_filters: self.compile_app_filters(),
+            app_filters: self.compile_app_filters(meta, &access)?,
+            access,
             ai_hidden: self.compile_ai_hidden(meta)?,
         })
     }
@@ -90,15 +91,34 @@ impl Registry {
         Ok(out)
     }
 
-    fn compile_app_filters(&self) -> HashMap<Access, Vec<AppFilter>> {
+    /// The filters per model and action. One that could never run is an error:
+    /// whoever wrote it expects it to hide rows.
+    fn compile_app_filters(
+        &self,
+        meta: &Meta,
+        access: &HashMap<Access, AccessRules>,
+    ) -> Result<HashMap<Access, Vec<AppFilter>>, Error> {
         let mut out: HashMap<Access, Vec<AppFilter>> = HashMap::new();
         for Registered { model, actions, entry: filter } in &self.app_filters {
+            let name = &meta.model(*model).name;
+            if actions.is_empty() {
+                return Err(Error::new(format!("a filter of `{name}` needs an action")));
+            }
+
             for action in actions {
-                out.entry((*model, action.clone())).or_default().push(filter.clone());
+                let of = (*model, action.clone());
+                // without any rule, there are no rows to hide
+                let has_rules = access.keys().any(|(allowed, _)| allowed == model);
+                if has_rules && !access.contains_key(&of) {
+                    let message = format!("a filter of `{name}` for \"{action}\" never runs: no ability allows that");
+                    return Err(Error::new(message));
+                }
+
+                out.entry(of).or_default().push(filter.clone());
             }
         }
 
-        out
+        Ok(out)
     }
 
     /// The rules per model and action. An `allow` without conditions grants

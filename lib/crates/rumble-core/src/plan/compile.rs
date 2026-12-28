@@ -11,6 +11,7 @@ use crate::abilities::Mask;
 use crate::filter::constant;
 use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, Meta, RelationMeta, ScalarKind};
 use crate::shared::Trigrams;
+use crate::sql_bridge::unescaped;
 use crate::value::text;
 use crate::{filter, sql_bridge};
 
@@ -75,8 +76,8 @@ impl<'a> Compiler<'a> {
 
     fn table(&self, model: ModelId) -> String {
         match sql_bridge::split_table_name(&self.schema.table_for(model).name) {
-            (Some(schema), table) => format!("{}.{}", quote(schema), quote(table)),
-            (None, table) => quote(table),
+            (Some(schema), table) => format!("{}.{}", quote(&unescaped(schema)), quote(&unescaped(table))),
+            (None, table) => quote(&unescaped(table)),
         }
     }
 
@@ -95,7 +96,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn named(&self, scope: &Scope, column: &db::Column) -> String {
-        format!("{}.{}", scope.alias, quote(&column.name))
+        format!("{}.{}", scope.alias, quote(&unescaped(&column.name)))
     }
 
     fn param(&mut self, value: Value, ty: Option<&db::Type>) -> Result<String> {
@@ -337,15 +338,21 @@ impl<'a> Compiler<'a> {
             return Ok("FALSE".into());
         }
 
-        if items.iter().any(|v| matches!(v, Value::List(_))) {
-            return unsupported("IN with lists");
-        }
-
         if let Expr::Record(columns) = i.expr.as_ref() {
             return self.in_records(&columns.fields, items, scopes);
         }
 
-        let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
+        let (lhs, ty) = self.compared(&i.expr, scopes, None)?;
+        // Postgres takes an array of arrays for a single one
+        if matches!(ty, Some(db::Type::List(_))) {
+            let equals = items.into_iter().map(|item| {
+                let (item, _) = self.operand(&Expr::Value(item), scopes, ty.as_ref())?;
+                Ok(format!("{lhs} = {item}"))
+            });
+
+            return Ok(format!("({})", equals.collect::<Result<Vec<_>>>()?.join(" OR ")));
+        }
+
         // one parameter, whatever the number of values: Postgres takes 65,535
         if items.len() > 1
             && let Some(ty) = &ty
@@ -447,14 +454,29 @@ impl<'a> Compiler<'a> {
     /// Two operands, values typed like the column on the other side.
     fn pair(&mut self, lhs: &Expr, rhs: &Expr, scopes: &[Scope]) -> Result<(String, String)> {
         if constant(lhs).is_some() {
-            let (r, ty) = self.operand(rhs, scopes, None)?;
-            let (l, _) = self.operand(lhs, scopes, ty.as_ref())?;
+            let (r, ty) = self.compared(rhs, scopes, None)?;
+            let (l, _) = self.compared(lhs, scopes, ty.as_ref())?;
             Ok((l, r))
         } else {
-            let (l, ty) = self.operand(lhs, scopes, None)?;
-            let (r, _) = self.operand(rhs, scopes, ty.as_ref())?;
+            let (l, ty) = self.compared(lhs, scopes, None)?;
+            let (r, _) = self.compared(rhs, scopes, ty.as_ref())?;
             Ok((l, r))
         }
+    }
+
+    /// [`operand`](Self::operand) of a comparison or an order, which Postgres
+    /// has for `jsonb` but not for `json`.
+    pub(super) fn compared(
+        &mut self,
+        e: &Expr,
+        scopes: &[Scope],
+        hint: Option<&db::Type>,
+    ) -> Result<(String, Option<db::Type>)> {
+        let (sql, ty) = self.operand(e, scopes, hint)?;
+        Ok(match ty {
+            Some(ty) if is_json(&ty) => (format!("{sql}::jsonb"), Some(db::Type::Custom("jsonb".into()))),
+            ty => (sql, ty),
+        })
     }
 
     /// A value: a parameter (typed `hint`), a column or a value reached
@@ -522,7 +544,12 @@ impl<'a> Compiler<'a> {
             return unsupported("a projection of something else than a field");
         };
 
-        let path = self.path(nesting, &steps, part, scopes)?;
+        let mut path = self.path(nesting, &steps, part, scopes)?;
+        if is_json(&path.ty) {
+            path.column.push_str("::jsonb");
+            path.ty = db::Type::Custom("jsonb".into());
+        }
+
         let (v, _) = self.operand(value, scopes, Some(&path.ty))?;
         let condition = format!("{} {op} {v}", path.column);
 
@@ -784,6 +811,10 @@ fn scope_at(scopes: &[Scope], nesting: usize) -> Result<&Scope> {
         Some(i) => Ok(&scopes[i]),
         None => unsupported("a reference to an outer query"),
     }
+}
+
+fn is_json(ty: &db::Type) -> bool {
+    matches!(ty, db::Type::Custom(name) if name == "json")
 }
 
 fn quote(name: &str) -> String {

@@ -219,7 +219,7 @@ impl Engine {
         let answered = match segments {
             [] if request.is("POST") => self.create_hook(rest, config, incoming).await,
             [id] if request.is("POST") => self.restart_hook(rest, config, id, incoming).await,
-            [id] if request.is("DELETE") => Ok(self.stop_hook(config, id).await),
+            [id] if request.is("DELETE") => Ok(self.stop_hook(config, id)),
             _ if request.is("POST") || request.is("DELETE") => Err(HttpResponse::error(404, "no such route")),
             _ => Err(HttpResponse::method_not_allowed("use POST or DELETE", "POST, DELETE")),
         };
@@ -272,11 +272,13 @@ impl Engine {
         Ok(id.to_owned())
     }
 
-    /// Stops a subscription; one that ended already is stopped, too.
-    async fn stop_hook(&self, config: &WebhookConfig, id: &str) -> String {
+    /// Stops a subscription; one that ended already is stopped, too. The answer
+    /// doesn't wait for the target to take the last message.
+    fn stop_hook(&self, config: &WebhookConfig, id: &str) -> String {
         if let Some(hook) = self.webhooks.take(id, None) {
             hook.abort.abort();
-            config.announce_end(hook.url, TERMINATED).await;
+            let config = config.clone();
+            self.shared.runtime.spawn(async move { config.announce_end(hook.url, TERMINATED).await });
         }
 
         id.to_owned()

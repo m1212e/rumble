@@ -4,6 +4,7 @@
 use serde_json::{Map, Value as Json};
 use toasty_core::schema::Name;
 use toasty_core::schema::app::{EmbeddedEnum, EmbeddedStruct, Model};
+use toasty_core::schema::db;
 
 use super::*;
 
@@ -222,6 +223,7 @@ impl<'a> Reader<'a> {
             scalar,
             list: matches!(column.ty, Type::List(_)),
             text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
+            uuid: matches!(&column.storage_ty, Some(db::Type::Custom(name)) if name == "uuid"),
             ty: column.ty.clone(),
             wrapped: 0,
             nullable: field.nullable,
@@ -261,6 +263,7 @@ impl<'a> Reader<'a> {
             scalar: None,
             list: false,
             text: false,
+            uuid: false,
             ty,
             wrapped: 0,
             nullable: field.nullable,
@@ -320,6 +323,7 @@ impl<'a> Reader<'a> {
             scalar: None,
             list: false,
             text: false,
+            uuid: false,
             ty: e.discriminant.ty.clone(),
             wrapped: 0,
             nullable: false,

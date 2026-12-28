@@ -1,5 +1,6 @@
 //! `r.abilities.<table>`: the rules of who may do what.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Map};
@@ -41,7 +42,9 @@ impl TableAbilities {
     ) -> Result<RowFilter, JsValue> {
         self.setup.open(|| format!("abilities.{}.filter()", self.table))?;
         let actions = actions(action)?;
-        Ok(RowFilter { setup: self.setup.clone(), table: self.table.clone(), actions, prefetch: None })
+        let unfinished = Rc::new(self.table.clone());
+        self.setup.shared.unfinished_filters.borrow_mut().push(unfinished.clone());
+        Ok(RowFilter { setup: self.setup.clone(), unfinished, actions, prefetch: None })
     }
 
     /// Hides `columns`, or the whole table without them, from AI callers.
@@ -109,7 +112,10 @@ impl AbilityRule {
 #[wasm_bindgen]
 pub struct RowFilter {
     setup: Setup,
-    table: String,
+
+    /// The table; among the setup's `unfinished_filters` until `by` is called.
+    unfinished: Rc<String>,
+
     actions: Vec<String>,
     prefetch: Option<Function>,
 }
@@ -120,7 +126,7 @@ impl RowFilter {
     pub fn prefetch(&self, prefetch: Function) -> RowFilter {
         RowFilter {
             setup: self.setup.clone(),
-            table: self.table.clone(),
+            unfinished: self.unfinished.clone(),
             actions: self.actions.clone(),
             prefetch: Some(prefetch),
         }
@@ -128,8 +134,10 @@ impl RowFilter {
 
     /// Keeps the rows `by({ context, isAI, entities, prefetched })` returns.
     pub fn by(&self, by: Function) -> Result<(), JsValue> {
-        let mut b = self.setup.open(|| format!("abilities.{}.filter()", self.table))?;
-        let id = b.model(&self.table).map_err(err)?;
+        let table = &*self.unfinished;
+        let mut b = self.setup.open(|| format!("abilities.{table}.filter()"))?;
+        let id = b.model(table).map_err(err)?;
+        self.setup.shared.unfinished_filters.borrow_mut().retain(|filter| !Rc::ptr_eq(filter, &self.unfinished));
         let functions = SendWrapper::new((self.prefetch.clone(), by, self.setup.shared.tables.columns.clone()));
 
         let filter = move |caller: Caller, rows: FilterRows| {

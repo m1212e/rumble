@@ -116,6 +116,9 @@ impl Session {
         };
 
         let term = match input.get("term") {
+            Some(Gql::String(t)) if t.chars().nth(MAX_TERM).is_some() => {
+                return Err(Error::bad_request(format!("a search term has at most {MAX_TERM} characters")));
+            }
             Some(Gql::String(t)) if !t.is_empty() => crate::value::storable(t)?,
             _ => return Ok(()),
         };
@@ -253,10 +256,16 @@ fn sort_keys(
     }
 }
 
-/// The names in a list of enum values or strings.
+/// How long a search term may be. Postgres compares it with every row.
+const MAX_TERM: usize = 1000;
+
+/// The names in a list of enum values or strings; `None` for null.
 fn names(list: &Gql) -> Option<Vec<String>> {
-    let Gql::List(items) = list else { return None };
-    let names = items.iter().filter_map(|v| match v {
+    if *list == Gql::Null {
+        return None;
+    }
+
+    let names = where_input::items(list).iter().filter_map(|v| match v {
         Gql::Enum(e) => Some(e.to_string()),
         Gql::String(s) => Some(s.clone()),
         _ => None,

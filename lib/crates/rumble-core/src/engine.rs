@@ -179,20 +179,15 @@ impl Engine {
         document::check_variable_types(&document, self.schema.registry()).map_err(refused)?;
 
         let rewritten = document::rewrite(request, &document, self.schema.registry());
-        let used = match &rewritten {
-            Some(Ok(rewritten)) if rewritten.unchanged => &[][..],
-            Some(Ok(rewritten)) => &rewritten.used,
-            _ => &[],
-        };
-
         let unchanged = matches!(&rewritten, Some(Ok(rewritten)) if rewritten.unchanged);
         if !unchanged {
             let mut check = Request::new(request.query.clone()).variables(request.variables.clone());
             check.operation_name = request.operation_name.clone();
+            let used = document::variables_of_typenames(&document);
             check.set_parsed_query(document);
 
             let mut errors = self.schema.execute(check.data(ValidateOnly)).await.errors;
-            errors.retain(|e| !document::is_used_after_all(e, used));
+            errors.retain(|e| !document::is_used_after_all(e, &used));
 
             if !errors.is_empty() {
                 return Err(errors);
@@ -425,7 +420,7 @@ impl Engine {
         self.shared
             .meta
             .models()
-            .find(|m| sql_bridge::split_table_name(&schema.table_for(m.id).name).1 == table)
+            .find(|m| sql_bridge::unescaped(sql_bridge::split_table_name(&schema.table_for(m.id).name).1) == table)
             .map_or_else(|| table.to_owned(), |m| m.name.clone())
     }
 

@@ -205,7 +205,7 @@ async fn host_toasty_transactions_inside_become_savepoints() {
     let url = database("tx_nested");
     let (rumble, _) = engine(&url, true).await;
     let tx = session(&rumble).begin().await.unwrap();
-    let mut db = tx.db();
+    let mut db = tx.db().await.unwrap();
     toasty::create!(Post { id: "n1", title: "outer", published: true, owner_id: "u1" }).exec(&mut db).await.unwrap();
 
     {
@@ -242,7 +242,7 @@ async fn handles_outliving_their_transaction_fail() {
     let url = database("tx_over");
     let (rumble, _) = engine(&url, true).await;
     let tx = session(&rumble).begin().await.unwrap();
-    let mut db = tx.db();
+    let mut db = tx.db().await.unwrap();
     let s = tx.session().clone();
     // a driver over the transaction's one connection
     assert_eq!(db.driver().url(), "rumble-transaction");
@@ -271,11 +271,11 @@ async fn joined_transactions_are_ended_by_the_host() {
 
     // the host begins and commits; rumble announces after it committed
     let tx = session(&rumble).join(PostgreSQL::new(&url).unwrap()).await.unwrap();
-    raw(&tx.db(), "begin").await;
+    raw(&tx.db().await.unwrap(), "begin").await;
     tx.session().insert(Post::id(), &[post("n1", "u1")], "create").await.unwrap();
     assert!(tx.session().insert(Post::id(), &[post("n2", "u2")], "create").await.is_err());
     assert_eq!(ids_in_db(&url), ["p1", "p2", "p3"], "inside the host's transaction");
-    raw(&tx.db(), "commit").await;
+    raw(&tx.db().await.unwrap(), "commit").await;
     assert!(announced.lock().unwrap().is_empty());
     tx.commit().await.unwrap();
     assert_eq!(ids_in_db(&url), ["n1", "p1", "p2", "p3"]);
@@ -283,9 +283,9 @@ async fn joined_transactions_are_ended_by_the_host() {
 
     // the host rolls back: rumble forgets the writes
     let tx = session(&rumble).join(PostgreSQL::new(&url).unwrap()).await.unwrap();
-    raw(&tx.db(), "begin").await;
+    raw(&tx.db().await.unwrap(), "begin").await;
     tx.session().insert(Post::id(), &[post("n3", "u1")], "create").await.unwrap();
-    raw(&tx.db(), "rollback").await;
+    raw(&tx.db().await.unwrap(), "rollback").await;
     tx.rollback().await.unwrap();
     assert_eq!(ids_in_db(&url), ["n1", "p1", "p2", "p3"]);
     assert_eq!(announced.lock().unwrap().len(), 1);

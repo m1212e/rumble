@@ -120,6 +120,30 @@ describe("search", () => {
     expect(ids(result.data.books)).toEqual(["b3", "b2"]);
   });
 
+  test("a single field outside of a list is the only one searched", async () => {
+    // only the title has it
+    const search = { term: "Dispossessed" };
+    const run = await runner();
+    const found = async (fields: unknown) => {
+      const result = await run(BOOKS, { search: { ...search, fields } });
+      expect(result.errors).toBeUndefined();
+      return ids(result.data.books);
+    };
+
+    expect(await found("title")).toEqual(["b1"]);
+    expect(await found("blurb")).toEqual([]);
+  });
+
+  test("a term of more than 1000 characters is refused", async () => {
+    const run = await runner();
+    const long = await run(BOOKS, { search: { term: "é".repeat(1000) } });
+    expect(long.errors).toBeUndefined();
+
+    const longer = await run(BOOKS, { search: { term: "é".repeat(1001) } });
+    expect(longer.errors[0].message).toContain("at most 1000 characters");
+    expect(longer.errors[0].extensions.code).toBe("BAD_REQUEST");
+  });
+
   test("an empty term does not filter", async () => {
     const result = await (await runner())(BOOKS, { search: { term: "" } });
     expect(result.data.books).toHaveLength(3);

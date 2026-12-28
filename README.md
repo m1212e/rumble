@@ -152,7 +152,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   iterator from `r.subscribe` that nobody reads any more is collected and
   stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
   after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
-  resubscribe. `r.activeSubscriptions()` counts what runs.
+  resubscribe. `r.activeSubscriptions()` counts what runs. `r.close()` stops
+  listening to the pubsub: call it before you close its connections.
 - **Scaling query subscriptions:** equal ones (same query and variables,
   callers whose abilities resolve the same, no custom code reading the
   context) share one run per change (`multiplexSubscriptions`, default on;
@@ -180,14 +181,16 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   answer the closest matches first, through Postgres' `pg_trgm`. The first
   search installs the extension into the `public` schema if it is missing,
   which needs the privilege to do so. Pick a type's columns with `search: { columns }` in `implementObject`,
-  or turn search off with `search: false`, there or in `rumble()`.
+  or turn search off with `search: false`, there or in `rumble()`. A term has
+  at most 1000 characters.
 - **App level filters:** `abilities.posts.filter("read").by(...)` runs after
   the database, and limits, offsets and counts still only count the rows it
   keeps. That has a price: a page reads on until it is full, and a count reads
   every row. A client's filter through a relation reads all matching related
   rows first, as only the filter knows which of them it may find. Use `allow`
   conditions where the database can decide, and filters for
-  the rest. With several filters, a row has to pass all of them.
+  the rest. With several filters, a row has to pass all of them. A filter for an
+  action that no `allow` of its table names, or one without `by`, is refused.
 - **Guarded writes** lock the rows they change: of two callers who want the same
   row, the second one waits and then finds it as the first one left it. In a
   transaction, await a guarded write before you start another statement or read:
@@ -209,6 +212,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.
+- **Keys:** every table needs a primary key. Clients see times in milliseconds
+  while Postgres keeps microseconds, so a row whose key holds a `timestamp`
+  written by `now()` isn't found by the key they see: declare the column with
+  `precision: 3`. The same goes for `eq` filters.
 - **Names:** types and fields are called like your tables and columns. Two of
   one name are refused when the schema is built: pick another with `refName`,
   `listName` or `singleName`. A database enum with values GraphQL can't write
@@ -240,7 +247,11 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
   `terminationMessage`; stopping twice is fine, and the routes exist only
   with subscriptions). At most `maxActive` (default 1000) run at once on an
-  instance, more are refused with 429. OpenAPI 3.2 comes from `r.openapi()`
+  instance, more are refused with 429. A target has 30 seconds to answer, and
+  redirects count as failures. **The target's URL comes from the caller**, who
+  can make your server `POST` to any address it reaches: if clients you don't
+  trust may subscribe, pass a `send` that refuses `localhost` and private
+  networks. OpenAPI 3.2 comes from `r.openapi()`
   and, where introspection is on, from `/api/openapi.json`. It is grouped by
   entity (one tag per object type, described by its docs; counts and other
   scalar fields join the query their name starts with). With `apiDocs`
@@ -694,7 +705,7 @@ Where things live (every Rust module starts with a comment saying what it does):
 | --------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
 | Setup and options     | `builder.rs`, `engine.rs`                                              | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
 | Models                | `meta.rs`, `meta/embedded.rs`                                          | Toasty models                            | `catalog.ts` (from Drizzle)             |
-| Abilities and filters | `abilities.rs`, `filter.rs`, `filter/`, `where_input.rs`               | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| Abilities and filters | `abilities/`, `filter.rs`, `where_input.rs`                            | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                     | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
 | Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx.rs`       | `guarded.rs`, `resolve.rs`               | `tools.ts` (transactions)               |
 | Transports            | `http/`, `rest/`, `mcp/`, `ws.rs`, `webhook.rs`, `ui.rs`               | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
@@ -713,7 +724,9 @@ The engine works around these until they are fixed upstream:
   in free context"), and pg_trgm has no operators: search goes through
   `sql_bridge`, which rewrites marked expressions into raw SQL.
 - A list value inside `IN` is read as a record: array columns compare with
-  `@>`/`<@` instead.
+  `@>`/`<@` or with one list after the other instead.
+- Quotes in the names of tables and columns are not escaped: the catalog doubles
+  them.
 - Text array parameters are typed by their element.
 - Deleting a row deletes its has-many rows too, and never ends when a table has
   a relation to itself: `loader/write.rs` writes the `DELETE` itself.

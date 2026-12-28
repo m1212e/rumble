@@ -116,22 +116,28 @@ impl Engine {
             return HttpResponse::error(404, "no such route");
         };
 
+        let serves = |r: &&Route| r.kind != OperationType::Subscription && r.serves(name, args);
+        let routes: Vec<&Route> = self.api.routes.iter().filter(serves).collect();
+        let answers = |route: &&&Route| route.methods().iter().any(|method| request.is(method));
+        let route = routes.iter().find(answers);
+
+        // a table called `webhooks` is read at the same paths
+        let writes = request.is("POST") || request.is("DELETE");
         if let Some(webhooks) = &config.webhooks
             && name == "webhook"
             && self.has_subscriptions()
+            && (writes || route.is_none())
         {
             return self.webhook(config, webhooks, args, incoming).await;
         }
 
-        let serves = |r: &&Route| r.kind != OperationType::Subscription && r.serves(name, args);
-        let routes: Vec<&Route> = self.api.routes.iter().filter(serves).collect();
         if routes.is_empty() {
             return HttpResponse::error(404, format!("no route `{name}`"));
         }
 
         // a query and a mutation of one name share a path
         let methods = || routes.iter().flat_map(|route| route.methods().iter().copied());
-        match routes.iter().find(|route| route.methods().iter().any(|method| request.is(method))) {
+        match route {
             Some(route) => self.run_route(config, route, args, incoming).await.unwrap_or_else(|refused| refused),
             None => {
                 let allow = methods().collect::<Vec<_>>().join(", ");
