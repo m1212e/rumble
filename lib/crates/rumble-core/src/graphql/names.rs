@@ -20,7 +20,7 @@ const RESERVED: [&str; 8] = ["Int", "Float", "String", "Boolean", "ID", "Query",
 const OPERATORS: [&str; 3] = ["AND", "OR", "NOT"];
 
 /// Whether GraphQL can write `name`.
-fn is_name(name: &str) -> bool {
+pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())

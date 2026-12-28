@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Reflect, Uint8Array};
+use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
-    AiDetect, Builder, Cors, ErrorReport, McpCallHook, McpConfig, RestConfig, Search, Termination, WebhookConfig, ui,
-    webhook,
+    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, Termination,
+    WebhookConfig, ui, webhook,
 };
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
@@ -363,7 +364,7 @@ fn log(message: &str, trace_id: Option<String>) {
         args.push(&format!("(trace {id})").into());
     }
 
-    host::console_error(&args);
+    web_sys::console::error(&args);
 }
 
 fn on_mcp_call(f: Js<Function>) -> McpCallHook {

@@ -98,7 +98,7 @@ impl Engine {
     #[wasm_bindgen(unchecked_return_type = "Promise<GraphQLResponse>")]
     pub fn execute(&self, request: &GraphQLRequest, context: JsValue) -> Result<Promise, JsValue> {
         let request = request.read()?;
-        let engine = self.inner.clone();
+        let engine = self.engine.clone();
         let session = engine.session(Arc::new(SendWrapper::new(context)));
 
         Ok(runtime::spawn(async move { to_js(&engine.execute(session, request).await) }))
@@ -106,7 +106,7 @@ impl Engine {
 
     /// Executes a request that may be a subscription.
     pub fn subscribe(&self, request: &GraphQLRequest, context: JsValue) -> Result<Subscription, JsValue> {
-        let session = self.inner.session(Arc::new(SendWrapper::new(context)));
-        Ok(Subscription::new(self.inner.execute_stream(session, request.read()?).boxed()))
+        let session = self.engine.session(Arc::new(SendWrapper::new(context)));
+        Ok(Subscription::new(self.engine.execute_stream(session, request.read()?).boxed()))
     }
 }

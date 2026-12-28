@@ -2,6 +2,7 @@
 //! users write them. `place` names the config in the errors.
 
 use js_sys::{Array, Function};
+use rumble_core::graphql;
 use rumble_core::types::TypedName;
 use wasm_bindgen::prelude::*;
 
@@ -25,7 +26,7 @@ pub(crate) fn graphql_type(def: &JsValue, place: &str, scalars: &Scalars) -> Res
     } else if let Some(name) = scalars.read(&ty)? {
         name
     } else {
-        ty.as_string().filter(|name| is_name(name)).ok_or_else(|| {
+        ty.as_string().filter(|name| graphql::is_name(name)).ok_or_else(|| {
             setup_error(format!(
                 "{place} has an invalid type {}: use a scalar name like \"String\", a type rumble returned, or [type] for a list",
                 json_text(&ty)
@@ -56,12 +57,6 @@ pub(crate) fn typed_names(defs: &JsValue, place: &str, scalars: &Scalars) -> Res
         .collect()
 }
 
-fn is_name(name: &str) -> bool {
-    !name.starts_with(|c: char| c.is_ascii_digit())
-        && !name.is_empty()
-        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
-}
-
 /// The function `key` of a config, which has to be there.
 pub(crate) fn function(config: &JsValue, key: &str, place: &str) -> Result<Function, JsValue> {
     optional_function(config, key, place)?.ok_or_else(|| setup_error(format!("{place} needs a `{key}` function")))
@@ -69,7 +64,7 @@ pub(crate) fn function(config: &JsValue, key: &str, place: &str) -> Result<Funct
 
 pub(crate) fn optional_function(config: &JsValue, key: &str, place: &str) -> Result<Option<Function>, JsValue> {
     let value = get(config, key)?;
-    if value.is_null() || value.is_undefined() {
+    if value.is_null_or_undefined() {
         return Ok(None);
     }
 

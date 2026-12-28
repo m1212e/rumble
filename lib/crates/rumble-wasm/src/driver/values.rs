@@ -36,7 +36,7 @@ pub(crate) fn param(value: &Value) -> toasty_core::Result<JsValue> {
 /// Postgres sent, whose type `oid` names; a host's driver may also give
 /// numbers, dates, lists and the like.
 pub(crate) fn cell(value: JsValue, ty: Option<&Type>, oid: Oid) -> toasty_core::Result<Value> {
-    if value.is_null() || value.is_undefined() {
+    if value.is_null_or_undefined() {
         return Ok(Value::Null);
     }
 

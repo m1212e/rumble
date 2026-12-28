@@ -5,16 +5,19 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use tokio::sync::{Mutex, mpsc};
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
-use tokio_postgres::{AsyncMessage, Client, NoTls, Socket};
+use tokio_postgres::{AsyncMessage, Client, NoTls, Notification, Socket};
 
 use rumble_core::pubsub::{DEFAULT_CHANNEL, Deliver, Listening, PubSubBackend};
+use rumble_core::sql_bridge::quoted;
 
 use crate::{BoxFuture, Error};
 
 /// Postgres `LISTEN`/`NOTIFY` on a connection of its own. Connects again
 /// when it is lost.
 pub struct PostgresPubSub {
+    /// Opens a new connection when the last one is lost.
     connect: Connect,
+
     connection: Mutex<Connection>,
     channel: String,
 }
@@ -24,8 +27,8 @@ type Connect = Box<dyn Fn() -> BoxFuture<Result<Connection, Error>> + Send + Syn
 struct Connection {
     client: Arc<Client>,
 
-    /// Channel and payload of each notification, until someone subscribes.
-    notifications: Option<mpsc::UnboundedReceiver<(String, String)>>,
+    /// Taken by the subscriber.
+    notifications: Option<mpsc::UnboundedReceiver<Notification>>,
 }
 
 impl PostgresPubSub {
@@ -74,8 +77,8 @@ where
     tokio::spawn(async move {
         let mut messages = futures_util::stream::poll_fn(move |cx| connection.poll_message(cx));
         while let Some(Ok(message)) = messages.next().await {
-            if let AsyncMessage::Notification(n) = message {
-                let _ = tx.send((n.channel().to_owned(), n.payload().to_owned()));
+            if let AsyncMessage::Notification(notification) = message {
+                let _ = tx.send(notification);
             }
         }
     });
@@ -97,16 +100,15 @@ impl PubSubBackend for PostgresPubSub {
             return Err(Error::new("PostgresPubSub is already subscribed"));
         }
 
-        let ident = format!("\"{}\"", self.channel.replace('"', "\"\""));
-        connection.client.batch_execute(&format!("LISTEN {ident}")).await.map_err(pg)?;
+        connection.client.batch_execute(&format!("LISTEN {}", quoted(&self.channel))).await.map_err(pg)?;
 
         let notifications = connection.notifications.take();
         let wanted = self.channel.clone();
         Ok(Box::pin(async move {
             let Some(mut notifications) = notifications else { return Ok(()) };
-            while let Some((channel, payload)) = notifications.recv().await {
-                if channel == wanted {
-                    deliver(&payload);
+            while let Some(notification) = notifications.recv().await {
+                if notification.channel() == wanted {
+                    deliver(notification.payload());
                 }
             }
 

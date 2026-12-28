@@ -8,6 +8,8 @@
 //! **Applications use `rumble-rs`.** This crate is public because its hosts
 //! are crates of their own; its API changes in any release.
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 pub mod abilities;
 mod announce;
 mod batch;
@@ -26,6 +28,8 @@ mod id;
 pub mod loader;
 pub mod mcp;
 pub mod meta;
+#[cfg(feature = "typescript")]
+mod millis;
 mod multiplex;
 mod plan;
 pub mod pubsub;

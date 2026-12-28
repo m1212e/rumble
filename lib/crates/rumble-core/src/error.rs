@@ -6,6 +6,7 @@ use std::sync::Arc;
 /// Tells clients what kind of error it is. GraphQL sends it as
 /// `extensions.code`; REST and MCP answer with the matching HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "typescript", derive(serde::Serialize, tsify::Tsify), serde(rename_all = "SCREAMING_SNAKE_CASE"))]
 pub enum ErrorCode {
     /// The request itself is wrong (400).
     BadRequest,
@@ -85,6 +86,11 @@ impl Error {
     /// (`NOT_FOUND`, HTTP 404 over REST).
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new(msg).with_code(ErrorCode::NotFound)
+    }
+
+    /// No row of `model` that the caller may `action` matches.
+    pub fn no_row(model: &str, action: &str) -> Self {
+        Self::not_found(format!("No matching `{model}` row to {action}."))
     }
 
     /// The caller is not signed in, or its credentials are invalid

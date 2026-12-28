@@ -201,45 +201,67 @@ impl Default for ErrorConfig {
     }
 }
 
-/// Protects the API from expensive or abusive requests; `None` lifts a
-/// limit. The defaults suit production, like graphql-armor's: depth 6
+/// Protects the API from expensive or abusive requests; `None` (`null` in
+/// TypeScript) lifts a limit. The defaults suit production, like graphql-armor's: depth 6
 /// (counting every field), complexity 5000, 50 directives, 15 aliases,
 /// 16 KiB per document, no introspection and no "did you mean" hints.
-/// [`crate::Builder::disclose_api`] lifts these; the request limits (body
-/// size, timeout, WebSocket initialisation) always apply.
+/// API docs mode lifts these; the request limits (body size, timeout,
+/// WebSocket initialisation) always apply.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct Limits {
     /// Deepest allowed selection, counting every field (leaves included).
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_depth: Option<usize>,
 
     /// Highest allowed complexity (one point per field).
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_complexity: Option<usize>,
 
     /// Most directives allowed on one field.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_directives: Option<usize>,
 
     /// Most aliases in one document, so a request can't ask for the same
     /// expensive field many times over.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_aliases: Option<usize>,
 
     /// Longest document in bytes, checked before it is parsed. Variables don't
     /// count, so long texts belong there. Default 16 KiB.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_document_bytes: Option<usize>,
 
     /// Largest request body (and WebSocket message) in bytes; larger ones
     /// get 413. Default 1 MiB.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_body_bytes: Option<usize>,
 
     /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
     /// over REST). Mutations and subscriptions are not cut. Default 30 s.
+    #[cfg_attr(
+        feature = "typescript",
+        serde(rename = "queryTimeoutMs", with = "crate::millis::optional"),
+        tsify(optional, type = "number | null")
+    )]
     pub query_timeout: Option<Duration>,
 
     /// WebSocket clients must send `connection_init` within this time, or
     /// the socket closes with 4408. Default 3 s.
+    #[cfg_attr(
+        feature = "typescript",
+        serde(rename = "connectionInitTimeoutMs", with = "crate::millis::optional"),
+        tsify(optional, type = "number | null")
+    )]
     pub connection_init_timeout: Option<Duration>,
 
     /// Answers introspection queries (the schema, for tools and explorers)
     /// and suggests field names in errors.
+    #[cfg_attr(feature = "typescript", serde(skip))]
     pub introspection: bool,
 }
 

@@ -160,7 +160,7 @@ impl Client {
         }
 
         let inner = js::get(&db, "$client")?;
-        let client = if inner.is_null() || inner.is_undefined() { db } else { inner };
+        let client = if inner.is_null_or_undefined() { db } else { inner };
         if js::method(&client, "query").is_none() {
             return Err(setup_error("pass a drizzle instance, a pg Pool/Client or a driver as `db`"));
         }

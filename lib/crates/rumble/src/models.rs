@@ -21,13 +21,12 @@ impl Rumble {
     /// r.implement_object::<Post>();
     /// ```
     pub fn implement_object<M: Model>(&self) -> ObjectBuilder<'_, M> {
-        let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("Object");
         let index = self.configure("implement_object()", |b| {
             if let Some(index) = b.schema.objects.iter().position(|o| o.model == M::id()) {
                 return index;
             }
 
-            b.schema.objects.push(ObjectConfig::new(M::id(), name));
+            b.schema.objects.push(ObjectConfig::new(M::id(), model_name::<M>()));
             b.schema.objects.len() - 1
         });
 
@@ -59,6 +58,12 @@ impl Rumble {
 
         CountBuilder { r: self, index }
     }
+}
+
+/// The name of the struct.
+pub(crate) fn model_name<M>() -> &'static str {
+    let path = std::any::type_name::<M>();
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// The GraphQL object type of `M`, from [`Rumble::implement_object`].

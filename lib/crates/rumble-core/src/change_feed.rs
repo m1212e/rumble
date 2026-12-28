@@ -30,14 +30,21 @@ use crate::{Error, ErrorReport, Runtime, telemetry};
 
 /// Where the feed reads from and how often.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
 pub struct ChangeFeed {
     /// The replication slot, created when missing (default `rumble_changes`).
     pub slot: String,
 
     /// The time between reads (default 500 ms, at least 10 ms).
+    #[cfg_attr(feature = "typescript", serde(rename = "intervalMs", with = "crate::millis"), tsify(type = "number"))]
     pub interval: Duration,
 
     /// The schema of the tables (default: the connection's current schema).
+    #[cfg_attr(feature = "typescript", tsify(optional))]
     pub schema: Option<String>,
 }
 

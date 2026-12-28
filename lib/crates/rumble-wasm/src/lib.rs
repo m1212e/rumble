@@ -20,6 +20,7 @@
 //! same expression as `Post::fields().owner_id().eq(1)` in Rust. They stay in
 //! Rust and JS holds handles to them, so there is no wire format.
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 // nobody uses this crate from Rust: its docs are for those who work on it
 #![allow(rustdoc::private_intra_doc_links)]
 
@@ -45,6 +46,7 @@ mod scope;
 mod setup;
 mod tools;
 mod tracing_js;
+mod transaction;
 mod transport;
 mod where_object;
 
@@ -57,11 +59,5 @@ pub use options::*;
 pub use scalars::*;
 pub use setup::*;
 pub use tools::*;
+pub use transaction::*;
 pub use transport::*;
-
-use wasm_bindgen::prelude::*;
-
-/// The TypeScript types of plain JSON: [`catalog::Catalog`], and `ErrorCode`
-/// and `NormalizedAddress` of `rumble_core`.
-#[wasm_bindgen(typescript_custom_section)]
-const TYPES: &str = include_str!("types.d.ts");

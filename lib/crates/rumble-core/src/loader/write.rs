@@ -40,9 +40,7 @@ impl Matches {
     fn check(self, rows: usize, m: &ModelMeta, action: &str) -> Result<(), Error> {
         match (self, rows) {
             (Matches::Any, _) | (Matches::Some, 1..) | (Matches::One, 1) => Ok(()),
-            (Matches::Some | Matches::One, 0) => {
-                Err(Error::not_found(format!("No matching `{}` row to {action}.", m.name)))
-            }
+            (Matches::Some | Matches::One, 0) => Err(Error::no_row(&m.name, action)),
             (Matches::One, n) => Err(Error::bad_request(format!("{n} `{}` rows match, one was expected.", m.name))),
         }
     }

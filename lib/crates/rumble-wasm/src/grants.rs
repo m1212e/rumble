@@ -14,7 +14,7 @@ use crate::where_object;
 
 /// The answer of a dynamic rule. `null` and `undefined` grant nothing.
 pub(crate) fn outcome(schema: Schema<'_>, table: &str, answer: &JsValue, fields: &JsValue) -> Result<Outcome, JsValue> {
-    if answer.is_null() || answer.is_undefined() {
+    if answer.is_null_or_undefined() {
         return Ok(Outcome::Deny);
     }
 
@@ -68,7 +68,7 @@ fn condition(schema: Schema<'_>, table: &str, value: &JsValue, fields: &JsValue)
         condition = f.call1(value, fields)?;
     }
 
-    if condition.is_null() || condition.is_undefined() {
+    if condition.is_null_or_undefined() {
         return Err(rule_error(format!(
             "`where` in an ability of \"{table}\" is {}: leave it out to grant every row",
             json_text(&condition)
@@ -87,7 +87,7 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
         false => Err(rule_error(format!("unknown column \"{name}\" in `columns` of an ability of \"{table}\""))),
     };
 
-    if value.is_null() || value.is_undefined() {
+    if value.is_null_or_undefined() {
         return Ok(None);
     }
 
@@ -124,7 +124,7 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
 }
 
 fn limit(table: &str, value: &JsValue) -> Result<Option<i64>, JsValue> {
-    if value.is_null() || value.is_undefined() {
+    if value.is_null_or_undefined() {
         return Ok(None);
     }
 

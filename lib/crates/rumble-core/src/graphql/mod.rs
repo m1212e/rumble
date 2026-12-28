@@ -35,6 +35,7 @@ pub use config::*;
 use errors::is_not_found;
 pub(crate) use errors::{INTERNAL, code_of, gql_err, server_error};
 pub(crate) use inputs::{THEN, input_names, search_columns};
+pub use names::is_name;
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::models_read;

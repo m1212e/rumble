@@ -1,13 +1,19 @@
 //! Typed reads and writes through the caller's abilities.
 
+mod request;
+
 use std::sync::Arc;
 
 use rumble_core::loader::{Accept, Assignments, Delete, Insert, ListArgs, Matches, Update};
 use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
 
+use crate::models::model_name;
 use crate::rows::{load_row, load_rows};
-use crate::{Action, BoxFuture, Error, Session, running, statement};
+use crate::statement::NewValues;
+use crate::{Action, Error, Session, running, statement};
+
+pub use request::GuardedRequest;
 
 /// Typed reads and writes through the caller's abilities. Each call takes
 /// a Toasty query (`Post::all()`, `Post::filter(...)`,
@@ -15,62 +21,6 @@ use crate::{Action, BoxFuture, Error, Session, running, statement};
 #[derive(Clone)]
 pub struct Guarded {
     session: Arc<Session>,
-}
-
-/// The call itself, with the session and the action to check.
-type Run<T> = Box<dyn FnOnce(Arc<Session>, String) -> BoxFuture<Result<T, Error>> + Send>;
-
-/// A pending [`Guarded`] call: `.await` it, or change its action first.
-///
-/// ```ignore
-/// let drafts = r.guarded.find_many(Post::all()).action("edit").await?;
-/// ```
-pub struct GuardedRequest<T> {
-    session: Arc<Session>,
-    action: String,
-    run: Run<T>,
-}
-
-impl<T> GuardedRequest<T> {
-    /// Checks this action instead of the default (`read`, `create`,
-    /// `update` or `delete`).
-    pub fn action(mut self, action: impl Action) -> Self {
-        self.action = action.name().to_string();
-        self
-    }
-}
-
-impl<T: Send + 'static> GuardedRequest<T> {
-    fn new<Fut>(
-        session: &Arc<Session>,
-        action: &str,
-        run: impl FnOnce(Arc<Session>, String) -> Fut + Send + 'static,
-    ) -> Self
-    where
-        Fut: Future<Output = Result<T, Error>> + Send + 'static,
-    {
-        Self { session: session.clone(), action: action.into(), run: Box::new(|s, action| Box::pin(run(s, action))) }
-    }
-
-    /// The same call with its answer passed through `f`.
-    fn then<U>(self, f: impl FnOnce(T) -> Result<U, Error> + Send + 'static) -> GuardedRequest<U> {
-        let GuardedRequest { session, action, run } = self;
-
-        GuardedRequest {
-            session,
-            action,
-            run: Box::new(move |s, action| Box::pin(async move { f(run(s, action).await?) })),
-        }
-    }
-}
-
-impl<T: 'static> IntoFuture for GuardedRequest<T> {
-    type Output = Result<T, Error>;
-    type IntoFuture = BoxFuture<Result<T, Error>>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        (self.run)(self.session, self.action)
-    }
 }
 
 impl Guarded {
@@ -198,7 +148,7 @@ impl Guarded {
             let m = s.meta().model(model);
             let mut insert = Insert { accept: Some(loads::<I::Model>(&s)), ..Default::default() };
             for row in inserts? {
-                let (set, defaults) = statement::split_insert(m, row, &untouched)?;
+                let NewValues { set, defaults } = statement::split_insert(m, row, &untouched)?;
                 insert.rows.push(set);
                 insert.defaults.push(defaults);
             }
@@ -309,7 +259,7 @@ impl Guarded {
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "update", move |s, action| async move {
             running::refuse_inside(&s, "guarded")?;
-            let (set, defaults) = set?;
+            let NewValues { set, defaults } = set?;
             let accept = Some(loads::<M>(&s));
             let update = Update { rows: query?, set, defaults, action: &action, matches, accept };
             let rows = s.update_rows(M::id(), update).await?;
@@ -341,9 +291,6 @@ fn page_of<M: Model>(query: impl IntoStatement<Returning = List<M>>) -> Result<L
 fn only_row<M: Model>(rows: Vec<M>) -> Result<M, Error> {
     rows.into_iter().next().ok_or_else(|| Error::internal("the written row is missing"))
 }
-
-/// What the caller sets, and what the model sets on every update.
-type NewValues = (Assignments, Assignments);
 
 /// The columns `set` sets on the model's update builder.
 fn assignments_of<M, F>(set: F) -> Result<NewValues, Error>
@@ -377,6 +324,5 @@ fn loads<M: Model + 'static>(session: &Arc<Session>) -> Accept {
 
 /// The `NOT_FOUND` error of the `…_or_throw` calls.
 fn not_found<M: Model>(what: &str) -> Error {
-    let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("row");
-    Error::not_found(format!("No matching `{name}` row to {what}."))
+    Error::no_row(model_name::<M>(), what)
 }

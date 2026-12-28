@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use js_sys::{Array, Function, Promise};
+use js_sys::{Function, Promise};
 use rumble_core::{BoxFuture, Error};
 use wasm_bindgen::prelude::*;
 use web_sys::{AbortSignal, Headers, RequestInit, RequestRedirect, Response};
@@ -13,9 +13,6 @@ use crate::runtime;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = console, js_name = error, variadic)]
-    pub fn console_error(args: &Array);
-
     /// Milliseconds since some fixed time.
     #[wasm_bindgen(js_namespace = performance)]
     pub fn now() -> f64;

@@ -10,6 +10,7 @@ use crate::meta::ScalarKind;
 use text::TextType;
 
 pub(crate) mod text;
+pub use text::hex;
 
 /// A column value as JSON, read as `kind`: JSON documents and numeric text
 /// arrive as strings from the database.

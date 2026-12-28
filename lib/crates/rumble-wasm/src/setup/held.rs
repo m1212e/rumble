@@ -24,7 +24,7 @@ thread_local! {
 /// `value` as JSON: itself, or the mark of what is held for it.
 pub(super) fn hold(value: JsValue) -> Result<Json, JsValue> {
     let is_json = value.is_string() || value.as_bool().is_some() || value.as_f64().is_some_and(f64::is_finite);
-    if is_json || value.is_null() || value.is_undefined() {
+    if is_json || value.is_null_or_undefined() {
         return js_to_json(&value);
     }
 

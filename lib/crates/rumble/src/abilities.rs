@@ -1,16 +1,17 @@
 //! Who may do what: rules on models and filters in your own code.
 
-use std::collections::HashMap;
+mod row_filter;
+
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rumble_core::loader::hkey;
-use rumble_core::{AppFilter, Caller, FilterRows, Rule, RuleId};
+use rumble_core::{Caller, Rule, RuleId};
 use toasty::schema::Model;
 use toasty::stmt::IntoExpr;
 
-use crate::rows::{key_of, load_row};
-use crate::{Actions, BoxFuture, Columns, Error, Grant, Outcome, Rumble, columns, context};
+use crate::{Actions, Columns, Error, Grant, Outcome, Rumble, columns, context};
+
+pub use row_filter::{FilterArgs, FilterBuilder, PrefetchedFilter};
 
 impl Rumble {
     /// The abilities of a model: who may do what with its rows. Nothing is
@@ -28,6 +29,8 @@ impl Rumble {
 pub struct RuleBuilder<'r, M> {
     r: &'r Rumble,
     id: RuleId,
+
+    /// What [`columns`](Self::columns) limited it to.
     columns: Option<Vec<String>>,
     _model: PhantomData<fn() -> M>,
 }
@@ -237,145 +240,5 @@ impl<'r, M: Model + IntoExpr<M> + Send + 'static> ModelAbilities<'r, M> {
     pub fn hide_columns_from_ai<K: Columns<M>>(&self, pick: impl FnOnce(M::Path<M>) -> K) {
         let columns = columns::names::<M, K>(pick);
         self.r.configure("hide_columns_from_ai()", |b| b.abilities.hide_from_ai(M::id(), Some(columns)));
-    }
-}
-
-/// A filter in your own code, from [`ModelAbilities::filter`].
-#[must_use = "a filter does nothing until `by` or `keep` gets its function"]
-pub struct FilterBuilder<'r, M> {
-    r: &'r Rumble,
-    actions: Vec<String>,
-    _model: PhantomData<fn() -> M>,
-}
-
-/// A filter with what it loads first, from [`FilterBuilder::prefetch`].
-#[must_use = "a filter does nothing until `by` or `keep` gets its function"]
-pub struct PrefetchedFilter<'r, M, C, P> {
-    filter: FilterBuilder<'r, M>,
-    prefetch: Prefetch<C, P>,
-}
-
-type Prefetch<C, P> = Arc<dyn Fn(Arc<C>) -> BoxFuture<Result<P, Error>> + Send + Sync>;
-
-/// What [`FilterBuilder::by`] gets.
-pub struct FilterArgs<C, M, P = ()> {
-    /// The request context.
-    pub context: Arc<C>,
-
-    /// Whether an AI agent is calling (see
-    /// [`Resolve::is_ai`](crate::Resolve::is_ai)).
-    pub is_ai: bool,
-
-    /// The rows the read returned.
-    pub entities: Vec<M>,
-
-    /// What [`prefetch`](FilterBuilder::prefetch) returned.
-    pub prefetched: P,
-}
-
-impl<'r, M: Model + IntoExpr<M> + Send + 'static> FilterBuilder<'r, M> {
-    /// Loads what the filter needs once per read, e.g. the caller's
-    /// permissions from another service.
-    ///
-    /// ```ignore
-    /// r.abilities::<Post>()
-    ///     .filter("read")
-    ///     .prefetch(|me: Arc<Me>| async move { hidden_titles_of(me.user_id).await })
-    ///     .keep(|_, post, hidden| !hidden.contains(&post.title));
-    /// ```
-    pub fn prefetch<C, P, Fut>(self, f: impl Fn(Arc<C>) -> Fut + Send + Sync + 'static) -> PrefetchedFilter<'r, M, C, P>
-    where
-        C: Send + Sync + 'static,
-        P: Send + 'static,
-        Fut: Future<Output = Result<P, Error>> + Send + 'static,
-    {
-        PrefetchedFilter { filter: self, prefetch: Arc::new(move |caller| Box::pin(f(caller))) }
-    }
-
-    /// Keeps the rows `keep` says yes to.
-    ///
-    /// ```ignore
-    /// r.abilities::<Post>().filter("read").keep(|me: &Me, post| me.may_see(&post.title));
-    /// ```
-    pub fn keep<C: Send + Sync + 'static>(self, keep: impl Fn(&C, &M) -> bool + Send + Sync + 'static) {
-        self.without_prefetch().keep(move |caller, row, ()| keep(caller, row));
-    }
-
-    /// Keeps the rows `by` returns: for checks that wait for something, that
-    /// look at all rows at once, or that treat AI agents differently.
-    ///
-    /// ```ignore
-    /// r.abilities::<Post>().filter("read").by(|f: FilterArgs<Me, Post>| async move {
-    ///     visible_to(f.context.user_id, f.entities).await
-    /// });
-    /// ```
-    pub fn by<C, Fut>(self, by: impl Fn(FilterArgs<C, M>) -> Fut + Send + Sync + 'static)
-    where
-        C: Send + Sync + 'static,
-        Fut: Future<Output = Result<Vec<M>, Error>> + Send + 'static,
-    {
-        self.without_prefetch().by(by);
-    }
-
-    fn without_prefetch<C: Send + Sync + 'static>(self) -> PrefetchedFilter<'r, M, C, ()> {
-        self.prefetch(|_| async { Ok(()) })
-    }
-}
-
-impl<M, C, P> PrefetchedFilter<'_, M, C, P>
-where
-    M: Model + IntoExpr<M> + Send + 'static,
-    C: Send + Sync + 'static,
-    P: Send + 'static,
-{
-    /// Keeps the rows `keep` says yes to; it gets what was prefetched last.
-    /// See [`FilterBuilder::prefetch`].
-    pub fn keep(self, keep: impl Fn(&C, &M, &P) -> bool + Send + Sync + 'static) {
-        self.by(move |f| {
-            let kept = f.entities.into_iter().filter(|row| keep(&f.context, row, &f.prefetched)).collect();
-            async { Ok(kept) }
-        });
-    }
-
-    /// Keeps the rows `by` returns. See [`FilterBuilder::by`].
-    pub fn by<Fut>(self, by: impl Fn(FilterArgs<C, M, P>) -> Fut + Send + Sync + 'static)
-    where
-        Fut: Future<Output = Result<Vec<M>, Error>> + Send + 'static,
-    {
-        let by = Arc::new(by);
-        let prefetch = self.prefetch;
-        let filter: AppFilter = Arc::new(move |Caller { ctx, is_ai }, input: FilterRows| {
-            let (by, prefetch) = (by.clone(), prefetch.clone());
-
-            Box::pin(async move {
-                let caller = context::downcast::<C>(ctx)?;
-                if input.rows.is_empty() {
-                    // nothing to filter: a failing prefetch does not matter
-                    let _ = prefetch(caller).await;
-                    return Ok(vec![]);
-                }
-
-                let prefetched = prefetch(caller.clone()).await?;
-                let pk = &input.meta.model(M::id()).primary_key;
-                // a row is there once per parent that has it
-                let mut index: HashMap<String, Vec<usize>> = HashMap::new();
-                let mut entities = Vec::with_capacity(input.rows.len());
-                for (i, row) in input.rows.iter().enumerate() {
-                    index.entry(row.hkey(pk)).or_default().push(i);
-                    entities.push(load_row::<M>(&input.meta, row)?);
-                }
-
-                let kept = by(FilterArgs { context: caller, is_ai, entities, prefetched }).await?;
-                let mut keep = Vec::with_capacity(input.rows.len());
-                for entity in &kept {
-                    keep.extend(index.remove(&hkey(&key_of(entity)?)).unwrap_or_default());
-                }
-
-                Ok(keep)
-            })
-        });
-
-        let FilterBuilder { r, actions, .. } = self.filter;
-        r.configure("by()", |b| b.abilities.app_filter(M::id(), actions, filter));
     }
 }

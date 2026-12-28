@@ -78,10 +78,15 @@ struct AddressInput {
 /// code where known.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "typescript", derive(tsify::Tsify))]
 pub struct NormalizedAddress {
+    #[cfg_attr(feature = "typescript", tsify(type = "string | null"))]
     pub street_address: Option<String>,
+    #[cfg_attr(feature = "typescript", tsify(type = "string | null"))]
     pub locality: Option<String>,
+    #[cfg_attr(feature = "typescript", tsify(type = "string | null"))]
     pub region: Option<String>,
+    #[cfg_attr(feature = "typescript", tsify(type = "string | null"))]
     pub postal_code: Option<String>,
     pub country_code: String,
 }

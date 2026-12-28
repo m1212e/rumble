@@ -97,13 +97,7 @@ fn plain(text: String, oid: Oid) -> String {
     rewritten.unwrap_or(text)
 }
 
-/// Bytes as Postgres writes them, like `\x01ff`.
-pub(crate) fn to_hex(bytes: &[u8]) -> String {
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("\\x{hex}")
-}
-
-/// The bytes of such a text.
+/// The bytes of a text like `\x01ff`.
 pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
     let hex = text.strip_prefix("\\x").filter(|hex| hex.len() % 2 == 0 && hex.is_ascii())?;
     (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect()
@@ -119,7 +113,7 @@ fn numbers(text: &str) -> Option<Vec<&str>> {
 /// `2024-03-01 12:30:00.5+02` as `2024-03-01T10:30:00.500Z`; without an offset
 /// it is UTC. Microseconds stay when there are some. Years outside 1 to 9999
 /// get a sign and six digits, with year 0 before year 1. Nothing for
-/// `infinity`.
+/// `infinity`. By hand, as the times of `jiff` end with the year 9999.
 fn iso_timestamp(text: &str) -> Option<String> {
     let (text, bc) = match text.strip_suffix(" BC") {
         Some(text) => (text, true),
@@ -284,8 +278,7 @@ mod tests {
         assert_eq!(plain("(1.5,-2)".into(), POINT), r#"{"x":1.5,"y":-2}"#);
         assert_eq!(plain("(NaN,Infinity)".into(), POINT), r#"{"x":null,"y":null}"#);
         assert_eq!(plain("<(1,2),3>".into(), CIRCLE), r#"{"x":1,"y":2,"radius":3}"#);
-        assert_eq!(from_hex(&to_hex(&[1, 255])), Some(vec![1, 255]));
-        assert_eq!(to_hex(&[1, 255]), "\\x01ff");
+        assert_eq!(from_hex("\\x01ff"), Some(vec![1, 255]));
         assert_eq!((from_hex("\\x"), from_hex("\\x1"), from_hex("01")), (Some(vec![]), None, None));
         assert_eq!(plain("2024-03-01".into(), 1082), "2024-03-01");
     }

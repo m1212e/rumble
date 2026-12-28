@@ -5,7 +5,8 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rumble_core::{Builder, Cors, McpConfig, RestConfig, Search, change_feed};
+use rumble_core::change_feed::ChangeFeed;
+use rumble_core::{Builder, Cors, Limits, McpConfig, RestConfig, Search};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -101,7 +102,7 @@ impl Options {
             b.schema.search = search.options();
         }
 
-        b.schema.limits = self.limits.unwrap_or_default().into();
+        b.schema.limits = self.limits.unwrap_or_default();
 
         b.http.cors = self.cors;
         b.http.compression = self.compression.unwrap_or(true);
@@ -114,7 +115,7 @@ impl Options {
         }
 
         b.multiplex_subscriptions = self.multiplex_subscriptions.unwrap_or(true);
-        b.change_feed = self.change_feed.and_then(Toggle::options).map(Into::into);
+        b.change_feed = self.change_feed.and_then(Toggle::options);
 
         if self.api_docs == Some(true) {
             b.disclose_api();
@@ -172,116 +173,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Toggle<T> {
     }
 }
 
-/// Protects the API from expensive or abusive requests; `null` lifts a
-/// limit. The defaults suit production, like graphql-armor's: depth 6
-/// (counting every field), complexity 5000, 50 directives, 15 aliases,
-/// 16 KiB per document, no introspection and no "did you mean" hints. API docs mode
-/// lifts these; the request limits (body size, timeout, WebSocket
-/// initialisation) always apply.
-#[derive(Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Limits {
-    /// Deepest allowed selection, counting every field (leaves included).
-    #[tsify(optional, type = "number | null")]
-    pub max_depth: Option<usize>,
-
-    /// Highest allowed complexity (one point per field).
-    #[tsify(optional, type = "number | null")]
-    pub max_complexity: Option<usize>,
-
-    /// Most directives allowed on one field.
-    #[tsify(optional, type = "number | null")]
-    pub max_directives: Option<usize>,
-
-    /// Most aliases in one document, so a request can't ask for the same
-    /// expensive field many times over.
-    #[tsify(optional, type = "number | null")]
-    pub max_aliases: Option<usize>,
-
-    /// Longest document in bytes, checked before it is parsed. Variables don't
-    /// count, so long texts belong there. Default 16 KiB.
-    #[tsify(optional, type = "number | null")]
-    pub max_document_bytes: Option<usize>,
-
-    /// Largest request body (and WebSocket message) in bytes; larger ones
-    /// get 413. Default 1 MiB.
-    #[tsify(optional, type = "number | null")]
-    pub max_body_bytes: Option<usize>,
-
-    /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
-    /// over REST). Mutations and subscriptions are not cut. Default 30 s.
-    #[tsify(optional, type = "number | null")]
-    pub query_timeout_ms: Option<u64>,
-
-    /// WebSocket clients must send `connection_init` within this time, or
-    /// the socket closes with 4408. Default 3 s.
-    #[tsify(optional, type = "number | null")]
-    pub connection_init_timeout_ms: Option<u64>,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        let limits = rumble_core::Limits::default();
-        let ms = |time: Duration| time.as_millis() as u64;
-
-        Self {
-            max_depth: limits.max_depth,
-            max_complexity: limits.max_complexity,
-            max_directives: limits.max_directives,
-            max_aliases: limits.max_aliases,
-            max_document_bytes: limits.max_document_bytes,
-            max_body_bytes: limits.max_body_bytes,
-            query_timeout_ms: limits.query_timeout.map(ms),
-            connection_init_timeout_ms: limits.connection_init_timeout.map(ms),
-        }
-    }
-}
-
-impl From<Limits> for rumble_core::Limits {
-    fn from(limits: Limits) -> Self {
-        Self {
-            max_depth: limits.max_depth,
-            max_complexity: limits.max_complexity,
-            max_directives: limits.max_directives,
-            max_aliases: limits.max_aliases,
-            max_document_bytes: limits.max_document_bytes,
-            max_body_bytes: limits.max_body_bytes,
-            query_timeout: limits.query_timeout_ms.map(Duration::from_millis),
-            connection_init_timeout: limits.connection_init_timeout_ms.map(Duration::from_millis),
-            introspection: false,
-        }
-    }
-}
-
-/// Where the feed reads from and how often.
-#[derive(Deserialize, Serialize, Tsify)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ChangeFeed {
-    /// The replication slot, created when missing (default `rumble_changes`).
-    pub slot: String,
-
-    /// Milliseconds between reads (default 500).
-    pub interval_ms: f64,
-
-    /// The schema of the tables (default: the connection's current schema).
-    #[tsify(optional)]
-    pub schema: Option<String>,
-}
-
-impl Default for ChangeFeed {
-    fn default() -> Self {
-        let change_feed::ChangeFeed { slot, interval, schema } = Default::default();
-        Self { slot, interval_ms: interval.as_secs_f64() * 1000.0, schema }
-    }
-}
-
-impl From<ChangeFeed> for change_feed::ChangeFeed {
-    fn from(ChangeFeed { slot, interval_ms, schema }: ChangeFeed) -> Self {
-        // too short a time becomes the shortest the feed allows
-        Self { slot, interval: duration(interval_ms / 1000.0).unwrap_or_default(), schema }
-    }
-}
-
 /// One tool call over MCP, for an audit log (see `onMcpCall`).
 #[derive(Serialize, Tsify)]
 pub struct McpCall {
@@ -331,7 +222,6 @@ mod tests {
     #[test]
     fn what_is_left_out_is_the_engines_default() {
         let limits = options(json!({ "limits": { "maxDepth": 3, "maxAliases": null } })).limits.unwrap();
-        let limits = rumble_core::Limits::from(limits);
         assert_eq!((limits.max_depth, limits.max_aliases, limits.max_document_bytes), (Some(3), None, Some(16 * 1024)));
         assert_eq!(limits.query_timeout, Some(Duration::from_secs(30)));
 
@@ -339,7 +229,7 @@ mod tests {
         assert_eq!((rest.base_path.as_str(), rest.relation_depth), ("/api", 1));
 
         let feed = options(json!({ "changeFeed": { "slot": "mine" } })).change_feed.and_then(Toggle::options);
-        let feed = change_feed::ChangeFeed::from(feed.unwrap());
+        let feed = feed.unwrap();
         assert_eq!((feed.slot.as_str(), feed.interval), ("mine", Duration::from_millis(500)));
     }
 

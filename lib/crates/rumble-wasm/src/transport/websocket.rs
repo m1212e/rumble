@@ -95,7 +95,7 @@ impl Engine {
             None => (None, None),
         };
 
-        if !self.inner.websocket_origin_allowed(origin.as_deref(), host.as_deref()) {
+        if !self.engine.websocket_origin_allowed(origin.as_deref(), host.as_deref()) {
             // it would act with this browser's cookies
             peer.close(4403, "Forbidden")?;
             return Ok(None);
@@ -109,7 +109,7 @@ impl Engine {
         }));
 
         let context = SendWrapper::new(context);
-        let out = self.inner.websocket(rx, move |payload| {
+        let out = self.engine.websocket(rx, move |payload| {
             let payload = js_sys::JSON::parse(&payload.to_string()).unwrap_or(JsValue::NULL);
             SendWrapper::new(context_from(context.call1(&JsValue::NULL, &payload)))
         });

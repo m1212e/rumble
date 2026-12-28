@@ -107,7 +107,7 @@ impl Source {
         let signal = abort.as_ref().map_or(JsValue::UNDEFINED, |abort| abort.signal().into());
 
         let started = held::arguments(&params.args).and_then(|args| {
-            let session = Session { inner: params.session.clone(), shared: shared.clone() };
+            let session = Session { session: params.session.clone(), shared: shared.clone() };
             let args = Array::of4(&args, &ctx_js(&params.session.ctx()), &session.into(), &signal);
             subscribe.apply(&JsValue::UNDEFINED, &args)
         });

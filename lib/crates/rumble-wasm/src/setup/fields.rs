@@ -98,7 +98,7 @@ async fn resolved(resolve: &Function, shared: &Rc<Shared>, params: ResolveParams
     };
 
     let args = held::arguments(&params.args)?;
-    let session = Session { inner: params.session.clone(), shared: shared.clone() };
+    let session = Session { session: params.session.clone(), shared: shared.clone() };
     let args = Array::of4(&parent, &args, &ctx_js(&params.session.ctx()), &session.into());
     call_js(resolve, &args).await
 }

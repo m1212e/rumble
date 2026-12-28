@@ -62,10 +62,10 @@ async fn handle(State(service): State<Service>, request: Request<Body>) -> Respo
     service.call(Request::from_parts(parts, body)).await.map(Body::new)
 }
 
-async fn serve_socket(state: Service, engine: Engine, head: RequestHead, socket: WebSocket) {
+async fn serve_socket(service: Service, engine: Engine, head: RequestHead, socket: WebSocket) {
     let (mut sink, mut source) = socket.split();
     let (mut messages, incoming) = mpsc::channel::<String>(WAITING_MESSAGES);
-    let context = state.rumble.context_fn();
+    let context = service.rumble.context_fn();
     let mut out = engine.websocket(incoming, move |params| {
         let mut head = head.clone();
         head.connection_params = Some(params);

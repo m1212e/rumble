@@ -10,9 +10,12 @@ use toasty_core::stmt::{
 
 use crate::Error;
 
+fn unsupported(what: &str) -> Error {
+    Error::new(format!("`guarded` can't run {what}"))
+}
+
 /// The filter, order and page of a Toasty query on `model`.
 pub(crate) fn list_args(model: ModelId, statement: Statement) -> Result<ListArgs, Error> {
-    let unsupported = |what: &str| Error::new(format!("`guarded` can't run {what}"));
     let Statement::Query(query) = statement else { return Err(unsupported("this statement")) };
     let ExprSet::Select(select) = query.body else { return Err(unsupported("this query")) };
     if matches!(&select.returning, Returning::Model { include } if !include.is_empty()) {
@@ -48,7 +51,6 @@ pub(crate) fn list_args(model: ModelId, statement: Statement) -> Result<ListArgs
 
 /// The rows of a Toasty insert, as the columns each sets.
 pub(crate) fn insert_rows(statement: Statement) -> Result<Vec<Assignments>, Error> {
-    let unsupported = |what: &str| Error::new(format!("`guarded` can't run {what}"));
     let Statement::Insert(insert) = statement else { return Err(unsupported("this statement")) };
     if !matches!(insert.target, InsertTarget::Model(_)) {
         return Err(unsupported("an insert through a relation; set the foreign key instead"));
@@ -64,14 +66,19 @@ pub(crate) fn insert_rows(statement: Statement) -> Result<Vec<Assignments>, Erro
     values.rows.into_iter().map(columns).collect()
 }
 
+/// What a write sets.
+pub(crate) struct NewValues {
+    /// By the caller, who needs the right to these columns.
+    pub set: Assignments,
+
+    /// By the model.
+    pub defaults: Assignments,
+}
+
 /// Splits a new row into what the caller sets, and what Toasty fills in for
 /// columns it leaves out. `untouched` are two rows nobody set anything of: a
 /// default that differs between them, like the time, counts as the caller's.
-pub(crate) fn split_insert(
-    m: &ModelMeta,
-    row: Assignments,
-    untouched: &[Assignments; 2],
-) -> Result<(Assignments, Assignments), Error> {
+pub(crate) fn split_insert(m: &ModelMeta, row: Assignments, untouched: &[Assignments; 2]) -> Result<NewValues, Error> {
     let is_default = |set: &(usize, Expr)| untouched.iter().all(|blank| blank.contains(set));
     let (defaults, set): (Assignments, Assignments) = row.into_iter().partition(is_default);
     if set.iter().any(|(index, _)| m.column_by_index(*index).is_none()) {
@@ -89,13 +96,14 @@ pub(crate) fn split_insert(
         _ => m.column_by_index(*index).is_some(),
     };
 
-    Ok((set, defaults.into_iter().filter(is_filled).collect()))
+    Ok(NewValues { set, defaults: defaults.into_iter().filter(is_filled).collect() })
 }
 
 /// Splits what an update sets into the caller's part and what the model sets
 /// on every update, which `untouched` holds.
-pub(crate) fn split_update(all: Assignments, untouched: &Assignments) -> (Assignments, Assignments) {
-    all.into_iter().partition(|set| !untouched.contains(set))
+pub(crate) fn split_update(all: Assignments, untouched: &Assignments) -> NewValues {
+    let (set, defaults) = all.into_iter().partition(|set| !untouched.contains(set));
+    NewValues { set, defaults }
 }
 
 /// The columns a Toasty update sets.

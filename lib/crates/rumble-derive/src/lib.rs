@@ -15,6 +15,8 @@
 //! a crate that passes it on, say so with `#[rumble(crate = "my_api::rumble")]`
 //! on the type.
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 mod attrs;
 mod names;
 mod parts;
@@ -222,6 +224,17 @@ fn enumeration(input: &DeriveInput) -> syn::Result<Tokens> {
     let description = description(doc_text(&input.attrs));
     let known = register_once("enums", &name, quote!(known.values == values));
 
+    let input_type = input_like_output(
+        krate,
+        ident,
+        &quote! {
+            match value.as_str() {
+                #(::core::option::Option::Some(#values) => ::core::result::Result::Ok(Self::#variants),)*
+                _ => ::core::result::Result::Err(#krate::Error::new(::std::format!("`{}` is not a value of `{}`", value, #name))),
+            }
+        },
+    );
+
     Ok(quote! {
         impl #krate::OutputType for #ident {
             fn type_ref() -> ::std::string::String {
@@ -242,20 +255,7 @@ fn enumeration(input: &DeriveInput) -> syn::Result<Tokens> {
                 }.to_string()))
             }
         }
-        impl #krate::InputType for #ident {
-            fn type_ref() -> ::std::string::String {
-                <Self as #krate::OutputType>::type_ref()
-            }
-            fn register(types: &mut #krate::types::Types) {
-                <Self as #krate::OutputType>::register(types)
-            }
-            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
-                match value.as_str() {
-                    #(::core::option::Option::Some(#values) => ::core::result::Result::Ok(Self::#variants),)*
-                    _ => ::core::result::Result::Err(#krate::Error::new(::std::format!("`{}` is not a value of `{}`", value, #name))),
-                }
-            }
-        }
+        #input_type
     })
 }
 
@@ -270,6 +270,8 @@ fn scalar(input: &DeriveInput) -> syn::Result<Tokens> {
         &name,
         quote!(known.parse.is_none() && known.serialize.is_none() && known.description == description),
     );
+
+    let input_type = input_like_output(krate, ident, &quote!(#krate::__private::from_json(value)));
 
     Ok(quote! {
         impl #krate::OutputType for #ident {
@@ -291,17 +293,7 @@ fn scalar(input: &DeriveInput) -> syn::Result<Tokens> {
                 #krate::__private::to_json(self)
             }
         }
-        impl #krate::InputType for #ident {
-            fn type_ref() -> ::std::string::String {
-                <Self as #krate::OutputType>::type_ref()
-            }
-            fn register(types: &mut #krate::types::Types) {
-                <Self as #krate::OutputType>::register(types)
-            }
-            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
-                #krate::__private::from_json(value)
-            }
-        }
+        #input_type
         const _: () = {
             // unused if the type also derives `toasty::Embed`
             #[allow(unused_imports)]
@@ -317,6 +309,24 @@ fn scalar(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         };
     })
+}
+
+/// `InputType` for a type that arguments and answers share. `from_json` reads
+/// `value`.
+fn input_like_output(krate: &syn::Path, ident: &syn::Ident, from_json: &Tokens) -> Tokens {
+    quote! {
+        impl #krate::InputType for #ident {
+            fn type_ref() -> ::std::string::String {
+                <Self as #krate::OutputType>::type_ref()
+            }
+            fn register(types: &mut #krate::types::Types) {
+                <Self as #krate::OutputType>::register(types)
+            }
+            fn from_json(value: #krate::Json) -> ::core::result::Result<Self, #krate::Error> {
+                #from_json
+            }
+        }
+    }
 }
 
 /// The `description` of a type.

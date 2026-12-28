@@ -65,6 +65,8 @@
 //! - `tower`: a `tower::Service` over plain `http` types
 //! - `postgres`, `redis`: share changes between instances
 
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
+
 mod abilities;
 mod action;
 #[cfg(feature = "axum")]

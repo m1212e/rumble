@@ -3,7 +3,10 @@
 
 use std::collections::HashSet;
 
-use super::*;
+use rumble_core::Error;
+
+use super::build::Names;
+use super::{Catalog, CatalogBelongsTo, CatalogField, CatalogHasMany, CatalogModel, CatalogRelation};
 
 /// Where a belongs-to field sits: its model and its index there.
 type Place = (usize, usize);
@@ -115,33 +118,27 @@ pub(super) fn enum_names(catalog: &mut Catalog) -> Result<(), Error> {
         .filter(|(_, name)| name.is_empty())
         .collect();
 
-    // database type and GraphQL name, once per type
-    let mut names: Vec<(String, String)> = Vec::new();
+    let mut types: Vec<&str> = vec![];
     for (ty, _) in &unnamed {
-        if !names.iter().any(|(t, _)| t == ty) {
-            let name = ty.split_once('.').map_or(*ty, |(_, name)| name);
-            names.push((ty.to_string(), format!("{}Enum", pascal(name))));
+        if !types.contains(ty) {
+            types.push(ty);
         }
     }
 
-    let shared = |names: &[(String, String)], name: &str| names.iter().filter(|(_, n)| n == name).count() > 1;
-    let first = names.clone();
-    for (ty, name) in &mut names {
-        if shared(&first, name) {
-            let schema = ty.split_once('.').map_or("", |(schema, _)| schema);
-            *name = pascal(schema) + name;
-        }
-    }
+    let short = |ty: &str| format!("{}Enum", pascal(ty.split_once('.').map_or(ty, |(_, name)| name)));
+    let long = |ty: &str| pascal(ty.split_once('.').map_or("", |(schema, _)| schema)) + &short(ty);
+    let is_shared = |ty: &str| types.iter().filter(|other| short(other) == short(ty)).count() > 1;
+    let name_of = |ty: &str| if is_shared(ty) { long(ty) } else { short(ty) };
 
-    if let Some((_, name)) = names.iter().find(|(_, name)| shared(&names, name)) {
-        let types: Vec<_> = names.iter().filter(|(_, n)| n == name).map(|(ty, _)| format!("\"{ty}\"")).collect();
-        return Err(Error::new(format!("the enums {} would share the GraphQL name {name}", types.join(" and "))));
+    for name in types.iter().map(|ty| name_of(ty)) {
+        let same: Vec<_> = types.iter().filter(|ty| name_of(ty) == name).map(|ty| format!("\"{ty}\"")).collect();
+        if same.len() > 1 {
+            return Err(Error::new(format!("the enums {} would share the GraphQL name {name}", same.join(" and "))));
+        }
     }
 
     for (ty, name) in &mut unnamed {
-        if let Some((_, n)) = names.iter().find(|(t, _)| t == ty) {
-            name.clone_from(n);
-        }
+        **name = name_of(ty);
     }
 
     Ok(())

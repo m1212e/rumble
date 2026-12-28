@@ -15,7 +15,7 @@ use crate::setup::Schema;
 
 /// What users write as `where`: a filter or one of Drizzle's filter objects.
 pub fn read(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
-    if value.is_null() || value.is_undefined() {
+    if value.is_null_or_undefined() {
         return Ok(None);
     }
 

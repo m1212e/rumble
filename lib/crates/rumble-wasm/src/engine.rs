@@ -14,38 +14,41 @@ use crate::{pubsub, runtime, tracing_js};
 
 #[wasm_bindgen]
 pub struct Engine {
-    pub(crate) inner: rumble_core::Engine,
+    pub(crate) engine: rumble_core::Engine,
+
+    /// To close it with the engine.
     pub(crate) pubsub: Option<Arc<pubsub::JsPubSub>>,
+
     pub(crate) shared: Rc<Shared>,
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        tracing_js::unregister(self.inner.instance());
+        tracing_js::unregister(self.engine.instance());
     }
 }
 
 #[wasm_bindgen]
 impl Engine {
     pub fn sdl(&self) -> String {
-        self.inner.sdl()
+        self.engine.sdl()
     }
 
     /// The primary key fields of every table's object type, as JSON.
     #[wasm_bindgen(js_name = primaryKeys)]
     pub fn primary_keys(&self) -> String {
-        serde_json::json!(self.inner.primary_keys()).to_string()
+        serde_json::json!(self.engine.primary_keys()).to_string()
     }
 
     /// An OpenAPI 3 description of the REST routes, as JSON.
     pub fn openapi(&self) -> String {
-        self.inner.openapi().to_string()
+        self.engine.openapi().to_string()
     }
 
     /// Announces that rows of `table` changed outside the engine, so query
     /// subscriptions reading it run again. Forwarded like the engine's own writes.
     pub fn changed(&self, table: &str) {
-        self.inner.changed(table);
+        self.engine.changed(table);
         runtime::pump();
     }
 
@@ -68,7 +71,7 @@ impl Engine {
             Err(_) => keys.iter().map(|key| js_to_json(&key)).collect::<Result<_, _>>()?,
         };
 
-        self.inner.changed_rows(table, kind, keys);
+        self.engine.changed_rows(table, kind, keys);
         runtime::pump();
         Ok(())
     }
@@ -76,13 +79,13 @@ impl Engine {
     /// Subscriptions running now, e.g. to watch for leaks.
     #[wasm_bindgen(js_name = activeSubscriptions)]
     pub fn active_subscriptions(&self) -> usize {
-        self.inner.active_subscriptions()
+        self.engine.active_subscriptions()
     }
 
     /// Groups of equal query subscriptions sharing their runs now.
     #[wasm_bindgen(js_name = sharedSubscriptionGroups)]
     pub fn shared_subscription_groups(&self) -> usize {
-        self.inner.shared_subscription_groups()
+        self.engine.shared_subscription_groups()
     }
 
     /// Stops listening to the pubsub.

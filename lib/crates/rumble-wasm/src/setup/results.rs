@@ -50,7 +50,7 @@ impl Results {
     }
 
     fn read_at(&self, ty: &str, value: &JsValue, depth: usize) -> Result<Json, JsValue> {
-        if value.is_null() || value.is_undefined() || !self.converted.contains(MetaTypeName::concrete_typename(ty)) {
+        if value.is_null_or_undefined() || !self.converted.contains(MetaTypeName::concrete_typename(ty)) {
             return js_to_json(value);
         }
 

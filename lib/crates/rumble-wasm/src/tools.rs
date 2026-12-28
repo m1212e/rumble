@@ -1,30 +1,32 @@
 //! What resolvers read and write with: `guarded.<table>` and transactions,
 //! through the caller's abilities. `tools.ts` hands it to them by name.
 
+mod options;
+
 use std::borrow::Borrow;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use js_sys::{Array, Function, Promise};
-use rumble_core::loader::{Assignments, Delete, Insert, ListArgs, Matches, Row, Update};
-use rumble_core::{Error, ErrorCode};
+use js_sys::{Array, Promise};
+use rumble_core::Error;
+use rumble_core::loader::{Delete, Insert, ListArgs, Matches, Row, Update};
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::Expr;
 use wasm_bindgen::prelude::*;
 
-use crate::columns::Column;
 use crate::driver::sql_text::{Hole, TABLE_MARKER, cast_params, template};
-use crate::errors::{err, rumble_err, setup_error};
+use crate::errors::{err, rumble_err};
 use crate::filters::Filter;
-use crate::js::{self, Js};
+use crate::js;
 use crate::setup::Shared;
+use crate::transaction::{Slot, Transaction};
 use crate::{driver, runtime};
+use options::Options;
 
 /// A request, handed to custom resolvers to read and write through the
 /// caller's abilities.
 #[wasm_bindgen]
 pub struct Session {
-    pub(crate) inner: Arc<rumble_core::Session>,
+    pub(crate) session: Arc<rumble_core::Session>,
     pub(crate) shared: Rc<Shared>,
 }
 
@@ -32,35 +34,12 @@ fn model_id(s: &rumble_core::Session, model: &str) -> Result<ModelId, JsValue> {
     Ok(s.meta().by_name(model).map_err(err)?.id)
 }
 
-/// The options of a read or write: `{ where, limit, offset, action }`.
-struct Options {
-    model: ModelId,
-    filter: Option<Expr>,
-    limit: Option<i64>,
-    offset: Option<i64>,
-    action: String,
-}
-
-impl Options {
-    /// The rows a write goes to. `where` is required, so a forgotten one can't
-    /// change every row; `Filter.always()` opts into that.
-    fn written(&self, table: &str, write: &str) -> Result<ListArgs, JsValue> {
-        if self.filter.is_none() {
-            return Err(rumble_err(Error::bad_request(format!(
-                "{write} on `{table}` needs `where` (`where: Filter.always()` for every row the caller may {write})"
-            ))));
-        }
-
-        Ok(ListArgs { filter: self.filter.clone(), limit: self.limit, offset: self.offset, ..Default::default() })
-    }
-}
-
 #[wasm_bindgen]
 impl Session {
     /// Whether an AI agent is calling: over MCP, or because `isAI` says so.
     #[wasm_bindgen(getter, js_name = isAI)]
     pub fn is_ai(&self) -> bool {
-        self.inner.is_ai()
+        self.session.is_ai()
     }
 
     /// Reads the matching rows the caller may read.
@@ -132,7 +111,7 @@ impl Session {
 
     /// The filter of the caller's ability on `model` for `action`.
     pub fn filter(&self, model: String, action: String) -> Promise {
-        let s = self.inner.clone();
+        let s = self.session.clone();
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
@@ -149,7 +128,7 @@ impl Session {
         unchecked_return_type = "Promise<{ strings: string[]; values: unknown[] }>"
     )]
     pub fn ability_sql(&self, model: String, action: String) -> Promise {
-        let s = self.inner.clone();
+        let s = self.session.clone();
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
@@ -170,20 +149,20 @@ impl Session {
     /// Room for one more transaction, to take before opening one to join and
     /// to free after its end.
     pub fn slot(&self) -> Promise {
-        let s = self.inner.clone();
-        runtime::spawn(async move { Ok(Slot { _inner: s.slot().await.map_err(rumble_err)? }.into()) })
+        let s = self.session.clone();
+        runtime::spawn(async move { Ok(Slot::new(s.slot().await.map_err(rumble_err)?).into()) })
     }
 
     /// Joins the transaction open on `client`, a node-postgres connection: the
     /// session's statements run there.
     pub fn join(&self, client: JsValue) -> Promise {
-        let s = self.inner.clone();
+        let s = self.session.clone();
         let shared = self.shared.clone();
         let client = driver::Client::Connection(client.unchecked_into());
 
         runtime::spawn(async move {
             let tx = s.join(driver::JsDriver::new(client)).await.map_err(rumble_err)?;
-            Ok(Transaction { inner: Some(Rc::new(tx)), shared }.into())
+            Ok(Transaction::new(tx, shared).into())
         })
     }
 }
@@ -224,36 +203,14 @@ impl Session {
         }
     }
 
-    fn options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
-        let number = |name| {
-            let value = js::get(options, name)?;
-            if value.is_null() || value.is_undefined() {
-                return Ok(None);
-            }
-
-            let number = value.as_f64().filter(|n| n.is_finite()).map(|n| n as i64);
-            number.map(Some).ok_or_else(|| {
-                setup_error(format!("`{name}` on \"{table}\" is a number, got {}", js::json_text(&value)))
-            })
-        };
-
-        Ok(Options {
-            model: model_id(&self.inner, table)?,
-            filter: self.shared.read_filter(table, js::get(options, "where")?)?.map(|f| f.expr),
-            limit: number("limit")?,
-            offset: number("offset")?,
-            action: js::text(options, "action")?.unwrap_or_else(|| action.into()),
-        })
-    }
-
     fn find(
         &self,
         table: &str,
         options: &JsValue,
         limit: Option<i64>,
     ) -> Result<impl Future<Output = Result<Rows<Row>, JsValue>> + use<>, JsValue> {
-        let options = self.options(table, options, "read")?;
-        let session = self.inner.clone();
+        let options = self.read_options(table, options, "read")?;
+        let session = self.session.clone();
 
         Ok(async move {
             let args = ListArgs {
@@ -273,8 +230,8 @@ impl Session {
         table: &str,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
-        let Options { model, filter, .. } = self.options(table, options, "read")?;
-        let session = self.inner.clone();
+        let Options { model, filter, .. } = self.read_options(table, options, "read")?;
+        let session = self.session.clone();
         Ok(async move { session.count(model, filter, None).await.map_err(rumble_err) })
     }
 
@@ -284,7 +241,7 @@ impl Session {
         rows: &Array,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let Options { model, action, .. } = self.options(table, options, "create")?;
+        let Options { model, action, .. } = self.read_options(table, options, "create")?;
         let columns = &self.shared.tables.columns;
         let rows = rows.iter().map(|row| columns.assignments(model, table, &row)).collect::<Result<Vec<_>, _>>()?;
         let defaults = rows
@@ -292,7 +249,7 @@ impl Session {
             .map(|row| self.defaults(model, |c| c.on_insert.as_ref(), row))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let session = self.inner.clone();
+        let session = self.session.clone();
 
         Ok(async move {
             let rows = session
@@ -310,9 +267,9 @@ impl Session {
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
         let set = js::get(options, "set")?;
-        let options = self.options(table, options, "update")?;
+        let options = self.read_options(table, options, "update")?;
         let model = options.model;
-        let set = if set.is_null() || set.is_undefined() {
+        let set = if set.is_null_or_undefined() {
             vec![]
         } else {
             self.shared.tables.columns.assignments(model, table, &set)?
@@ -320,7 +277,7 @@ impl Session {
 
         let rows = options.written(table, "update")?;
         let defaults = self.defaults(model, |c| c.on_update.as_ref(), &set)?;
-        let session = self.inner.clone();
+        let session = self.session.clone();
 
         Ok(async move {
             let update = Update { rows, set, defaults, action: &options.action, matches, accept: None };
@@ -335,46 +292,15 @@ impl Session {
         options: &JsValue,
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let options = self.options(table, options, "delete")?;
+        let options = self.read_options(table, options, "delete")?;
         let rows = options.written(table, "delete")?;
-        let session = self.inner.clone();
+        let session = self.session.clone();
 
         Ok(async move {
             let delete = Delete { rows, action: &options.action, matches, accept: None };
             let rows = session.delete_rows(options.model, delete).await.map_err(rumble_err)?;
             Ok(Rows { model: options.model, rows })
         })
-    }
-
-    /// What the app fills in for the columns `row` leaves out. The caller needs
-    /// no right to set them.
-    fn defaults(
-        &self,
-        model: ModelId,
-        on_write: impl Fn(&Column) -> Option<&Js<Function>>,
-        row: &Assignments,
-    ) -> Result<Assignments, JsValue> {
-        let mut out = vec![];
-
-        for column in self.shared.tables.columns.of(model) {
-            let given = || row.iter().any(|(index, _)| *index == column.meta.index);
-            let Some(make) = on_write(column).filter(|_| !given()) else { continue };
-            let value = make.call0(&JsValue::UNDEFINED)?;
-
-            // Drizzle's SQL
-            if js::get(&value, "getSQL")?.is_function() {
-                return Err(setup_error(format!(
-                    "the default of \"{}\" is SQL, which `guarded` can't write: return a value",
-                    column.meta.name
-                )));
-            }
-
-            if !value.is_undefined() {
-                out.push((column.meta.index, Expr::Value(column.value(&value)?)));
-            }
-        }
-
-        Ok(out)
     }
 }
 
@@ -384,57 +310,5 @@ fn some<R>(rows: Rows<R>, table: &str) -> Result<Rows<R>, JsValue> {
         return Ok(rows);
     }
 
-    let error = Error::new(format!("No matching `{table}` row to read."));
-    Err(rumble_err(error.with_code(ErrorCode::NotFound)))
-}
-
-/// See `Session.slot`.
-#[wasm_bindgen]
-pub struct Slot {
-    _inner: rumble_core::Slot,
-}
-
-/// A transaction the host opened, joined by the engine.
-#[wasm_bindgen]
-pub struct Transaction {
-    inner: Option<Rc<rumble_core::Transaction>>,
-    shared: Rc<Shared>,
-}
-
-#[wasm_bindgen]
-impl Transaction {
-    /// The caller's session inside the transaction.
-    pub fn session(&self) -> Result<Session, JsValue> {
-        let tx = self.inner.as_ref().ok_or_else(|| err("the transaction is over"))?;
-        Ok(Session { inner: tx.session().clone(), shared: self.shared.clone() })
-    }
-
-    /// Before the host commits (`keep`) or rolls back: waits for a write that
-    /// runs, and refuses further reads and writes. Rejects when the
-    /// transaction can't be committed.
-    pub fn close(&self, keep: bool) -> Promise {
-        let tx = self.inner.clone();
-
-        runtime::spawn(async move {
-            if let Some(tx) = tx {
-                tx.close(keep).await.map_err(rumble_err)?;
-            }
-
-            Ok(JsValue::UNDEFINED)
-        })
-    }
-
-    /// The host committed: announce the writes to query subscriptions.
-    pub fn committed(&mut self) -> Promise {
-        let tx = self.inner.take();
-
-        runtime::spawn(async move {
-            // closed before, so nothing else holds it
-            if let Some(tx) = tx.and_then(Rc::into_inner) {
-                tx.commit().await.map_err(rumble_err)?;
-            }
-
-            Ok(JsValue::UNDEFINED)
-        })
-    }
+    Err(rumble_err(Error::no_row(table, "read")))
 }

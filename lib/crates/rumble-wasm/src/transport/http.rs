@@ -33,7 +33,7 @@ impl Engine {
         request: Request,
         #[wasm_bindgen(unchecked_param_type = "(mcp: boolean) => unknown")] context: Function,
     ) -> Promise {
-        let engine = self.inner.clone();
+        let engine = self.engine.clone();
 
         // the runtime starts once the body is here
         let answer = Scope::current().hold(async move {
