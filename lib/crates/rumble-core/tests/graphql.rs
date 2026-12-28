@@ -2,9 +2,13 @@
 //! The change feed test needs `wal_level = logical` (dev.docker-compose.yml, CI).
 
 mod common;
+#[path = "common/json_rows.rs"]
+mod json_rows;
 
 use std::sync::Arc;
 
+use json_rows::JsonRows;
+use rumble_core::pubsub::ChangeKind;
 use rumble_core::{Builder, CountConfig, Grant, ObjectConfig, QueryConfig, Rule, filter};
 use rumble_wasm::catalog::Catalog;
 use rumble_wasm::filter_path;
@@ -263,7 +267,7 @@ async fn query_subscriptions_follow_changes() {
     let empty = next(&mut list).await.expect("initial list");
     assert_eq!(serde_json::to_value(&empty.data).unwrap()["posts"], serde_json::json!([]));
     rumble.raw("update posts set title = 'picked' where id = 'p2'").await.unwrap();
-    rumble.updated("posts", ["p2"]);
+    rumble.changed_rows("posts", ChangeKind::Update, ["p2"]);
 
     let entered = next(&mut list).await.expect("the row entered");
     assert_eq!(serde_json::to_value(&entered.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }]));
@@ -272,14 +276,14 @@ async fn query_subscriptions_follow_changes() {
     assert_eq!(rumble.shared_subscription_groups(), 2); // the user and the list
     tokio::time::sleep(Duration::from_millis(300)).await;
     rumble.raw("update posts set title = 'picked' where id = 'p3'").await.unwrap();
-    rumble.deleted("posts", ["p3"]); // not held: nothing to do
+    rumble.changed_rows("posts", ChangeKind::Delete, ["p3"]); // not held: nothing to do
     assert!(next(&mut list).await.is_none());
-    rumble.updated("posts", ["p3"]); // now it can enter
+    rumble.changed_rows("posts", ChangeKind::Update, ["p3"]); // now it can enter
 
     let more = next(&mut list).await.expect("the second row entered");
     assert_eq!(serde_json::to_value(&more.data).unwrap()["posts"], serde_json::json!([{ "id": "p2" }, { "id": "p3" }]));
     rumble.raw("update posts set title = 'gone' where id = 'p2'").await.unwrap();
-    rumble.updated("posts", ["p2"]); // held: runs again, and the row leaves
+    rumble.changed_rows("posts", ChangeKind::Update, ["p2"]); // held: runs again, and the row leaves
 
     let left = next(&mut list).await.expect("the row left");
     assert_eq!(serde_json::to_value(&left.data).unwrap()["posts"], serde_json::json!([{ "id": "p3" }]));
@@ -320,7 +324,7 @@ async fn a_list_runs_again_when_one_of_the_changed_keys_is_unreadable() {
 
     // note 1 stays out of the list, and the other key doesn't tell which row it means
     rumble.raw("update notes set title = 'picked' where id = 2").await.unwrap();
-    rumble.updated("notes", ["1", "not a number"]);
+    rumble.changed_rows("notes", ChangeKind::Update, ["1", "not a number"]);
     assert_eq!(next().await, Some(serde_json::json!([{ "id": "2" }])));
 }
 
@@ -875,9 +879,9 @@ async fn equal_query_subscriptions_share_runs() {
 
     // changes within the debounce window cause one run
     rumble.raw("update users set first_name = 'Ann' where id = 'u1'").await.unwrap();
-    rumble.updated("users", ["u1"]);
+    rumble.changed_rows("users", ChangeKind::Update, ["u1"]);
     rumble.raw("update users set first_name = 'Ana' where id = 'u1'").await.unwrap();
-    rumble.updated("users", ["u1"]);
+    rumble.changed_rows("users", ChangeKind::Update, ["u1"]);
 
     for s in [&mut a1, &mut a2] {
         assert_eq!(next(s).await.unwrap()["users"], serde_json::json!([{ "id": "u1", "firstName": "Ana" }]));
@@ -1147,7 +1151,7 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
     // u1 becomes an admin: the group runs with u1's context
     ADMIN.store(true, Ordering::SeqCst);
     rumble.raw("update posts set title = 'x' where id = 'p1'").await.unwrap();
-    rumble.updated("posts", ["p1"]);
+    rumble.changed_rows("posts", ChangeKind::Update, ["p1"]);
 
     let mut seen_by_second = vec![];
     while let Some(n) = next(&mut second).await {
@@ -1301,7 +1305,7 @@ async fn ai_callers_share_query_subscription_runs() {
 
     for title in ["x", "y"] {
         rumble.raw(&format!("update posts set title = '{title}' where id = 'p1'")).await.unwrap();
-        rumble.updated("posts", ["p1"]);
+        rumble.changed_rows("posts", ChangeKind::Update, ["p1"]);
 
         for s in [&mut a, &mut c] {
             assert_eq!(next(s).await.unwrap()["posts"][0]["title"], title);

@@ -100,6 +100,23 @@ describe("reads", () => {
     ).toBe(1);
   });
 
+  test("count takes limit, offset and action like findMany", async () => {
+    const { run, mine } = await setup();
+    const count = (options: any) =>
+      run(({ guarded }) => guarded.posts.count(options));
+
+    expect(mine.length).toBeGreaterThan(1);
+    expect(await count({ limit: 1 })).toBe(1);
+    expect(await count({ limit: mine.length + 1 })).toBe(mine.length);
+    expect(await count({ offset: 1 })).toBe(mine.length - 1);
+    expect(await count({ limit: mine.length, offset: 1 })).toBe(
+      mine.length - 1,
+    );
+    expect(await count({ offset: mine.length + 1 })).toBe(0);
+    // nobody has a rule for it
+    expect(await count({ action: "publish" })).toBe(0);
+  });
+
   test("findMany pages with limit and offset", async () => {
     const { run, mine } = await setup();
     expect(mine.length).toBeGreaterThan(1);

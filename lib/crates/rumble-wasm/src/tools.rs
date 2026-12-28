@@ -213,13 +213,7 @@ impl Session {
         let session = self.session.clone();
 
         Ok(async move {
-            let args = ListArgs {
-                filter: options.filter,
-                limit: limit.or(options.limit),
-                offset: options.offset,
-                ..Default::default()
-            };
-
+            let args = ListArgs { limit: limit.or(options.limit), ..options.rows() };
             let rows = session.find_rows(options.model, args, &options.action).await.map_err(rumble_err)?;
             Ok(Rows { model: options.model, rows })
         })
@@ -230,9 +224,9 @@ impl Session {
         table: &str,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
-        let Options { model, filter, .. } = self.read_options(table, options, "read")?;
+        let options = self.read_options(table, options, "read")?;
         let session = self.session.clone();
-        Ok(async move { session.count(model, filter, None).await.map_err(rumble_err) })
+        Ok(async move { session.count_rows(options.model, options.rows(), &options.action).await.map_err(rumble_err) })
     }
 
     fn write_insert(

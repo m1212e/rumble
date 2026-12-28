@@ -4,11 +4,14 @@
 //! database (`wal_level = logical` for the change feed).
 
 mod common;
+#[path = "common/json_rows.rs"]
+mod json_rows;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use json_rows::JsonRows;
 use rumble_core::pubsub::{Change, ChangeKind, Deliver, Listening, PubSubBackend, key_text, pack, unpack};
 use serde_json::json;
 use toasty_driver_postgresql::PostgreSQL;
@@ -204,9 +207,9 @@ async fn announcements_name_models_by_table_or_model() {
     rumble.changed("posts"); // the table
     rumble.changed("user"); // the model
     rumble.changed("elsewhere"); // neither: as given
-    rumble.inserted("posts", ["n1", "n2"]);
-    rumble.updated("users", [7]);
-    rumble.deleted("posts", [json!(["a", 1])]);
+    rumble.changed_rows("posts", ChangeKind::Insert, ["n1", "n2"]);
+    rumble.changed_rows("users", ChangeKind::Update, [7]);
+    rumble.changed_rows("posts", ChangeKind::Delete, [json!(["a", 1])]);
     rumble.changed_rows("post", ChangeKind::Delete, Vec::<String>::new());
 
     assert_eq!(
@@ -354,13 +357,13 @@ async fn changes_made_during_a_publish_go_out_together() {
 
     let rumble = b.finish().unwrap();
 
-    rumble.updated("posts", ["p1"]);
+    rumble.changed_rows("posts", ChangeKind::Update, ["p1"]);
     eventually("the first publish started", || memory.published.lock().unwrap().len() == 1).await;
     // while it is under way
-    rumble.updated("posts", ["p2"]);
-    rumble.updated("posts", ["p3", "p2"]);
+    rumble.changed_rows("posts", ChangeKind::Update, ["p2"]);
+    rumble.changed_rows("posts", ChangeKind::Update, ["p3", "p2"]);
     rumble.changed("users");
-    rumble.inserted("posts", ["n1"]);
+    rumble.changed_rows("posts", ChangeKind::Insert, ["n1"]);
     *memory.gate.lock().unwrap() = None;
     gate.notify_one();
     eventually("the rest went out", || memory.published.lock().unwrap().len() == 2).await;

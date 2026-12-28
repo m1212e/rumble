@@ -165,13 +165,8 @@ impl Session {
         self.meta().model(model).key_columns().map(move |column| (column.path(model).into_stmt(), Direction::Asc))
     }
 
-    /// Reads rows the caller may `action`, as JSON, for host resolvers.
-    pub async fn find(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.find_rows(model, args, action).await?;
-        rows.iter().map(|r| r.to_json(self.meta())).collect()
-    }
-
-    /// [`find`](Self::find), returning the rows with their column masks.
+    /// Reads rows the caller may `action`, with their column masks and without
+    /// their relations.
     pub async fn find_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
         let limit = resolve_limit(ability.limit, args.limit, None);
@@ -266,6 +261,15 @@ impl Session {
         }
 
         self.count_matching(model, filter).await
+    }
+
+    /// Counts the rows of a list the caller may `action`, no more than its
+    /// `limit`.
+    pub async fn count_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<u64, Error> {
+        let size = |n: i64| u64::try_from(n).unwrap_or(0);
+        let found = self.count(model, args.filter, Some(action)).await?;
+        let left = found.saturating_sub(args.offset.map_or(0, size));
+        Ok(args.limit.map_or(left, |limit| left.min(size(limit))))
     }
 
     /// The keys of the rows matching `filter` that the application filters

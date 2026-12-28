@@ -104,12 +104,11 @@ impl Guarded {
         let args = page_of::<M>(query);
         let model = M::id();
 
-        GuardedRequest::new(&self.session, "read", move |s, action| async move {
-            let ListArgs { filter, limit, offset, .. } = args?;
-            let size = |n: i64| u64::try_from(n).unwrap_or(0);
-            let rows = s.count(model, filter, Some(&action)).await?.saturating_sub(offset.map_or(0, size));
-            Ok(limit.map_or(rows, |limit| rows.min(size(limit))))
-        })
+        GuardedRequest::new(
+            &self.session,
+            "read",
+            move |s, action| async move { s.count_rows(model, args?, &action).await },
+        )
     }
 
     /// Inserts a row the caller may create; returns it as the caller may

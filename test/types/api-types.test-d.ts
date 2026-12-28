@@ -308,6 +308,7 @@ export async function apiTypes() {
       >();
 
       expectTypeOf(guarded.users.count()).toEqualTypeOf<Promise<number>>();
+      guarded.users.count({ limit: 1, offset: 1, action: "read" });
 
       // one row in, one row out; a list in, a list out
       expectTypeOf(guarded.users.insert({ id: "u", email: "e" })).toEqualTypeOf<

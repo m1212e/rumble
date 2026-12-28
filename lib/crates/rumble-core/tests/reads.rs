@@ -4,9 +4,12 @@
 //! DATABASE_URL or the local dev database (dev.docker-compose.yml).
 
 mod common;
+#[path = "common/json_rows.rs"]
+mod json_rows;
 
 use std::sync::Arc;
 
+use json_rows::JsonRows;
 use rumble_core::filter;
 use rumble_core::{Builder, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
 use rumble_wasm::catalog::Catalog;

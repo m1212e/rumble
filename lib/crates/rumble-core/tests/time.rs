@@ -13,7 +13,7 @@ use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, stream};
 use host::{Clock, Database, Fault, MISSING, Scripted, When, blog, execute, next, subscribe};
 use rumble_core::change_feed::ChangeFeed;
-use rumble_core::pubsub::{Deliver, Listening, PubSubBackend};
+use rumble_core::pubsub::{ChangeKind, Deliver, Listening, PubSubBackend};
 use rumble_core::{
     Body, Builder, Ctx, CustomField, Engine, Error, HttpRequest, HttpResponse, Output, ResolveParams, RestConfig,
     SubscriptionDef, Termination, WebhookConfig, WsOutput,
@@ -197,18 +197,18 @@ async fn changes_within_the_debounce_window_cause_one_run() {
     assert_eq!(next(&mut results).await, Some(titles(["A1", "A2", "B1"])));
 
     retitle(&db, "p1", "first");
-    r.updated("posts", ["p1"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p1"]);
     clock.sleeping(millis(100)).await;
     clock.advance(millis(100) - TICK);
     retitle(&db, "p2", "in time");
     assert!(results.try_recv().is_err(), "nothing comes before the window is over");
-    r.updated("posts", ["p2"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p2"]);
     clock.advance(TICK);
     assert_eq!(next(&mut results).await, Some(titles(["first", "in time", "B1"])));
 
     // the next change opens a window of its own
     retitle(&db, "p3", "later");
-    r.updated("posts", ["p3"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p3"]);
     clock.sleeping(millis(100)).await;
     clock.advance(millis(100));
     assert_eq!(next(&mut results).await, Some(titles(["first", "in time", "later"])));
@@ -226,7 +226,7 @@ async fn a_new_subscriber_never_sees_an_older_result_after_a_newer_one() {
     settled(&r, &clock, &db, &mut first).await;
 
     retitle(&db, "p1", "new");
-    r.updated("posts", ["p1"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p1"]);
     clock.sleeping(millis(100)).await;
 
     let mut second = subscribe(&r, POSTS);
@@ -235,7 +235,7 @@ async fn a_new_subscriber_never_sees_an_older_result_after_a_newer_one() {
     assert_eq!(next(&mut first).await, Some(titles(["new", "A2", "settled"])));
 
     retitle(&db, "p2", "newer");
-    r.updated("posts", ["p2"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p2"]);
     clock.sleeping(millis(100)).await;
     clock.advance(millis(100));
 
@@ -249,7 +249,7 @@ async fn settled(r: &Engine, clock: &Clock, db: &Database, first: &mut mpsc::Unb
     host::eventually("the subscriptions share a group", || r.shared_subscription_groups() == 1).await;
     retitle(db, "p3", "settled");
     loop {
-        r.updated("posts", ["p3"]);
+        r.changed_rows("posts", ChangeKind::Update, ["p3"]);
         clock.advance(millis(100));
         if let Ok(Some(result)) = tokio::time::timeout(millis(50), first.recv()).await {
             assert_eq!(result, titles(["A1", "A2", "settled"]));
@@ -494,7 +494,7 @@ async fn a_restarted_webhook_gets_a_lifetime_of_its_own() {
     // the end of the first lifetime leaves it alone
     clock.advance(seconds(20));
     retitle(&db, "p1", "still here");
-    r.updated("posts", ["p1"]);
+    r.changed_rows("posts", ChangeKind::Update, ["p1"]);
     clock.sleeping(millis(100)).await;
     clock.advance(millis(100));
     said.push(delivered(&mut deliveries).await);

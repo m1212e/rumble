@@ -70,9 +70,11 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   findFirstOrThrow(options?: Matching<DB, T, Action>): Promise<RowOf<DB, T>>;
 
   /**
-   * Counts the matching rows the caller may read.
+   * Counts the matching rows the caller may read, no more than `limit`.
    */
-  count(options?: { where?: Where<DB, T> }): Promise<number>;
+  count(
+    options?: Matching<DB, T, Action> & { limit?: number; offset?: number },
+  ): Promise<number>;
 
   /**
    * Inserts a row the caller may create and returns it.

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use host::{Clock, Database, blog, execute, next, session, subscribe};
+use rumble_core::pubsub::ChangeKind;
 use rumble_core::{Body, Builder, CustomField, Error, HttpRequest, Output, ResolveParams, RestConfig, SubscriptionDef};
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
@@ -175,7 +176,7 @@ async fn every_result_of_a_subscription_has_its_own_errors() {
 
     for title in ["first", "second"] {
         db.sql(&format!("update posts set title = '{title}' where id = 'p1'"));
-        r.updated("posts", ["p1"]);
+        r.changed_rows("posts", ChangeKind::Update, ["p1"]);
         clock.sleeping(DEBOUNCE).await;
         clock.advance(DEBOUNCE);
         let result = next(&mut results).await.unwrap();

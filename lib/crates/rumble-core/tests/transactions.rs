@@ -4,10 +4,13 @@
 //! local dev database.
 
 mod common;
+#[path = "common/json_rows.rs"]
+mod json_rows;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use json_rows::JsonRows;
 use rumble_core::Grant;
 use serde_json::json;
 use toasty::schema::Model as _;

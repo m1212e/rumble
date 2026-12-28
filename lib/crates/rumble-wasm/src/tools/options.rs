@@ -22,6 +22,11 @@ pub(super) struct Options {
 }
 
 impl Options {
+    /// The rows a read goes to.
+    pub fn rows(&self) -> ListArgs {
+        ListArgs { filter: self.filter.clone(), limit: self.limit, offset: self.offset, ..Default::default() }
+    }
+
     /// The rows a write goes to. `where` is required, so a forgotten one can't
     /// change every row; `Filter.always()` opts into that.
     pub fn written(&self, table: &str, write: &str) -> Result<ListArgs, JsValue> {
@@ -31,7 +36,7 @@ impl Options {
             ))));
         }
 
-        Ok(ListArgs { filter: self.filter.clone(), limit: self.limit, offset: self.offset, ..Default::default() })
+        Ok(self.rows())
     }
 }
 

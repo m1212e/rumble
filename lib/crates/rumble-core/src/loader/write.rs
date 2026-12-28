@@ -15,9 +15,6 @@ use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
 use crate::sql_bridge::marked;
 
-/// A row or its changes, from the host.
-type JsonRow = serde_json::Map<String, serde_json::Value>;
-
 /// New values by field index.
 pub type Assignments = Vec<(usize, Expr)>;
 
@@ -119,22 +116,9 @@ struct NewValues {
 
 impl Session {
     /// Inserts rows the caller may `action` (usually `create`), returning
-    /// them as the caller may read them. Each row must match the action's
-    /// filter and only set columns the action grants on every row; when a
-    /// row does not, nothing is inserted and the call fails.
-    pub async fn insert(
-        &self,
-        model: ModelId,
-        rows: &[JsonRow],
-        action: &str,
-    ) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = rows.iter().map(|r| self.assignments(model, r)).collect::<Result<_, _>>()?;
-        let rows = self.insert_rows(model, Insert { rows, ..Default::default() }, action).await?;
-        rows.iter().map(|r| r.to_json(self.meta())).collect()
-    }
-
-    /// [`insert`](Self::insert) of rows given as the fields they set, returning
-    /// the rows as the caller may read them, in the order they came in.
+    /// them as the caller may read them, in the order they came in. Each row
+    /// must match the action's filter and only set columns the action grants on
+    /// every row; when a row does not, nothing is inserted and the call fails.
     pub async fn insert_rows(&self, model: ModelId, insert: Insert, action: &str) -> Result<Vec<Arc<Row>>, Error> {
         let Insert { rows, defaults, accept } = insert;
         let ability = self.write_ability(model, action).await?;
@@ -221,16 +205,8 @@ impl Session {
         inserted.into_iter().map(|record| Ok(Row::from_record(m, record)?.key(&m.primary_key))).collect()
     }
 
-    /// Deletes the rows matching `filter` the caller may `action` (usually
-    /// `delete`), returning them as they were.
-    pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = ListArgs { filter: Some(filter), ..Default::default() };
-        let rows = self.delete_rows(model, Delete { rows, action, matches: Matches::Any, accept: None }).await?;
-        rows.iter().map(|r| r.to_json(self.meta())).collect()
-    }
-
-    /// [`delete`](Self::delete) of as many rows as `matches` says, returning
-    /// them as the caller could read them before.
+    /// Deletes rows the caller may `action` (usually `delete`), returning them
+    /// as the caller could read them before.
     pub async fn delete_rows(&self, model: ModelId, delete: Delete<'_>) -> Result<Vec<Arc<Row>>, Error> {
         let Delete { rows, action, matches, accept } = delete;
         let ability = self.write_ability(model, action).await?;
@@ -296,27 +272,10 @@ impl Session {
         Ok(())
     }
 
-    /// Updates the rows matching `filter` the caller may `action`, returning
-    /// them as the caller may read them. Like inserts, it may only set
-    /// columns the action grants on the rows it changes, and the rows must
-    /// still be rows the caller may `action` afterwards; otherwise nothing
-    /// changes and the call fails.
-    pub async fn update(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        set: &JsonRow,
-        action: &str,
-    ) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = ListArgs { filter: Some(filter), ..Default::default() };
-        let set = self.assignments(model, set)?;
-        let update = Update { rows, set, defaults: vec![], action, matches: Matches::Any, accept: None };
-        let rows = self.update_rows(model, update).await?;
-        rows.iter().map(|r| r.to_json(self.meta())).collect()
-    }
-
-    /// [`update`](Self::update) of as many rows as `matches` says, with the
-    /// new values by field index. Returns the rows as the caller may read them.
+    /// Updates rows the caller may `action`, returning them as the caller may
+    /// read them. Like inserts, it may only set columns the action grants on the
+    /// rows it changes, and the rows must still be rows the caller may `action`
+    /// afterwards; otherwise nothing changes and the call fails.
     pub async fn update_rows(&self, model: ModelId, update: Update<'_>) -> Result<Vec<Arc<Row>>, Error> {
         let Update { rows, set, defaults, action, matches, accept } = update;
         let ability = self.write_ability(model, action).await?;
@@ -432,18 +391,6 @@ impl Session {
         }
 
         Ok(self.exec(Statement::Update(update)).await?.len())
-    }
-
-    /// A JSON row as the fields it sets, by field index.
-    fn assignments(&self, model: ModelId, row: &JsonRow) -> Result<Assignments, Error> {
-        let m = self.meta().model(model);
-
-        row.iter()
-            .map(|(name, value)| {
-                let c = m.column(name).ok_or_else(|| Error::new(format!("unknown column `{name}` on `{}`", m.name)))?;
-                Ok((c.index, Expr::Value(c.from_json(self.meta(), value)?)))
-            })
-            .collect()
     }
 
     /// Announces a write of these rows of `model` to query subscriptions.

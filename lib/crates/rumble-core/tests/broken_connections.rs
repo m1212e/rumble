@@ -5,10 +5,13 @@
 
 #[path = "common/host.rs"]
 mod host;
+#[path = "common/json_rows.rs"]
+mod json_rows;
 
 use std::sync::{Arc, Mutex};
 
 use host::{DEADLINE, Database, Fault, MISSING, Post, Script, Scripted, When, blog, draft, object, session};
+use json_rows::JsonRows;
 use rumble_core::{Engine, Error, Grant, Rule, Session};
 use serde_json::json;
 use toasty::schema::Model as _;
