@@ -72,6 +72,15 @@ fn database(name: &str) -> String {
 
 /// Everyone reads everything.
 async fn engine(url: &str, multiplex: bool) -> rumble::Rumble {
+    engine_with(url, multiplex, |b| {
+        b.abilities::<User>().allow("read");
+        b.abilities::<Post>().allow("read");
+    })
+    .await
+}
+
+/// Everyone reads what `rules` allow.
+async fn engine_with(url: &str, multiplex: bool, rules: impl FnOnce(&rumble::Rumble)) -> rumble::Rumble {
     let b = rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(url).unwrap())
@@ -80,8 +89,7 @@ async fn engine(url: &str, multiplex: bool) -> rumble::Rumble {
         .await
         .unwrap();
 
-    b.abilities::<User>().allow("read");
-    b.abilities::<Post>().allow("read");
+    rules(&b);
     b.implement_object::<User>();
     b.implement_object::<Post>();
     b.implement_query::<User>();
@@ -128,6 +136,44 @@ async fn a_subscription_follows_the_row_its_belongs_to_points_at() {
     psql(&url, "update users set name = 'Rob' where id = 'u2'");
     rumble.updated("users", ["u2"]);
     assert_eq!(expect(&mut live, "new owner renamed").await["data"]["post"]["owner"]["name"], "Rob");
+}
+
+/// Neither query asks for the other table: only the rule of who may read does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_follows_the_rows_its_rules_ask_about() {
+    let url = database("live_rules");
+    let rumble = engine_with(&url, true, |b| {
+        b.abilities::<Post>().allow("read").when(|_: &()| Post::fields().owner().name().ne("Hidden"));
+        b.abilities::<User>()
+            .allow("read")
+            .when(|_: &()| User::fields().posts().any(Post::fields().published().eq(true)));
+    })
+    .await;
+
+    let ids = |result: serde_json::Value, list: &str| -> Vec<String> {
+        let mut ids: Vec<String> = serde_json::from_value::<Vec<serde_json::Value>>(result["data"][list].clone())
+            .unwrap_or_else(|_| panic!("no {list}: {result}"))
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    let mut posts = subscribe(&rumble, "subscription { posts { id } }");
+    let mut users = subscribe(&rumble, "subscription { users { id } }");
+    assert_eq!(ids(expect(&mut posts, "first posts").await, "posts"), ["p1", "p2", "p3"]);
+    assert_eq!(ids(expect(&mut users, "first users").await, "users"), ["u1"]);
+
+    // a path of the rule leads to the owner
+    psql(&url, "update users set name = 'Hidden' where id = 'u2'");
+    rumble.updated("users", ["u2"]);
+    assert_eq!(ids(expect(&mut posts, "an owner was hidden").await, "posts"), ["p1", "p2"]);
+
+    // the rule asks a subquery about the posts
+    psql(&url, "update posts set published = true where id = 'p3'");
+    rumble.updated("posts", ["p3"]);
+    assert_eq!(ids(expect(&mut users, "a post was published").await, "users"), ["u1", "u2"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

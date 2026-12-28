@@ -1,14 +1,36 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
 import { type PubSub, postgresPubSub, RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 import { openSocket } from "./openSocket";
+import { until } from "./until";
 
 const url =
   process.env.DATABASE_URL ??
   "postgresql://postgres:postgres@localhost:5432/postgres";
+
+/**
+ * The replication slots of these tests. One that stays holds back Postgres' WAL
+ * until the disk is full, so they go also when a test fails.
+ */
+const slots: string[] = [];
+
+afterAll(async () => {
+  const pool = new Pool({ connectionString: url, max: 1 });
+  for (const slot of slots) {
+    // the feed may be reading it right now
+    await until(async () => {
+      const dropped = await pool
+        .query("select pg_drop_replication_slot($1)", [slot])
+        .catch((error) => error.message);
+      return typeof dropped !== "string" || dropped.includes("does not exist");
+    });
+  }
+
+  await pool.end();
+});
 
 async function setup(
   options: {
@@ -323,6 +345,8 @@ describe("query subscriptions", async () => {
     expect(wal.rows[0].wal_level).toBe("logical");
 
     const slot = `rumble_ts_feed_${process.pid}`;
+    // also when the test fails: a slot keeps all WAL from then on
+    slots.push(slot);
     const { r, db, data, me } = await setup({
       changeFeed: { slot, intervalMs: 50 },
     });
@@ -358,21 +382,6 @@ describe("query subscriptions", async () => {
     const [next] = (await take(sub, 1)) as any[];
     expect(next.data.comment.text).toBe("from elsewhere");
     await sub.return!();
-
-    // the feed may be reading it right now
-    for (let i = 0; i < 20; i++) {
-      const dropped = await pool
-        .query("select pg_drop_replication_slot($1)", [slot])
-        .then(() => true)
-        .catch(() => false);
-
-      if (dropped) {
-        break;
-      }
-
-      await new Promise((r) => setTimeout(r, 25));
-    }
-
     await pool.end();
   }, 20_000);
 
