@@ -37,7 +37,7 @@ const FOREIGN_KEYS: &str = "
     select coalesce(jsonb_agg(jsonb_build_object(
         'on', jsonb_build_object('schema', f.schema, 'name', f.name, 'visible', f.visible),
         'references', jsonb_build_object('schema', t.schema, 'name', t.name, 'visible', t.visible),
-        'cascades', k.confdeltype = 'c')), '[]')::text
+        'cascades', k.confdeltype = 'c') order by k.oid), '[]')::text
     from pg_constraint k,
         lateral (select nspname as schema, relname as name, pg_table_is_visible(c.oid) as visible
             from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = k.conrelid) f,
