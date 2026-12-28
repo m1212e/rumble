@@ -151,7 +151,9 @@ test("rows the filter for new ones drops are not added", async () => {
     );
 
   expect(await add(8, 11)).toMatchObject({ code: "FORBIDDEN" });
-  expect((await add(8, 9)).value).toHaveLength(2);
+  expect(await add(8, 9)).toMatchObject({
+    value: [{ person: 8 }, { person: 9 }],
+  });
   expect(await run(({ guarded }) => guarded.members.count())).toBe(3);
 });
 
@@ -167,7 +169,9 @@ test("a transaction whose failed statement was swallowed fails", async () => {
     ),
   );
 
-  expect(outcome.message).toContain("current transaction is aborted");
+  expect(outcome).toMatchObject({
+    message: expect.stringContaining("current transaction is aborted"),
+  });
   expect(await run(({ guarded }) => guarded.members.count())).toBe(1);
   expect(announced()).toEqual([]);
 });
