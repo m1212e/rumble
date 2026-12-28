@@ -1,0 +1,165 @@
+//! Collects the rules at startup and sorts them by model and action.
+
+use std::collections::HashMap;
+
+use toasty_core::schema::app::ModelId;
+
+use super::rule::{AppFilter, Rule};
+use crate::Error;
+use crate::meta::{Meta, ModelMeta};
+
+/// A model, and an action on it.
+pub(crate) type Access = (ModelId, String);
+
+/// Something registered for several actions of a model.
+#[derive(Clone)]
+struct Registered<T> {
+    model: ModelId,
+    actions: Vec<String>,
+    entry: T,
+}
+
+/// What a model hides from AI callers.
+#[derive(Clone, Debug)]
+pub(crate) enum AiHidden<C> {
+    Model,
+    Columns(Vec<C>),
+}
+
+/// Identifies a registered rule so a builder can refine it.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleId(usize);
+
+/// The rules and filters as hosts register them.
+#[derive(Clone, Default)]
+pub struct Registry {
+    rules: Vec<Registered<Rule>>,
+    app_filters: Vec<Registered<AppFilter>>,
+
+    /// Columns by their names in the API.
+    ai_hidden: Vec<(ModelId, AiHidden<String>)>,
+}
+
+impl Registry {
+    pub fn allow(&mut self, model: ModelId, actions: Vec<String>) -> RuleId {
+        self.rules.push(Registered { model, actions, entry: Rule::Bare });
+        RuleId(self.rules.len() - 1)
+    }
+
+    pub fn set(&mut self, id: RuleId, rule: Rule) {
+        self.rules[id.0].entry = rule;
+    }
+
+    /// Registers an application level filter for reads of `actions`.
+    pub fn app_filter(&mut self, model: ModelId, actions: Vec<String>, filter: AppFilter) {
+        self.app_filters.push(Registered { model, actions, entry: filter });
+    }
+
+    /// Hides `columns` of a model (or, with `None`, the whole model) from
+    /// AI callers, whatever their other rules grant.
+    pub fn hide_from_ai(&mut self, model: ModelId, columns: Option<Vec<String>>) {
+        self.ai_hidden.push((model, columns.map_or(AiHidden::Model, AiHidden::Columns)));
+    }
+
+    /// Sorts what was registered, and refuses what contradicts itself.
+    pub(crate) fn compile(&self, meta: &Meta) -> Result<Compiled, Error> {
+        Ok(Compiled {
+            access: self.compile_rules(meta)?,
+            app_filters: self.compile_app_filters(),
+            ai_hidden: self.compile_ai_hidden(meta)?,
+        })
+    }
+
+    /// What AI callers may not see, with columns by their field index.
+    fn compile_ai_hidden(&self, meta: &Meta) -> Result<HashMap<ModelId, AiHidden<usize>>, Error> {
+        let mut out = HashMap::new();
+        for (model, hidden) in &self.ai_hidden {
+            let known = out.entry(*model).or_insert(AiHidden::Columns(vec![]));
+            match hidden {
+                AiHidden::Model => *known = AiHidden::Model,
+                AiHidden::Columns(names) => {
+                    let columns = columns_to_hide(meta.model(*model), names)?;
+                    // a hidden model stays hidden
+                    if let AiHidden::Columns(known) = known {
+                        known.extend(columns);
+                    }
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn compile_app_filters(&self) -> HashMap<Access, Vec<AppFilter>> {
+        let mut out: HashMap<Access, Vec<AppFilter>> = HashMap::new();
+        for Registered { model, actions, entry: filter } in &self.app_filters {
+            for action in actions {
+                out.entry((*model, action.clone())).or_default().push(filter.clone());
+            }
+        }
+
+        out
+    }
+
+    /// The rules per model and action. An `allow` without conditions grants
+    /// everything, so conditional rules next to it are an error: they would
+    /// restrict nothing.
+    fn compile_rules(&self, meta: &Meta) -> Result<HashMap<Access, AccessRules>, Error> {
+        let mut out = HashMap::new();
+        for Registered { model, actions, entry: rule } in &self.rules {
+            for action in actions {
+                let access = out.entry((*model, action.clone())).or_insert_with(|| match rule {
+                    Rule::Bare => AccessRules::Unrestricted,
+                    _ => AccessRules::Conditional(vec![]),
+                });
+
+                match (access, rule) {
+                    (AccessRules::Unrestricted, Rule::Bare) => {}
+                    (AccessRules::Conditional(rules), Rule::Static(_) | Rule::Dynamic(_)) => rules.push(rule.clone()),
+                    _ => return Err(conflicting_rules(&meta.model(*model).name, action)),
+                }
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+/// The field indices of the columns `names` hide from AI callers.
+fn columns_to_hide(m: &ModelMeta, names: &[String]) -> Result<Vec<usize>, Error> {
+    let to_hide = |name: &String| {
+        let unknown = || Error::new(format!("unknown column `{name}` hidden from AI on `{}`", m.name));
+        let column = m.column(name).ok_or_else(unknown)?;
+        if m.primary_key.contains(&column.index) {
+            return Err(Error::new(format!(
+                "`{name}` is the primary key of `{}`: hide the whole model from AI instead",
+                m.name
+            )));
+        }
+
+        Ok(column.index)
+    };
+
+    names.iter().map(to_hide).collect()
+}
+
+fn conflicting_rules(model: &str, action: &str) -> Error {
+    Error::new(format!(
+        "`{model}` allows `{action}` both without and with conditions: the rule without conditions grants \
+         everything, so the others have no effect. Remove one of them."
+    ))
+}
+
+/// The registered rules and filters, sorted by model and action.
+pub(crate) struct Compiled {
+    pub access: HashMap<Access, AccessRules>,
+    pub app_filters: HashMap<Access, Vec<AppFilter>>,
+    pub ai_hidden: HashMap<ModelId, AiHidden<usize>>,
+}
+
+/// The rules of a model and action.
+#[derive(Clone)]
+pub(crate) enum AccessRules {
+    Unrestricted,
+    Conditional(Vec<Rule>),
+}

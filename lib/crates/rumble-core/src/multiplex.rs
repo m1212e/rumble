@@ -21,7 +21,7 @@ use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
 use crate::graphql::server_error;
-use crate::session::{Session, Transport};
+use crate::session::{Session, Transport, UsedAbilities};
 use crate::telemetry::{self, Parent};
 use crate::{Engine, clone_response};
 
@@ -94,8 +94,8 @@ pub(crate) struct Run {
     /// `None` when host code saw the context: nobody may take it.
     fingerprint: Option<String>,
 
-    /// The abilities the run resolved, `(model, action)`.
-    abilities: std::collections::BTreeSet<(usize, String)>,
+    /// The abilities the run resolved.
+    abilities: UsedAbilities,
 }
 
 impl Drop for Group {

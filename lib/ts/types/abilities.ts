@@ -21,7 +21,8 @@ export type AbilityGrant<DB, T extends string> = {
     | Partial<Record<keyof RowOf<DB, T> & string, boolean>>;
 
   /**
-   * Caps how many rows one read returns under this rule.
+   * Caps how many rows one read returns. With several rules the largest limit
+   * counts, and a rule without one lifts it.
    */
   limit?: number;
 };

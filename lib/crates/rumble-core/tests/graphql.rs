@@ -31,6 +31,19 @@ fn database_url() -> String {
 }
 
 async fn setup(name: &str) -> rumble_core::Builder {
+    setup_with(
+        name,
+        CATALOG,
+        "create table users (id text primary key, first_name text, email text not null);
+        create table posts (id text primary key, title text, published bool not null, owner_id text references users(id));
+        insert into users values ('u1','Ada','ada@x'),('u2','Bob','bob@x');
+        insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',true,'u2');",
+    )
+    .await
+}
+
+/// A fresh database with the tables `sql` creates and `catalog` describes.
+async fn setup_with(name: &str, catalog: &str, sql: &str) -> rumble_core::Builder {
     let url = database_url();
     let admin = tokio_postgres_url(&url);
     let db = format!("rumble_rs_test_{name}");
@@ -40,16 +53,11 @@ async fn setup(name: &str) -> rumble_core::Builder {
     std::process::Command::new("psql").arg(&admin).arg("-c").arg(format!("create database {db}")).output().unwrap();
 
     let url = replace_db(&url, &db);
-    let sql = "create table users (id text primary key, first_name text, email text not null);
-        create table posts (id text primary key, title text, published bool not null, owner_id text references users(id));
-        insert into users values ('u1','Ada','ada@x'),('u2','Bob','bob@x');
-        insert into posts values ('p1','A1',true,'u1'),('p2','A2',false,'u1'),('p3','B1',true,'u2');";
-
     let out = std::process::Command::new("psql").arg(&url).arg("-c").arg(sql).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let driver = PostgreSQL::new(&url).unwrap();
-    let catalog = Catalog::from_json(CATALOG).unwrap();
+    let catalog = Catalog::from_json(catalog).unwrap();
     catalog.connect(driver, common::runtime()).await.unwrap()
 }
 
@@ -275,6 +283,45 @@ async fn query_subscriptions_follow_changes() {
 
     let left = next(&mut list).await.expect("the row left");
     assert_eq!(serde_json::to_value(&left.data).unwrap()["posts"], serde_json::json!([{ "id": "p3" }]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_runs_again_when_one_of_the_changed_keys_is_unreadable() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let catalog = r#"{"models":[{"name":"notes","table":"notes","fields":[
+        {"name":"id","type":"i32","primaryKey":true},
+        {"name":"title","type":"string"}]}]}"#;
+    let sql = "create table notes (id int primary key, title text not null);
+        insert into notes values (1, 'one'), (2, 'two');";
+
+    let mut b = setup_with("unreadable_key", catalog, sql).await;
+    // a group reads once more after it formed, which could hide a missed run
+    b.multiplex_subscriptions = false;
+
+    let notes = b.model("notes").unwrap();
+    b.schema.objects.push(ObjectConfig::new(notes, "Note"));
+    b.schema.queries.push(QueryConfig::new(notes));
+    b.abilities.allow(notes, vec!["read".into()]);
+
+    let rumble = b.finish().unwrap();
+    let mut list = rumble.execute_stream(
+        rumble.session(Arc::new(())),
+        r#"subscription { notes(where: {title: {eq: "picked"}}) { id } }"#,
+    );
+    let mut next = async || {
+        let response = tokio::time::timeout(Duration::from_secs(2), list.next()).await.ok().flatten()?;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        Some(serde_json::to_value(&response.data).unwrap()["notes"].clone())
+    };
+
+    assert_eq!(next().await, Some(serde_json::json!([])));
+
+    // note 1 stays out of the list, and the other key doesn't tell which row it means
+    rumble.raw("update notes set title = 'picked' where id = 2").await.unwrap();
+    rumble.updated("notes", ["1", "not a number"]);
+    assert_eq!(next().await, Some(serde_json::json!([{ "id": "2" }])));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -797,7 +844,9 @@ async fn equal_query_subscriptions_share_runs() {
         Rule::Dynamic(Arc::new(move |rumble_core::Caller { ctx, .. }| {
             let id = ctx.downcast_ref::<String>().cloned().unwrap_or_default();
             let p = p.clone();
-            Box::pin(async move { Ok(filter::compare(p, filter::Op::Eq, toasty_core::stmt::Value::String(id)).into()) })
+            Box::pin(async move {
+                Ok(Grant::filter(filter::compare(p, filter::Op::Eq, toasty_core::stmt::Value::String(id))).into())
+            })
         })),
     );
 
@@ -1070,7 +1119,8 @@ async fn shared_query_subscriptions_follow_each_members_abilities() {
                 Ok(if admin {
                     rumble_core::Outcome::Allow
                 } else {
-                    filter::compare(published, filter::Op::Eq, toasty_core::stmt::Value::Bool(true)).into()
+                    Grant::filter(filter::compare(published, filter::Op::Eq, toasty_core::stmt::Value::Bool(true)))
+                        .into()
                 })
             })
         })),

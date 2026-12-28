@@ -7,7 +7,7 @@ use std::time::Duration;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use crate::abilities::{AiHidden, Compiled};
+use crate::abilities::AiHidden;
 use crate::engine::Subscriptions;
 use crate::meta::ModelHints;
 use crate::pubsub::exchange;
@@ -149,9 +149,8 @@ impl Builder {
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;
-        let access = self.abilities.compile(&self.meta)?;
-        let ai_hidden = self.abilities.compile_ai_hidden(&self.meta)?;
-        let hidden_from_ai = hidden_from_ai(&self.meta, &self.schema, &ai_hidden);
+        let abilities = self.abilities.compile(&self.meta)?;
+        let hidden_from_ai = hidden_from_ai(&self.meta, &self.schema, &abilities.ai_hidden);
         let scalars = std::mem::take(&mut self.schema.types.scalars);
         let api = rest::Api {
             routes: rest::routes(schema.registry(), &self.schema.mutation_fields),
@@ -180,7 +179,7 @@ impl Builder {
         let shared = Arc::new(Shared {
             db: self.db,
             meta: self.meta,
-            abilities: Arc::new(Compiled { access, app_filters: self.abilities.compile_app_filters(), ai_hidden }),
+            abilities: Arc::new(abilities),
             default_limit: self.default_limit,
             read_action: self.read_action,
             search,

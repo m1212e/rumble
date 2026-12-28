@@ -1,6 +1,7 @@
 //! A request: the caller's context and the abilities resolved for it.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, RwLock};
 
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
@@ -59,52 +60,82 @@ impl Transport {
 /// One request against the engine. Host resolvers receive it to read and
 /// write through the caller's abilities.
 pub struct Session {
+    /// The database, models and limits, which every session uses.
     pub(crate) shared: Arc<Shared>,
-    ctx: std::sync::RwLock<Ctx>,
-    abilities: std::sync::RwLock<Arc<RequestAbilities>>,
-    refresh: Option<Refresh>,
-    pub(crate) errors: Arc<std::sync::Mutex<crate::errors_ext::ErrorTrace>>,
 
+    /// Who asks. Subscriptions renew it before each run.
+    identity: RwLock<Identity>,
+
+    /// Builds the context again; with `None` it stays the same.
+    refresh: Option<Refresh>,
+
+    /// The fields that failed, to complete the errors of the response.
+    pub(crate) errors: Arc<Mutex<crate::errors_ext::ErrorTrace>>,
+
+    /// How the request came in.
     pub(crate) transport: Transport,
 
-    /// What the request's results depend on, to share query subscription reads.
-    touched: std::sync::Mutex<Touched>,
+    /// What the results depend on, to share the runs of subscriptions.
+    touched: Mutex<Touched>,
 
     /// The transaction this session runs in.
     pub(crate) tx: Option<Arc<crate::tx::TxState>>,
 }
 
+/// The caller's context and the abilities that follow from it. They are
+/// replaced together, so abilities never meet the context of another run.
+#[derive(Clone)]
+struct Identity {
+    ctx: Ctx,
+
+    /// Each is resolved when first asked for.
+    abilities: Arc<RequestAbilities>,
+}
+
+impl Identity {
+    fn new(shared: &Shared, ctx: Ctx, transport: Transport) -> Self {
+        let ai = transport == Transport::Mcp || shared.ai_detect.as_ref().is_some_and(|f| f(&ctx));
+        Self { ctx, abilities: Arc::new(RequestAbilities::new(shared.abilities.clone(), ai)) }
+    }
+}
+
 /// What a request's results depended on so far.
 #[derive(Default, Clone)]
 pub(crate) struct Touched {
-    /// The abilities it resolved: `(model, action)`.
-    pub abilities: std::collections::BTreeSet<(usize, String)>,
+    pub abilities: UsedAbilities,
 
     /// Ran host code that sees the context (custom fields, app filters):
     /// its results may differ between callers with equal abilities.
     pub context_dependent: bool,
 }
 
+/// The abilities a request resolved, as model and action. Their order is
+/// fixed, so callers with equal abilities get equal fingerprints.
+#[derive(Default, Clone)]
+pub(crate) struct UsedAbilities(BTreeSet<(usize, String)>);
+
+impl UsedAbilities {
+    fn insert(&mut self, model: ModelId, action: &str) {
+        // a `ModelId` has no order of its own
+        self.0.insert((model.0, action.to_owned()));
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (ModelId, &str)> {
+        self.0.iter().map(|(model, action)| (ModelId(*model), action.as_str()))
+    }
+}
+
 impl Session {
     pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: Transport, refresh: Option<Refresh>) -> Self {
-        let abilities = Self::abilities_for(&shared, &ctx, transport);
+        let identity = RwLock::new(Identity::new(&shared, ctx, transport));
 
-        Self {
-            shared,
-            ctx: std::sync::RwLock::new(ctx),
-            abilities: std::sync::RwLock::new(abilities),
-            refresh,
-            errors: Default::default(),
-            transport,
-            touched: Default::default(),
-            tx: None,
-        }
+        Self { shared, identity, refresh, errors: Default::default(), transport, touched: Default::default(), tx: None }
     }
 
     /// The same session for a caller who is (or is not) an AI, whatever
     /// its transport says: a shared query subscription runs for its members.
     pub(crate) fn with_ai(self, ai: bool) -> Self {
-        *self.abilities.write().unwrap() = Arc::new(RequestAbilities::new(self.shared.abilities.clone(), ai));
+        self.identity.write().unwrap().abilities = Arc::new(RequestAbilities::new(self.shared.abilities.clone(), ai));
         self
     }
 
@@ -112,8 +143,7 @@ impl Session {
     pub(crate) fn in_transaction(&self, tx: Arc<crate::tx::TxState>) -> Self {
         Self {
             shared: self.shared.clone(),
-            ctx: std::sync::RwLock::new(self.ctx()),
-            abilities: std::sync::RwLock::new(self.current_abilities()),
+            identity: RwLock::new(self.identity()),
             refresh: None,
             errors: self.errors.clone(),
             transport: self.transport,
@@ -138,18 +168,13 @@ impl Session {
         }
     }
 
-    fn abilities_for(shared: &Arc<Shared>, ctx: &Ctx, transport: Transport) -> Arc<RequestAbilities> {
-        let ai = transport == Transport::Mcp || shared.ai_detect.as_ref().is_some_and(|f| f(ctx));
-        Arc::new(RequestAbilities::new(shared.abilities.clone(), ai))
+    fn identity(&self) -> Identity {
+        self.identity.read().unwrap().clone()
     }
 
     /// The caller's context.
     pub fn ctx(&self) -> Ctx {
-        self.ctx.read().unwrap().clone()
-    }
-
-    fn current_abilities(&self) -> Arc<RequestAbilities> {
-        self.abilities.read().unwrap().clone()
+        self.identity().ctx
     }
 
     /// Before a query subscription runs again: builds the context again when the
@@ -158,8 +183,7 @@ impl Session {
     pub(crate) async fn renew(&self) -> Result<(), Error> {
         if let Some(refresh) = &self.refresh {
             let ctx = refresh().await?;
-            *self.abilities.write().unwrap() = Self::abilities_for(&self.shared, &ctx, self.transport);
-            *self.ctx.write().unwrap() = ctx;
+            *self.identity.write().unwrap() = Identity::new(&self.shared, ctx, self.transport);
         } else {
             self.refresh_abilities();
         }
@@ -174,20 +198,21 @@ impl Session {
     /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
     /// hidden from AI is not shown.
     pub fn is_ai(&self) -> bool {
-        self.current_abilities().ai()
+        self.identity().abilities.ai()
     }
 
     /// Who asks, for rules, filters and guards.
     pub(crate) fn caller(&self) -> Caller {
-        Caller { ctx: self.ctx(), is_ai: self.is_ai() }
+        let Identity { ctx, abilities } = self.identity();
+        Caller { ctx, is_ai: abilities.ai() }
     }
 
     /// The caller's abilities on `model` for `action`.
     pub async fn ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
-        self.touched.lock().unwrap().abilities.insert((model.0, action.to_owned()));
+        self.touched.lock().unwrap().abilities.insert(model, action);
 
-        let ctx = self.ctx();
-        self.current_abilities().get(&self.shared.meta, model, action, &ctx).await
+        let Identity { ctx, abilities } = self.identity();
+        abilities.get(&self.shared.meta, model, action, &ctx).await
     }
 
     /// The rows of `model` the caller may `action`, as a filter for a statement
@@ -224,22 +249,18 @@ impl Session {
     }
 
     /// The key of [`Session::fingerprint`] over the abilities another
-    /// session resolved (`(model, action)`), resolved for this caller.
-    pub(crate) async fn fingerprint_of(
-        &self,
-        abilities: &std::collections::BTreeSet<(usize, String)>,
-    ) -> Option<String> {
+    /// session resolved, resolved for this caller.
+    pub(crate) async fn fingerprint_of(&self, abilities: &UsedAbilities) -> Option<String> {
         use std::fmt::Write;
 
         let mut key = format!("ai={};", self.is_ai());
-        for (model, action) in abilities {
-            let id = ModelId(*model);
-            if self.shared.abilities.has_app_filter(id, action) {
+        for (model, action) in abilities.iter() {
+            if self.shared.abilities.has_app_filter(model, action) {
                 return None;
             }
 
-            let resolved = self.ability(id, action).await.ok()?;
-            let _ = write!(key, "{model}:{action}={:?};", resolved);
+            let resolved = self.ability(model, action).await.ok()?;
+            let _ = write!(key, "{}:{action}={resolved:?};", model.0);
         }
 
         Some(key)
@@ -247,6 +268,6 @@ impl Session {
 
     /// Re-evaluates the caller's abilities on next use.
     pub fn refresh_abilities(&self) {
-        self.current_abilities().refresh();
+        self.identity().abilities.refresh();
     }
 }

@@ -1,0 +1,16 @@
+//! Ability rules: who may do what on which rows and columns.
+//!
+//! Rules are registered once at startup ([`Registry`]) and sorted by model and
+//! action (`Compiled`). Per request, the rules of a model and action are
+//! resolved into one [`Resolved`]: the row filter, the row limit and which
+//! columns each row may show.
+
+mod registry;
+mod resolve;
+mod rule;
+
+pub(crate) use registry::{AiHidden, Compiled};
+pub use registry::{Registry, RuleId};
+pub(crate) use resolve::RequestAbilities;
+pub use resolve::{ColumnAccess, Mask, Resolved};
+pub use rule::{AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, Outcome, Rule};

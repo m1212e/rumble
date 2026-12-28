@@ -200,11 +200,9 @@ async fn may_enter(
     keys: &[String],
 ) -> Result<bool, Error> {
     let m = session.meta().model(model);
-    let keys: Vec<Vec<toasty_core::stmt::Value>> =
-        keys.iter().filter_map(|k| parse_key(session.meta(), m, k)).collect();
-    if keys.is_empty() {
-        return Ok(true);
-    }
+    let keys: Option<Vec<_>> = keys.iter().map(|k| parse_key(session.meta(), m, k)).collect();
+    // an unreadable key may mean any row, as may a change without keys
+    let Some(keys) = keys.filter(|keys| !keys.is_empty()) else { return Ok(true) };
 
     let action = action.unwrap_or(&session.shared.read_action);
     let arguments = field.arguments().map_err(|e| Error::new(e.message))?;

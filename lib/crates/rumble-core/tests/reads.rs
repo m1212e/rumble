@@ -1297,11 +1297,11 @@ async fn dynamic_rules_answer_per_request() {
 
                 Ok(match me {
                     Some("u1") => rumble_core::Outcome::Allow,
-                    Some(id) => rumble_core::filter::compare(
+                    Some(id) => Grant::filter(rumble_core::filter::compare(
                         owner,
                         rumble_core::filter::Op::Eq,
                         toasty_core::stmt::Value::from(id.to_string()),
-                    )
+                    ))
                     .into(),
                     None => rumble_core::Outcome::Deny,
                 })
@@ -1309,7 +1309,7 @@ async fn dynamic_rules_answer_per_request() {
         })),
     );
 
-    // users: an Option<Expr> answer, `None` denies
+    // users: admins, nothing without a user
     let admins = eq(&b, "users", &["admin"], true);
     let rule = b.abilities.allow(users, vec!["read".into()]);
     b.abilities.set(
@@ -1319,7 +1319,7 @@ async fn dynamic_rules_answer_per_request() {
 
             Box::pin(async move {
                 let me = ctx.downcast_ref::<Me>().unwrap().0;
-                Ok(me.map(|_| admins).into())
+                Ok(me.map_or(rumble_core::Outcome::Deny, |_| Grant::filter(admins).into()))
             })
         })),
     );
@@ -2049,7 +2049,7 @@ async fn rule_from_context(name: &str) -> rumble_core::Engine {
             rule,
             Rule::Dynamic(Arc::new(|rumble_core::Caller { ctx, .. }| {
                 let expr = ctx.downcast_ref::<toasty_core::stmt::Expr>().cloned();
-                Box::pin(async move { Ok(expr.into()) })
+                Box::pin(async move { Ok(expr.map_or(rumble_core::Outcome::Deny, |e| Grant::filter(e).into())) })
             })),
         );
     }
@@ -3492,17 +3492,11 @@ fn rank_between_any(b: &Builder, model: &str) -> Option<toasty_core::stmt::Expr>
 }
 
 #[test]
-fn rules_register_and_refine() {
+fn a_grant_becomes_an_outcome() {
     use rumble_core::abilities::Outcome;
 
     assert!(
         matches!(Outcome::from(Grant { limit: Some(1), ..Default::default() }), Outcome::Grant(g) if g.limit == Some(1))
-    );
-
-    assert!(matches!(Outcome::from(None::<toasty_core::stmt::Expr>), Outcome::Deny));
-
-    assert!(
-        matches!(Outcome::from(rumble_core::filter::always()), Outcome::Grant(g) if g.filter == Some(rumble_core::filter::always()))
     );
 }
 
