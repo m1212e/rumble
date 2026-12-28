@@ -53,7 +53,6 @@ describe("a rule grants", () => {
   });
 });
 
-// Today each of these grants every row and every column.
 describe("a rule grants no secret", () => {
   const mistakes: Record<string, () => unknown> = {
     "when the condition is next to `where`, not in it": () => ({
@@ -70,10 +69,20 @@ describe("a rule grants no secret", () => {
     "when it names a column that isn't there": () => ({
       columns: { titel: false },
     }),
+    "when it lists a column that isn't there": () => ({
+      columns: ["title", "titel"],
+    }),
+    "when `where` is null": () => ({ where: null }),
+    "when `where` is false": () => ({ where: false }),
+    "when `where` is a map": () => ({ where: new Map([["ownerId", "ada"]]) }),
+    "when it is a promise in a list": () => ({
+      where: { AND: [Promise.resolve({ ownerId: "ada" })] },
+    }),
+    "when `limit` is no whole number": () => ({ limit: Number.NaN }),
   };
 
   for (const [name, answer] of Object.entries(mistakes)) {
-    test.failing(name, async () => {
+    test(name, async () => {
       expect(await titles(answer)).not.toContain("secret");
     });
   }

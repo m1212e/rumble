@@ -88,7 +88,7 @@ impl PubSubBackend for JsPubSub {
     /// Waits for the end of the tick: its changes go out together.
     async fn collect(&self) {
         SendWrapper::new(async {
-            let _ = runtime::await_js_idle(Promise::resolve(&JsValue::UNDEFINED)).await;
+            let _ = runtime::await_js(Promise::resolve(&JsValue::UNDEFINED)).await;
         })
         .await
     }
@@ -97,7 +97,7 @@ impl PubSubBackend for JsPubSub {
         SendWrapper::new(async {
             // a broker may take long to answer: not work the pump waits on
             let sent = match self.pubsub.publish(&message) {
-                Ok(sent) => runtime::await_js_idle(Promise::resolve(&sent)).await,
+                Ok(sent) => runtime::await_js(Promise::resolve(&sent)).await,
                 Err(e) => Err(e),
             };
 
@@ -137,7 +137,7 @@ impl PubSubBackend for JsPubSub {
 
             let stop = Promise::resolve(&stop);
             *self.stop.borrow_mut() = Some(stop.clone());
-            runtime::await_js_idle(stop).await.map_err(|e| failed("subscribe", &e))?;
+            runtime::await_js(stop).await.map_err(|e| failed("subscribe", &e))?;
 
             // no error comes once JS dropped the callback
             let listening: Listening = Box::pin(async { listening.await.map_or(Ok(()), Err) });

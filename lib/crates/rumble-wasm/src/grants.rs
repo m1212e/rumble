@@ -25,6 +25,9 @@ pub(crate) fn outcome(schema: Schema<'_>, table: &str, answer: &JsValue, fields:
     grant(schema, table, answer, fields).map(Outcome::Grant)
 }
 
+/// What an ability may say.
+const KEYS: [&str; 3] = ["where", "columns", "limit"];
+
 /// A filter, or `{ where, columns, limit }`; a `where` function is called
 /// with the `fields` of the table.
 pub(crate) fn grant(schema: Schema<'_>, table: &str, value: &JsValue, fields: &JsValue) -> Result<Grant, JsValue> {
@@ -39,21 +42,51 @@ pub(crate) fn grant(schema: Schema<'_>, table: &str, value: &JsValue, fields: &J
         )));
     }
 
-    let mut condition = get(value, "where")?;
-    if let Some(f) = condition.dyn_ref::<Function>() {
-        condition = f.call1(value, fields)?;
+    if let Some((key, _)) = js::entries(value).iter().find(|(key, _)| !KEYS.contains(&key.as_str())) {
+        return Err(rule_error(format!(
+            "unknown `{key}` in an ability of \"{table}\": it knows `where`, `columns` and `limit`, \
+             and conditions belong into `where`"
+        )));
     }
 
     Ok(Grant {
-        filter: where_object::read(schema, table, &condition)?.map(|f| f.expr),
+        filter: condition(schema, table, value, fields)?.map(|f| f.expr),
         columns: columns(schema, table, &get(value, "columns")?)?,
         limit: limit(table, &get(value, "limit")?)?,
     })
 }
 
+/// The `where` of an ability. Every row is granted by leaving it out: one that
+/// is there without a value lost its condition on the way.
+fn condition(schema: Schema<'_>, table: &str, value: &JsValue, fields: &JsValue) -> Result<Option<Filter>, JsValue> {
+    if !js::has(value, "where")? {
+        return Ok(None);
+    }
+
+    let mut condition = get(value, "where")?;
+    if let Some(f) = condition.dyn_ref::<Function>() {
+        condition = f.call1(value, fields)?;
+    }
+
+    if condition.is_null() || condition.is_undefined() {
+        return Err(rule_error(format!(
+            "`where` in an ability of \"{table}\" is {}: leave it out to grant every row",
+            json_text(&condition)
+        )));
+    }
+
+    where_object::read(schema, table, &condition)
+}
+
 /// The granted columns of `["id", "email"]` or `{ id: true, email: false }`;
 /// `None` for all. A map that only hides columns grants the others.
 fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
+    let all = &schema.meta.by_name(table).map_err(err)?.columns;
+    let known = |name: String| match all.iter().any(|column| column.name == name) {
+        true => Ok(name),
+        false => Err(rule_error(format!("unknown column \"{name}\" in `columns` of an ability of \"{table}\""))),
+    };
+
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
@@ -66,7 +99,7 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
     };
 
     if let Some(names) = value.dyn_ref::<Array>() {
-        return names.iter().map(|name| name.as_string().ok_or_else(wrong)).collect::<Result<_, _>>().map(Some);
+        return names.iter().map(|name| known(name.as_string().ok_or_else(wrong)?)).collect::<Result<_, _>>().map(Some);
     }
 
     if !value.is_object() {
@@ -75,6 +108,7 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
 
     let (mut shown, mut hidden) = (Vec::new(), Vec::new());
     for (name, flag) in js::entries(value) {
+        let name = known(name)?;
         if flag.is_undefined() {
             continue;
         }
@@ -86,7 +120,6 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
         return Ok(Some(shown));
     }
 
-    let all = &schema.meta.by_name(table).map_err(err)?.columns;
     Ok(Some(all.iter().map(|c| c.name.clone()).filter(|name| !hidden.contains(name)).collect()))
 }
 
@@ -95,8 +128,9 @@ fn limit(table: &str, value: &JsValue) -> Result<Option<i64>, JsValue> {
         return Ok(None);
     }
 
-    value.as_f64().map(|limit| Some(limit as i64)).ok_or_else(|| {
-        rule_error(format!("`limit` in an ability of \"{table}\" needs a number, got {}", json_text(value)))
+    let limit = value.as_f64().filter(|limit| *limit >= 0.0 && limit.fract() == 0.0);
+    limit.map(|limit| Some(limit as i64)).ok_or_else(|| {
+        rule_error(format!("`limit` in an ability of \"{table}\" needs a whole number, got {}", json_text(value)))
     })
 }
 

@@ -73,7 +73,7 @@ async function setup() {
   for (const action of actions) {
     r.abilities.note
       .allow(action)
-      .when(({ context }) => ({ where: context[action] }));
+      .when(({ context }) => ({ where: context[action] ?? {} }));
   }
 
   r.abilities.person.allow("read");

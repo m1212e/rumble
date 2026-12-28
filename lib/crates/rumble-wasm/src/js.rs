@@ -41,6 +41,20 @@ pub(crate) fn get(object: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(object, &JsValue::from_str(key))
 }
 
+/// Whether an object has a property, even one that is `undefined`.
+pub(crate) fn has(object: &JsValue, key: &str) -> Result<bool, JsValue> {
+    Reflect::has(object, &JsValue::from_str(key))
+}
+
+/// Whether `object` is one that only holds entries: no class made it, unlike
+/// a promise or a `Map`, whose content is not in its entries.
+pub(crate) fn is_plain(object: &JsValue) -> bool {
+    let prototype = |of: &JsValue| JsValue::from(Object::get_prototype_of(of));
+    let class = prototype(object);
+    // `Object.prototype` is the end of the chain, whichever realm it is from
+    class.is_null() || prototype(&class).is_null()
+}
+
 /// A property that is a string.
 pub(crate) fn text(object: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
     Ok(get(object, key)?.as_string())

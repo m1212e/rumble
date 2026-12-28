@@ -3,7 +3,7 @@
 //! filter means "some related row matches" and `EmptyFilter` is skipped.
 //! `None` stands for no condition.
 
-use js_sys::{Array, Date, Symbol};
+use js_sys::{Array, Date, Promise, Symbol};
 use rumble_core::filter;
 use toasty_core::stmt::Expr;
 use wasm_bindgen::prelude::*;
@@ -163,7 +163,11 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
         return Err(filter_error("unexpected `undefined` in a filter: use `EmptyFilter` to skip a field"));
     }
 
-    if !value.is_object() || Array::is_array(value) {
+    if value.is_instance_of::<Promise>() {
+        return Err(filter_error("expected a filter object, got a promise: `await` it before"));
+    }
+
+    if !value.is_object() || Array::is_array(value) || !js::is_plain(value) {
         return Err(filter_error(format!("expected a filter object, got {}", json_text(value))));
     }
 

@@ -17,17 +17,15 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::errors::{err, error_text};
 use crate::host;
+use crate::scope::Scope;
 
 thread_local! {
     static RT: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("tokio runtime");
 
-    /// Top-level operations started from JS and not finished yet.
-    static PENDING: Cell<usize> = const { Cell::new(0) };
-
-    /// JS promises Rust is waiting on.
-    static IN_FLIGHT: Cell<usize> = const { Cell::new(0) };
+    /// How often tasks of ours ran, to see whether there is still work.
+    static RUNS: Cell<usize> = const { Cell::new(0) };
 
     static PUMPING: Cell<bool> = const { Cell::new(false) };
 
@@ -36,12 +34,7 @@ thread_local! {
 
     static RUN_READY: Closure<dyn Fn()> = Closure::new(run_ready);
 
-    static ON_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| {
-        IN_FLIGHT.with(|n| n.set(n.get() - 1));
-        pump();
-    });
-
-    static ON_IDLE_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| pump());
+    static ON_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| pump());
 }
 
 /// Runs ready tasks until nothing can progress without JS.
@@ -64,25 +57,20 @@ pub fn pump() {
     }
 }
 
+/// How many rounds to go on after the last one that ran a task of ours. Those
+/// of Toasty, which hand queries to the connections, need a few in between.
+const IDLE_ROUNDS: usize = 16;
+
 fn run_ready() {
     RT.with(|rt| {
         rt.block_on(async {
             let mut idle = 0;
-            for _ in 0..1_000_000 {
+
+            // every round runs some of the ready tasks, however many there are
+            while idle < IDLE_ROUNDS {
+                let before = RUNS.get();
                 tokio::task::yield_now().await;
-
-                // Tasks that wait on JS cannot progress until a promise
-                // settles, and detached tasks (query subscriptions) may be woken by
-                // channels: a few extra rounds let those run first.
-                if PENDING.get() == 0 || IN_FLIGHT.get() > 0 {
-                    idle += 1;
-
-                    if idle > 16 {
-                        break;
-                    }
-                } else {
-                    idle = 0;
-                }
+                idle = if RUNS.get() == before { idle + 1 } else { 0 };
             }
         })
     });
@@ -111,23 +99,9 @@ pub fn enter<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// A future for a JS promise that pumps the runtime once the promise settles.
+/// One that never settles leaves nothing behind.
 pub fn await_js(promise: Promise) -> JsFuture {
-    IN_FLIGHT.with(|n| n.set(n.get() + 1));
-
     // JsFuture subscribes first, so its waker fires before the pump runs.
-    let future = JsFuture::from(promise.clone());
-    ON_SETTLE.with(|cb| {
-        let _ = promise.then2(cb, cb);
-    });
-
-    future
-}
-
-/// Like [`await_js`] for a promise that may take long or never settle (a
-/// timer, an event source): not counted as work in flight, so waiting on it
-/// never holds up the pump, and a promise that never settles leaves
-/// nothing behind.
-pub fn await_js_idle(promise: Promise) -> JsFuture {
     let future = JsFuture::from(promise.clone());
     ignore(promise);
     future
@@ -135,9 +109,22 @@ pub fn await_js_idle(promise: Promise) -> JsFuture {
 
 /// Lets a promise settle unobserved, without an unhandled rejection.
 pub fn ignore(promise: Promise) {
-    ON_IDLE_SETTLE.with(|cb| {
+    ON_SETTLE.with(|cb| {
         let _ = promise.then2(cb, cb);
     });
+}
+
+/// A task of ours, which runs in the async context it is started from.
+fn task<F>(future: F) -> impl Future<Output = F::Output> + Send
+where
+    F: Future + 'static,
+{
+    let mut future = Box::pin(Scope::current().hold(future));
+
+    SendWrapper::new(std::future::poll_fn(move |cx| {
+        RUNS.set(RUNS.get() + 1);
+        future.as_mut().poll(cx)
+    }))
 }
 
 /// Spawns a Rust future on the runtime and hands JS a promise for its result.
@@ -150,13 +137,8 @@ where
     }
 
     let (tx, rx) = oneshot::channel();
-    PENDING.with(|n| n.set(n.get() + 1));
-
-    let task = SendWrapper::new(async move {
-        let result = future.await;
-        PENDING.with(|n| n.set(n.get() - 1));
-
-        let _ = tx.send(SendWrapper::new(result));
+    let task = task(async move {
+        let _ = tx.send(SendWrapper::new(future.await));
     });
 
     RT.with(|rt| {
@@ -174,9 +156,8 @@ where
     })
 }
 
-/// Runs a Rust future on the runtime in the background. It does not keep the
-/// pump busy while it waits (on changes, for example), so it must only wait
-/// on JS promises, channels and timers of the engine.
+/// Runs a Rust future on the runtime in the background. It must only wait on JS
+/// promises, channels and timers of the engine.
 pub fn spawn_detached<F>(future: F)
 where
     F: Future<Output = ()> + 'static,
@@ -185,8 +166,9 @@ where
         return;
     }
 
+    let task = task(future);
     RT.with(|rt| {
-        rt.spawn(SendWrapper::new(future));
+        rt.spawn(task);
     });
 
     pump();

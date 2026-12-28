@@ -104,7 +104,7 @@ impl Source {
         let iterator = match self.events.clone()? {
             Events::Iterator(iterator) => iterator,
             Events::Later(promise) => {
-                let iterator = iterator_of(&runtime::await_js_idle(promise).await?)?;
+                let iterator = iterator_of(&runtime::await_js(promise).await?)?;
                 self.events = Ok(Events::Iterator(iterator.clone()));
                 iterator
             }
@@ -114,7 +114,7 @@ impl Source {
         let mut result = next.call0(&iterator)?;
         if let Some(promise) = promised(&result)? {
             // an event may be long in coming
-            result = runtime::await_js_idle(promise).await?;
+            result = runtime::await_js(promise).await?;
         }
 
         if !result.is_object() {

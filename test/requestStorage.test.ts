@@ -64,8 +64,6 @@ test("requests at the same time each get the rows of their context", async () =>
   expect(await readAtOnce("context")).toEqual(own);
 });
 
-// Today rules may run in the async context of another request, so callers
-// read each other's rows.
-test.failing("requests at the same time each get the rows of their storage", async () => {
+test("requests at the same time each get the rows of their storage", async () => {
   expect(await readAtOnce("storage")).toEqual(own);
 });

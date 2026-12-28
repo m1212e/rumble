@@ -41,6 +41,7 @@ mod options;
 mod pubsub;
 mod runtime;
 mod scalars;
+mod scope;
 mod setup;
 mod tools;
 mod tracing_js;

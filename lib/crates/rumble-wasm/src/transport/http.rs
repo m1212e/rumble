@@ -20,6 +20,7 @@ use web_sys::{
 use super::context_from;
 use crate::engine::Engine;
 use crate::errors::err;
+use crate::scope::Scope;
 use crate::{js, runtime};
 
 #[wasm_bindgen]
@@ -34,9 +35,8 @@ impl Engine {
     ) -> Promise {
         let engine = self.inner.clone();
 
-        // the client may send slowly: the runtime starts once the body is
-        // here, as it would busy-wait for it
-        future_to_promise(async move {
+        // the runtime starts once the body is here
+        let answer = Scope::current().hold(async move {
             let read = http_request(&request, engine.limits().max_body_bytes).await?;
             let is_mcp = engine.http_config().mcp.as_ref().is_some_and(|m| m.at(&read.url));
             let context = Arc::new(SendWrapper::new(context));
@@ -51,7 +51,9 @@ impl Engine {
             });
 
             JsFuture::from(answer).await
-        })
+        });
+
+        future_to_promise(answer)
     }
 }
 

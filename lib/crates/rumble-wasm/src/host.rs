@@ -48,7 +48,7 @@ pub fn sleep(d: Duration) -> BoxFuture<()> {
             let _ = set_timeout(&resolve, ms).unref();
         });
 
-        let _ = runtime::await_js_idle(promise).await;
+        let _ = runtime::await_js(promise).await;
     })
 }
 
