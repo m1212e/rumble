@@ -1,0 +1,259 @@
+// The arguments of a list: pages, and the same arguments in another order or
+// another shape. Lists are read with one statement, and once more with a `blob`,
+// which the engine reads level by level.
+import { describe, expect, test } from "bun:test";
+import { defineRelations, sql } from "drizzle-orm";
+import * as pg from "drizzle-orm/pg-core";
+import { rumble } from "../lib/ts";
+import { makeDBForTest } from "./db/db";
+
+const shelves = pg.pgTable("shelves", {
+  id: pg.text().primaryKey(),
+  blob: pg.bytea(),
+});
+
+const books = pg.pgTable("books", {
+  id: pg.integer().primaryKey(),
+  title: pg.text().notNull(),
+  pages: pg.integer(),
+  copies: pg.integer().notNull(),
+  shelfId: pg.text("shelf_id").notNull(),
+  blob: pg.bytea(),
+});
+
+const db = await makeDBForTest(
+  `create table shelves (id text primary key, blob bytea);
+   create table books (id integer primary key, title text not null, pages integer,
+     copies integer not null, shelf_id text not null, blob bytea);
+   insert into shelves values ('a'), ('b'), ('empty');
+
+   -- few numbers of pages and copies, so that books share them
+   insert into books select i, 'Book ' || i, nullif(i * 7 % 5, 0), i * 3 % 4,
+     case when i % 3 = 0 then 'a' else 'b' end from generate_series(1, 40) i;
+   insert into books values (41, 'garden', 1, 9, 'a'), (42, 'gardens', 2, 8, 'b'),
+     (43, 'gardening', 3, 7, 'a');`,
+  defineRelations({ shelves, books }, (r) => ({
+    shelves: {
+      books: r.many.books({ from: r.shelves.id, to: r.books.shelfId }),
+    },
+    books: {
+      shelf: r.one.shelves({ from: r.books.shelfId, to: r.shelves.id }),
+    },
+  })),
+);
+
+async function makeInstance() {
+  const r = await rumble({ db, rest: true });
+  for (const table of ["shelves", "books"] as const) {
+    r.abilities[table].allow("read");
+    r.implementObject({ table });
+    r.implementQuery({ table });
+  }
+
+  return r;
+}
+
+const r = await makeInstance();
+
+// leaves nothing out, but makes the engine cut the pages itself
+const filtered = await makeInstance();
+filtered.abilities.books.filter("read").by(({ entities }) => entities);
+
+const run = async (query: string, variables?: any, on = r) => {
+  const { data, errors } = await on.execute({ query, variables }, {});
+  expect(errors).toBeUndefined();
+  return data;
+};
+
+const ids = (rows: { id: string }[]) => rows.map((row) => Number(row.id));
+
+/**
+ * The ids of the books in the order and part a statement gives them.
+ */
+const bySql = async (rest: string) => {
+  const { rows } = await db.execute<{ id: number }>(
+    sql.raw(`select id from books ${rest}`),
+  );
+
+  return rows.map((row) => row.id);
+};
+
+describe("pages", () => {
+  const SELECTIONS = ["id", "id blob"];
+
+  test.each(SELECTIONS)(
+    "one after another make up the list, with { %s }",
+    async (fields) => {
+      const all = await bySql("order by pages desc, id");
+
+      for (const size of [1, 7, 20]) {
+        const pages = [];
+        for (let offset = 0; offset < all.length + size; offset += size) {
+          const { books } = await run(
+            `{ books(orderBy: { pages: desc, id: asc }, limit: ${size}, offset: ${offset}) { ${fields} } }`,
+          );
+
+          pages.push(...ids(books));
+        }
+
+        expect(pages).toEqual(all);
+      }
+    },
+  );
+
+  test.each(SELECTIONS)(
+    "of related rows count for each parent, with { %s }",
+    async (fields) => {
+      const { shelves } = await run(`{
+      shelves(orderBy: { id: asc }) {
+        id books(orderBy: { copies: desc, id: asc }, limit: 5, offset: 3) { ${fields} }
+      }
+    }`);
+
+      const page = (shelf: string) =>
+        bySql(
+          `where shelf_id = '${shelf}' order by copies desc, id limit 5 offset 3`,
+        );
+
+      expect(shelves.map((s: any) => [s.id, ids(s.books)])).toEqual([
+        ["a", await page("a")],
+        ["b", await page("b")],
+        ["empty", []],
+      ]);
+    },
+  );
+
+  test("have every row once with an application filter, even if the order leaves it open", async () => {
+    const pages = [];
+    for (let offset = 0; offset < 43; offset += 4) {
+      const { books } = await run(
+        `{ books(orderBy: { copies: asc }, limit: 4, offset: ${offset}) { id } }`,
+        {},
+        filtered,
+      );
+
+      pages.push(...ids(books));
+    }
+
+    expect(pages.sort((a, b) => a - b)).toEqual(await bySql("order by id"));
+  });
+
+  test.each(SELECTIONS)(
+    "may be empty or larger than the list, with { %s }",
+    async (fields) => {
+      const page = async (args: string) => {
+        const { books } = await run(
+          `{ books(orderBy: { id: asc }, ${args}) { ${fields} } }`,
+        );
+
+        return ids(books);
+      };
+
+      expect(await page("limit: 0")).toEqual([]);
+      expect(await page("limit: 2147483647, offset: 41")).toEqual([42, 43]);
+      expect(await page("offset: 43")).toEqual([]);
+      expect(await page("limit: 5, offset: 2147483647")).toEqual([]);
+    },
+  );
+
+  // One statement takes a negative number for 0. Level by level Postgres
+  // refuses it, and the caller gets an unexpected error.
+  test.failing("with a negative limit are the same on both ways to read", async () => {
+    const { books } = await run("{ books(limit: -1) { id } }");
+    expect((await run("{ books(limit: -1) { id blob } }")).books).toEqual(
+      books,
+    );
+  });
+});
+
+describe("the order of the arguments", () => {
+  test("search after the others keeps the filter and the client's order", async () => {
+    const { books } = await run(
+      `{ books(where: { shelfId: { eq: "a" } }, orderBy: { copies: asc }, search: { term: "garden" }) { id } }`,
+    );
+
+    expect(ids(books)).toEqual([43, 41]);
+  });
+
+  // The filter replaces what the search has set, so all books of the shelf come.
+  test.failing("search before a filter still searches", async () => {
+    const { books } = await run(
+      `{ books(search: { term: "garden" }, where: { shelfId: { eq: "a" } }) { id } }`,
+    );
+
+    expect(ids(books)).toEqual([41, 43]);
+  });
+
+  // The closest match comes first today, whatever the client sorts by.
+  test.failing("search before an order still keeps the client's order", async () => {
+    const { books } = await run(
+      `{ books(search: { term: "garden" }, orderBy: { copies: asc }) { id } }`,
+    );
+
+    expect(ids(books)).toEqual([43, 42, 41]);
+  });
+});
+
+describe("the keys of an order", async () => {
+  // sorted by `copies` first the list starts with other books
+  const expected = await bySql("order by pages, copies desc, id limit 5");
+  const orderBy = { pages: "asc", copies: "desc", id: "asc" };
+
+  test("apply in the order of the query", async () => {
+    const { books } = await run(
+      "{ books(orderBy: { pages: asc, copies: desc, id: asc }, limit: 5) { id } }",
+    );
+
+    expect(ids(books)).toEqual(expected);
+  });
+
+  // The keys of an object in a variable are sorted by name on the way.
+  test.failing("apply in the order of a variable", async () => {
+    const { books } = await run(
+      "query ($orderBy: BookOrderInputArgument) { books(orderBy: $orderBy, limit: 5) { id } }",
+      { orderBy },
+    );
+
+    expect(ids(books)).toEqual(expected);
+  });
+
+  test.failing("apply in the order of a REST request", async () => {
+    const response = await r.handle(
+      new Request("http://localhost/api/books", {
+        method: "QUERY",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orderBy, limit: 5 }),
+      }),
+    );
+
+    expect(ids(await response.json())).toEqual(expected);
+  });
+});
+
+describe("filters of another shape", () => {
+  // They count as empty today, so the answer has every row.
+  test.failing("are refused", async () => {
+    const shapes = ['"a"', "[1]", "{ shelf: 2 }", "{ OR: [5] }"];
+    const answers = await Promise.all(
+      shapes.map((where) =>
+        r.execute({ query: `{ books(where: ${where}) { id } }` }, {}),
+      ),
+    );
+
+    expect(shapes.filter((_, i) => !answers[i]!.errors)).toEqual([]);
+  });
+
+  // GraphQL reads one value where a list is expected as a list of one. The
+  // condition on the relation gets lost today, and nothing is found.
+  test.failing("one condition in OR is a list of one", async () => {
+    const list = await run(
+      '{ books(where: { OR: [{ shelf: { id: { eq: "a" } } }] }) { id } }',
+    );
+
+    const single = await run(
+      '{ books(where: { OR: { shelf: { id: { eq: "a" } } } }) { id } }',
+    );
+
+    expect(single).toEqual(list);
+  });
+});

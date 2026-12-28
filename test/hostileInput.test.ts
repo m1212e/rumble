@@ -1,0 +1,193 @@
+// Input made to break things: requests damaged at random, documents that would
+// exhaust the engine, and values that look right but aren't.
+import { describe, expect, test } from "bun:test";
+import { defineRelations } from "drizzle-orm";
+import * as pg from "drizzle-orm/pg-core";
+import { rumble } from "../lib/ts";
+import { makeDBForTest } from "./db/db";
+import { GRAPHQL, mcp, restGet } from "./everyTransport";
+import { isolated } from "./isolated";
+import { SEED } from "./random";
+
+test("damaged requests to every endpoint get a proper answer and the API keeps working", async () => {
+  const { failures, statuses, mutations } = await isolated("hostileRequests", [
+    `${SEED}`,
+  ]);
+
+  expect({ seed: SEED, failures }).toEqual({ seed: SEED, failures: [] });
+
+  // some of the damage does no harm, the rest fails in many ways
+  expect(statuses[200]).toBeGreaterThan(200);
+  expect(statuses[400]).toBeGreaterThan(150);
+  expect(statuses[404]).toBeGreaterThan(10);
+  expect(statuses[405]).toBeGreaterThan(30);
+  expect(statuses[415]).toBeGreaterThan(5);
+  expect(mutations).toBeGreaterThan(5);
+}, 20_000);
+
+describe("a document nested far too deep", () => {
+  const next = { data: { __typename: "Query" } };
+
+  test("is refused in its selections, and the next request works", async () => {
+    expect(await isolated("hostileDocument", ["selection"])).toEqual({
+      answer: {
+        data: null,
+        errors: [{ message: "recursion limit exceeded." }],
+      },
+      next,
+    });
+  });
+
+  // The parser and the checks behind it use the stack for every level. 8 KB of
+  // brackets overflow it, and the engine is down until the process restarts.
+  test.failing("is refused in its values, and the next request works", async () => {
+    const kinds = ["list", "filter", "unclosed"];
+    const got = await Promise.all(
+      kinds.map((kind) => isolated("hostileDocument", [kind])),
+    );
+
+    expect(got.map((result) => result.next)).toEqual([next, next, next]);
+  });
+});
+
+// Every level doubles the time the checks take, so less than 2 KB keep the
+// process busy for minutes before the document is refused as too complex.
+test.failing("fragments that double on every level are refused at once", async () => {
+  const { answer } = await isolated("hostileDocument", ["fragments"], 4000);
+  expect(answer.data).toBeNull();
+}, 10_000);
+
+const visit = pg.pgTable("visit", {
+  id: pg.text().primaryKey(),
+  at: pg.timestamp({ withTimezone: true }).notNull(),
+});
+
+const relations = defineRelations({ visit });
+
+async function setup() {
+  const db = await makeDBForTest(
+    `create table visit (id text primary key, at timestamptz not null);
+     insert into visit values ('a', '2024-02-29T12:00:00Z');`,
+    relations,
+  );
+
+  const internalErrors: string[] = [];
+  const received: unknown[] = [];
+  const r = await rumble({
+    db,
+    rest: true,
+    mcp: true,
+    onError: (message) => internalErrors.push(message),
+  });
+
+  r.abilities.visit.allow("read");
+  r.implementObject({ table: "visit" });
+  r.implementQuery({ table: "visit" });
+  r.queryField("remind", {
+    type: "Boolean",
+    args: {
+      at: { type: "DateTime", nullable: true },
+      factor: { type: "Float", nullable: true },
+    },
+    resolve: ({ args }) => {
+      received.push(args.at ?? args.factor);
+      return true;
+    },
+  });
+
+  return { r, internalErrors, received };
+}
+
+describe("an id that no row has", () => {
+  test("is not found", async () => {
+    const { r } = await setup();
+    const { status, body } = await restGet(r, "visit", { id: "b" }, ["id"]);
+    expect(status).toBe(404);
+    expect(body.errors[0].extensions).toEqual({ code: "NOT_FOUND" });
+    expect((await restGet(r, "visit", { id: "a" }, ["id"])).status).toBe(200);
+  });
+
+  // Postgres takes no NUL character in text, so the request ends as an
+  // internal error, in onError as well.
+  test.failing("is not found with a NUL character in it either", async () => {
+    const { r, internalErrors } = await setup();
+    const { status } = await restGet(r, "visit", { id: "a\0" }, ["id"]);
+    expect({ status, internalErrors }).toEqual({
+      status: 404,
+      internalErrors: [],
+    });
+  });
+});
+
+describe("a date", () => {
+  test("reaches a resolver and a filter in any form Postgres reads", async () => {
+    const { r, received } = await setup();
+    const at = "2024-02-29T13:00:00+01:00";
+    const query = `{ remind(at: "${at}") visits(where: { at: { eq: "${at}" } }) { id } }`;
+    expect(await GRAPHQL.POST(r, { query })).toEqual({
+      data: { remind: true, visits: [{ id: "a" }] },
+    });
+
+    expect(received).toEqual([at]);
+  });
+
+  // Any JSON passes as a DateTime. The resolver runs with it, and a filter
+  // fails in the database as an internal error.
+  test.failing("that is none is refused as a bad request", async () => {
+    const { r, internalErrors, received } = await setup();
+    const where = { at: { gt: "yesterday" } };
+    const statuses = [
+      (await restGet(r, "remind", { at: "yesterday" })).status,
+      (await restGet(r, "visits", { where })).status,
+    ];
+
+    expect({ statuses, received, internalErrors }).toEqual({
+      statuses: [400, 400],
+      received: [],
+      internalErrors: [],
+    });
+  });
+});
+
+describe("a number in the query string", () => {
+  test("arrives as it is, and other text is refused", async () => {
+    const { r, received } = await setup();
+    for (const factor of ["-1.5", "2e3", "0"]) {
+      expect((await restGet(r, "remind", { factor })).status).toBe(200);
+    }
+
+    expect(received).toEqual([-1.5, 2000, 0]);
+    expect((await restGet(r, "remind", { factor: "much" })).status).toBe(400);
+    expect(received).toHaveLength(3);
+  });
+
+  // These pass as numbers, but JSON has none of them, so the resolver gets null
+  // as if the caller had left the argument out.
+  test.failing("that JSON has no form for is refused", async () => {
+    const { r, received } = await setup();
+    const statuses: number[] = [];
+    for (const factor of ["NaN", "inf", "1e999"]) {
+      statuses.push((await restGet(r, "remind", { factor })).status);
+    }
+
+    expect({ statuses, received }).toEqual({
+      statuses: [400, 400, 400],
+      received: [],
+    });
+  });
+});
+
+// A filter of another type counts as no filter, so an agent that sends its
+// filter as JSON in a string gets every row.
+test.failing("a filter that is no object is refused instead of left out", async () => {
+  const { r } = await setup();
+  const where = '{"id":{"eq":"b"}}';
+  const tool = { name: "visits", arguments: { where } };
+  const { isError, structuredContent } = await mcp(r, "tools/call", tool);
+  const { status } = await restGet(r, "visits", { where: 5 });
+  expect({ isError, structuredContent, status }).toEqual({
+    isError: true,
+    structuredContent: undefined,
+    status: 400,
+  });
+});

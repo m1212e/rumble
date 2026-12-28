@@ -1,0 +1,43 @@
+import { fileURLToPath } from "node:url";
+
+/**
+ * Runs `test/fixtures/<fixture>.ts` in a process of its own, for cases that
+ * can crash the engine or hang: a crashed engine stays down for the whole
+ * process. Returns the JSON the fixture printed as its last line.
+ */
+export async function isolated(
+  fixture: string,
+  args: string[] = [],
+  ms = 15_000,
+): Promise<any> {
+  const file = fileURLToPath(
+    new URL(`./fixtures/${fixture}.ts`, import.meta.url),
+  );
+
+  const child = Bun.spawn([process.execPath, file, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    child.kill("SIGKILL");
+  }, ms);
+
+  const [out, err] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+
+  clearTimeout(timer);
+
+  const last = out.trim().split("\n").at(-1);
+  if (late || !last?.startsWith("{")) {
+    const reason = late ? `did not finish in ${ms} ms` : "printed no JSON";
+    throw new Error(`fixture ${fixture} ${args.join(" ")} ${reason}: ${err}`);
+  }
+
+  return JSON.parse(last);
+}

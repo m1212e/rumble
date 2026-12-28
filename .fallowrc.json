@@ -5,7 +5,7 @@
     "bench/run.ts",
     "test/workerd/worker.ts",
     "test/pack/app.*",
-    "test/fixtures/crash.ts",
+    "test/fixtures/*.ts",
     "lib/crates/rumble-wasm/src/types.d.ts",
     "scripts/*.ts",
     "test/**/*.test-d.ts"
