@@ -35,6 +35,7 @@ const schema = introspectionFromSchema(
       items(limit: Int): [Item]
       sorted(orderBy: ItemOrder): Int
       count(limit: Int): Int
+      itemCount: Int
       now: DateTime
       big(value: BigInt): BigInt
       since(day: Date, at: DateTime, days: [Date!], limit: Int): Int
@@ -120,6 +121,13 @@ describe("the operation sent", () => {
     const { operationString } = sentQuery("count", { __args: { limit: 2 } });
     expect(squash(operationString)).toBe(
       squash("query CountQuery($limit: Int) { count(limit: $limit) }"),
+    );
+  });
+
+  test("a name of several words keeps its capitals", () => {
+    const { operationString } = sentQuery("itemCount", {});
+    expect(squash(operationString)).toBe(
+      squash("query ItemCountQuery { itemCount }"),
     );
   });
 

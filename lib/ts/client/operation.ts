@@ -1,7 +1,7 @@
 // Writes the GraphQL text of a request, after the schema the generated client
 // ships.
 
-import { capitalize } from "es-toolkit";
+import { upperFirst } from "es-toolkit";
 import type {
   IntrospectionField,
   IntrospectionInputValue,
@@ -171,7 +171,7 @@ export function makeOperation({
 
   const { variables, declarations } = writer;
   const declared = declarations.length ? `(${declarations.join(", ")})` : "";
-  const name = `${capitalize(queryName)}${capitalize(operationVerb)}`;
+  const name = `${upperFirst(queryName)}${upperFirst(operationVerb)}`;
 
   return {
     operationString: `${operationVerb} ${name}${declared} { ${text} }`,
