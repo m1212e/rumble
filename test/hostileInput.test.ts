@@ -47,7 +47,8 @@ describe("a document nested far too deep", () => {
     );
 
     expect(got.map((result) => result.next)).toEqual([next, next, next]);
-  });
+    // longer than the 15 s an isolated fixture may take: a hung one fails here
+  }, 20_000);
 });
 
 // Every level doubles the time the checks take, so less than 2 KB keep the

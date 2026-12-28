@@ -15,6 +15,8 @@ export async function isolated(
   );
 
   const child = Bun.spawn([process.execPath, file, ...args], {
+    // Bun passes the environment the process started with unless told
+    env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
   });
