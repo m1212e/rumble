@@ -225,7 +225,8 @@ pub struct Limits {
     pub max_body_bytes: Option<usize>,
 
     /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
-    /// over REST). Mutations and subscriptions are not cut. Default 30 s.
+    /// over REST). Mutations and subscriptions are not cut, but for single
+    /// reads with a heavy filter, which Postgres ends. Default 30 s.
     pub query_timeout: Option<Duration>,
 
     /// WebSocket clients must send `connection_init` within this time, or

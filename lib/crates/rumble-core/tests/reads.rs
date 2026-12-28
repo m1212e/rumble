@@ -846,6 +846,46 @@ async fn relation_filters_level_by_level() {
     check_other_filters(Mode::Fallback).await;
 }
 
+/// A filter on users with an `OR` over their posts and comments, and the same in
+/// each, that only comments called `text` meet.
+fn alternating(on: &str, depth: usize, text: &str) -> String {
+    if depth == 0 {
+        let column = if on == "posts" { "title" } else { "name" };
+        let column = if on == "comments" { "text" } else { column };
+        return format!(r#"{{ {column}: {{ eq: "{text}" }} }}"#);
+    }
+
+    let relations = match on {
+        "users" => [("posts", "posts"), ("comments", "comments")],
+        "posts" => [("author", "users"), ("comments", "comments")],
+        _ => [("post", "posts"), ("author", "users")],
+    };
+
+    let branches = relations.map(|(name, target)| format!("{{ {name}: {} }}", alternating(target, depth - 1, text)));
+    format!("{{ OR: [{}] }}", branches.join(", "))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn heavy_filters_run_without_jit_in_a_transaction() {
+    let r = blog("heavy", Mode::Planned).await;
+    let users = |depth, text| {
+        format!("{{ users(where: {}, orderBy: {{ id: asc }}) {{ id }} }}", alternating("users", depth, text))
+    };
+
+    let (data, sql, _) = traced(&r, "Light", &users(1, "great")).await;
+    assert_eq!(column(&data, "users", "id"), ["u1"]);
+    assert_eq!(sql.len(), 1, "{sql:?}");
+
+    // `again` is a comment by u2 on a post that u3 commented on, too
+    let (data, sql, _) = traced(&r, "Heavy", &users(3, "again")).await;
+    assert_eq!(column(&data, "users", "id"), ["u2", "u3"]);
+    assert!(sql.iter().any(|s| s.contains("set_config('jit', 'off', true)")), "{sql:?}");
+
+    // the connections of the pool keep their settings
+    let (_, sql, _) = traced(&r, "After", "{ users { id } }").await;
+    assert_eq!(sql.len(), 1, "{sql:?}");
+}
+
 /// Queries and the data they answer with, the same planned and level by level.
 const READS: &[(&str, &str)] = &[
     // order: nulls first when descending, several keys in the order given

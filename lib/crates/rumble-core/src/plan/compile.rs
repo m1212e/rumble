@@ -6,9 +6,11 @@ use toasty_core::schema::db;
 use toasty_core::schema::mapping;
 use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Type, Value};
 
+use super::related::merged;
 use super::{Result, unsupported};
 use crate::abilities::Mask;
 use crate::filter::constant;
+use crate::heavy::{PlanCount, Text};
 use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, Meta, RelationMeta, ScalarKind};
 use crate::shared::Trigrams;
 use crate::sql_bridge::unescaped;
@@ -32,6 +34,8 @@ pub(super) struct Compiler<'a> {
     /// Where the operators of the fuzzy search are; `None` before the first
     /// search.
     trigrams: Option<&'a Trigrams>,
+
+    count: PlanCount,
 }
 
 /// A column at the end of a path.
@@ -56,7 +60,27 @@ pub(crate) enum Part {
 
 impl<'a> Compiler<'a> {
     pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema, trigrams: Option<&'a Trigrams>) -> Self {
-        Self { meta, schema, params: vec![], aliases: 0, trigrams }
+        Self { meta, schema, params: vec![], aliases: 0, trigrams, count: PlanCount::default() }
+    }
+
+    /// The statement with this SQL, and its parameters.
+    pub(super) fn finish(self, sql: String) -> (Text, Vec<TypedValue>) {
+        (Text { sql, heavy: self.count.is_heavy() }, self.params)
+    }
+
+    /// Compiles what stands where Postgres makes no joins of its subqueries.
+    pub(super) fn unjoinable<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let before = self.count.enter_unjoinable();
+        let compiled = compile(self);
+        self.count.leave(before);
+        compiled
+    }
+
+    fn subquery<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let before = self.count.enter_subquery();
+        let compiled = compile(self);
+        self.count.leave(before);
+        compiled
     }
 
     /// A table of `model` under a new alias.
@@ -229,8 +253,13 @@ impl<'a> Compiler<'a> {
 
     /// Whether the row matches each group of `mask`, to tell hidden from null.
     pub(super) fn mask_items(&mut self, mask: &Mask, scopes: &[Scope]) -> Result<Vec<String>> {
-        let groups = mask.groups.iter();
-        groups.map(|(group, _)| Ok(format!("coalesce({}, FALSE)", self.expr(group, scopes)?))).collect()
+        mask.groups
+            .iter()
+            .map(|(group, _)| {
+                let shows = self.unjoinable(|c| c.expr(group, scopes))?;
+                Ok(format!("coalesce({shows}, FALSE)"))
+            })
+            .collect()
     }
 
     /// An operator of pg_trgm, whose schema need not be on the search path.
@@ -263,7 +292,7 @@ impl<'a> Compiler<'a> {
             Expr::Value(Value::Bool(false)) => "FALSE".into(),
             Expr::And(and) => self.joined(&and.operands, " AND ", "TRUE", scopes)?,
             Expr::Or(or) => self.or(&or.operands, scopes)?,
-            Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
+            Expr::Not(not) => format!("(NOT {})", self.unjoinable(|c| c.expr(&not.expr, scopes))?),
             Expr::IsNull(n) => {
                 let sql = match filter::value_steps(&n.expr) {
                     Some((nesting, steps)) => self.field(nesting, &steps, Part::Presence, scopes)?.0,
@@ -300,7 +329,10 @@ impl<'a> Compiler<'a> {
             return Ok(format!("({})", parts.join(" + ")));
         }
 
-        self.joined(operands, " OR ", "FALSE", scopes)
+        match merged(operands).as_deref().unwrap_or(operands) {
+            [one] => self.expr(one, scopes),
+            operands => self.unjoinable(|c| c.joined(operands, " OR ", "FALSE", scopes)),
+        }
     }
 
     fn binary_op(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<String> {
@@ -588,6 +620,10 @@ impl<'a> Compiler<'a> {
             current = next;
         }
 
+        if !from.is_empty() {
+            self.subquery(|_| Ok(()))?;
+        }
+
         let column = self.column(current.model, column, part)?;
 
         Ok(Path {
@@ -633,8 +669,8 @@ impl<'a> Compiler<'a> {
         nested.push(current);
 
         let filter = match filter {
-            Some(e) => self.expr(e, &nested)?,
-            None => "TRUE".into(),
+            Some(e) => self.subquery(|c| c.expr(e, &nested))?,
+            None => self.subquery(|_| Ok("TRUE".into()))?,
         };
 
         Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))

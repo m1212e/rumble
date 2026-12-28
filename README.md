@@ -202,9 +202,14 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   of your own that wait for a locked row can take the free one, too, and then all
   wait for each other. With a `connectionTimeoutMillis` on the pool, the filter's
   query fails instead, and the write is rolled back.
-- **Slow filters through relations:** for a filter with an `OR` over several
-  relations, Postgres may spend most of the time compiling the query (JIT). If
-  `explain analyze` shows that, turn it off for the pool:
+- **Filters through several relations:** Postgres takes a filter with an `OR`
+  over relations for far more expensive than it is, and may spend seconds
+  compiling it (JIT). So rumble asks for the rows of one relation once, and runs what is still
+  heavy in a short transaction of its own, without JIT and with
+  `limits.queryTimeoutMs` as its `statement_timeout`, so that Postgres stops
+  as well. That takes three more round trips, and your pool needs no settings. In a
+  transaction, only JIT goes off, until the transaction ends. Over a single `Client`, and
+  for your own queries with `guarded.posts.sql(...)`, turn it off yourself:
   `new Pool({ options: "-c jit=off" })`.
 - **Mistakes grant nothing:** a rule without `where` grants every row. One
   whose `where` is `undefined`, `null` or a promise, or that has keys or columns
