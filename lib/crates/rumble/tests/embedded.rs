@@ -383,6 +383,39 @@ async fn clients_filter_by_embedded_values() {
 }
 
 #[tokio::test]
+async fn clients_filter_by_embedded_values_of_related_rows() {
+    let b = open("related_filters").await;
+    let by_toasty = connect("related_filters_toasty").await;
+    by_toasty.abilities::<User>().allow("read");
+    by_toasty
+        .abilities::<Post>()
+        .allow("read")
+        .when(|_: &Me| Post::fields().author().home().ne(address("Nowhere", None, 0.0)));
+    exposed(&by_toasty);
+
+    for (filter, ids) in [
+        ("{ contact: { variant: { eq: MAIL } } }", &["p1", "p2"][..]),
+        ("{ contact: { variant: { ne: MAIL } } }", &["p3"]),
+        ("{ NOT: { contact: { variant: { eq: MAIL } } } }", &["p3"]),
+        ("{ contact: { variant: { in: [PHONE, NONE] } } }", &["p3"]),
+        ("{ work: { isNull: true } }", &["p3"]),
+        ("{ work: { geo: { isNull: true } } }", &["p3"]),
+        ("{ work: { geo: { isNotNull: true } } }", &["p1", "p2"]),
+        ("{ work: { isNotNull: true, city: { isNull: true } } }", &["p1", "p2"]),
+        (r#"{ work: { streetName: { eq: "High Street" } } }"#, &["p1", "p2"]),
+        ("{ home: { geo: { lat: { lt: 42 } } } }", &["p3"]),
+        (r#"{ nick: { like: "a%" } }"#, &["p1", "p2"]),
+    ] {
+        for (how, b) in [("planned", &b), ("by Toasty", &by_toasty)] {
+            let out =
+                ask(b, &format!("{{ posts(where: {{ author: {filter} }}, orderBy: {{ id: asc }}) {{ id }} }}")).await;
+            let got: Vec<_> = out["posts"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+            assert_eq!(got, ids, "{filter}, {how}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn clients_sort_by_embedded_values() {
     let b = open("order").await;
     let by_toasty = open_to_toasty("order_toasty").await;
