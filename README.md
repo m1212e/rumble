@@ -685,6 +685,7 @@ bun run typecheck && bun run test:workerd
 bun run test:pack                      # packed tarball in plain Node
 bun run bench                          # request benchmarks against Postgres
 cargo fmt --all                        # Rust style (rustfmt.toml); the pre-commit hook runs it
+bun run lint:rust                      # rustfmt and Clippy, as CI and the pre-push hook run them
 ```
 
 Everything is built from dependencies, without scripts that download things:

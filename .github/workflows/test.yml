@@ -33,6 +33,8 @@ jobs:
           docker restart ${{ job.services.postgres.id }}
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
       - uses: ./.github/actions/build-wasm
+      - name: Lint Rust
+        run: bun run lint:rust
       - name: Run tests
         run: bun test
       - name: Run Rust tests

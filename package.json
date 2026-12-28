@@ -54,6 +54,7 @@
     "test:pack": "test/pack/run.sh",
     "typecheck": "tsc --noEmit && tsc --noEmit -p example/typescript",
     "lint": "biome check --write .",
+    "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo clippy -p rumble-wasm --target wasm32-unknown-unknown -- -D warnings",
     "format": "bun run lint",
     "fallow": "fallow audit",
     "bench": "bun bench/run.ts",
