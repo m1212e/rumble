@@ -13,7 +13,7 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
 use tracing::Instrument;
 
-use crate::document::{self, Prepared, ValidateOnly};
+use crate::document::{self, Operation};
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
@@ -93,13 +93,6 @@ impl Drop for RunningGuard {
     }
 }
 
-/// The operation of a document that a request runs.
-#[derive(Clone)]
-pub(crate) struct Operation {
-    pub kind: OperationType,
-    pub name: Option<String>,
-}
-
 /// The error a subscription ends with when it reached its lifetime.
 pub const SUBSCRIPTION_EXPIRED: &str = "SUBSCRIPTION_EXPIRED";
 
@@ -152,14 +145,9 @@ impl Engine {
     /// so the schema does not parse it again. `None` for a document that is
     /// going to be refused.
     pub(crate) fn operation(&self, request: &mut Request) -> Option<Operation> {
-        self.operation_within(request, self.shared.limits.max_document_bytes)
-    }
-
-    fn operation_within(&self, request: &mut Request, max_bytes: Option<usize>) -> Option<Operation> {
         let wanted = request.operation_name.clone();
-        let document = document::read(request, max_bytes).ok()?;
-        let (name, operation) = document::selected(document, wanted.as_deref())?;
-        Some(Operation { kind: operation.node.ty, name: name.map(|n| n.to_string()) })
+        let document = document::read(request, Some(&self.shared.limits)).ok()?;
+        Operation::of(document, wanted.as_deref())
     }
 
     /// The limits on the documents of a transport; `None` where rumble writes
@@ -168,49 +156,18 @@ impl Engine {
         (!transport.selects_itself()).then_some(&self.shared.limits)
     }
 
-    /// Checks the document of a request and rewrites its operation (see
-    /// [`document`]). async-graphql checks the document as the client wrote it
-    /// first when the operation is another one afterwards.
-    async fn prepare(&self, request: &mut Request, limits: Option<&Limits>) -> Result<Prepared, Vec<ServerError>> {
-        let refused = |e: ServerError| vec![e];
-        let max_bytes = limits.and_then(|limits| limits.max_document_bytes);
-        let document = document::read(request, max_bytes).map_err(refused)?.clone();
-        document::check_size(&document, limits).map_err(refused)?;
-        document::check_variable_types(&document, self.schema.registry()).map_err(refused)?;
-
-        let rewritten = document::rewrite(request, &document, self.schema.registry());
-        let unchanged = matches!(&rewritten, Some(Ok(rewritten)) if rewritten.unchanged);
-        if !unchanged {
-            let mut check = Request::new(request.query.clone()).variables(request.variables.clone());
-            check.operation_name = request.operation_name.clone();
-            let used = document::variables_of_typenames(&document);
-            check.set_parsed_query(document);
-
-            let mut errors = self.schema.execute(check.data(ValidateOnly)).await.errors;
-            errors.retain(|e| !document::is_used_after_all(e, &used));
-
-            if !errors.is_empty() {
-                return Err(errors);
-            }
-        }
-
-        match rewritten {
-            Some(rewritten) => Ok(rewritten.map_err(refused)?.prepared),
-            None => Err(vec![ServerError::new("the document has no operation to run", None)]),
-        }
-    }
-
     /// Executes a GraphQL request.
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         let limits = self.document_limits(session.transport);
         let trace = session.errors.clone();
         let mut request = request.into();
-        let operation = self.operation_within(&mut request, limits.and_then(|limits| limits.max_document_bytes));
+        let document = document::read(&mut request, limits).cloned();
+        let operation = document.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
         let span = telemetry::operation_span(&session, &request, operation.as_ref(), Parent::Current);
         let query = operation.is_some_and(|o| o.kind == OperationType::Query);
         let timeout = self.shared.limits.query_timeout.filter(|_| query);
         let run = async {
-            let prepared = match self.prepare(&mut request, limits).await {
+            let prepared = match document::prepare(&self.schema, &request, document, limits).await {
                 Ok(prepared) => prepared,
                 Err(errors) => return Response::from_errors(errors),
             };
@@ -241,8 +198,8 @@ impl Engine {
         let this = self.clone();
         let mut request = request.into();
         let limits = self.document_limits(session.transport).cloned();
-        let max_bytes = limits.as_ref().and_then(|limits| limits.max_document_bytes);
-        let operation = self.operation_within(&mut request, max_bytes);
+        let document = document::read(&mut request, limits.as_ref()).cloned();
+        let operation = document.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
         let Some(operation) = operation.filter(|o| o.kind == OperationType::Subscription) else {
             return stream::once(async move { this.execute(session, request).await }).boxed();
         };
@@ -250,7 +207,7 @@ impl Engine {
         let trace = session.errors.clone();
         let span = telemetry::operation_span(&session, &request, Some(&operation), Parent::Current);
         let results = stream::once(async move {
-            let prepared = match this.prepare(&mut request, limits.as_ref()).await {
+            let prepared = match document::prepare(&this.schema, &request, document, limits.as_ref()).await {
                 Ok(prepared) => prepared,
                 Err(errors) => return stream::once(async { Response::from_errors(errors) }).boxed(),
             };

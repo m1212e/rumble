@@ -52,8 +52,9 @@ pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
 pub use builder::{AiDetect, Builder};
 pub use callers::{Callers, marked_caller};
+pub(crate) use document::Operation;
+pub(crate) use engine::clone_response;
 pub use engine::{Engine, SUBSCRIPTION_EXPIRED};
-pub(crate) use engine::{Operation, clone_response};
 pub use error::{Error, ErrorCode, ErrorReport};
 pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,

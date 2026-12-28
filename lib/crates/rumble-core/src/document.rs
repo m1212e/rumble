@@ -9,10 +9,12 @@
 
 use std::collections::HashMap;
 
+use async_graphql::dynamic::Schema;
 use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute};
 use async_graphql::indexmap::IndexMap;
 use async_graphql::parser::types::{
-    Directive, DocumentOperations, ExecutableDocument, Field, OperationDefinition, Selection, SelectionSet,
+    Directive, DocumentOperations, ExecutableDocument, Field, OperationDefinition, OperationType, Selection,
+    SelectionSet,
 };
 use async_graphql::registry::{MetaInputValue, MetaType, Registry};
 use async_graphql::{Name, Pos, Positioned, Request, Response, ServerError, Value, Variables};
@@ -78,15 +80,74 @@ impl Prepared {
     }
 }
 
+/// The operation of a document that a request runs.
+#[derive(Clone)]
+pub(crate) struct Operation {
+    pub kind: OperationType,
+    pub name: Option<String>,
+}
+
+impl Operation {
+    /// The operation called `name`, or the only one.
+    pub fn of(document: &ExecutableDocument, name: Option<&str>) -> Option<Self> {
+        let (name, operation) = selected(document, name)?;
+        Some(Self { kind: operation.node.ty, name: name.map(|n| n.to_string()) })
+    }
+}
+
 /// Parses the document of `request`, unless it is too long or nested too deep.
-pub(crate) fn read(request: &mut Request, max_bytes: Option<usize>) -> Result<&ExecutableDocument> {
-    if let Some(max) = max_bytes.filter(|max| request.query.len() > *max) {
+/// `limits` are those for clients; `None` for a document rumble wrote itself.
+pub(crate) fn read<'r>(request: &'r mut Request, limits: Option<&Limits>) -> Result<&'r ExecutableDocument> {
+    if let Some(max) = limits.and_then(|limits| limits.max_document_bytes).filter(|max| request.query.len() > *max) {
         return Err(refusal(format!("the document is longer than {max} bytes")));
     }
 
     check_nesting(&request.query)?;
 
     request.parsed_query()
+}
+
+/// Checks the `document` that [`read`] got from `request`, and rewrites its
+/// operation. async-graphql checks the document as the client wrote it first
+/// when the operation is another one afterwards.
+pub(crate) async fn prepare(
+    schema: &Schema,
+    request: &Request,
+    document: Result<ExecutableDocument>,
+    limits: Option<&Limits>,
+) -> Result<Prepared, Vec<ServerError>> {
+    let refused = |e: ServerError| vec![e];
+    let document = document.map_err(refused)?;
+    check_size(&document, limits).map_err(refused)?;
+    check_variable_types(&document, schema.registry()).map_err(refused)?;
+
+    let rewritten = rewrite(request, &document, schema.registry());
+    let unchanged = matches!(&rewritten, Some(Ok(rewritten)) if rewritten.unchanged);
+    if !unchanged {
+        check_original(schema, request, document).await?;
+    }
+
+    match rewritten {
+        Some(rewritten) => Ok(rewritten.map_err(refused)?.prepared),
+        None => Err(refused(refusal("the document has no operation to run"))),
+    }
+}
+
+/// Lets async-graphql check the document as the client wrote it.
+async fn check_original(
+    schema: &Schema,
+    request: &Request,
+    document: ExecutableDocument,
+) -> Result<(), Vec<ServerError>> {
+    let mut check = Request::new(request.query.clone()).variables(request.variables.clone());
+    check.operation_name = request.operation_name.clone();
+    let used = variables_of_typenames(&document);
+    check.set_parsed_query(document);
+
+    let mut errors = schema.execute(check.data(ValidateOnly)).await.errors;
+    errors.retain(|e| !is_used_after_all(e, &used));
+
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 fn refusal(message: impl Into<String>) -> ServerError {
@@ -145,7 +206,7 @@ fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
 
 /// Refuses variables of types the schema does not have: async-graphql panics
 /// on lists of them.
-pub(crate) fn check_variable_types(document: &ExecutableDocument, registry: &Registry) -> Result<()> {
+fn check_variable_types(document: &ExecutableDocument, registry: &Registry) -> Result<()> {
     let variables = document.operations.iter().flat_map(|(_, operation)| &operation.node.variable_definitions);
     for variable in variables {
         let ty = variable.node.var_type.node.to_string();
@@ -160,7 +221,7 @@ pub(crate) fn check_variable_types(document: &ExecutableDocument, registry: &Reg
 
 /// Refuses a document that asks for too much. `limits` are those for clients;
 /// `None` for a document rumble wrote itself.
-pub(crate) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>) -> Result<()> {
+fn check_size(document: &ExecutableDocument, limits: Option<&Limits>) -> Result<()> {
     if let Some(max) = limits.and_then(|limits| limits.max_aliases) {
         let sets = document.operations.iter().map(|(_, o)| &o.node.selection_set);
         let sets = sets.chain(document.fragments.values().map(|f| &f.node.selection_set));
@@ -281,27 +342,23 @@ impl<'d> Size<'d> {
 }
 
 /// What [`rewrite`] made of an operation.
-pub(crate) struct Rewritten {
-    pub prepared: Prepared,
+struct Rewritten {
+    prepared: Prepared,
 
     /// The document already was as it should be.
-    pub unchanged: bool,
+    unchanged: bool,
 }
 
 /// The operation `request` runs, rewritten; `None` when the document has no
 /// such operation. async-graphql has to check the original as well, unless it
 /// is `unchanged`.
-pub(crate) fn rewrite(
-    request: &Request,
-    document: &ExecutableDocument,
-    registry: &Registry,
-) -> Option<Result<Rewritten>> {
+fn rewrite(request: &Request, document: &ExecutableDocument, registry: &Registry) -> Option<Result<Rewritten>> {
     let (_, operation) = selected(document, request.operation_name.as_deref())?;
     Some(rewrite_operation(request, document, operation, registry))
 }
 
 /// The operation called `name`, or the only one.
-pub(crate) fn selected<'d>(
+fn selected<'d>(
     document: &'d ExecutableDocument,
     name: Option<&str>,
 ) -> Option<(Option<&'d Name>, &'d Positioned<OperationDefinition>)> {
@@ -319,9 +376,9 @@ fn rewrite_operation(
     registry: &Registry,
 ) -> Result<Rewritten> {
     let root = match operation.node.ty {
-        async_graphql::parser::types::OperationType::Query => Some(registry.query_type.as_str()),
-        async_graphql::parser::types::OperationType::Mutation => registry.mutation_type.as_deref(),
-        async_graphql::parser::types::OperationType::Subscription => registry.subscription_type.as_deref(),
+        OperationType::Query => Some(registry.query_type.as_str()),
+        OperationType::Mutation => registry.mutation_type.as_deref(),
+        OperationType::Subscription => registry.subscription_type.as_deref(),
     };
 
     let mut rewriter = Rewriter {
@@ -709,11 +766,11 @@ fn remove_stand_ins(data: &mut Value) {
 }
 
 /// Data of a request that is only to be checked.
-pub(crate) struct ValidateOnly;
+struct ValidateOnly;
 
 /// The variables in directives of `__typename`, which async-graphql overlooks.
 /// Those in selections that are skipped count, too.
-pub(crate) fn variables_of_typenames(document: &ExecutableDocument) -> Vec<String> {
+fn variables_of_typenames(document: &ExecutableDocument) -> Vec<String> {
     let operations = document.operations.iter().map(|(_, operation)| &operation.node.selection_set.node);
     let fragments = document.fragments.values().map(|fragment| &fragment.node.selection_set.node);
     let mut sets: Vec<&SelectionSet> = operations.chain(fragments).collect();
@@ -740,7 +797,7 @@ pub(crate) fn variables_of_typenames(document: &ExecutableDocument) -> Vec<Strin
 }
 
 /// Whether `error` is about a variable that is `used` after all.
-pub(crate) fn is_used_after_all(error: &ServerError, used: &[String]) -> bool {
+fn is_used_after_all(error: &ServerError, used: &[String]) -> bool {
     let unused = error.message.strip_prefix("Variable \"$").filter(|_| error.message.contains("not used"));
     unused.and_then(|rest| rest.split('"').next()).is_some_and(|name| used.iter().any(|used| used == name))
 }

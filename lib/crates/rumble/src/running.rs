@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use crate::{Error, Session};
 
+/// Announces a change.
+type Announce = Box<dyn Fn() + Send>;
+
 /// The changes announced in a transaction.
 #[derive(Clone, Default)]
-pub(crate) struct Announced(Arc<Mutex<Vec<Box<dyn Fn() + Send>>>>);
+pub(crate) struct Announced(Arc<Mutex<Vec<Announce>>>);
 
 impl Announced {
     /// Announces them again.

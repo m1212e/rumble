@@ -674,6 +674,8 @@ don't match).
 
 ## Developing
 
+The guidelines for the code are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```sh
 bun install
 bun run build:wasm                     # the engine as wasm into lib/wasm, with wasm-pack (needs rustup)
@@ -737,6 +739,6 @@ The engine works around these until they are fixed upstream:
   data and `a AND b IS NULL` without parentheses: `filter.rs` compares the
   columns behind embedded values instead.
 - Comparing an enum with data as a whole panics or matches the wrong rows:
-  `abilities.rs` refuses such rules.
+  `abilities/resolve.rs` refuses such rules.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).
