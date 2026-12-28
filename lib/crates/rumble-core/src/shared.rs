@@ -13,29 +13,41 @@ use crate::meta::Meta;
 /// only work when every request has the same ones. Background tasks hold it
 /// weakly, so they end with the engine.
 pub(crate) struct Shared {
+    /// The pool for statements outside of transactions, and the schema.
     pub db: toasty::Db,
+
+    /// Tells the driver who each statement runs for, if it has to know.
     pub callers: Option<crate::Callers>,
+
+    /// The models with their columns and relations, as the API names them.
     pub meta: Arc<Meta>,
+
+    /// The rules and application filters by model and action.
     pub abilities: Arc<Compiled>,
+
+    /// Caps list reads that ask for no limit.
     pub default_limit: Option<i64>,
+
+    /// The action a read checks unless it names another.
     pub read_action: String,
 
-    /// Searchable columns per model.
-    pub search: std::collections::HashMap<ModelId, Vec<usize>>,
-
-    pub search_threshold: Option<f64>,
-    pub search_ready: tokio::sync::OnceCell<Trigrams>,
+    pub search: crate::loader::FuzzySearch,
 
     /// The fields the host wrote itself, by model. They take the place of a
     /// column or relation of the same name.
     pub custom_fields: HashSet<(ModelId, String)>,
 
+    /// Delivers changes to the subscriptions here and forwards them to other
+    /// instances.
     pub pubsub: crate::pubsub::PubSub,
 
     /// The models whose rows go or change with those of another.
     pub followers: tokio::sync::OnceCell<crate::foreign_keys::Followers>,
 
+    /// What the spans of operations carry.
     pub telemetry: crate::telemetry::TelemetryConfig,
+
+    /// What clients may ask for, and how long their queries may take.
     pub limits: crate::graphql::Limits,
 
     /// This instance's id (see [`crate::Builder::instance`]).
@@ -44,32 +56,16 @@ pub(crate) struct Shared {
     /// Tells AI callers apart, besides requests over MCP.
     pub ai_detect: Option<crate::AiDetect>,
 
+    /// Runs background tasks and timers.
     pub runtime: crate::Runtime,
 
     /// The window collecting changes into one query subscription run.
     pub debounce: Option<std::time::Duration>,
 
-    /// Idle connections for transactions rumble opens.
-    pub tx_connections: crate::tx::Idle,
-
-    /// Transactions rumble may have open at once.
-    pub tx_slots: Arc<tokio::sync::Semaphore>,
-
-    /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
-    pub atomic_writes: bool,
+    pub transactions: crate::tx::Transactions,
 
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
-}
-
-/// The pg_trgm extension, for the fuzzy search.
-#[derive(Debug)]
-pub(crate) struct Trigrams {
-    /// The schema it is in, which need not be on the search path.
-    pub schema: Option<String>,
-
-    /// The similarity a match needs, if not that of the database.
-    pub threshold: Option<f64>,
 }
 
 impl Shared {
@@ -83,11 +79,6 @@ impl Shared {
     pub fn caller_apart(&self) -> Option<u64> {
         let callers = self.callers.as_ref().filter(|callers| callers.apart)?;
         (callers.current)()
-    }
-
-    /// What the fuzzy search needs, once there was one.
-    pub fn trigrams(&self) -> Option<&Trigrams> {
-        self.search_ready.get()
     }
 
     pub fn is_custom_field(&self, model: ModelId, name: &str) -> bool {

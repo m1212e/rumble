@@ -80,6 +80,8 @@ pub type Guard = Arc<dyn Fn(Caller) -> BoxFuture<Result<bool, Error>> + Send + S
 pub struct ObjectConfig {
     pub model: ModelId,
     pub type_name: String,
+
+    /// Fields besides those of the columns and relations, or in place of them.
     pub fields: Vec<CustomField>,
 
     /// The columns the `search` argument looks at.
@@ -149,7 +151,11 @@ impl QueryConfig {
 pub struct CountConfig {
     pub model: ModelId,
     pub name: Option<String>,
+
+    /// Who may count at all.
     pub is_allowed: Option<Guard>,
+
+    /// The action whose abilities say what counts; the read action without.
     pub list_action: Option<String>,
 }
 

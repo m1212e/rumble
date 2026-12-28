@@ -6,7 +6,15 @@ use toasty_core::schema::Name;
 use toasty_core::schema::app::{EmbeddedEnum, EmbeddedStruct, Model};
 use toasty_core::schema::db;
 
-use super::*;
+use std::collections::HashMap;
+
+use toasty_core::schema::app::{Field, FieldPrimitive, FieldTy, ModelId, Schema};
+use toasty_core::stmt::{self, Type, Value};
+
+use super::column::item_type;
+use super::{ColumnMeta, EnumMeta, Meta, ModelHints, ScalarKind};
+use crate::Error;
+use crate::graphql::camel_case;
 
 /// An embedded type that is an object in the API. Two kinds are plain values
 /// there instead: a newtype (`struct Email(String)`) is what it wraps, and an
@@ -35,6 +43,7 @@ pub struct VariantMeta {
     /// The field of the enum's object that holds the data.
     pub name: String,
 
+    /// The GraphQL type of that object.
     pub type_name: String,
 
     /// What the database holds for this variant.
@@ -202,32 +211,19 @@ impl<'a> Reader<'a> {
     }
 
     fn primitive(&mut self, field: &Field, column: &FieldPrimitive) -> Result<ColumnMeta, Error> {
-        let item = match &column.ty {
-            Type::List(item) => item,
-            ty => ty,
-        };
-
-        let kind = match (item, self.hints.kinds.get(&(field.id.model, field.id.index))) {
+        let kind = match (item_type(&column.ty), self.hints.kinds.get(&field.id)) {
             // a struct, or a list of them, in a JSON column
             (Type::Model(target), _) => self.kind(self.schema.model(*target))?,
             (_, Some(kind)) => *kind,
             (_, None) => ScalarKind::from_type(&column.ty),
         };
 
-        let scalar = self.hints.scalars.get(&(field.id.model, field.id.index)).cloned();
-
         Ok(ColumnMeta {
-            index: field.id.index,
-            name: self.name(field),
-            kind,
-            scalar,
+            scalar: self.hints.scalars.get(&field.id).cloned(),
             list: matches!(column.ty, Type::List(_)),
             text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
             uuid: matches!(&column.storage_ty, Some(db::Type::Custom(name)) if name == "uuid"),
-            ty: column.ty.clone(),
-            wrapped: 0,
-            nullable: field.nullable,
-            primary_key: field.primary_key,
+            ..ColumnMeta::new(field, self.name(field), column.ty.clone(), kind)
         })
     }
 
@@ -256,19 +252,7 @@ impl<'a> Reader<'a> {
             _ => Type::Model(target),
         };
 
-        Ok(Some(ColumnMeta {
-            index: field.id.index,
-            name: self.name(field),
-            kind,
-            scalar: None,
-            list: false,
-            text: false,
-            uuid: false,
-            ty,
-            wrapped: 0,
-            nullable: field.nullable,
-            primary_key: field.primary_key,
-        }))
+        Ok(Some(ColumnMeta::new(field, self.name(field), ty, kind)))
     }
 
     /// The kind of an embedded type, reading it when it is a new one.

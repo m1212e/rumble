@@ -1,10 +1,10 @@
 //! JSON Schemas of the API's types, for the OpenAPI description and the
 //! arguments of MCP tools.
 
-use async_graphql::registry::{MetaInputValue, MetaType};
+use async_graphql::registry::{MetaInputValue, MetaType, MetaTypeName};
 use serde_json::{Map, Value as Json, json};
 
-use super::routes::{Nesting, Shape, View, named};
+use super::view::{Nesting, Shape, View};
 
 /// The schemas of the types that `used` names, and of those they refer to.
 pub(crate) fn named_schemas(view: View<'_>, mut used: Vec<String>) -> Map<String, Json> {
@@ -20,11 +20,6 @@ pub(crate) fn named_schemas(view: View<'_>, mut used: Vec<String>) -> Map<String
     }
 
     schemas
-}
-
-/// The type of a list's items (`[User!]!` is `User!`).
-fn list_item(ty: &str) -> Option<&str> {
-    ty.trim_end_matches('!').strip_prefix('[')?.strip_suffix(']')
 }
 
 /// The scalars that are described where they are used.
@@ -44,11 +39,11 @@ fn scalar_schema(name: &str) -> Option<Json> {
 /// The schema of an input type reference; input objects, enums and the host's
 /// scalars become components.
 pub(crate) fn type_schema(view: View<'_>, ty: &str, used: &mut Vec<String>) -> Json {
-    if let Some(inner) = list_item(ty) {
+    if let MetaTypeName::List(inner) = MetaTypeName::create(ty).unwrap_non_null() {
         return json!({ "type": "array", "items": type_schema(view, inner, used) });
     }
 
-    let name = named(ty);
+    let name = MetaTypeName::concrete_typename(ty);
     if let Some(s) = scalar_schema(name) {
         return s;
     }
@@ -75,11 +70,10 @@ fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Js
 
             Some(schema)
         }
-        MetaType::Enum { enum_values, description, .. } => Some(json!({
-            "type": "string",
-            "enum": enum_values.keys().filter(|value| !view.hides_value(name, value)).collect::<Vec<_>>(),
-        }))
-        .map(|schema| described(schema, description)),
+        MetaType::Enum { enum_values, description, .. } => {
+            let values: Vec<_> = enum_values.keys().filter(|value| !view.hides_value(name, value)).collect();
+            Some(described(json!({ "type": "string", "enum": values }), description))
+        }
         MetaType::InputObject { input_fields, description, .. } => {
             let mut props = Map::new();
             let mut required = Vec::new();
@@ -136,16 +130,18 @@ fn nullable(ty: &str, mut schema: Json) -> Json {
 
 /// [`output_schema`] of a value that is there.
 fn present_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Vec<String>) -> Json {
-    if let Some(inner) = list_item(ty) {
+    if let MetaTypeName::List(inner) = MetaTypeName::create(ty).unwrap_non_null() {
         return json!({ "type": "array", "items": output_schema(view, inner, at, used) });
     }
 
-    let Some(MetaType::Object { fields, description, .. }) = view.registry.types.get(named(ty)) else {
+    let Some(MetaType::Object { fields, description, .. }) =
+        view.registry.types.get(MetaTypeName::concrete_typename(ty))
+    else {
         return type_schema(view, ty, used);
     };
 
     let mut props = Map::new();
-    for f in fields.values().filter(|f| !view.hides_field(named(ty), &f.name, &f.ty)) {
+    for f in fields.values().filter(|f| !view.hides_field(MetaTypeName::concrete_typename(ty), &f.name, &f.ty)) {
         let schema = match view.shape(f, at) {
             Shape::Leaf => output_schema(view, &f.ty, at, used),
             Shape::Keys(key) => nullable(&f.ty, key_schema(view, &f.ty, key, used)),
@@ -171,12 +167,12 @@ fn described(mut schema: Json, description: &Option<String>) -> Json {
 /// The schema of related rows shown as their keys.
 fn key_schema(view: View<'_>, ty: &str, key: &[String], used: &mut Vec<String>) -> Json {
     let mut properties = Map::new();
-    if let Some(MetaType::Object { fields, .. }) = view.registry.types.get(named(ty)) {
+    if let Some(MetaType::Object { fields, .. }) = view.registry.types.get(MetaTypeName::concrete_typename(ty)) {
         for field in key.iter().filter_map(|name| fields.get(name)) {
             properties.insert(field.name.clone(), type_schema(view, &field.ty, used));
         }
     }
 
     let row = json!({ "type": "object", "properties": properties });
-    if ty.starts_with('[') { json!({ "type": "array", "items": row }) } else { row }
+    if MetaTypeName::create(ty).unwrap_non_null().is_list() { json!({ "type": "array", "items": row }) } else { row }
 }

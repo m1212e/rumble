@@ -240,13 +240,13 @@ impl Session {
     /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
     /// hidden from AI is not shown.
     pub fn is_ai(&self) -> bool {
-        self.identity().abilities.ai()
+        self.identity().abilities.is_ai()
     }
 
     /// Who asks, for rules, filters and guards.
     pub(crate) fn caller(&self) -> Caller {
         let Identity { ctx, abilities } = self.identity();
-        Caller { ctx, is_ai: abilities.ai() }
+        Caller { ctx, is_ai: abilities.is_ai() }
     }
 
     /// The caller's abilities on `model` for `action`.
@@ -302,13 +302,13 @@ impl Session {
             filter::models_read(self.meta(), model, &ability.filter, into);
 
             if let ColumnAccess::Masked(mask) = &ability.columns {
-                mask.groups.iter().for_each(|(rows, _)| filter::models_read(self.meta(), model, rows, into));
+                mask.groups.iter().for_each(|group| filter::models_read(self.meta(), model, &group.rows, into));
             }
         }
     }
 
     /// Marks the results as depending on host code that sees the context.
-    pub(crate) fn context_dependent(&self) {
+    pub(crate) fn mark_context_dependent(&self) {
         self.touched.lock().unwrap().context_dependent = true;
     }
 

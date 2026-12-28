@@ -9,6 +9,7 @@
 //! are crates of their own; its API changes in any release.
 
 pub mod abilities;
+mod announce;
 mod batch;
 mod builder;
 mod callers;
@@ -35,7 +36,9 @@ pub mod scalars;
 mod session;
 mod shared;
 pub mod sql_bridge;
+mod subscriptions;
 pub mod telemetry;
+mod text_rows;
 mod time_text;
 mod tx;
 pub mod types;
@@ -53,8 +56,7 @@ pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, Outcom
 pub use builder::{AiDetect, Builder};
 pub use callers::{Callers, marked_caller};
 pub(crate) use document::Operation;
-pub(crate) use engine::clone_response;
-pub use engine::{Engine, SUBSCRIPTION_EXPIRED};
+pub use engine::Engine;
 pub use error::{Error, ErrorCode, ErrorReport};
 pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
@@ -67,6 +69,7 @@ pub use pubsub::PubSubBackend;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
 pub use session::{Session, Transport};
+pub use subscriptions::SUBSCRIPTION_EXPIRED;
 pub use telemetry::TelemetryConfig;
 pub use tx::{Slot, Transaction};
 pub use webhook::{Termination, WebhookConfig};

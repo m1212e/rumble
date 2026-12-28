@@ -28,39 +28,13 @@ pub(crate) fn segments(path: &str) -> Vec<String> {
 /// The names and values of the query string.
 pub(crate) fn query_params(url: &str) -> Vec<(String, String)> {
     let Some((_, query)) = url.split_once('?') else { return vec![] };
-    // a `+` is a space in a query string only
-    let decode_form = |text: &str| decode(&text.replace('+', " "));
-
-    query
-        .split('#')
-        .next()
-        .unwrap_or("")
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (decode_form(name), decode_form(value))
-        })
-        .collect()
+    let query = query.split('#').next().unwrap_or("");
+    form_urlencoded::parse(query.as_bytes()).into_owned().collect()
 }
 
 /// Decodes `%20` and the like; what is no valid escape stays as it is.
 pub(crate) fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let escaped = (bytes[i] == b'%')
-            .then(|| bytes.get(i + 1..i + 3))
-            .flatten()
-            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-
-        out.push(escaped.unwrap_or(bytes[i]));
-        i += if escaped.is_some() { 3 } else { 1 };
-    }
-
-    String::from_utf8_lossy(&out).into_owned()
+    percent_encoding::percent_decode_str(text).decode_utf8_lossy().into_owned()
 }
 
 #[cfg(test)]

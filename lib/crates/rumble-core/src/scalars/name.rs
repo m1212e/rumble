@@ -31,9 +31,14 @@ fn space(c: char) -> bool {
     get_general_category(c) == G::SpaceSeparator || c.is_whitespace()
 }
 
-/// Without spaces around it, byte order marks included.
-fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+/// The plain form of typographic apostrophes, dashes and spaces.
+fn plain(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{00B4}' | '`' => '\'',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        c if space(c) => ' ',
+        c => c,
+    }
 }
 
 /// Normalizes and validates a person's name, exactly as the `PersonName`
@@ -43,30 +48,10 @@ pub fn normalize_person_name(value: &Json) -> Result<String, Error> {
         return Err(Error::new(format!("Name value is not a string: {}", super::shown(value))));
     };
 
-    let mut s = String::new();
-    let mut last_space = false;
-    for c in raw.nfc().filter(|c| space(*c) || !invisible(*c)) {
-        let c = match c {
-            '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{00B4}' | '`' => '\'',
-            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
-            c => c,
-        };
-
-        if space(c) {
-            if !last_space {
-                s.push(' ');
-            }
-
-            last_space = true;
-        } else {
-            s.push(c);
-            last_space = false;
-        }
-    }
-
-    let s = trim(&s).replace(" - ", "-").replace(" -", "-").replace("- ", "-");
-    let s = collapse_separators(&s);
-    let s = trim(s.trim_matches(|c| c == '-' || c == '\'')).to_string();
+    let s: String = raw.nfc().filter(|c| space(*c) || !invisible(*c)).map(plain).collect();
+    let words: Vec<&str> = s.split(' ').filter(|word| !word.is_empty()).collect();
+    let s = without_repeats(&words.join(" ").replace(" -", "-").replace("- ", "-"));
+    let s = s.trim_matches(['-', '\'']).trim().to_owned();
     if s.is_empty() {
         return Err(Error::new("Name must not be empty."));
     }
@@ -85,60 +70,17 @@ pub fn normalize_person_name(value: &Json) -> Result<String, Error> {
 }
 
 /// `--` and `''` become one.
-fn collapse_separators(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if (c == '-' || c == '\'') && out.ends_with(c) {
-            continue;
-        }
-
-        out.push(c);
-    }
-
-    out
+fn without_repeats(s: &str) -> String {
+    let mut chars: Vec<char> = s.chars().collect();
+    chars.dedup_by(|c, before| c == before && matches!(c, '-' | '\''));
+    chars.into_iter().collect()
 }
 
 /// Letter runs separated by one of space, apostrophe, hyphen, or a period
 /// with an optional space; may end with a period.
 fn valid_name(s: &str) -> bool {
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    let letters = |i: &mut usize| {
-        let start = *i;
-        while *i < chars.len() && letter(chars[*i]) {
-            *i += 1;
-        }
-
-        *i > start
-    };
-
-    if !letters(&mut i) {
-        return false;
-    }
-
-    while i < chars.len() {
-        match chars[i] {
-            ' ' | '\'' | '-' => i += 1,
-            '.' => {
-                i += 1;
-
-                if i == chars.len() {
-                    return true;
-                }
-
-                if chars[i] == ' ' {
-                    i += 1;
-                }
-            }
-            _ => return false,
-        }
-
-        if !letters(&mut i) {
-            return false;
-        }
-    }
-
-    true
+    let s = s.strip_suffix('.').unwrap_or(s).replace(". ", ".");
+    s.split([' ', '\'', '-', '.']).all(|part| !part.is_empty() && part.chars().all(letter))
 }
 
 #[cfg(test)]
@@ -158,8 +100,9 @@ mod tests {
         assert_eq!(n("Marie \u{2013} Claire").unwrap(), "Marie-Claire");
         assert_eq!(n("J.R.R. Tolkien").unwrap(), "J.R.R. Tolkien");
         assert_eq!(n("Jr.").unwrap(), "Jr.");
+        assert_eq!(n("'Ana - - Maria''s-").unwrap(), "Ana-Maria's");
 
-        for bad in ["", "   ", "Jane/Doe", "Jane!", "A..B"] {
+        for bad in ["", "   ", "Jane/Doe", "Jane!", "A..B", ".", "A.  .B", "A..", "1a"] {
             assert!(n(bad).is_err(), "{bad}");
         }
     }

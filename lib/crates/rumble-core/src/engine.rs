@@ -1,26 +1,23 @@
-//! The built [`Engine`]: runs GraphQL operations and announces changes. The
-//! transports add their entry points in their own modules.
+//! The built [`Engine`], which runs GraphQL operations. The transports add their
+//! entry points in their own modules.
 
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_graphql::parser::types::OperationType;
 use async_graphql::{Request, Response, SDLExportOptions, ServerError};
+use futures_util::StreamExt;
 use futures_util::future::{Either, select};
 use futures_util::stream::{self, BoxStream};
-use futures_util::{Stream, StreamExt};
 use tracing::Instrument;
 
 use crate::document::{self, Operation};
-use crate::pubsub::{Change, ChangeKind};
 use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
+use crate::subscriptions::{Subscriptions, without_repeats};
 use crate::telemetry::Parent;
 use crate::{
-    Ctx, Error, ErrorCode, HttpConfig, Json, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex,
-    pubsub, rest, sql_bridge, telemetry, ui, webhook,
+    Ctx, Error, ErrorCode, HttpConfig, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex, rest,
+    telemetry, ui, webhook,
 };
 
 /// A built engine, ready to serve requests. Cloning is cheap.
@@ -58,49 +55,11 @@ pub struct Engine {
     pub(crate) ui: Option<ui::Assets>,
 }
 
-/// Running subscriptions, their lifetime and their sharing.
-pub(crate) struct Subscriptions {
-    /// Ends every subscription after this long; `None` lets them run on.
-    pub(crate) max_lifetime: Option<Duration>,
-
-    /// How many run now, counted by [`RunningGuard`].
-    pub(crate) running: AtomicUsize,
-
-    /// Whether equal subscriptions share their runs.
-    pub(crate) multiplex: bool,
-
-    /// The groups of subscriptions sharing their runs now.
-    pub(crate) groups: multiplex::Groups,
-
-    /// The host's own subscription fields, of which every event counts.
-    pub(crate) own_fields: HashSet<String>,
-}
-
-/// Counts a subscription as running until it is dropped, which happens with the
-/// subscription's stream.
-pub(crate) struct RunningGuard(Arc<Subscriptions>);
-
-impl RunningGuard {
-    pub(crate) fn new(s: &Arc<Subscriptions>) -> Self {
-        s.running.fetch_add(1, Ordering::Relaxed);
-        Self(s.clone())
-    }
-}
-
-impl Drop for RunningGuard {
-    fn drop(&mut self) {
-        self.0.running.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// The error a subscription ends with when it reached its lifetime.
-pub const SUBSCRIPTION_EXPIRED: &str = "SUBSCRIPTION_EXPIRED";
-
 /// What the client reads in place of an internal error.
 const MASKED: &str = "Unexpected error.";
 
 /// A response of one error with a code.
-fn failure(message: &str, code: &str) -> Response {
+pub(crate) fn failure(message: &str, code: &str) -> Response {
     let mut error = ServerError::new(message, None);
     let mut extensions = async_graphql::ErrorExtensionValues::default();
     extensions.set("code", code);
@@ -228,33 +187,6 @@ impl Engine {
             .boxed()
     }
 
-    /// A subscription counted while it runs, ended after the lifetime.
-    pub(crate) fn limited(
-        &self,
-        stream: impl Stream<Item = Response> + Send + 'static,
-    ) -> BoxStream<'static, Response> {
-        let guard = RunningGuard::new(&self.subscriptions);
-        let lifetime = self.subscriptions.max_lifetime.map(|max| self.shared.runtime.sleep(max));
-
-        // counted until the stream ends or is dropped
-        stream::unfold(Some((stream.boxed(), lifetime, guard)), |running| async move {
-            let (mut stream, mut lifetime, guard) = running?;
-            let next = match &mut lifetime {
-                Some(lifetime) => match select(stream.next(), lifetime).await {
-                    Either::Left((next, _)) => next,
-                    Either::Right(_) => {
-                        let message = "The subscription reached its lifetime; subscribe again.";
-                        return Some((failure(message, SUBSCRIPTION_EXPIRED), None));
-                    }
-                },
-                None => stream.next().await,
-            };
-
-            Some((next?, Some((stream, lifetime, guard))))
-        })
-        .boxed()
-    }
-
     /// The id other instances know this one by (see [`crate::Builder::instance`]).
     pub fn instance(&self) -> &str {
         &self.shared.instance
@@ -263,17 +195,6 @@ impl Engine {
     /// The request and document limits in effect.
     pub fn limits(&self) -> &Limits {
         &self.shared.limits
-    }
-
-    /// Groups of subscriptions sharing their runs now.
-    pub fn shared_subscription_groups(&self) -> usize {
-        self.subscriptions.groups.len()
-    }
-
-    /// Subscriptions running now (query subscriptions and subscription fields, on
-    /// every transport), e.g. to watch for leaks.
-    pub fn active_subscriptions(&self) -> usize {
-        self.subscriptions.running.load(Ordering::Relaxed)
     }
 
     /// Completes a response's errors: paths and null propagation, internal
@@ -297,14 +218,7 @@ impl Engine {
 
             if internal {
                 tracing::error!(error = %e.message, "internal error");
-
-                if let Some(report) = &self.errors.report {
-                    report(&Error::internal(e.message.clone()));
-                }
-
-                if self.errors.mask {
-                    e.message = MASKED.into();
-                }
+                e.message = self.conceal(&Error::internal(e.message.clone()));
             }
         }
     }
@@ -317,74 +231,16 @@ impl Engine {
         }
 
         tracing::error!(error = %e, "the request context failed");
+        (e.context_status(), self.conceal(e))
+    }
 
+    /// Reports an internal error; what the client reads of it.
+    fn conceal(&self, e: &Error) -> String {
         if let Some(report) = &self.errors.report {
             report(e);
         }
 
-        let message = if self.errors.mask { MASKED } else { e.message() };
-        (e.context_status(), message.to_owned())
-    }
-
-    /// Announces that rows of `table` changed outside the engine, e.g. by raw
-    /// SQL, so every query subscription reading it runs again. Forwarded like the
-    /// engine's own writes. When you know the rows, [`Engine::updated`],
-    /// [`Engine::inserted`] and [`Engine::deleted`] re-run only the query
-    /// subscriptions they concern.
-    pub fn changed(&self, table: &str) {
-        self.shared.pubsub.publish(Change::any(self.model_name(table)));
-    }
-
-    /// Announces updates of these rows (by primary key; an array of values
-    /// for composite keys): query subscriptions holding one of them run again, and
-    /// list queries they may now enter.
-    pub fn updated<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.changed_rows(table, ChangeKind::Update, keys);
-    }
-
-    /// Announces new rows: query subscriptions they may enter run again.
-    pub fn inserted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.changed_rows(table, ChangeKind::Insert, keys);
-    }
-
-    /// Announces deleted rows: query subscriptions holding one of them run again.
-    pub fn deleted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.changed_rows(table, ChangeKind::Delete, keys);
-    }
-
-    /// Announces a change of these rows of `table`.
-    pub fn changed_rows<K: Into<Json>>(&self, table: &str, kind: ChangeKind, keys: impl IntoIterator<Item = K>) {
-        let keys = keys
-            .into_iter()
-            .map(|k| match k.into() {
-                Json::Array(values) => pubsub::key_text(&values),
-                single => pubsub::key_text(&[single]),
-            })
-            .collect();
-
-        self.shared.publish(Change { model: self.model_name(table), rows: Some((kind, keys)) });
-    }
-
-    /// The model a database table (or model name) belongs to, so changes
-    /// can be announced by either.
-    pub(crate) fn model_name(&self, table: &str) -> String {
-        if self.shared.meta.by_name(table).is_ok() {
-            return table.to_owned();
-        }
-
-        let schema = self.shared.db.schema();
-
-        self.shared
-            .meta
-            .models()
-            .find(|m| sql_bridge::unescaped(sql_bridge::split_table_name(&schema.table_for(m.id).name).1) == table)
-            .map_or_else(|| table.to_owned(), |m| m.name.clone())
-    }
-
-    /// Delivers a change another instance announced, as its message (see
-    /// [`pubsub`]).
-    pub fn notify(&self, message: &str) {
-        self.shared.pubsub.receive(&self.shared.instance, message);
+        if self.errors.mask { MASKED.to_owned() } else { e.message().to_owned() }
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).
@@ -392,24 +248,4 @@ impl Engine {
         let mut db = self.shared.executor().await?;
         Ok(toasty::sql::statement(sql).exec(&mut *db).await?)
     }
-}
-
-/// Leaves out each response equal to the one before.
-fn without_repeats(responses: BoxStream<'static, Response>) -> impl Stream<Item = Response> + Send {
-    let mut last: Option<Response> = None;
-
-    responses.filter(move |response| {
-        let same = last.as_ref().is_some_and(|l| l.data == response.data && l.errors == response.errors);
-        if !same {
-            last = Some(clone_response(response));
-        }
-
-        futures_util::future::ready(!same)
-    })
-}
-
-pub(crate) fn clone_response(r: &Response) -> Response {
-    let mut out = Response::new(r.data.clone());
-    out.errors = r.errors.clone();
-    out
 }

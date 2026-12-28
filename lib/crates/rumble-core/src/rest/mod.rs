@@ -24,21 +24,26 @@
 mod openapi;
 mod routes;
 mod schema;
+mod view;
 
+use async_graphql::ServerError;
 use async_graphql::parser::types::OperationType;
-use async_graphql::registry::MetaType;
-use async_graphql::{Request, Variables};
+use async_graphql::registry::{MetaType, MetaTypeName};
+use std::sync::Arc;
+
 use serde_json::{Map, Number, Value as Json, json};
 
 use crate::error::INTERNAL_SERVER_ERROR;
+use crate::graphql::code_of;
 use crate::http::url::{path, query_params, segments};
-use crate::http::{HttpRequest, HttpResponse, error_code};
+use crate::http::{HttpRequest, HttpResponse};
 use crate::session::{Refresh, Transport};
 use crate::webhook::WebhookConfig;
-use crate::{Engine, ErrorCode, ui};
+use crate::{Engine, ErrorCode, Session, ui};
 
-pub(crate) use routes::{Api, Hide, Route, View, keys, named, routes};
+pub(crate) use routes::{Api, Route, routes};
 pub(crate) use schema::{named_schemas, type_schema};
+pub(crate) use view::{Hide, View, keys};
 
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug)]
@@ -193,22 +198,33 @@ impl Engine {
         let Incoming { request, context } = incoming;
         let view = self.rest_view(config);
         let variables = route_variables(view, route, request, path_args)?;
-        let query = route.operation(view, &variables);
         let ctx = context().await.map_err(|e| self.context_failed(&e))?;
-        let gql = Request::new(query).variables(Variables::from_json(Json::Object(variables)));
-        let response = self.execute(self.session_via(ctx, Transport::Rest), gql).await;
-        if !response.errors.is_empty() {
-            return Ok(HttpResponse::json(status_of(&response.errors), &json!({ "errors": response.errors })));
+        let (value, errors) = self.read_route(route, view, variables, self.session_via(ctx, Transport::Rest)).await;
+        if !errors.is_empty() {
+            return Ok(HttpResponse::json(status_of(&errors), &json!({ "errors": errors })));
         }
 
-        let data = response.data.into_json().unwrap_or(Json::Null);
-        Ok(HttpResponse::json(200, data.get(&route.field).unwrap_or(&Json::Null)))
+        Ok(HttpResponse::json(200, &value))
+    }
+
+    /// Runs the root field of a route: its value, and the errors.
+    pub(crate) async fn read_route(
+        &self,
+        route: &Route,
+        view: View<'_>,
+        variables: Map<String, Json>,
+        session: Arc<Session>,
+    ) -> (Json, Vec<ServerError>) {
+        let response = self.execute(session, route.request(route.kind, view, variables)).await;
+        let mut data = response.data.into_json().unwrap_or(Json::Null);
+        let value = data.get_mut(&route.field).map(Json::take).unwrap_or(Json::Null);
+        (value, response.errors)
     }
 }
 
 /// The status of a failed request: that of its worst error.
-fn status_of(errors: &[async_graphql::ServerError]) -> u16 {
-    let status = |e| match error_code(e)? {
+fn status_of(errors: &[ServerError]) -> u16 {
+    let status = |e: &ServerError| match code_of(e.extensions.as_ref())? {
         INTERNAL_SERVER_ERROR => Some(500),
         code => ErrorCode::from_name(code).map(ErrorCode::status),
     };
@@ -259,13 +275,13 @@ fn is_not_text(schema: &Json) -> bool {
 
 /// Reads a query string argument as the GraphQL type `ty` expects.
 fn arg_value(view: View<'_>, ty: &str, raw: &str) -> Result<Json, String> {
-    let list = ty.starts_with('[');
+    let name = MetaTypeName::concrete_typename(ty);
     let parse_json = || serde_json::from_str::<Json>(raw).map_err(|e| format!("not valid JSON: {e}"));
-    if list {
+    if MetaTypeName::create(ty).unwrap_non_null().is_list() {
         return parse_json();
     }
 
-    match (named(ty), view.registry.types.get(named(ty))) {
+    match (name, view.registry.types.get(name)) {
         ("Int", _) => raw.parse::<i64>().map(Json::from).map_err(|_| "not an integer".into()),
         ("Float", _) => {
             raw.parse().ok().and_then(Number::from_f64).map(Json::Number).ok_or_else(|| "not a number".into())

@@ -7,7 +7,7 @@ use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
 use super::custom::{FieldOf, custom_field};
 use super::inputs::list_inputs;
-use super::{Names, ObjectConfig, RowRef, gql_err, is_generated, row, rows_value, session, singular};
+use super::{Names, ObjectConfig, RowRef, gql_err, is_generated, output_ref, row, rows_value, session, singular};
 use crate::Error;
 use crate::errors_ext::UNREADABLE;
 use crate::loader::{Related, response_name};
@@ -89,32 +89,33 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
 fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, type_name: &str, names: &Names) -> Field {
     let rel = relation.clone();
     let denied: Arc<str> = format!("Not allowed to read `{}` of this {type_name}", relation.name).into();
-    let mut field = Field::new(relation.name.clone(), relation_type(target, relation), move |ctx| {
-        let (rel, denied) = (rel.clone(), denied.clone());
+    let mut field =
+        Field::new(relation.name.clone(), output_ref(target, relation.many, relation.nullable), move |ctx| {
+            let (rel, denied) = (rel.clone(), denied.clone());
 
-        FieldFuture::new(async move {
-            let parent = &row(&ctx)?.0;
-            let field = ctx.field();
-            let key = response_name(&field);
-            let related = match parent.related.get(key) {
-                Some(r) => r.clone(),
-                None => {
-                    // not planned ahead (e.g. a row from a custom field): load it alone
-                    let session = session(&ctx)?;
-                    let mut rows = [(**parent).clone()];
-                    session.load_relation(&rel, &mut rows, &field).await.map_err(gql_err)?;
-                    let [mut row] = rows;
-                    row.related.remove(key).expect("the relation was loaded")
-                }
-            };
+            FieldFuture::new(async move {
+                let parent = &row(&ctx)?.0;
+                let field = ctx.field();
+                let key = response_name(&field);
+                let related = match parent.related.get(key) {
+                    Some(r) => r.clone(),
+                    None => {
+                        // not planned ahead (e.g. a row from a custom field): load it alone
+                        let session = session(&ctx)?;
+                        let mut rows = [(**parent).clone()];
+                        session.load_relation(&rel, &mut rows, &field).await.map_err(gql_err)?;
+                        let [mut row] = rows;
+                        row.related.remove(key).expect("the relation was loaded")
+                    }
+                };
 
-            Ok(match related {
-                Related::Many(rows) => Some(rows_value(rows)),
-                Related::One(None) if !rel.nullable => return Err(unreadable(Error::forbidden(&*denied))),
-                Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
+                Ok(match related {
+                    Related::Many(rows) => Some(rows_value(rows)),
+                    Related::One(None) if !rel.nullable => return Err(unreadable(Error::forbidden(&*denied))),
+                    Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
+                })
             })
-        })
-    });
+        });
 
     for input in list_inputs(target, relation.many, names.search.contains_key(&relation.target)) {
         field = field.argument(input);
@@ -124,23 +125,7 @@ fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, type_nam
 }
 
 pub(super) fn column_type(meta: &Meta, c: &ColumnMeta) -> TypeRef {
-    let t = c.type_name(meta);
-    match (c.list, c.nullable) {
-        (true, true) => TypeRef::named_nn_list(t),
-        (true, false) => TypeRef::named_nn_list_nn(t),
-        (false, true) => TypeRef::named(t),
-        (false, false) => TypeRef::named_nn(t),
-    }
-}
-
-fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
-    if relation.many {
-        TypeRef::named_nn_list_nn(target)
-    } else if relation.nullable {
-        TypeRef::named(target)
-    } else {
-        TypeRef::named_nn(target)
-    }
+    output_ref(c.type_name(meta), c.list, c.nullable)
 }
 
 /// The error of a field that can't show its value. REST and MCP leave the field

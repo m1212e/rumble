@@ -18,13 +18,8 @@ pub const FILES: [&str; 5] = ["graphiql.js", "graphiql.css", "react.js", "react-
 
 /// Answers `GET <page>/_assets/<name>`.
 pub(crate) async fn serve(assets: &Assets, name: &str) -> HttpResponse {
-    if !FILES.contains(&name) {
-        return HttpResponse::new(404, "text/plain", "no such file".to_owned());
-    }
-
-    let Some(bytes) = assets(name.to_owned()).await else {
-        return HttpResponse::new(404, "text/plain", "no such file".to_owned());
-    };
+    let file = if FILES.contains(&name) { assets(name.to_owned()).await } else { None };
+    let Some(bytes) = file else { return HttpResponse::new(404, "text/plain", "no such file") };
 
     let ty = if name.ends_with(".css") { "text/css; charset=utf-8" } else { "text/javascript; charset=utf-8" };
     let mut res = HttpResponse::new(200, ty, String::new());

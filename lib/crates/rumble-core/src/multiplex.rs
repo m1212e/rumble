@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
+use async_graphql::Response;
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, StreamExt};
@@ -24,10 +25,9 @@ use tokio::sync::watch;
 use crate::document::Prepared;
 use crate::graphql::server_error;
 use crate::session::{Session, Transport, UsedAbilities};
+use crate::subscriptions::clone_response;
 use crate::telemetry::{self, Parent};
-use crate::{Engine, Operation, clone_response, errors_ext};
-
-type Response = async_graphql::Response;
+use crate::{Engine, Operation, errors_ext};
 
 /// A request without its data, to run again.
 #[derive(Clone)]
@@ -118,7 +118,7 @@ struct Subscriber {
     spec: Spec,
 
     /// How many results it got.
-    results: usize,
+    received: usize,
 }
 
 enum State {
@@ -161,7 +161,7 @@ impl Subscriber {
     async fn step_alone(&self, mut alone: Alone) -> Option<(Response, State)> {
         let mut response = alone.stream.next().await?;
         if alone.parked.lock().unwrap().is_some() {
-            return Some((response, self.alone(self.results + 1, alone.parked)));
+            return Some((response, self.alone(self.received + 1, alone.parked)));
         }
 
         // an error below the root doesn't end the subscription
@@ -203,7 +203,7 @@ impl Subscriber {
         if !self.may_take(&run).await || run.failed {
             // run alone again, and maybe join another group
             drop(member);
-            return Box::pin(self.step(self.alone(self.results, Parked::default()))).await;
+            return Box::pin(self.step(self.alone(self.received, Parked::default()))).await;
         }
 
         self.session.as_of.store(run.as_of, Ordering::SeqCst);
@@ -264,12 +264,12 @@ impl GroupRun {
 impl Engine {
     /// A subscription that shares its runs with equal ones where it can.
     pub(crate) fn multiplexed(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
-        let subscriber = Subscriber { engine: self.clone(), session, spec, results: 0 };
+        let subscriber = Subscriber { engine: self.clone(), session, spec, received: 0 };
         let alone = subscriber.alone(0, Parked::default());
 
         stream::unfold((subscriber, alone), |(mut subscriber, state)| async move {
             let (response, state) = subscriber.step(state).await?;
-            subscriber.results += 1;
+            subscriber.received += 1;
             Some((response, (subscriber, state)))
         })
         .boxed()

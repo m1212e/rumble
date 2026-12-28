@@ -21,11 +21,17 @@ use crate::pubsub::Change;
 use crate::session::Session;
 use crate::telemetry;
 
+/// What one run found.
+pub(super) struct Answer<'a> {
+    pub value: FieldValue<'a>,
+
+    /// The rows in `value`.
+    pub rows: Vec<Arc<Row>>,
+}
+
+/// Reads the root field.
 pub(super) type Run<'a> = Arc<
-    dyn Fn(
-            Arc<Session>,
-            SelectionField<'a>,
-        ) -> BoxFuture<'a, Result<(FieldValue<'a>, Vec<Arc<Row>>), async_graphql::Error>>
+    dyn Fn(Arc<Session>, SelectionField<'a>) -> BoxFuture<'a, Result<Answer<'a>, async_graphql::Error>>
         + Send
         + Sync
         + 'a,
@@ -34,6 +40,14 @@ pub(super) type Run<'a> = Arc<
 /// Asks whether one of the rows can enter a root list.
 pub(super) type Ask<'a> =
     Arc<dyn Fn(Arc<Session>, SelectionField<'a>, Vec<String>) -> BoxFuture<'a, bool> + Send + Sync + 'a>;
+
+/// What the root field reads.
+pub(super) enum Root<'a> {
+    List(Ask<'a>),
+
+    /// The row with this key (see [`key_text`](crate::loader::key_text)).
+    Row(String),
+}
 
 /// What a query subscription does next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,10 +78,18 @@ struct QuerySubscription<'a> {
     /// The number of the next result, over all executions.
     event_index: usize,
 
+    /// Where the changes wait for the next execution.
     parked: Parked,
+
+    /// The rows of the last result.
     held: Rows,
+
+    /// What it reads, which tells the changes that concern it.
     watch: Watch,
+
     run: Run<'a>,
+
+    /// Only a list has it.
     ask: Option<Ask<'a>>,
     field: SelectionField<'a>,
 }
@@ -101,7 +123,7 @@ impl<'a> QuerySubscription<'a> {
         self.session.take_reads();
 
         match ran {
-            Ok((value, rows)) => {
+            Ok(Answer { value, rows }) => {
                 self.held.clear();
                 held(self.session.meta(), &rows, self.field, &mut self.held);
                 Some(Ok(value))
@@ -199,18 +221,23 @@ impl<'a> QuerySubscription<'a> {
 pub(super) fn subscription<'a>(
     ctx: ResolverContext<'a>,
     model: ModelId,
-    single: Option<String>,
+    root: Root<'a>,
     run: Run<'a>,
-    ask: Option<Ask<'a>>,
 ) -> SubscriptionFieldFuture<'a> {
     SubscriptionFieldFuture::new(async move {
         let session = session(&ctx)?.clone();
         let field = ctx.ctx.field();
         let mut watch = Watch::new(session.meta(), model, field);
-        match single {
-            Some(key) => watch.single = Some((model, key)),
-            None => watch.list = Some(model),
-        }
+        let ask = match root {
+            Root::Row(key) => {
+                watch.single = Some((model, key));
+                None
+            }
+            Root::List(ask) => {
+                watch.list = Some(model);
+                Some(ask)
+            }
+        };
 
         let resume = ctx.ctx.data_opt::<Resume>();
         let parked = resume.map(|r| r.parked.clone()).unwrap_or_default();

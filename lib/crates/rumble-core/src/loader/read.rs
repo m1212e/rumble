@@ -1,24 +1,19 @@
-//! Reading rows level by level, one query per relation, for what the planner
-//! can't read with one statement.
+//! Reading rows: whole selections with one statement if the planner can, else
+//! level by level.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_graphql::SelectionField;
-use toasty_core::driver::Rows;
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::{
-    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning, Statement, Value,
-};
+use toasty_core::stmt::{Direction, Expr, Value};
 
-use super::{ListArgs, Related, Row, hkey, key_chunks, key_filter, resolve_limit};
+use super::{ListArgs, Page, Row, hkey, key_filter, resolve_limit};
 use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter;
-use crate::meta::RelationMeta;
 use crate::plan::{PlanError, Select};
 use crate::session::Session;
-use crate::where_input;
 
 /// The rows of a list that one statement returned.
 pub(crate) struct Stretch {
@@ -111,10 +106,10 @@ impl Session {
         }
 
         let offset = args.offset.take().unwrap_or(0).max(0);
-        let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+        let page = Page::new(args.limit, Some(offset));
         let Some(limit) = args.limit else {
             let all = self.read_stretch(model, &args, selection, action).await?;
-            return Ok(all.rows.into_iter().skip(skip).collect());
+            return Ok(page.of(all.rows).collect());
         };
 
         if limit <= 0 {
@@ -135,8 +130,7 @@ impl Session {
             }
         }
 
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        Ok(rows.into_iter().skip(skip).take(limit).collect())
+        Ok(page.of(rows).collect())
     }
 
     /// Reads rows with one statement if the planner can, else level by level.
@@ -168,9 +162,7 @@ impl Session {
     /// Orders by primary key, so that rows equal in the caller's order can't
     /// show up in two stretches of a list, or in none.
     pub(super) fn key_order(&self, model: ModelId) -> impl Iterator<Item = (Expr, Direction)> {
-        let m = self.meta().model(model);
-        let key = m.primary_key.iter().filter_map(|field| m.column_by_index(*field));
-        key.map(move |column| (column.path(model).into_stmt(), Direction::Asc))
+        self.meta().model(model).key_columns().map(move |column| (column.path(model).into_stmt(), Direction::Asc))
     }
 
     /// Reads rows the caller may `action`, as JSON, for host resolvers.
@@ -243,10 +235,8 @@ impl Session {
     pub fn key_of_json(&self, model: ModelId, json: &serde_json::Value) -> Result<Vec<Value>, Error> {
         let m = self.meta().model(model);
 
-        m.primary_key
-            .iter()
-            .map(|f| {
-                let c = m.column_by_index(*f).unwrap();
+        m.key_columns()
+            .map(|c| {
                 let v = match json {
                     serde_json::Value::Object(o) => o.get(&c.name).ok_or_else(|| {
                         Error::new(format!("a `{}` row returned by a resolver has no `{}`", m.name, c.name))
@@ -278,38 +268,6 @@ impl Session {
         self.count_matching(model, filter).await
     }
 
-    /// How many rows match `filter`, without any checks.
-    pub(super) async fn count_matching(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
-        match self.count_flat(model, &filter).await {
-            Err(PlanError::Unsupported(why)) => {
-                tracing::debug!(why, "Toasty counts what the planner can't");
-                self.count_by_toasty(model, filter).await
-            }
-            Err(PlanError::Failed(e)) => Err(e),
-            Ok(count) => Ok(count),
-        }
-    }
-
-    async fn count_by_toasty(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
-        let mut query = Query::new_select(model, filter);
-        let select = query.body.as_select_mut_unwrap();
-        select.returning = Returning::Project(Expr::count_star());
-        select.group_by = Some(stmt::GroupBy::implicit());
-        query.single = true;
-
-        let count = match self.exec(Statement::Query(query)).await?.into_iter().next() {
-            Some(Value::Record(r)) => r.fields.into_iter().next(),
-            other => other,
-        };
-
-        match count {
-            Some(Value::U64(n)) => Ok(n),
-            Some(Value::I64(n)) => Ok(n as u64),
-            None => Ok(0),
-            other => Err(Error::new(format!("unexpected count {other:?}"))),
-        }
-    }
-
     /// The keys of the rows matching `filter` that the application filters
     /// keep, which takes reading the rows.
     pub(crate) async fn kept_keys(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<Vec<Value>>, Error> {
@@ -333,173 +291,8 @@ impl Session {
         }
     }
 
-    /// Every row matching `filter`, without any checks.
-    pub(super) async fn select_all(&self, model: ModelId, filter: Expr) -> Result<Vec<Row>, Error> {
-        let args = ListArgs { filter: Some(filter), ..Default::default() };
-        self.select(model, Select { args, ..Default::default() }).await
-    }
-
-    /// Runs a select, without any checks. Toasty does what the planner can't,
-    /// but knows neither masks nor locks.
-    pub(super) async fn select(&self, model: ModelId, select: Select) -> Result<Vec<Row>, Error> {
-        let args = &select.args;
-        if args.filter.as_ref().is_some_and(filter::is_never) || args.limit.is_some_and(|limit| limit <= 0) {
-            return Ok(vec![]);
-        }
-
-        match self.select_flat(model, &select).await {
-            Ok(mut selected) => {
-                self.fill(model, &mut selected.rows, &selected.missing).await?;
-                Ok(selected.rows)
-            }
-            Err(PlanError::Unsupported(why)) => {
-                tracing::debug!(why, "Toasty reads what the planner can't");
-                if select.lock {
-                    self.lock_by_key(model, select.args).await
-                } else {
-                    self.select_by_toasty(model, select.args).await
-                }
-            }
-            Err(PlanError::Failed(e)) => Err(e),
-        }
-    }
-
-    /// Reads rows with a condition only Toasty takes, and locks them: found
-    /// once, locked by their keys, and asked again.
-    async fn lock_by_key(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
-        let pk = &self.meta().model(model).primary_key;
-        let found = self.select_by_toasty(model, args.clone()).await?;
-        let these = key_filter(model, pk, found.iter().map(|row| row.key(pk)).collect());
-
-        let filter = Some(these.clone());
-        let lock = Select { args: ListArgs { filter, ..Default::default() }, mask: None, lock: true };
-        match self.select_flat(model, &lock).await {
-            // a key only Toasty can compare
-            Err(PlanError::Unsupported(_)) => return Ok(found),
-            Err(PlanError::Failed(e)) => return Err(e),
-            Ok(_) => {}
-        }
-
-        let filter = Some(filter::and(args.filter.into_iter().chain([these]).collect()));
-        self.select_by_toasty(model, ListArgs { filter, offset: None, ..args }).await
-    }
-
-    /// Reads the columns `missing` from `rows`, by their keys.
-    async fn fill(&self, model: ModelId, rows: &mut [Row], missing: &[usize]) -> Result<(), Error> {
-        if missing.is_empty() || rows.is_empty() {
-            return Ok(());
-        }
-
-        let m = self.meta().model(model);
-        let pk = &m.primary_key;
-        let columns: Vec<Expr> = pk.iter().chain(missing).map(|f| Path::field(model, *f).into_stmt()).collect();
-        let mut found: HashMap<String, Vec<Value>> = HashMap::new();
-        for keys in key_chunks(rows.iter().map(|row| row.key(pk)).collect()) {
-            let mut query = Query::new_select(model, key_filter(model, pk, keys));
-            query.single = false;
-            query.body.as_select_mut_unwrap().returning = Returning::Project(Expr::record_from_vec(columns.clone()));
-
-            for record in self.exec(Statement::Query(query)).await? {
-                let Value::Record(record) = record else {
-                    return Err(Error::new(format!("expected a record, got {record:?}")));
-                };
-
-                let mut key: Vec<Value> = record.fields.into_iter().collect();
-                let values = key.split_off(pk.len());
-                found.insert(hkey(&key), values);
-            }
-        }
-
-        for row in rows {
-            // gone since: null, as for a row that never had a value
-            let Some(values) = found.get(&row.hkey(pk)) else { continue };
-            for (index, value) in missing.iter().zip(values) {
-                row.values[*index] = value.clone();
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn select_by_toasty(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
-        let ListArgs { filter, order, limit, offset } = args;
-        let filter = filter.unwrap_or_else(filter::always);
-        let mut query = Query::new_select(model, filter);
-        query.single = false;
-
-        if !order.is_empty() {
-            let exprs = order.into_iter().map(|(expr, direction)| OrderByExpr { expr, order: Some(direction) });
-            query.order_by = Some(OrderBy { exprs: exprs.collect() });
-        }
-
-        if limit.is_some() || offset.is_some() {
-            query.limit = Some(Limit::Offset(LimitOffset {
-                limit: Expr::Value(Value::I64(limit.unwrap_or(i64::MAX))),
-                offset: offset.map(|o| Expr::Value(Value::I64(o.max(0)))),
-            }));
-        }
-
-        let m = self.meta().model(model);
-        self.exec(Statement::Query(query)).await?.into_iter().map(|record| Row::from_record(m, record)).collect()
-    }
-
-    pub(super) async fn exec(&self, mut statement: Statement) -> Result<Vec<Value>, Error> {
-        filter::fit_for_toasty(self.meta(), self.shared.db.schema(), &mut statement);
-
-        let mut db = self.db().await?;
-        let response = db.exec_untyped(statement).await?;
-
-        Ok(match response.values {
-            Rows::Stream(stream) => stream.collect().await?,
-            Rows::Value(Value::List(values)) => values,
-            Rows::Value(v) => vec![v],
-            Rows::Count(n) => vec![Value::U64(n)],
-        })
-    }
-
-    /// Which rows all application level filters of `actions` keep; `None`
-    /// without filters.
-    pub(crate) async fn app_filter_keep(
-        &self,
-        model: ModelId,
-        actions: &[&str],
-        rows: &[Row],
-    ) -> Result<Option<Vec<bool>>, Error> {
-        let registered = |action: &&str| self.shared.abilities.app_filters.get(&(model, (*action).to_owned()));
-        let filters: Vec<_> = actions.iter().filter_map(registered).flatten().collect();
-        if filters.is_empty() {
-            return Ok(None);
-        }
-
-        self.context_dependent();
-
-        let span = crate::telemetry::span!(
-            "rumble.filters.apply",
-            rumble.table = self.meta().model(model).name.as_str(),
-            rumble.action = actions[0],
-            rumble.filters.total = rows.len(),
-            rumble.filters.allowed = tracing::field::Empty,
-        );
-
-        let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.shared.meta.clone() };
-        let asked = futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone())));
-        let answers = tracing::Instrument::instrument(asked, span.clone()).await;
-
-        let mut keep = vec![true; rows.len()];
-        for answer in answers {
-            let kept = answer.inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;
-            let kept: HashSet<usize> = kept.into_iter().collect();
-            for (i, keep) in keep.iter_mut().enumerate() {
-                *keep &= kept.contains(&i);
-            }
-        }
-
-        span.record("rumble.filters.allowed", keep.iter().filter(|k| **k).count());
-        Ok(Some(keep))
-    }
-
     /// Marks the columns each row may not show.
-    async fn mask(&self, model: ModelId, ability: &Resolved, rows: &mut [Row]) -> Result<(), Error> {
+    pub(super) async fn mask(&self, model: ModelId, ability: &Resolved, rows: &mut [Row]) -> Result<(), Error> {
         let ColumnAccess::Masked(mask) = &ability.columns else {
             return Ok(());
         };
@@ -513,7 +306,7 @@ impl Session {
         let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
         let mut keys: Vec<Vec<Value>> = Vec::new();
         for (i, row) in rows.iter_mut().enumerate() {
-            row.hidden = Some(mask.guaranteed.iter().map(|v| !v).collect());
+            row.hidden = Some(mask.hidden_outside_groups());
 
             let entry = by_key.entry(row.hkey(&pk)).or_default();
             if entry.is_empty() {
@@ -523,116 +316,15 @@ impl Session {
             entry.push(i);
         }
 
-        for (group_filter, columns) in &mask.groups {
-            let filter = filter::and(vec![key_filter(model, &pk, keys.clone()), group_filter.clone()]);
+        for group in &mask.groups {
+            let filter = filter::and(vec![key_filter(model, &pk, keys.clone()), group.rows.clone()]);
             for matched in self.select_all(model, filter).await? {
                 for i in by_key.get(&matched.hkey(&pk)).into_iter().flatten() {
-                    let hidden = rows[*i].hidden.as_mut().unwrap();
-                    for c in columns {
-                        hidden[*c] = false;
-                    }
+                    group.uncover(rows[*i].hidden.as_mut().unwrap());
                 }
             }
         }
 
         Ok(())
     }
-
-    /// Loads the relations `selection` asks for onto `rows`.
-    async fn attach(&self, model: ModelId, rows: &mut [Row], selection: &SelectionField<'_>) -> Result<(), Error> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-
-        let meta = self.shared.meta.clone();
-        let m = meta.model(model);
-        for child in selection.selection_set() {
-            let Some(relation) = self.relation(m, child.name()) else {
-                continue;
-            };
-
-            self.load_relation(relation, rows, &child).await?;
-        }
-
-        Ok(())
-    }
-
-    /// Loads the rows of `relation` that `child` asks for onto all of `rows`,
-    /// under the name `child` has in the response.
-    pub(crate) async fn load_relation(
-        &self,
-        relation: &RelationMeta,
-        rows: &mut [Row],
-        child: &SelectionField<'_>,
-    ) -> Result<(), Error> {
-        let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
-        let args = self.list_args(relation.target, &arguments, None).await?;
-        let ability = self.ability(relation.target, &self.shared.read_action).await?;
-        let mut children = self.related_rows(relation, rows, &args, &ability).await?;
-        Box::pin(self.attach(relation.target, &mut children, child)).await?;
-
-        let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();
-        for c in children {
-            grouped.entry(c.hkey(&relation.target_fields)).or_default().push(Arc::new(c));
-        }
-
-        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
-        let limit = limit.map_or(usize::MAX, |l| l.max(0) as usize);
-        let offset = args.offset.unwrap_or(0).max(0) as usize;
-        for row in rows.iter_mut() {
-            let group = grouped.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));
-            let mut group = group.into_iter().flatten().cloned();
-
-            let related = if relation.many {
-                Related::Many(group.skip(offset).take(limit).collect())
-            } else {
-                Related::One(group.next())
-            };
-
-            row.related.insert(response_name(child).to_string(), related);
-        }
-
-        Ok(())
-    }
-
-    /// The rows of `relation` for all of `rows`, not paged yet.
-    async fn related_rows(
-        &self,
-        relation: &RelationMeta,
-        rows: &[Row],
-        args: &ListArgs,
-        ability: &Resolved,
-    ) -> Result<Vec<Row>, Error> {
-        let mut seen = HashSet::new();
-        let keys: Vec<Vec<Value>> = rows
-            .iter()
-            .filter(|r| shows_relation(r, relation))
-            .map(|r| r.key(&relation.source_fields))
-            .filter(|k| !k.iter().any(Value::is_null) && seen.insert(hkey(k)))
-            .collect();
-
-        let filter = filter::and(vec![
-            key_filter(relation.target, &relation.target_fields, keys),
-            args.filter.clone().unwrap_or_else(filter::always),
-            ability.filter.clone(),
-            where_input::visible_all(ability, &relation.target_fields),
-            relation.rows(),
-        ]);
-
-        let args = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
-        let children = self.select(relation.target, Select { args, mask: ability.mask(), lock: false }).await?;
-        let mut children = self.app_filter_unmasked(relation.target, &self.shared.read_action, children).await?;
-        self.mask(relation.target, ability, &mut children).await?;
-        Ok(children)
-    }
-}
-
-/// The name of a field in the response: its alias, if it has one.
-pub(crate) fn response_name<'a>(field: &SelectionField<'a>) -> &'a str {
-    field.alias().unwrap_or(field.name())
-}
-
-/// Rows hiding the columns a relation joins on must not reveal it.
-fn shows_relation(row: &Row, relation: &RelationMeta) -> bool {
-    !relation.source_fields.iter().any(|f| row.is_hidden(*f))
 }

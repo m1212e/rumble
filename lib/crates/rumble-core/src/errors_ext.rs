@@ -109,22 +109,6 @@ fn key(path: &[PathSegment]) -> String {
     serde_json::to_string(path).unwrap_or_default()
 }
 
-fn path_of(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
-    let mut path = Vec::new();
-    let mut current = Some(node);
-    while let Some(n) = current {
-        path.push(match n.segment {
-            QueryPathSegment::Name(name) => PathSegment::Field(name.to_string()),
-            QueryPathSegment::Index(i) => PathSegment::Index(i),
-        });
-
-        current = n.parent;
-    }
-
-    path.reverse();
-    path
-}
-
 #[async_trait::async_trait]
 impl Extension for ErrorPathExtension {
     async fn resolve(
@@ -199,34 +183,39 @@ fn get_mut<'a>(value: &'a mut Value, segment: &PathSegment) -> Option<&'a mut Va
     }
 }
 
-fn set_null(data: &mut Value, path: &[PathSegment]) {
-    let mut current = data;
-    for (i, segment) in path.iter().enumerate() {
-        let Some(next) = get_mut(current, segment) else { return };
-        if i + 1 == path.len() {
-            *next = Value::Null;
-            return;
-        }
+fn path_of(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
+    let mut path = Vec::new();
+    let mut current = Some(node);
+    while let Some(n) = current {
+        path.push(match n.segment {
+            QueryPathSegment::Name(name) => PathSegment::Field(name.to_string()),
+            QueryPathSegment::Index(i) => PathSegment::Index(i),
+        });
 
-        current = next;
+        current = n.parent;
+    }
+
+    path.reverse();
+    path
+}
+
+fn set_null(data: &mut Value, path: &[PathSegment]) {
+    if let Some(value) = path.iter().try_fold(data, get_mut) {
+        *value = Value::Null;
     }
 }
 
+/// Paths in the order of the answer's lists, so those below the same field are
+/// neighbors.
 fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
-    for (x, y) in a.iter().zip(b) {
-        let o = match (x, y) {
-            (PathSegment::Index(i), PathSegment::Index(j)) => i.cmp(j),
-            (PathSegment::Field(f), PathSegment::Field(g)) => f.cmp(g),
-            (PathSegment::Index(_), PathSegment::Field(_)) => std::cmp::Ordering::Less,
-            (PathSegment::Field(_), PathSegment::Index(_)) => std::cmp::Ordering::Greater,
-        };
-
-        if o != std::cmp::Ordering::Equal {
-            return o;
+    fn rank(segment: &PathSegment) -> (bool, usize, &str) {
+        match segment {
+            PathSegment::Index(i) => (false, *i, ""),
+            PathSegment::Field(name) => (true, 0, name),
         }
     }
 
-    a.len().cmp(&b.len())
+    a.iter().map(rank).cmp(b.iter().map(rank))
 }
 
 /// Nulls failed fields and propagates through non-null parents. Errors
@@ -252,27 +241,11 @@ pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mu
             return false;
         }
 
-        let failed = &e.path;
-        let mut len = failed.len();
-        loop {
-            let path = &failed[..len];
-            let non_null = t.types.get(&key(path)).is_some_and(|ty| ty.ends_with('!'));
-            set_null(data, path);
-
-            if !non_null {
-                nulled = Some(path.to_vec());
-                break;
-            }
-
-            len -= 1;
-
-            if len == 0 {
-                *data = Value::Null;
-                nulled = Some(vec![]);
-                break;
-            }
-        }
-
+        // up to the nearest field that may be null, or the whole answer
+        let is_required = |path: &[PathSegment]| t.types.get(&key(path)).is_some_and(|ty| ty.ends_with('!'));
+        let len = (1..=e.path.len()).rev().find(|len| !is_required(&e.path[..*len])).unwrap_or(0);
+        set_null(data, &e.path[..len]);
+        nulled = Some(e.path[..len].to_vec());
         true
     });
 }

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputValue, ResolverContext, SubscriptionField, TypeRef};
 use async_graphql::{SelectionField, Value as Gql};
 use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::Value;
 
 use super::inputs::{list_inputs, where_name};
-use super::subscription::{Ask, Run, subscription};
+use super::subscription::{Answer, Ask, Root, Run, subscription};
 use super::{CountConfig, Names, QueryConfig, RowRef, gql_err, plural, rows_value, session, singular};
 use crate::Error;
-use crate::loader::{ListArgs, Row};
+use crate::loader::{ListArgs, Row, column_value, key_filter, key_text, parse_key};
 use crate::meta::{Meta, ModelMeta, ScalarKind};
 use crate::session::Session;
 
@@ -39,7 +40,7 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
     let list = inputs().fold(list_query(q, &list_name, type_name), Field::argument);
     let list_subscription = inputs().fold(list_subscription(q, &list_name, type_name), SubscriptionField::argument);
 
-    let pk: Vec<String> = m.primary_key.iter().map(|i| m.column_by_index(*i).unwrap().name.clone()).collect();
+    let pk: Vec<String> = m.key_columns().map(|c| c.name.clone()).collect();
     let not_found: Arc<str> = format!("{single_name} not found").into();
     let mut single = single_query(q, &single_name, type_name, pk.clone(), not_found.clone());
     let mut single_subscription = single_subscription(q, &single_name, type_name, pk.clone(), not_found);
@@ -105,7 +106,7 @@ fn list_subscription(q: &QueryConfig, name: &str, type_name: &str) -> Subscripti
 
             Box::pin(async move {
                 let rows = read_list(&session, model, field, action.as_deref()).await?;
-                Ok((rows_value(rows.clone()), rows))
+                Ok(Answer { value: rows_value(rows.clone()), rows })
             })
         });
 
@@ -118,7 +119,7 @@ fn list_subscription(q: &QueryConfig, name: &str, type_name: &str) -> Subscripti
             })
         });
 
-        subscription(ctx, model, None, run, Some(ask))
+        subscription(ctx, model, Root::List(ask), run)
     })
 }
 
@@ -150,18 +151,18 @@ fn single_subscription(
     SubscriptionField::new(name, TypeRef::named_nn(type_name), move |ctx| {
         let (not_found, action) = (not_found.clone(), action.clone());
         let key = session(&ctx).and_then(|s| single_key(s, model, &pk, &ctx));
-        let watched = key.as_ref().ok().map(|k| crate::loader::key_text(k)).unwrap_or_default();
+        let watched = key.as_ref().ok().map(|key| key_text(key)).unwrap_or_default();
         let run: Run = Arc::new(move |session, field| {
             let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
 
             Box::pin(async move {
                 let row = read_single(&session, model, key?, field, action.as_deref()).await?;
                 let row = row.ok_or_else(|| gql_err(Error::not_found(&*not_found)))?;
-                Ok((FieldValue::owned_any(RowRef(row.clone())), vec![row]))
+                Ok(Answer { value: FieldValue::owned_any(RowRef(row.clone())), rows: vec![row] })
             })
         });
 
-        subscription(ctx, model, Some(watched), run, None)
+        subscription(ctx, model, Root::Row(watched), run)
     })
 }
 
@@ -226,30 +227,10 @@ async fn may_enter(
     let args = session.list_args(model, &arguments, Some(action)).await?;
     let filter = crate::filter::and(vec![
         args.filter.unwrap_or_else(crate::filter::always),
-        crate::loader::key_filter(model, &m.primary_key, keys),
+        key_filter(model, &m.primary_key, keys),
     ]);
 
     Ok(session.count(model, Some(filter), Some(action)).await? > 0)
-}
-
-/// A key as changes name it (see [`crate::pubsub::key_text`]), as values.
-fn parse_key(meta: &Meta, m: &crate::meta::ModelMeta, key: &str) -> Option<Vec<toasty_core::stmt::Value>> {
-    let parts: Vec<String> =
-        if m.primary_key.len() == 1 { vec![key.to_owned()] } else { serde_json::from_str(key).ok()? };
-
-    if parts.len() != m.primary_key.len() {
-        return None;
-    }
-
-    m.primary_key
-        .iter()
-        .zip(parts)
-        .map(|(i, part)| {
-            let c = m.column_by_index(*i)?;
-            let text = serde_json::Value::String(part.clone());
-            c.from_json(meta, &text).ok().or_else(|| c.from_json(meta, &serde_json::from_str(&part).ok()?).ok())
-        })
-        .collect()
 }
 
 fn single_key(
@@ -257,11 +238,11 @@ fn single_key(
     model: ModelId,
     pk: &[String],
     ctx: &ResolverContext<'_>,
-) -> Result<Vec<toasty_core::stmt::Value>, async_graphql::Error> {
+) -> Result<Vec<Value>, async_graphql::Error> {
     let mut key = Vec::new();
     for name in pk {
         let v = ctx.args.try_get(name)?;
-        key.push(crate::loader::column_value(session.meta(), model, name, v.as_value()).map_err(gql_err)?);
+        key.push(column_value(session.meta(), model, name, v.as_value()).map_err(gql_err)?);
     }
 
     Ok(key)
@@ -270,12 +251,12 @@ fn single_key(
 async fn read_single<'a>(
     session: &Session,
     model: ModelId,
-    key: Vec<toasty_core::stmt::Value>,
+    key: Vec<Value>,
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<Option<Arc<Row>>, async_graphql::Error> {
     let action = action.unwrap_or(&session.shared.read_action);
-    let filter = crate::loader::key_filter(model, &session.meta().model(model).primary_key, vec![key]);
+    let filter = key_filter(model, &session.meta().model(model).primary_key, vec![key]);
     let args = ListArgs { filter: Some(filter), ..Default::default() };
     session.read_first(model, args, Some(&field), action).await.map_err(gql_err)
 }

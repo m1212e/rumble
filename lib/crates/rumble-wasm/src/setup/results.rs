@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 
+use async_graphql::registry::MetaTypeName;
 use js_sys::Array;
-use rumble_core::types::{Shape, Types, shape};
+use rumble_core::types::{Types, nullable};
 use serde_json::Value as Json;
 use wasm_bindgen::prelude::*;
 
@@ -32,7 +33,7 @@ impl Results {
         loop {
             let known = converted.len();
             for object in types.objects.values() {
-                if object.fields.iter().any(|field| converted.contains(innermost(&field.ty))) {
+                if object.fields.iter().any(|field| converted.contains(MetaTypeName::concrete_typename(&field.ty))) {
                     converted.insert(object.name.clone());
                 }
             }
@@ -49,7 +50,7 @@ impl Results {
     }
 
     fn read_at(&self, ty: &str, value: &JsValue, depth: usize) -> Result<Json, JsValue> {
-        if value.is_null() || value.is_undefined() || !self.converted.contains(innermost(ty)) {
+        if value.is_null() || value.is_undefined() || !self.converted.contains(MetaTypeName::concrete_typename(ty)) {
             return js_to_json(value);
         }
 
@@ -57,13 +58,13 @@ impl Results {
             return Err(err("rumble: a resolver returned data that contains itself"));
         }
 
-        match (shape(ty), value.dyn_ref::<Array>()) {
-            (Shape::List(item), Some(items)) => {
+        match (nullable(ty), value.dyn_ref::<Array>()) {
+            (MetaTypeName::List(item), Some(items)) => {
                 items.iter().map(|value| self.read_at(item, &value, depth + 1)).collect()
             }
             // the engine says what is wrong with it
-            (Shape::List(_), None) => js_to_json(value),
-            (Shape::Named(name), _) => match self.types.objects.get(name) {
+            (MetaTypeName::List(_), None) => js_to_json(value),
+            (MetaTypeName::Named(name) | MetaTypeName::NonNull(name), _) => match self.types.objects.get(name) {
                 Some(object) => {
                     let fields = object.fields.iter();
                     let read = |name: &str, ty: &str| self.read_at(ty, &js::get(value, name)?, depth + 1);
@@ -78,13 +79,5 @@ impl Results {
     fn serialized(&self, scalar: &str, value: &JsValue) -> Json {
         let json = self.scalars.serialize(scalar, value).and_then(|value| js_to_json(&value));
         json.unwrap_or_else(|e| held::failed(&js_error(e)))
-    }
-}
-
-/// The name in a type: `Post` of `[Post!]!`.
-fn innermost(ty: &str) -> &str {
-    match shape(ty) {
-        Shape::List(item) => innermost(item),
-        Shape::Named(name) => name,
     }
 }

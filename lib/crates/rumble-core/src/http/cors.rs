@@ -104,7 +104,7 @@ impl crate::Engine {
     /// Adds the CORS headers for the origin of `request`. The MCP endpoint has
     /// origins of its own besides the API's.
     pub(super) fn allow_origin(&self, request: &HttpRequest, response: &mut HttpResponse) {
-        let mcp = self.http.mcp.as_ref().filter(|mcp| mcp.at(&request.url));
+        let mcp = self.http.mcp_at(&request.url);
         let mut cors = self.http.cors.clone();
         if let Some(mcp) = mcp
             && !mcp.allowed_origins.is_empty()

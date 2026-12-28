@@ -1,13 +1,15 @@
 //! Root fields as tools.
 
 use async_graphql::parser::types::OperationType;
+use async_graphql::registry::MetaTypeName;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorCode, Tool, ToolAnnotations};
 use serde_json::{Map, Value as Json, json};
 
 use super::protocol::Fail;
 use super::{McpCall, McpConfig};
-use crate::rest::{Route, View, named, named_schemas, type_schema};
-use crate::session::Refresh;
+use crate::rest::{Route, View, named_schemas, type_schema};
+use crate::session::{Refresh, Transport};
+use crate::types::TypedName;
 use crate::{Ctx, Engine};
 
 impl Engine {
@@ -17,7 +19,7 @@ impl Engine {
             OperationType::Query => true,
             OperationType::Mutation => config.mutations || r.mcp,
             OperationType::Subscription => false,
-        } && !self.api.hidden_from_ai.types.contains(named(&r.ty))
+        } && !self.api.hidden_from_ai.types.contains(MetaTypeName::concrete_typename(&r.ty))
             && !(r.kind == OperationType::Query && self.api.hidden_from_ai.counts.contains(&r.field)))
     }
 
@@ -62,7 +64,8 @@ impl Engine {
             return failed(format!("unknown argument `{k}`"));
         }
 
-        let (value, errors) = self.read_route(config, route, args, ctx).await;
+        let (value, errors) =
+            self.read_route(route, self.ai_view(config), args, self.session_via(ctx, Transport::Mcp)).await;
         let errors: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
         if !errors.is_empty() && value.is_null() {
             return failed(errors.join("\n"));
@@ -96,7 +99,7 @@ fn input_schema(view: View<'_>, route: &Route) -> Map<String, Json> {
     let mut used = Vec::new();
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for (name, ty) in &route.args {
+    for TypedName { name, ty, .. } in &route.args {
         properties.insert(name.clone(), type_schema(view, ty, &mut used));
 
         if ty.ends_with('!') {

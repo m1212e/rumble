@@ -12,5 +12,5 @@ mod rule;
 pub(crate) use registry::{AiHidden, Compiled};
 pub use registry::{Registry, RuleId};
 pub(crate) use resolve::RequestAbilities;
-pub use resolve::{ColumnAccess, Mask, Resolved};
+pub use resolve::{ColumnAccess, Mask, MaskGroup, Resolved};
 pub use rule::{AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, Outcome, Rule};

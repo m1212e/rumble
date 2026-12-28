@@ -7,10 +7,13 @@ mod common;
 
 use std::sync::Arc;
 
+use rumble_core::filter;
 use rumble_core::{Builder, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
 use rumble_wasm::catalog::Catalog;
 use rumble_wasm::filter_path;
 use serde_json::{Value as Json, json};
+use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::Expr;
 use toasty_driver_postgresql::PostgreSQL;
 
 // ---------------------------------------------------------------------------
@@ -91,6 +94,11 @@ async fn errors(r: &rumble_core::Engine, query: &str) -> Vec<String> {
     let res = r.execute(r.session(Arc::new(())), query).await;
     assert!(!res.errors.is_empty(), "{query} should fail");
     res.errors.iter().map(|e| e.message.clone()).collect()
+}
+
+/// Every row of a has-many relation matches `condition`.
+fn every(path: toasty_core::stmt::Path, target: ModelId, condition: Expr) -> Expr {
+    filter::not(filter::any(path, target, filter::not(condition)))
 }
 
 /// The values of `field` of each row of the list `key`.
@@ -1629,12 +1637,12 @@ fn relational_rules(b: &mut Builder, mode: Mode) {
 
     // users whose posts all have views below 1000: u1, and u3 and u4 without posts
     let low = filter::compare(path(b, "posts", &["views"]), Op::Lt, toasty_core::stmt::Value::I64(1000));
-    let all_low = filter::all(path(b, "users", &["posts"]), posts, low);
+    let all_low = every(path(b, "users", &["posts"]), posts, low);
     grant(b, "users", Grant { filter: Some(all_low), columns: columns(&["id", "name", "rank"]), ..Default::default() });
 
     // profiles of users without a post rated above 4, and whose user is u2 by its name
     let high = filter::compare(path(b, "posts", &["rating"]), Op::Gt, toasty_core::stmt::Value::F64(4.0));
-    let none_high = filter::none(path(b, "profiles", &["user", "posts"]), posts, high);
+    let none_high = filter::not(filter::any(path(b, "profiles", &["user", "posts"]), posts, high));
     let bob = filter::compare(path(b, "profiles", &["user", "name"]), Op::Ge, toasty_core::stmt::Value::from("Bob"));
     grant(b, "profiles", Grant { filter: Some(filter::and(vec![none_high, bob])), ..Default::default() });
 
@@ -2314,10 +2322,10 @@ async fn expressions_the_planner_writes_select_the_same_rows() {
             &["p3"],
         ),
         (
-            filter::all(p(&["comments"]), comments, filter::is_not_null(path_in(&r, "comments", &["authorId"]))),
+            every(p(&["comments"]), comments, filter::is_not_null(path_in(&r, "comments", &["authorId"]))),
             &["p1", "p3", "p4"],
         ),
-        (filter::none(p(&["comments"]), comments, filter::always()), &["p4"]),
+        (filter::not(filter::any(p(&["comments"]), comments, filter::always())), &["p4"]),
     ];
 
     let _ = posts;
@@ -2732,27 +2740,8 @@ mod values {
 // filters by name, and how they simplify
 
 mod filters {
-    use rumble_core::filter::{self, Op};
+    use rumble_core::filter;
     use toasty_core::stmt::{Expr, Value as V};
-
-    #[test]
-    fn operators_by_name() {
-        for (name, op) in [
-            ("eq", Op::Eq),
-            ("ne", Op::Ne),
-            ("gt", Op::Gt),
-            ("ge", Op::Ge),
-            ("gte", Op::Ge),
-            ("lt", Op::Lt),
-            ("le", Op::Le),
-            ("lte", Op::Le),
-        ] {
-            assert_eq!(Op::parse(name).unwrap(), op, "{name}");
-        }
-
-        assert_eq!(Op::parse("like").unwrap_err().message(), "unknown operator `like`");
-        assert_eq!(Op::parse("EQ").unwrap_err().message(), "unknown operator `EQ`");
-    }
 
     #[test]
     fn and_or_not_drop_what_decides_nothing() {
@@ -3635,7 +3624,7 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
     let posts_ability = s.ability(posts, "read").await.unwrap();
     let rumble_core::abilities::ColumnAccess::Masked(mask) = &posts_ability.columns else { panic!("masked") };
     assert_eq!(mask.groups.len(), 1, "{mask:?}");
-    assert_eq!(mask.groups[0].1, [1], "title, on published posts or u1's");
+    assert_eq!(mask.groups[0].columns, [1], "title, on published posts or u1's");
 
     let data = run(&r, "{ posts(orderBy: {rank: asc}) { title } }").await;
     assert_eq!(

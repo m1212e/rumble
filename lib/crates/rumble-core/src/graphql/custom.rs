@@ -11,7 +11,8 @@ use serde_json::Value as Json;
 
 use super::objects::unreadable;
 use super::{
-    CustomField, Names, Output, ResolveParams, RowRef, SubscriptionDef, gql_err, row, rows_value, session, type_ref,
+    CustomField, Names, Output, ResolveParams, RowRef, SubscriptionDef, gql_err, output_ref, row, rows_value, session,
+    type_ref,
 };
 use crate::types::{TypedName, Types, described};
 use crate::{Error, Session};
@@ -87,7 +88,7 @@ pub(super) fn custom_field(def: &CustomField, names: &Names, on: FieldOf) -> Res
             let session = session(&ctx)?.clone();
             let row = if on == FieldOf::Object { Some(row(&ctx)?.0.clone()) } else { None };
             let args = custom_args(&ctx.args, &def.args, types)?;
-            session.context_dependent();
+            session.mark_context_dependent();
 
             let params = ResolveParams { session: session.clone(), row, args };
             let result = (def.resolve)(params).await.map_err(gql_err)?;
@@ -116,7 +117,7 @@ pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result
             let field = ctx.ctx.field();
             let (def, types) = &*shared;
             let args = custom_args(&ctx.args, &def.args, types)?;
-            session.context_dependent();
+            session.mark_context_dependent();
 
             let events = (def.subscribe)(ResolveParams { session: session.clone(), row: None, args });
 
@@ -159,12 +160,7 @@ fn output_type(output: &Output, names: &Names) -> Result<TypeRef, Error> {
             let name =
                 names.ty(*model).ok_or_else(|| Error::new("a custom field returns a model that has no object type"))?;
 
-            match (list, nullable) {
-                (true, false) => TypeRef::named_nn_list_nn(name),
-                (true, true) => TypeRef::named_nn_list(name),
-                (false, false) => TypeRef::named_nn(name),
-                (false, true) => TypeRef::named(name),
-            }
+            output_ref(name, *list, *nullable)
         }
     })
 }

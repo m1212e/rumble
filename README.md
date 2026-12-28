@@ -703,15 +703,15 @@ into the `rumble-rs` package so it builds without npm.
 
 Where things live (every Rust module starts with a comment saying what it does):
 
-| Part                  | Engine (`lib/crates/rumble-core/src`)                                  | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
-| --------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
-| Setup and options     | `builder.rs`, `engine.rs`                                              | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
-| Models                | `meta.rs`, `meta/embedded.rs`                                          | Toasty models                            | `catalog.ts` (from Drizzle)             |
-| Abilities and filters | `abilities/`, `filter.rs`, `where_input.rs`                            | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
-| GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                     | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
-| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx.rs`       | `guarded.rs`, `resolve.rs`               | `tools.ts` (transactions)               |
-| Transports            | `http/`, `rest/`, `mcp/`, `ws.rs`, `webhook.rs`, `ui.rs`               | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
-| Query subscriptions   | `graphql/subscription.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
+| Part                  | Engine (`lib/crates/rumble-core/src`)                                                      | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
+| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------- |
+| Setup and options     | `builder.rs`, `engine.rs`                                                                  | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
+| Models                | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx/`                             | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
+| Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook.rs`, `ui.rs`                      | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
+| Query subscriptions   | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 
 Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
 mirror the TypeScript side. `catalog.rs` there turns the Drizzle schema into
@@ -727,6 +727,8 @@ The engine works around these until they are fixed upstream:
   `sql_bridge`, which rewrites marked expressions into raw SQL.
 - A list value inside `IN` is read as a record: array columns compare with
   `@>`/`<@` or with one list after the other instead.
+- A null in a list becomes a row of the items instead of an array: a marker stands
+  for it until the statement runs (`sql_bridge/null_items.rs`).
 - Quotes in the names of tables and columns are not escaped: the catalog doubles
   them.
 - Text array parameters are typed by their element.
@@ -736,8 +738,8 @@ The engine works around these until they are fixed upstream:
   ([toasty#366](https://github.com/tokio-rs/toasty/issues/366)): Rust apps write
   them by hand.
 - Null checks in optional embedded values, paths to the variant of an enum with
-  data and `a AND b IS NULL` without parentheses: `filter.rs` compares the
-  columns behind embedded values instead.
+  data and `a AND b IS NULL` without parentheses: `filter/fitting.rs` compares
+  the columns behind embedded values instead.
 - Comparing an enum with data as a whole panics or matches the wrong rows:
   `abilities/resolve.rs` refuses such rules.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime

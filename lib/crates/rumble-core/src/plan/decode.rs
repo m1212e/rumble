@@ -157,12 +157,10 @@ fn read_hidden<'de, A: serde::de::SeqAccess<'de>>(
     seq: &mut A,
     mask: &Mask,
 ) -> std::result::Result<Vec<bool>, A::Error> {
-    let mut hidden: Vec<bool> = mask.guaranteed.iter().map(|visible| !visible).collect();
-    for (_, columns) in &mask.groups {
+    let mut hidden = mask.hidden_outside_groups();
+    for group in &mask.groups {
         if seq.next_element::<Option<bool>>()?.flatten() == Some(true) {
-            for column in columns {
-                hidden[*column] = false;
-            }
+            group.uncover(&mut hidden);
         }
     }
 

@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::dynamic::{Enum, FieldValue, Object, ResolverContext, Scalar, Schema, Subscription, TypeRef};
-use async_graphql::{ServerError, Value as Gql};
+use async_graphql::dynamic::{
+    Enum, FieldValue, Object, ResolverContext, Scalar, Schema, SchemaBuilder, Subscription, TypeRef,
+};
 use toasty_core::schema::app::ModelId;
 
 use self::custom::{FieldOf, custom_field, subscription_field};
@@ -21,46 +22,27 @@ use crate::time_text::{is_date, is_time};
 mod config;
 mod custom;
 mod embedded;
+mod errors;
 mod inputs;
 mod names;
 mod objects;
 mod queries;
 mod subscription;
 mod watch;
+mod words;
 
 pub use config::*;
+use errors::is_not_found;
+pub(crate) use errors::{INTERNAL, code_of, gql_err, server_error};
 pub(crate) use inputs::{THEN, input_names, search_columns};
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::models_read;
+pub use words::{camel_case, plural, singular, upper_first};
 
 /// A loaded row as a GraphQL parent value.
 #[derive(Clone)]
 pub struct RowRef(pub Arc<Row>);
-
-pub fn plural(name: &str) -> String {
-    pluralizer::pluralize(name, 2, false)
-}
-
-pub fn singular(name: &str) -> String {
-    pluralizer::pluralize(name, 1, false)
-}
-
-pub fn upper_first(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
-/// A Rust name in the case GraphQL uses: `author_id` as `authorId`. Names in
-/// camel case stay as they are.
-pub fn camel_case(name: &str) -> String {
-    let mut words = name.split('_').filter(|word| !word.is_empty());
-    let first = words.next().unwrap_or_default().to_owned();
-    words.fold(first, |name, word| name + &upper_first(word))
-}
 
 /// Parses `[String!]!` style type names.
 pub fn type_ref(ty: &str) -> TypeRef {
@@ -76,41 +58,19 @@ pub fn type_ref(ty: &str) -> TypeRef {
     TypeRef::Named(ty.to_string().into())
 }
 
-/// Marks internal errors so [`crate::Engine::execute`] can mask them.
-pub(crate) const INTERNAL: &str = "rumbleInternal";
-
-/// The error of a read whose row does not exist, or not for the caller.
-fn is_not_found(e: &async_graphql::Error) -> bool {
-    e.extensions.as_ref().and_then(|ext| ext.get("code")) == Some(&Gql::from(crate::ErrorCode::NotFound.name()))
-}
-
-pub(crate) fn gql_err(e: Error) -> async_graphql::Error {
-    use async_graphql::ErrorExtensions;
-
-    let mut err = async_graphql::Error::new(e.message().to_string());
-    if e.is_internal() {
-        err = err.extend_with(|_, ext| {
-            ext.set(INTERNAL, true);
-            ext.set("code", crate::error::INTERNAL_SERVER_ERROR);
-        });
-    }
-
-    if let Some(code) = e.code() {
-        err = err.extend_with(|_, ext| ext.set("code", code.name()));
-    }
-
-    err
-}
-
-/// The error as one of a whole response, which no field caused.
-pub(crate) fn server_error(e: Error) -> ServerError {
-    let mut error = gql_err(e).into_server_error(Default::default());
-    error.locations.clear();
-    error
-}
-
 fn session<'a>(ctx: &ResolverContext<'a>) -> Result<&'a Arc<Session>, async_graphql::Error> {
     ctx.ctx.data::<Arc<Session>>()
+}
+
+/// The type of a field with one `name` or a list of them, whose items are never
+/// null.
+fn output_ref(name: &str, list: bool, nullable: bool) -> TypeRef {
+    match (list, nullable) {
+        (true, true) => TypeRef::named_nn_list(name),
+        (true, false) => TypeRef::named_nn_list_nn(name),
+        (false, true) => TypeRef::named(name),
+        (false, false) => TypeRef::named_nn(name),
+    }
 }
 
 /// Whether a column or relation of this name gets a field: one of the app
@@ -128,8 +88,13 @@ fn rows_value(rows: Vec<Arc<Row>>) -> FieldValue<'static> {
 }
 
 struct Names {
+    /// The object types of the exposed models.
     types: HashMap<ModelId, String>,
+
+    /// The host's own types, with those of embedded structs and enums.
     host_types: Arc<crate::types::Types>,
+
+    /// The columns search looks at, by their index; none for a model without it.
     search: HashMap<ModelId, Vec<usize>>,
 }
 
@@ -148,51 +113,13 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
     names::check(&meta, config, &names)?;
 
-    let has_mutation = !config.mutation_fields.is_empty();
-    let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
-    let types = SchemaTypes::new(Schema::build(
-        "Query",
-        has_mutation.then_some("Mutation"),
-        has_subscription.then_some(SUBSCRIPTION),
-    ));
+    let mutation = has_mutation(config).then_some("Mutation");
+    let subscription = has_subscription(config).then_some(SUBSCRIPTION);
+    let types = SchemaTypes::new(Schema::build("Query", mutation, subscription));
 
     let types = add_shared_types(types, &meta, config, &names)?;
     let types = add_model_types(types, &meta, config, &names)?;
-
-    let mut query = Object::new("Query");
-    let mut subscription = Subscription::new(SUBSCRIPTION);
-    for q in &config.queries {
-        let fields = queries::model_queries(&meta, q, &names)?;
-        query = query.field(fields.list).field(fields.single);
-        subscription = subscription.field(fields.list_subscription).field(fields.single_subscription);
-    }
-
-    for c in &config.counts {
-        query = query.field(queries::count_query(&meta, c, &names));
-    }
-
-    for def in &config.query_fields {
-        query = query.field(custom_field(def, &names, FieldOf::Query)?);
-    }
-
-    if config.queries.is_empty() && config.counts.is_empty() && config.query_fields.is_empty() {
-        return Err(Error::new(
-            "the schema has no queries; GraphQL needs at least one (add one with query() or queryField())",
-        ));
-    }
-
-    for def in &config.subscription_fields {
-        subscription = subscription.field(subscription_field(def, &names)?);
-    }
-
-    let mut mutation = Object::new("Mutation");
-    for def in &config.mutation_fields {
-        mutation = mutation.field(custom_field(def, &names, FieldOf::Mutation)?);
-    }
-
-    let others = [has_subscription.then(|| subscription.into()), has_mutation.then(|| mutation.into())];
-    let mut builder = types.with_roots(query, others);
-
+    let mut builder = add_roots(types, &meta, config, &names)?;
     if !config.limits.introspection {
         builder = builder.disable_introspection().disable_suggestions();
     }
@@ -202,6 +129,51 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         .extension(crate::errors_ext::ErrorPath)
         .finish()
         .map_err(|e| Error::new(format!("invalid schema: {e}")))
+}
+
+fn has_mutation(config: &SchemaConfig) -> bool {
+    !config.mutation_fields.is_empty()
+}
+
+fn has_subscription(config: &SchemaConfig) -> bool {
+    !config.queries.is_empty() || !config.subscription_fields.is_empty()
+}
+
+/// The queries, mutations and subscriptions.
+fn add_roots(types: SchemaTypes, meta: &Meta, config: &SchemaConfig, names: &Names) -> Result<SchemaBuilder, Error> {
+    let mut query = Object::new("Query");
+    let mut subscription = Subscription::new(SUBSCRIPTION);
+    for q in &config.queries {
+        let fields = queries::model_queries(meta, q, names)?;
+        query = query.field(fields.list).field(fields.single);
+        subscription = subscription.field(fields.list_subscription).field(fields.single_subscription);
+    }
+
+    for c in &config.counts {
+        query = query.field(queries::count_query(meta, c, names));
+    }
+
+    for def in &config.query_fields {
+        query = query.field(custom_field(def, names, FieldOf::Query)?);
+    }
+
+    if config.queries.is_empty() && config.counts.is_empty() && config.query_fields.is_empty() {
+        return Err(Error::new(
+            "the schema has no queries; GraphQL needs at least one (add one with query() or queryField())",
+        ));
+    }
+
+    for def in &config.subscription_fields {
+        subscription = subscription.field(subscription_field(def, names)?);
+    }
+
+    let mut mutation = Object::new("Mutation");
+    for def in &config.mutation_fields {
+        mutation = mutation.field(custom_field(def, names, FieldOf::Mutation)?);
+    }
+
+    let others = [has_subscription(config).then(|| subscription.into()), has_mutation(config).then(|| mutation.into())];
+    Ok(types.with_roots(query, others))
 }
 
 /// The built-in scalars, the host's own types, the database enums and the

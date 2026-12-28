@@ -38,7 +38,7 @@ impl Engine {
         // the runtime starts once the body is here
         let answer = Scope::current().hold(async move {
             let read = http_request(&request, engine.limits().max_body_bytes).await?;
-            let is_mcp = engine.http_config().mcp.as_ref().is_some_and(|m| m.at(&read.url));
+            let is_mcp = engine.http_config().is_mcp(&read.url);
             let context = Arc::new(SendWrapper::new(context));
 
             let answer = runtime::spawn(async move {
@@ -71,8 +71,7 @@ async fn http_request(request: &Request, max: Option<usize>) -> Result<HttpReque
     let mut out = HttpRequest { method: request.method(), url: request.url(), headers, body: vec![] };
 
     let max = max.unwrap_or(usize::MAX);
-    let declared = out.header("content-length").and_then(|l| l.trim().parse::<usize>().ok());
-    if matches!(out.method.as_str(), "GET" | "HEAD") || declared.is_some_and(|l| l > max) {
+    if matches!(out.method.as_str(), "GET" | "HEAD") || out.declared_length().is_some_and(|length| length > max) {
         return Ok(out);
     }
 

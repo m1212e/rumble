@@ -26,6 +26,7 @@
 //! changed protocol shows up as a compile error or a failing test. The
 //! transport is our own: the SDK's needs a tokio runtime, which wasm lacks.
 
+mod config;
 mod oauth;
 mod protocol;
 mod resources;
@@ -33,7 +34,6 @@ mod tools;
 
 use std::sync::Arc;
 
-use async_graphql::{Request, ServerError, Variables};
 use rmcp::model::{
     CacheScope, CallToolRequestMethod, ConstString, DiscoverRequestMethod, DiscoverResult, ErrorCode,
     InitializeRequestParams, InitializeResult, InitializeResultMethod, ListResourceTemplatesRequestMethod,
@@ -48,12 +48,12 @@ use tracing::{Instrument, Span};
 use self::protocol::{
     Call, Fail, LEGACY, check, failed, implementation, json_rpc, name_server, rpc_error, supported_versions,
 };
-use crate::http::url::path;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::rest::{Route, View};
-use crate::session::{Refresh, Transport};
+use crate::rest::View;
+use crate::session::Refresh;
 use crate::{Ctx, Engine, telemetry};
 
+pub use self::config::McpConfig;
 pub use self::oauth::McpOAuth;
 
 /// How long clients may keep the lists of tools and resources.
@@ -61,52 +61,6 @@ const LIST_TTL_MS: u64 = 60_000;
 
 /// A request without a valid caller.
 const CONTEXT_FAILED: ErrorCode = ErrorCode(-32000);
-
-/// The MCP endpoint.
-#[derive(Clone, Debug)]
-#[cfg_attr(
-    feature = "typescript",
-    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
-    serde(rename_all = "camelCase", default)
-)]
-pub struct McpConfig {
-    /// Where the endpoint is served (default `/mcp`).
-    pub path: String,
-
-    /// Offers mutation fields as tools too (default: queries only).
-    pub mutations: bool,
-
-    /// Levels of relations returned in full before related rows come as
-    /// their keys (default 1).
-    pub relation_depth: usize,
-
-    /// The server name agents see (default `rumble`).
-    pub name: String,
-
-    /// The server version agents see.
-    pub version: String,
-
-    /// Tells agents how to use the tools.
-    #[cfg_attr(feature = "typescript", tsify(optional))]
-    pub instructions: Option<String>,
-
-    /// Browser origins that may call the endpoint, besides the listed CORS
-    /// origins (`*` does not count). MCP clients that are programs send no
-    /// origin and need none.
-    pub allowed_origins: Vec<String>,
-
-    /// Sign-in with OAuth 2.1: the endpoint becomes a protected resource
-    /// (RFC 9728), so MCP clients find your authorization server and send
-    /// its access tokens. Checking a token stays in your context function:
-    /// fail it with an unauthenticated error and the client is asked to
-    /// sign in again. Only requests to this endpoint count as AI callers
-    /// by themselves: a context function that accepts these tokens on the
-    /// GraphQL and REST endpoints too should check the token's audience,
-    /// or mark its callers as AI (`ai_detect` in Rust, `isAI` in TypeScript),
-    /// so what is hidden from AI stays hidden there.
-    #[cfg_attr(feature = "typescript", tsify(optional))]
-    pub oauth: Option<McpOAuth>,
-}
 
 /// One tool call over MCP, for an audit log (see
 /// [`crate::Builder::on_mcp_call`]).
@@ -125,60 +79,6 @@ pub struct McpCall {
 
 /// Sees every MCP tool call with the caller's context.
 pub type McpCallHook = Arc<dyn Fn(McpCall, &Ctx) + Send + Sync>;
-
-impl Default for McpConfig {
-    fn default() -> Self {
-        Self {
-            path: "/mcp".into(),
-            mutations: false,
-            relation_depth: 1,
-            name: "rumble".into(),
-            version: "1.0.0".into(),
-            instructions: None,
-            allowed_origins: vec![],
-            oauth: None,
-        }
-    }
-}
-
-impl McpConfig {
-    pub fn path(mut self, path: impl Into<String>) -> Self {
-        self.path = path.into();
-        self
-    }
-
-    /// Offers mutation fields as tools too.
-    pub fn mutations(mut self) -> Self {
-        self.mutations = true;
-        self
-    }
-
-    pub fn relation_depth(mut self, depth: usize) -> Self {
-        self.relation_depth = depth;
-        self
-    }
-
-    pub fn name(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
-        self.name = name.into();
-        self.version = version.into();
-        self
-    }
-
-    pub fn instructions(mut self, text: impl Into<String>) -> Self {
-        self.instructions = Some(text.into());
-        self
-    }
-
-    pub fn allowed_origins<S: Into<String>>(mut self, origins: impl IntoIterator<Item = S>) -> Self {
-        self.allowed_origins = origins.into_iter().map(Into::into).collect();
-        self
-    }
-
-    /// Whether `url` addresses the endpoint.
-    pub fn at(&self, url: &str) -> bool {
-        path(url).trim_end_matches('/') == self.path.trim_end_matches('/')
-    }
-}
 
 impl Engine {
     /// Answers a request to the MCP endpoint.
@@ -363,22 +263,6 @@ impl Engine {
     /// What tools and resources show of the schema: not what is hidden from AI.
     fn ai_view(&self, config: &McpConfig) -> View<'_> {
         self.view(config.relation_depth, Some(&self.api.hidden_from_ai))
-    }
-
-    /// Runs the root field of a route: its value, and the errors.
-    async fn read_route(
-        &self,
-        config: &McpConfig,
-        route: &Route,
-        args: Map<String, Json>,
-        ctx: Ctx,
-    ) -> (Json, Vec<ServerError>) {
-        let query = route.operation(self.ai_view(config), &args);
-        let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
-        let response = self.execute(self.session_via(ctx, Transport::Mcp), request).await;
-        let mut data = response.data.into_json().unwrap_or(Json::Null);
-        let value = data.get_mut(&route.field).map(Json::take).unwrap_or(Json::Null);
-        (value, response.errors)
     }
 }
 

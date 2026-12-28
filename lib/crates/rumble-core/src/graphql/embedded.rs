@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use async_graphql::dynamic::{InputObject, InputValue, TypeRef};
 
 use super::SchemaConfig;
-use super::inputs::{filter_field, order_field, order_name, order_object, where_name};
+use super::inputs::{combinable, filter_field, order_field, order_name, order_object, where_name};
 use super::objects::column_type;
 use crate::Error;
 use crate::meta::{ColumnMeta, EmbeddedShape, EnumMeta, Meta, ScalarKind};
@@ -102,18 +102,14 @@ pub(super) fn inputs(meta: &Meta, config: &SchemaConfig) -> Vec<InputObject> {
     let mut inputs = Vec::new();
     for i in embedded_types(meta, config) {
         let embedded = &meta.embedded[i];
-        let name = where_name(&embedded.name);
         let fields = embedded.filterable().iter().filter_map(|c| filter_field(meta, c));
 
-        inputs.push(
+        inputs.push(combinable(
             fields
-                .fold(InputObject::new(&name), InputObject::field)
+                .fold(InputObject::new(where_name(&embedded.name)), InputObject::field)
                 .field(InputValue::new("isNull", TypeRef::named(TypeRef::BOOLEAN)))
-                .field(InputValue::new("isNotNull", TypeRef::named(TypeRef::BOOLEAN)))
-                .field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
-                .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
-                .field(InputValue::new("NOT", TypeRef::named(&name))),
-        );
+                .field(InputValue::new("isNotNull", TypeRef::named(TypeRef::BOOLEAN))),
+        ));
 
         if let EmbeddedShape::Struct(fields) = &embedded.shape {
             let fields = fields.iter().filter_map(|c| order_field(meta, c));

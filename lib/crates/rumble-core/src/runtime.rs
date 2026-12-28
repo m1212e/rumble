@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::oneshot;
+
 use crate::BoxFuture;
 
 /// Runs a future in the background.
@@ -28,6 +30,19 @@ impl Runtime {
 
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         (self.spawn)(Box::pin(task));
+    }
+
+    /// Runs `task` to its end, also if nobody waits for its result any more.
+    pub(crate) fn run_detached<T: Send + 'static>(
+        &self,
+        task: impl Future<Output = T> + Send + 'static,
+    ) -> oneshot::Receiver<T> {
+        let (done, result) = oneshot::channel();
+        self.spawn(async move {
+            let _ = done.send(task.await);
+        });
+
+        result
     }
 
     pub(crate) fn sleep(&self, time: Duration) -> BoxFuture<()> {

@@ -52,15 +52,13 @@ impl Service {
     }
 
     pub(crate) fn head(&self, engine: &Engine, parts: &http::request::Parts) -> RequestHead {
-        let mcp = engine.http_config().mcp.as_ref();
-
         RequestHead {
             method: parts.method.clone(),
             uri: parts.uri.clone(),
             headers: parts.headers.clone(),
             extensions: parts.extensions.clone(),
             connection_params: None,
-            mcp: mcp.is_some_and(|m| m.at(&parts.uri.to_string())),
+            mcp: engine.http_config().is_mcp(&parts.uri.to_string()),
         }
     }
 

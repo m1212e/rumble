@@ -90,7 +90,7 @@ pub(crate) fn of(schema: &Schema) -> Result<(ModelHints, Vec<&'static ColumnScal
         let Some(Model::EmbeddedStruct(newtype)) = model else { continue };
 
         let scalar = (known.scalar)(plain_value(newtype)?);
-        hints.scalars.insert((newtype.id, 0), Arc::new(scalar));
+        hints.scalars.insert(newtype.id.field(0), Arc::new(scalar));
         used.push(known);
     }
 

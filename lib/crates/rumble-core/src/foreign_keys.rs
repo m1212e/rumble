@@ -11,7 +11,8 @@ use toasty_core::schema::app::ModelId;
 use crate::Error;
 use crate::pubsub::{Change, ChangeKind};
 use crate::shared::Shared;
-use crate::sql_bridge::{self, split_table_name, unescaped};
+use crate::sql_bridge::{split_table_name, unescaped};
+use crate::text_rows;
 
 /// A table as the connection sees it.
 #[derive(Deserialize)]
@@ -76,7 +77,7 @@ impl Shared {
     /// Asks the database about its foreign keys, once.
     pub(crate) async fn followers(&self) -> Option<&Followers> {
         let followers = self.followers.get_or_try_init(|| async {
-            let pairs = sql_bridge::text(&mut *self.executor().await?, FOLLOWERS, "").await?;
+            let pairs = text_rows::one_for(&mut *self.executor().await?, FOLLOWERS, "").await?;
             let pairs: Vec<(Table, Table)> = serde_json::from_str(&pairs).map_err(|e| Error::new(e.to_string()))?;
 
             let mut followers = Followers::new();

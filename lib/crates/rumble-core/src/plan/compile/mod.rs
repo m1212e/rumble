@@ -1,0 +1,464 @@
+//! Compiles Toasty expressions into the SQL of a plan.
+
+mod output;
+mod paths;
+mod types;
+
+use toasty_core::driver::operation::TypedValue;
+use toasty_core::schema::app::ModelId;
+use toasty_core::schema::db;
+use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Value};
+
+pub(super) use self::output::json_array;
+pub(crate) use self::paths::{Part, column_in};
+use self::types::{cast_from_text, has_patterns, in_text, infer, is_json, scalar, type_name};
+use super::{Result, unsupported};
+use crate::abilities::Mask;
+use crate::filter::{FieldPath, constant};
+use crate::loader::Trigrams;
+use crate::meta::{Meta, RelationMeta};
+use crate::sql_bridge::{self, quoted, unescaped};
+
+/// A table in scope: its model and SQL alias.
+#[derive(Clone)]
+pub(super) struct Scope {
+    pub model: ModelId,
+    pub alias: String,
+}
+
+/// Builds the SQL text and its parameters.
+pub(super) struct Compiler<'a> {
+    pub meta: &'a Meta,
+
+    /// Tells which columns a field is stored in.
+    schema: &'a toasty_core::Schema,
+
+    /// The values of `$1`, `$2` and so on, in this order.
+    pub params: Vec<TypedValue>,
+
+    /// How many tables have an alias so far.
+    aliases: usize,
+
+    /// Where the operators of the fuzzy search are; `None` before the first
+    /// search.
+    trigrams: Option<&'a Trigrams>,
+}
+
+/// A side of a comparison.
+pub(super) struct Operand {
+    pub sql: String,
+
+    /// The type a column is stored as, for the value on the other side.
+    ty: Option<db::Type>,
+}
+
+impl<'a> Compiler<'a> {
+    pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema, trigrams: Option<&'a Trigrams>) -> Self {
+        Self { meta, schema, params: vec![], aliases: 0, trigrams }
+    }
+
+    /// A table of `model` under a new alias.
+    pub(super) fn scope(&mut self, model: ModelId) -> Scope {
+        Scope { model, alias: self.alias() }
+    }
+
+    /// The table of `scope`, for a `FROM`.
+    pub(super) fn from(&self, scope: &Scope) -> String {
+        format!("{} {}", self.table(scope.model), scope.alias)
+    }
+
+    fn alias(&mut self) -> String {
+        self.aliases += 1;
+        format!("r{}", self.aliases)
+    }
+
+    fn table(&self, model: ModelId) -> String {
+        match sql_bridge::split_table_name(&self.schema.table_for(model).name) {
+            (Some(schema), table) => format!("{}.{}", quoted(&unescaped(schema)), quoted(&unescaped(table))),
+            (None, table) => quoted(&unescaped(table)),
+        }
+    }
+
+    fn col(&self, scope: &Scope, index: usize) -> Result<String> {
+        Ok(self.named(scope, self.column(scope.model, &[index], Part::Value)?))
+    }
+
+    fn named(&self, scope: &Scope, column: &db::Column) -> String {
+        format!("{}.{}", scope.alias, quoted(&unescaped(&column.name)))
+    }
+
+    fn param(&mut self, value: Value, ty: Option<&db::Type>) -> Result<String> {
+        let value = scalar(value)?;
+        let known = ty.unwrap_or(&db::Type::Text);
+        if let Some(value) = in_text(&value, known) {
+            let (cast, ty) = cast_from_text(known)?;
+            self.params.push(TypedValue { value, ty });
+            return Ok(format!("${}{cast}", self.params.len()));
+        }
+
+        let ty = match ty {
+            Some(ty) if !matches!(value, Value::Null) => ty.clone(),
+            _ => infer(&value),
+        };
+
+        self.params.push(TypedValue { value, ty });
+        Ok(format!("${}", self.params.len()))
+    }
+
+    /// `inner` rows of `relation` belonging to the `outer` row.
+    pub(super) fn join(&self, relation: &RelationMeta, outer: &Scope, inner: &Scope) -> Result<String> {
+        let parts = relation
+            .source_fields
+            .iter()
+            .zip(&relation.target_fields)
+            .map(|(s, t)| Ok(format!("{} = {}", self.col(inner, *t)?, self.col(outer, *s)?)))
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(parts.join(" AND "))
+    }
+
+    /// The condition of a `WHERE`. `scopes` ends with the table of its query.
+    pub(super) fn filter(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        let condition = self.expr(e, scopes)?;
+
+        Ok(match self.trigrams.and_then(|t| t.threshold).filter(|_| searches(e)) {
+            // for this statement only, and on whatever connection it runs. A
+            // condition without columns is evaluated before the rows are read.
+            Some(threshold) => format!(
+                "(SELECT set_config('pg_trgm.similarity_threshold', '{threshold}', true)) IS NOT NULL AND {condition}"
+            ),
+            None => condition,
+        })
+    }
+
+    /// Whether the row matches each group of `mask`, to tell hidden from null.
+    pub(super) fn mask_items(&mut self, mask: &Mask, scopes: &[Scope]) -> Result<Vec<String>> {
+        let groups = mask.groups.iter();
+        groups.map(|group| Ok(format!("coalesce({}, FALSE)", self.expr(&group.rows, scopes)?))).collect()
+    }
+
+    /// An operator of pg_trgm, whose schema need not be on the search path.
+    fn trigram_operator(&self, operator: &str) -> String {
+        match self.trigrams {
+            Some(Trigrams { schema: Some(schema), .. }) => format!("OPERATOR({}.{operator})", quoted(schema)),
+            _ => operator.to_owned(),
+        }
+    }
+
+    /// A boolean expression. `scopes` ends with the current table; outer
+    /// queries come before it.
+    pub(super) fn expr(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        // like Toasty, a condition on the data of a variant asks for the variant
+        // as well: a shared column holds the data of others
+        let variants: Vec<_> = compared_values(e).into_iter().flat_map(variants_on).collect();
+        let condition = self.condition(e, scopes)?;
+        if variants.is_empty() {
+            return Ok(condition);
+        }
+
+        let checks = variants.into_iter().map(|v| self.is_variant(&v.base, v.variant, scopes));
+        let checks = checks.collect::<Result<Vec<_>>>()?;
+        Ok(format!("({} AND {condition})", checks.join(" AND ")))
+    }
+
+    fn condition(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        Ok(match e {
+            Expr::Value(Value::Bool(true)) => "TRUE".into(),
+            Expr::Value(Value::Bool(false)) => "FALSE".into(),
+            Expr::And(and) => self.joined(&and.operands, " AND ", "TRUE", scopes)?,
+            Expr::Or(or) => self.or(&or.operands, scopes)?,
+            Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
+            Expr::IsNull(n) => {
+                let sql = match FieldPath::to_value(&n.expr) {
+                    Some(path) => self.field(path.nesting, &path.steps, Part::Presence, scopes)?.sql,
+                    None => self.operand(&n.expr, scopes, None)?.sql,
+                };
+
+                format!("({sql} IS {}NULL)", if n.negated { "NOT " } else { "" })
+            }
+            Expr::IsVariant(v) => self.is_variant(&v.expr, v.variant, scopes)?,
+            Expr::BinaryOp(b) => self.binary_op(b, scopes)?,
+            Expr::InList(i) => self.in_list(i, scopes)?,
+            Expr::Like(l) => self.like(l, scopes)?,
+            Expr::StartsWith(s) => self.starts_with(s, scopes)?,
+            Expr::IsSuperset(s) => {
+                let (lhs, rhs) = self.pair(&s.lhs, &s.rhs, scopes)?;
+                format!("({lhs} @> {rhs})")
+            }
+            Expr::Intersects(s) => {
+                let (lhs, rhs) = self.pair(&s.lhs, &s.rhs, scopes)?;
+                format!("({lhs} && {rhs})")
+            }
+            Expr::InSubquery(sub) => {
+                let sql = self.related_exists(&sub.expr, &sub.query, scopes)?;
+                if sub.negated { format!("(NOT {sql})") } else { sql }
+            }
+            other => return unsupported(format!("expression {}", kind(other))),
+        })
+    }
+
+    fn or(&mut self, operands: &[Expr], scopes: &[Scope]) -> Result<String> {
+        // the summed search distance, in ORDER BY
+        if !operands.is_empty() && operands.iter().all(is_distance) {
+            let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
+            return Ok(format!("({})", parts.join(" + ")));
+        }
+
+        self.joined(operands, " OR ", "FALSE", scopes)
+    }
+
+    fn binary_op(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<String> {
+        let op = match b.op {
+            BinaryOp::Eq => "=",
+            BinaryOp::Ne => "<>",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            other => return unsupported(format!("operator {other:?}")),
+        };
+
+        let is_value = |e| constant(e).is_some_and(|value| !value.is_null());
+        match (b.lhs.as_ref(), b.rhs.as_ref()) {
+            (path @ Expr::Project(_), v) if is_value(v) => {
+                return self.path_compare(path, Part::Value, op, v, scopes);
+            }
+            (v, path @ Expr::Project(_)) if is_value(v) && matches!(b.op, BinaryOp::Eq | BinaryOp::Ne) => {
+                return self.path_compare(path, Part::Value, op, v, scopes);
+            }
+            _ => {}
+        }
+
+        let (lhs, rhs) = self.pair(&b.lhs, &b.rhs, scopes)?;
+        Ok(format!("({lhs} {op} {rhs})"))
+    }
+
+    fn in_list(&mut self, i: &stmt::ExprInList, scopes: &[Scope]) -> Result<String> {
+        let Some(Value::List(items)) = constant(&i.list) else {
+            return unsupported("IN with something else than a list of values");
+        };
+
+        if items.is_empty() {
+            return Ok("FALSE".into());
+        }
+
+        if let Expr::Record(columns) = i.expr.as_ref() {
+            return self.in_records(&columns.fields, items, scopes);
+        }
+
+        let Operand { sql: lhs, ty } = self.compared(&i.expr, scopes, None)?;
+        // Postgres takes an array of arrays for a single one
+        if matches!(ty, Some(db::Type::List(_))) {
+            let equals = items
+                .into_iter()
+                .map(|item| Ok(format!("{lhs} = {}", self.operand(&Expr::Value(item), scopes, ty.as_ref())?.sql)));
+
+            return Ok(format!("({})", equals.collect::<Result<Vec<_>>>()?.join(" OR ")));
+        }
+
+        // one parameter, whatever the number of values: Postgres takes 65,535
+        if items.len() > 1
+            && let Some(ty) = &ty
+            && let Some(name) = type_name(ty)
+        {
+            let list = self.list_param(items, ty, &name, false)?;
+            return Ok(format!("({lhs} = ANY({list}))"));
+        }
+
+        let params = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect::<Result<Vec<_>>>()?;
+        Ok(format!("({lhs} IN ({}))", params.join(", ")))
+    }
+
+    /// `(a, b) IN ((1, 2), (3, 4))` with a parameter per column.
+    fn in_records(&mut self, columns: &[Expr], records: Vec<Value>, scopes: &[Scope]) -> Result<String> {
+        let mut lists = vec![Vec::with_capacity(records.len()); columns.len()];
+        for record in records {
+            let Value::Record(record) = record else { return unsupported("a record compared with one value") };
+            for (list, value) in lists.iter_mut().zip(record.fields) {
+                list.push(value);
+            }
+        }
+
+        let mut names = Vec::new();
+        let mut params = Vec::new();
+        for (column, values) in columns.iter().zip(lists) {
+            let Operand { sql, ty: Some(ty) } = self.operand(column, scopes, None)? else {
+                return unsupported("a record of something else than columns");
+            };
+
+            let Some(name) = type_name(&ty) else { return unsupported(format!("a list of {ty:?}")) };
+            names.push(sql);
+            params.push(self.list_param(values, &ty, &name, true)?);
+        }
+
+        Ok(format!("(({}) IN (SELECT * FROM unnest({})))", names.join(", "), params.join(", ")))
+    }
+
+    /// One parameter with all of `values`, which a column of type `ty`, called
+    /// `name` in SQL, is compared with. What needs no cast has one if `cast`.
+    fn list_param(&mut self, values: Vec<Value>, ty: &db::Type, name: &str, cast: bool) -> Result<String> {
+        let one = |value| scalar(value).map(|value| in_text(&value, ty).unwrap_or(value));
+        let values = values.into_iter().map(one).collect::<Result<Vec<_>>>()?;
+        let is_text = values.iter().all(|v| matches!(v, Value::String(_) | Value::Null));
+        // drivers don't know every type, but all know lists of text
+        let sent = if is_text { db::Type::Text } else { ty.clone() };
+        let through = if is_text && name != "text" { "::text[]" } else { "" };
+
+        self.params.push(TypedValue { value: Value::List(values), ty: db::Type::List(Box::new(sent)) });
+        let param = format!("${}", self.params.len());
+        Ok(if name == "text" && !cast { param } else { format!("{param}{through}::{name}[]") })
+    }
+
+    /// LIKE, or a fuzzy search match (`%`) when the pattern is the marker.
+    fn like(&mut self, l: &stmt::ExprLike, scopes: &[Scope]) -> Result<String> {
+        if let Some(term) = text_of(&l.pattern).and_then(sql_bridge::match_term) {
+            let lhs = self.operand(&l.expr, scopes, None)?.sql;
+            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
+            return Ok(format!("({lhs} {} {p})", self.trigram_operator("%")));
+        }
+
+        let Operand { sql: mut lhs, mut ty } = self.operand(&l.expr, scopes, None)?;
+        if ty.as_ref().is_some_and(|ty| !has_patterns(ty)) {
+            lhs.push_str("::text");
+            ty = Some(db::Type::Text);
+        }
+
+        let pattern = self.operand(&l.pattern, scopes, ty.as_ref())?.sql;
+        let op = if l.case_insensitive { "ILIKE" } else { "LIKE" };
+
+        Ok(match l.escape {
+            None => format!("({lhs} {op} {pattern})"),
+            Some(c) => format!("({lhs} {op} {pattern} ESCAPE '{}')", c.to_string().replace('\'', "''")),
+        })
+    }
+
+    /// starts_with, or a search distance (`<->`) when the prefix is the marker.
+    fn starts_with(&mut self, s: &stmt::ExprStartsWith, scopes: &[Scope]) -> Result<String> {
+        if let Some(term) = text_of(&s.prefix).and_then(sql_bridge::distance_term) {
+            let lhs = self.operand(&s.expr, scopes, None)?.sql;
+            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
+            return Ok(format!("COALESCE({lhs}::text {} {p}, 1)", self.trigram_operator("<->")));
+        }
+
+        let Operand { sql: lhs, ty } = self.operand(&s.expr, scopes, None)?;
+        let prefix = self.operand(&s.prefix, scopes, ty.as_ref())?.sql;
+        Ok(format!("starts_with({lhs}, {prefix})"))
+    }
+
+    fn joined(&mut self, operands: &[Expr], sep: &str, empty: &str, scopes: &[Scope]) -> Result<String> {
+        if operands.is_empty() {
+            return Ok(empty.into());
+        }
+
+        let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
+        Ok(format!("({})", parts.join(sep)))
+    }
+
+    /// Two operands, values typed like the column on the other side.
+    fn pair(&mut self, lhs: &Expr, rhs: &Expr, scopes: &[Scope]) -> Result<(String, String)> {
+        if constant(lhs).is_some() {
+            let rhs = self.compared(rhs, scopes, None)?;
+            Ok((self.compared(lhs, scopes, rhs.ty.as_ref())?.sql, rhs.sql))
+        } else {
+            let lhs = self.compared(lhs, scopes, None)?;
+            let rhs = self.compared(rhs, scopes, lhs.ty.as_ref())?;
+            Ok((lhs.sql, rhs.sql))
+        }
+    }
+
+    /// [`operand`](Self::operand) of a comparison or an order, which Postgres
+    /// has for `jsonb` but not for `json`.
+    pub(super) fn compared(&mut self, e: &Expr, scopes: &[Scope], hint: Option<&db::Type>) -> Result<Operand> {
+        let operand = self.operand(e, scopes, hint)?;
+        if !operand.ty.as_ref().is_some_and(is_json) {
+            return Ok(operand);
+        }
+
+        Ok(Operand { sql: format!("{}::jsonb", operand.sql), ty: Some(db::Type::Custom("jsonb".into())) })
+    }
+
+    /// A value: a parameter (typed `hint`), a column or a value reached
+    /// through belongs-to relations.
+    pub(super) fn operand(&mut self, e: &Expr, scopes: &[Scope], hint: Option<&db::Type>) -> Result<Operand> {
+        if let Some(value) = constant(e) {
+            let hint = match (&value, hint) {
+                // an element compared with an array column
+                (Value::List(_), Some(t)) if !matches!(t, db::Type::List(_)) => {
+                    Some(db::Type::List(Box::new(t.clone())))
+                }
+                (v, Some(db::Type::List(inner))) if !matches!(v, Value::List(_)) => Some(inner.as_ref().clone()),
+                (_, h) => h.cloned(),
+            };
+
+            return Ok(Operand { sql: self.param(value, hint.as_ref())?, ty: None });
+        }
+
+        match e {
+            Expr::Reference(ExprReference::Field { nesting, index }) => {
+                self.field(*nesting, &[*index], Part::Value, scopes)
+            }
+            Expr::Project(_) => match FieldPath::to_value(e) {
+                Some(path) => self.field(path.nesting, &path.steps, Part::Value, scopes),
+                None => unsupported("a projection of something else than a field"),
+            },
+            Expr::Length(l) => {
+                let list = self.operand(&l.expr, scopes, None)?;
+                Ok(Operand { sql: format!("cardinality({})", list.sql), ty: Some(db::Type::Integer(8)) })
+            }
+            // a boolean expression used as a value
+            other => Ok(Operand { sql: self.expr(other, scopes)?, ty: None }),
+        }
+    }
+}
+
+/// Whether a condition has a fuzzy search in it.
+fn searches(e: &Expr) -> bool {
+    match e {
+        Expr::And(e) => e.operands.iter().any(searches),
+        Expr::Or(e) => e.operands.iter().any(searches),
+        Expr::Like(l) => text_of(&l.pattern).and_then(sql_bridge::match_term).is_some(),
+        _ => false,
+    }
+}
+
+/// The values a condition is about.
+fn compared_values(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::IsNull(n) => vec![&n.expr],
+        Expr::IsVariant(v) => vec![&v.expr],
+        Expr::BinaryOp(b) => vec![&b.lhs, &b.rhs],
+        Expr::InList(i) => vec![&i.expr],
+        Expr::Like(l) => vec![&l.expr],
+        Expr::StartsWith(s) => vec![&s.expr],
+        Expr::IsSuperset(s) => vec![&s.lhs, &s.rhs],
+        Expr::Intersects(s) => vec![&s.lhs, &s.rhs],
+        _ => vec![],
+    }
+}
+
+/// The variants whose data the path to a value leads through.
+fn variants_on(value: &Expr) -> Vec<&stmt::ExprVariant> {
+    match value {
+        Expr::Length(l) => variants_on(&l.expr),
+        Expr::Project(p) => variants_on(&p.base),
+        Expr::Variant(v) => [variants_on(&v.base), vec![v]].concat(),
+        _ => vec![],
+    }
+}
+
+fn text_of(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Value(Value::String(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// Whether this is a search distance (see `sql_bridge`), a number.
+fn is_distance(e: &Expr) -> bool {
+    matches!(e, Expr::StartsWith(s) if text_of(&s.prefix).and_then(sql_bridge::distance_term).is_some())
+}
+
+fn kind(e: &Expr) -> String {
+    let debug = format!("{e:?}");
+    debug.split(['(', ' ', '{']).next().unwrap_or("?").to_string()
+}

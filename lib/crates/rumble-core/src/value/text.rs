@@ -1,7 +1,6 @@
 //! Values of the types JSON has no form of its own for, as text: uuids, bytes,
 //! and what Toasty has behind its features (jiff, rust_decimal, bigdecimal,
-//! net). These features may be on without rumble knowing, so the types of the
-//! latter go by their names here.
+//! net).
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -16,31 +15,68 @@ use crate::Error;
 /// How many digits a `Decimal` always has room for.
 const DECIMAL_DIGITS: usize = 28;
 
-/// Whether values of this type go through JSON as text.
-pub(crate) fn is_text_only(ty: &Type) -> bool {
-    matches!(ty, Type::Uuid | Type::Bytes)
-        || matches!(
-            name(ty).as_str(),
-            "Timestamp"
-                | "Zoned"
-                | "DateTime"
-                | "Date"
-                | "Time"
-                | "Decimal"
-                | "BigDecimal"
-                | "Cidr"
-                | "Inet"
-                | "MacAddr"
-                | "MacAddr8"
-        )
+/// The types of these values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextType {
+    Uuid,
+    Bytes,
+    Timestamp,
+    Zoned,
+    DateTime,
+    Date,
+    Time,
+    Decimal,
+    BigDecimal,
+    Cidr,
+    Inet,
+    MacAddr,
+    MacAddr8,
 }
 
-/// `Type` as Rust writes it, without what is in it.
-fn name(ty: &Type) -> String {
-    match ty {
-        // could be long
-        Type::List(_) | Type::Record(_) | Type::Union(_) => String::new(),
-        ty => format!("{ty:?}"),
+impl TextType {
+    /// `None` for types that go through JSON as they are.
+    pub(crate) fn of(ty: &Type) -> Option<Self> {
+        let name = match ty {
+            // could be long
+            Type::List(_) | Type::Record(_) | Type::Union(_) => return None,
+            // Toasty's features may be on without rumble knowing, and most of
+            // these types only exist with one: they go by their names
+            ty => format!("{ty:?}"),
+        };
+
+        Some(match name.as_str() {
+            "Uuid" => Self::Uuid,
+            "Bytes" => Self::Bytes,
+            "Timestamp" => Self::Timestamp,
+            "Zoned" => Self::Zoned,
+            "DateTime" => Self::DateTime,
+            "Date" => Self::Date,
+            "Time" => Self::Time,
+            "Decimal" => Self::Decimal,
+            "BigDecimal" => Self::BigDecimal,
+            "Cidr" => Self::Cidr,
+            "Inet" => Self::Inet,
+            "MacAddr" => Self::MacAddr,
+            "MacAddr8" => Self::MacAddr8,
+            _ => return None,
+        })
+    }
+
+    fn is_decimal(self) -> bool {
+        matches!(self, Self::Decimal | Self::BigDecimal)
+    }
+
+    /// A value of it, in a message.
+    fn described(self) -> &'static str {
+        match self {
+            Self::Uuid => "a uuid",
+            Self::Bytes => "base64 text",
+            Self::Decimal | Self::BigDecimal => "a decimal number that fits",
+            Self::Timestamp | Self::Zoned | Self::DateTime => "a point in time",
+            Self::Date => "a date",
+            Self::Time => "a time",
+            Self::Cidr | Self::Inet | Self::MacAddr | Self::MacAddr8 => "a network address",
+        }
     }
 }
 
@@ -49,7 +85,7 @@ fn name(ty: &Type) -> String {
 pub(crate) fn text(value: &Value) -> Option<String> {
     match value {
         Value::Bytes(bytes) => Some(BASE64_STANDARD.encode(bytes)),
-        value if matches!(name(&value.infer_ty()).as_str(), "Cidr" | "Inet") => exact(value),
+        value if matches!(TextType::of(&value.infer_ty()), Some(TextType::Cidr | TextType::Inet)) => exact(value),
         value => exact(value).map(|text| without_empty_digits(&text)),
     }
 }
@@ -99,44 +135,30 @@ fn without_empty_digits(text: &str) -> String {
     }
 }
 
-/// A value of a type that [`is_text_only`] from its text, or a decimal from a
-/// number.
-pub(super) fn parse(ty: &Type, json: &Json) -> Result<Value, Error> {
-    let name = name(ty);
-    let bad = || Error::bad_request(format!("{json} is not {}", described(&name)));
+/// A value of the type `ty`, which is a `text_type`, from its text, or a
+/// decimal from a number.
+pub(super) fn parse(ty: &Type, text_type: TextType, json: &Json) -> Result<Value, Error> {
+    let bad = || Error::bad_request(format!("{json} is not {}", text_type.described()));
     let text = match json {
         Json::String(text) => text.clone(),
-        Json::Number(n) if name.ends_with("Decimal") => plain_digits(n).ok_or_else(bad)?,
+        Json::Number(n) if text_type.is_decimal() => plain_digits(n).ok_or_else(bad)?,
         _ => return Err(bad()),
     };
 
     // Toasty panics for a uuid or a decimal it can't read
-    let text = match name.as_str() {
-        "Uuid" => return text.parse::<Uuid>().map(Value::Uuid).map_err(|_| bad()),
-        "Bytes" => return BASE64_STANDARD.decode(&text).map(Value::Bytes).map_err(|_| bad()),
-        "Decimal" => Some(text).filter(|text| digits_of(text).is_some_and(|digits| digits <= DECIMAL_DIGITS)),
-        "BigDecimal" => Some(text).filter(|text| digits_of(text).is_some()),
-        "Timestamp" => instant(&text).map(|at| at.to_string()),
-        "Zoned" if text.contains('[') => Some(text),
-        "Zoned" => instant(&text).map(|at| format!("{at}[UTC]")),
-        "DateTime" => instant(&text).map(|at| TimeZone::UTC.to_datetime(at).to_string()),
+    let text = match text_type {
+        TextType::Uuid => return text.parse::<Uuid>().map(Value::Uuid).map_err(|_| bad()),
+        TextType::Bytes => return BASE64_STANDARD.decode(&text).map(Value::Bytes).map_err(|_| bad()),
+        TextType::Decimal => Some(text).filter(|text| digits_of(text).is_some_and(|digits| digits <= DECIMAL_DIGITS)),
+        TextType::BigDecimal => Some(text).filter(|text| digits_of(text).is_some()),
+        TextType::Timestamp => instant(&text).map(|at| at.to_string()),
+        TextType::Zoned if text.contains('[') => Some(text),
+        TextType::Zoned => instant(&text).map(|at| format!("{at}[UTC]")),
+        TextType::DateTime => instant(&text).map(|at| TimeZone::UTC.to_datetime(at).to_string()),
         _ => Some(text),
     };
 
     ty.cast(&(), Value::String(text.ok_or_else(bad)?)).map_err(|_| bad())
-}
-
-/// The type `name` in a message.
-fn described(name: &str) -> &str {
-    match name {
-        "Uuid" => "a uuid",
-        "Bytes" => "base64 text",
-        "Decimal" | "BigDecimal" => "a decimal number that fits",
-        "Timestamp" | "Zoned" | "DateTime" => "a point in time",
-        "Date" => "a date",
-        "Time" => "a time",
-        _ => "a network address",
-    }
 }
 
 /// A number without an exponent.
@@ -163,11 +185,16 @@ pub(super) fn instant(text: &str) -> Option<Timestamp> {
     text.parse().ok().or_else(|| text.parse::<DateTime>().ok().and_then(in_utc))
 }
 
+/// Bytes as the text Postgres reads and writes: `\x00ff`.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::from("\\x"), |hex, byte| format!("{hex}{byte:02x}"))
+}
+
 /// What a statement sends for a value JSON has no form for: text that Postgres
 /// reads as `ty`. `None` for a value every driver knows.
 pub(crate) fn sent(value: &Value, is_time: bool) -> Option<String> {
     match value {
-        Value::Bytes(bytes) => Some(bytes.iter().fold(String::from("\\x"), |hex, byte| format!("{hex}{byte:02x}"))),
+        Value::Bytes(bytes) => Some(hex(bytes)),
         value => {
             let text = exact(value)?;
             // Postgres doesn't know the zone Toasty writes after the offset
@@ -186,16 +213,16 @@ mod tests {
     #[test]
     fn uuids_and_bytes_are_text_both_ways() {
         let text = "01900000-0000-7000-8000-000000000001";
-        let uuid = parse(&Type::Uuid, &json!(text)).unwrap();
+        let uuid = parse(&Type::Uuid, TextType::Uuid, &json!(text)).unwrap();
         assert_eq!(super::text(&uuid).as_deref(), Some(text));
-        assert!(parse(&Type::Uuid, &json!("no uuid")).is_err());
-        assert!(parse(&Type::Uuid, &json!(1)).is_err());
+        assert!(parse(&Type::Uuid, TextType::Uuid, &json!("no uuid")).is_err());
+        assert!(parse(&Type::Uuid, TextType::Uuid, &json!(1)).is_err());
 
-        let bytes = parse(&Type::Bytes, &json!("AP8=")).unwrap();
+        let bytes = parse(&Type::Bytes, TextType::Bytes, &json!("AP8=")).unwrap();
         assert_eq!(bytes, Value::Bytes(vec![0, 255]));
         assert_eq!(super::text(&bytes).as_deref(), Some("AP8="));
         assert_eq!(sent(&bytes, false).as_deref(), Some("\\x00ff"));
-        assert!(parse(&Type::Bytes, &json!("%")).is_err());
+        assert!(parse(&Type::Bytes, TextType::Bytes, &json!("%")).is_err());
     }
 
     #[test]

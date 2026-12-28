@@ -1,8 +1,7 @@
-//! Application filters of a planned read, which run after the statement.
+//! The application filters of the relations in a planned read, which run after
+//! the statement.
 
 use std::sync::Arc;
-
-use toasty_core::schema::app::ModelId;
 
 use super::{Child, Layout};
 use crate::Error;
@@ -10,28 +9,6 @@ use crate::loader::{Related, Row};
 use crate::session::Session;
 
 impl Session {
-    /// Runs the application filters of `model`, judging the rows before their
-    /// columns are masked (as the level by level read does).
-    pub(crate) async fn app_filter_unmasked(
-        &self,
-        model: ModelId,
-        action: &str,
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
-        let keep = self.unmasked_keep(model, action, &rows).await?;
-        Ok(rows.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect())
-    }
-
-    async fn unmasked_keep(&self, model: ModelId, action: &str, rows: &[Row]) -> Result<Vec<bool>, Error> {
-        if !self.shared.filters_reads(model, action) {
-            return Ok(vec![true; rows.len()]);
-        }
-
-        let unmasked: Vec<Row> = rows.iter().map(|r| Row { hidden: None, ..r.clone() }).collect();
-        let keep = self.app_filter_keep(model, &self.shared.read_actions(action), &unmasked).await?;
-        Ok(keep.unwrap_or_else(|| vec![true; rows.len()]))
-    }
-
     /// Runs the application filters of related rows, one call per relation
     /// for all parents, and pages what is left.
     pub(super) async fn filter_children(&self, layout: &Layout, mut rows: Vec<Row>) -> Result<Vec<Row>, Error> {
@@ -41,7 +18,7 @@ impl Session {
             }
 
             let (children, owners) = take_children(&mut rows, &child.key);
-            let keep = self.unmasked_keep(child.relation.target, &self.shared.read_action, &children).await?;
+            let keep = self.kept(child.relation.target, &self.shared.read_action, &children).await?;
             let (children, owners): (Vec<Row>, Vec<usize>) =
                 children.into_iter().zip(owners).zip(keep).filter_map(|(pair, k)| k.then_some(pair)).unzip();
 
@@ -91,7 +68,7 @@ fn put_children(rows: &mut [Row], child: &Child, children: Vec<Row>, owners: Vec
         let mut group = group.into_iter();
         let related = match &child.page {
             _ if !child.relation.many => Related::One(group.next()),
-            Some(page) => Related::Many(group.skip(page.offset).take(page.limit).collect()),
+            Some(page) => Related::Many(page.of(group).collect()),
             None => Related::Many(group.collect()),
         };
 

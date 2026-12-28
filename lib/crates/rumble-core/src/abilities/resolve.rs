@@ -25,14 +25,39 @@ pub struct Mask {
     /// Indexed by field: visible on every row.
     pub guaranteed: Vec<bool>,
 
-    /// Columns visible on the rows matching the filter.
-    pub groups: Vec<(Expr, Vec<usize>)>,
+    /// Columns visible on some rows.
+    pub groups: Vec<MaskGroup>,
+}
+
+impl Mask {
+    /// The columns a row hides that is in none of the groups, by field index.
+    pub(crate) fn hidden_outside_groups(&self) -> Vec<bool> {
+        self.guaranteed.iter().map(|visible| !visible).collect()
+    }
+}
+
+/// Columns that the same rows show.
+#[derive(Debug, Clone)]
+pub struct MaskGroup {
+    pub rows: Expr,
+
+    /// Field indexes.
+    pub columns: Vec<usize>,
+}
+
+impl MaskGroup {
+    /// Shows the columns on a row of the group.
+    pub(crate) fn uncover(&self, hidden: &mut [bool]) {
+        self.columns.iter().for_each(|column| hidden[*column] = false);
+    }
 }
 
 /// The rules of a model and action, resolved for one request.
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub filter: Expr,
+
+    /// The most rows a list read may return.
     pub limit: Option<i64>,
     pub columns: ColumnAccess,
 
@@ -60,6 +85,23 @@ impl Resolved {
     /// The rows matching `filter` (every row without one) that are granted.
     pub(crate) fn narrow(&self, filter: Option<Expr>) -> Expr {
         filter::and(vec![filter.unwrap_or_else(filter::always), self.filter.clone()])
+    }
+
+    /// The rows exposing column `index`.
+    pub fn exposing(&self, index: usize) -> Expr {
+        let ColumnAccess::Masked(mask) = &self.columns else { return filter::always() };
+        if mask.guaranteed[index] {
+            return filter::always();
+        }
+
+        let groups = mask.groups.iter().filter(|group| group.columns.contains(&index));
+        filter::or(groups.map(|group| group.rows.clone()).collect())
+    }
+
+    /// The rows exposing all of `fields`. Related rows only belong to a row if
+    /// they expose the columns the relation joins on.
+    pub(crate) fn exposing_all(&self, fields: &[usize]) -> Expr {
+        filter::and(fields.iter().map(|index| self.exposing(*index)).collect())
     }
 }
 
@@ -163,7 +205,7 @@ fn exposed_columns(m: &ModelMeta, grants: &[Grant]) -> Result<ColumnAccess, Erro
 
     Ok(ColumnAccess::Masked(Arc::new(Mask {
         guaranteed: (0..m.field_count).map(|i| guaranteed.contains(&i)).collect(),
-        groups: groups.into_iter().map(|(filters, columns)| (filter::or(filters), columns)).collect(),
+        groups: groups.into_iter().map(|(filters, columns)| MaskGroup { rows: filter::or(filters), columns }).collect(),
     })))
 }
 
@@ -191,12 +233,12 @@ pub(crate) struct RequestAbilities {
     cache: Mutex<HashMap<Access, Arc<Once>>>,
 
     /// The caller is an AI: what is hidden from AI is taken away.
-    ai: bool,
+    is_ai: bool,
 }
 
 impl RequestAbilities {
-    pub fn new(compiled: Arc<Compiled>, ai: bool) -> Self {
-        Self { compiled, cache: Mutex::default(), ai }
+    pub fn new(compiled: Arc<Compiled>, is_ai: bool) -> Self {
+        Self { compiled, cache: Mutex::default(), is_ai }
     }
 
     pub async fn get(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Arc<Resolved>, Error> {
@@ -207,13 +249,13 @@ impl RequestAbilities {
 
     async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Resolved, Error> {
         let span = self.prepare_span(meta, model, action);
-        let caller = Caller { ctx: ctx.clone(), is_ai: self.ai };
+        let caller = Caller { ctx: ctx.clone(), is_ai: self.is_ai };
         let resolving = self.compiled.resolve(meta, model, action, &caller);
         let mut resolved = tracing::Instrument::instrument(resolving, span.clone())
             .await
             .inspect_err(|e| crate::telemetry::fail(&span, e.message()))?;
 
-        if self.ai
+        if self.is_ai
             && let Some(hidden) = self.compiled.ai_hidden.get(&model)
         {
             resolved = hide(meta.model(model), resolved, hidden);
@@ -254,8 +296,8 @@ impl RequestAbilities {
         span
     }
 
-    pub fn ai(&self) -> bool {
-        self.ai
+    pub fn is_ai(&self) -> bool {
+        self.is_ai
     }
 
     /// Forgets resolved abilities, e.g. between subscription events.
@@ -287,10 +329,10 @@ fn hide(m: &ModelMeta, resolved: Resolved, hidden: &AiHidden<usize>) -> Resolved
         mask.guaranteed[*c] = false;
     }
 
-    for (_, cols) in &mut mask.groups {
-        cols.retain(|c| !columns.contains(c));
+    for group in &mut mask.groups {
+        group.columns.retain(|c| !columns.contains(c));
     }
 
-    mask.groups.retain(|(_, cols)| !cols.is_empty());
+    mask.groups.retain(|group| !group.columns.is_empty());
     Resolved { columns: ColumnAccess::Masked(Arc::new(mask)), ..resolved }
 }

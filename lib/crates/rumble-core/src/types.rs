@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use async_graphql::Value as Gql;
 use async_graphql::dynamic::{Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
+use async_graphql::registry::MetaTypeName;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value as Json;
 
 use crate::Error;
@@ -109,18 +111,9 @@ pub struct Types {
     pub enums: HashMap<String, EnumType>,
 }
 
-/// A GraphQL type string split into its shape.
-pub enum Shape<'a> {
-    List(&'a str),
-    Named(&'a str),
-}
-
-pub fn shape(ty: &str) -> Shape<'_> {
-    let ty = ty.trim().trim_end_matches('!');
-    match ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        Some(inner) => Shape::List(inner),
-        None => Shape::Named(ty),
-    }
+/// The type itself or that of its items, of a text like `[String!]!`.
+pub fn nullable(ty: &str) -> MetaTypeName<'_> {
+    MetaTypeName::create(ty.trim()).unwrap_non_null()
 }
 
 impl Types {
@@ -146,15 +139,15 @@ impl Types {
             return Ok(value);
         }
 
-        match shape(ty) {
-            Shape::List(inner) => match value {
+        match nullable(ty) {
+            MetaTypeName::List(inner) => match value {
                 Json::Array(items) => {
                     Ok(Json::Array(items.into_iter().map(|v| self.parse(inner, v)).collect::<Result<_, _>>()?))
                 }
                 // GraphQL coerces a single value to a list
                 other => Ok(Json::Array(vec![self.parse(inner, other)?])),
             },
-            Shape::Named(name) => {
+            MetaTypeName::Named(name) | MetaTypeName::NonNull(name) => {
                 if let Some(scalar) = self.scalars.get(name) {
                     return match &scalar.parse {
                         Some(parse) => parse(value),
@@ -197,8 +190,8 @@ impl Types {
             return Ok(None);
         }
 
-        match shape(ty) {
-            Shape::List(inner) => {
+        match nullable(ty) {
+            MetaTypeName::List(inner) => {
                 let Json::Array(items) = value else {
                     return Err(Error::new(format!("expected a list for `{ty}`")));
                 };
@@ -210,7 +203,7 @@ impl Types {
 
                 Ok(Some(FieldValue::list(items)))
             }
-            Shape::Named(name) => {
+            MetaTypeName::Named(name) | MetaTypeName::NonNull(name) => {
                 if self.objects.contains_key(name) {
                     return Ok(Some(FieldValue::owned_any(ObjectValue(value))));
                 }
@@ -269,19 +262,14 @@ impl ScalarType {
     }
 }
 
+/// What a JSON Schema has escaped in a URL.
+const ESCAPED: &AsciiSet =
+    &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~').remove(b':').remove(b',');
+
 /// A JSON Schema as a URL, the one thing a GraphQL schema can say about a
 /// scalar's values. The client generator reads it.
 fn schema_url(schema: &Json) -> String {
-    let escaped = schema.to_string().bytes().fold(String::new(), |mut url, byte| {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' | b',' => url.push(byte.into()),
-            _ => url += &format!("%{byte:02X}"),
-        }
-
-        url
-    });
-
-    format!("data:application/schema+json,{escaped}")
+    format!("data:application/schema+json,{}", utf8_percent_encode(&schema.to_string(), ESCAPED))
 }
 
 impl InputType {

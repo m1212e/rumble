@@ -15,19 +15,14 @@
 //! so Postgres plans once and the engine makes one round trip.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Mutex;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
-use toasty::stmt::Value;
 use toasty_core::driver::operation::TypedValue;
-use toasty_core::stmt::Type;
 use tokio::sync::oneshot;
 
 use crate::shared::Shared;
-use crate::{Error, Runtime};
+use crate::{Error, text_rows};
 
 /// Scheduler turns the first read of a statement waits for others.
 const TURNS: usize = 4;
@@ -102,7 +97,7 @@ impl Batcher {
         shared: &Shared,
         sql: String,
         params: Vec<TypedValue>,
-        window: Option<(&Runtime, Duration)>,
+        window: Option<Duration>,
     ) -> Result<String, Error> {
         use futures_util::future::{Either, select};
 
@@ -120,16 +115,16 @@ impl Batcher {
         // client gone, a timeout) leaves its queue to the next.
         let wait = Box::pin(async move {
             for _ in 0..TURNS {
-                YieldNow(false).await;
+                tokio::task::yield_now().await;
             }
 
-            if let Some((runtime, duration)) = window {
-                runtime.sleep(duration).await;
+            if let Some(duration) = window {
+                shared.runtime.sleep(duration).await;
             }
         });
 
         let rx = match select(rx, wait).await {
-            Either::Left((answer, _)) => return self.answer(shared, sql, params, answer).await,
+            Either::Left((answer, _)) => return answer_or_alone(shared, sql, params, answer).await,
             Either::Right(((), rx)) => rx,
         };
 
@@ -137,22 +132,21 @@ impl Batcher {
         run(shared, sql, batch).await;
 
         let answer = rx.await;
-        self.answer(shared, sql, params, answer).await
+        answer_or_alone(shared, sql, params, answer).await
     }
+}
 
-    /// The answer of a batched read, or the read alone when the caller
-    /// running the batch went away before answering.
-    async fn answer(
-        &self,
-        shared: &Shared,
-        sql: &str,
-        params: Vec<TypedValue>,
-        answer: Result<Result<String, Error>, oneshot::error::RecvError>,
-    ) -> Result<String, Error> {
-        match answer {
-            Ok(result) => result,
-            Err(_) => alone(shared, sql, params).await,
-        }
+/// The answer of a batched read, or the read alone when the caller
+/// running the batch went away before answering.
+async fn answer_or_alone(
+    shared: &Shared,
+    sql: &str,
+    params: Vec<TypedValue>,
+    answer: Result<Result<String, Error>, oneshot::error::RecvError>,
+) -> Result<String, Error> {
+    match answer {
+        Ok(result) => result,
+        Err(_) => alone(shared, sql, params).await,
     }
 }
 
@@ -229,29 +223,7 @@ async fn run_together(shared: &Shared, sql: &str, sets: Vec<ParamSet>) {
 }
 
 async fn alone(shared: &Shared, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
-    one(&mut *shared.executor().await?, sql, params).await
-}
-
-/// Runs a statement returning one row with one text column.
-pub(crate) async fn one(db: &mut dyn toasty::Executor, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
-    let mut rows = texts(db, sql, params).await?;
-    rows.pop().ok_or_else(|| Error::new("unexpected plan result"))
-}
-
-/// Runs a statement whose rows are one text column each.
-pub(crate) async fn texts(
-    db: &mut dyn toasty::Executor,
-    sql: &str,
-    params: Vec<TypedValue>,
-) -> Result<Vec<String>, Error> {
-    let mut query = toasty::sql::query(sql.to_string()).column_types([Type::String]);
-    for p in params {
-        query = query.bind_typed(p.value, p.ty);
-    }
-
-    let rows = query.exec(db).await.map_err(Error::from)?;
-    let rows = rows.into_iter().map(|row| text(row).ok_or_else(|| Error::new("unexpected plan result")));
-    rows.collect()
+    text_rows::one(&mut *shared.executor().await?, sql, params).await
 }
 
 async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
@@ -277,15 +249,8 @@ async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
         columns.join(", ")
     );
 
-    let mut query = toasty::sql::query(batched).column_types([Type::String]);
-    for set in sets {
-        for p in set {
-            query = query.bind_typed(p.value, p.ty);
-        }
-    }
-
-    let rows = query.exec(&mut *shared.executor().await?).await.map_err(Error::from)?;
-    let texts: Vec<String> = rows.into_iter().filter_map(text).collect();
+    let params = sets.into_iter().flatten().collect();
+    let texts = text_rows::texts(&mut *shared.executor().await?, batched, params).await?;
     if texts.len() != n {
         return Err(Error::new("a batched read returned another number of rows"));
     }
@@ -293,52 +258,17 @@ async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
     Ok(texts)
 }
 
-fn text(row: Value) -> Option<String> {
-    match row {
-        Value::Record(r) => match r.fields.into_iter().next() {
-            Some(Value::String(s)) => Some(s),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// `$3` becomes `<prefix>3`. The planner puts no user text in its SQL
 /// (values are parameters), so every `$` followed by digits is one.
 fn renumber(sql: &str, prefix: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 64);
-    let mut chars = sql.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
-        if c == '$' && chars.peek().is_some_and(|(_, d)| d.is_ascii_digit()) {
-            out.push_str(prefix);
-
-            while let Some((_, d)) = chars.peek().copied().filter(|(_, d)| d.is_ascii_digit()) {
-                out.push(d);
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
+    let mut parts = sql.split('$');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str(if part.starts_with(|c: char| c.is_ascii_digit()) { prefix } else { "$" });
+        out.push_str(part);
     }
 
     out
-}
-
-/// Gives other tasks a turn.
-struct YieldNow(bool);
-
-impl Future for YieldNow {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
 }
 
 #[cfg(test)]

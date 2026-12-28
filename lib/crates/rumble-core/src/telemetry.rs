@@ -34,8 +34,10 @@ use std::sync::Arc;
 
 use async_graphql::parser::types::OperationType;
 use serde_json::Value as Json;
+use toasty_core::Schema;
+use toasty_core::driver;
 
-use crate::{Operation, Session};
+use crate::{Operation, Session, sql_bridge};
 
 /// What operation spans carry.
 #[derive(Clone)]
@@ -48,6 +50,7 @@ pub struct TelemetryConfig {
     /// change or drop them first. Default on.
     pub include_variables: bool,
 
+    /// What changes or drops the variables before they are attached.
     pub redact: Option<Arc<dyn Fn(Json) -> Option<Json> + Send + Sync>>,
 }
 
@@ -173,6 +176,41 @@ fn record_operation(
             span.record("graphql.variables", vars.to_string());
         }
     }
+}
+
+/// The `db.query` span of one statement (OpenTelemetry's database client
+/// conventions), named after its operation, e.g. `SELECT`.
+pub(crate) fn query_span(schema: &Schema, op: &driver::Operation) -> tracing::Span {
+    use tracing::field::Empty;
+
+    let span = span!(
+        "db.query",
+        otel.name = Empty,
+        otel.kind = "client",
+        db.system.name = "postgresql",
+        db.operation.name = Empty,
+        db.query.text = Empty,
+    );
+
+    if span.is_disabled() {
+        return span;
+    }
+
+    let text = match op {
+        driver::Operation::QuerySql(q) => sql_bridge::sql_of(schema, q.stmt.clone()),
+        driver::Operation::RawSql(q) => q.sql.clone(),
+        op => {
+            span.record("otel.name", op.name());
+            span.record("db.operation.name", op.name());
+            return span;
+        }
+    };
+
+    let operation = text.split_whitespace().next().unwrap_or("").to_uppercase();
+    span.record("otel.name", operation.as_str());
+    span.record("db.operation.name", operation.as_str());
+    span.record("db.query.text", text.as_str());
+    span
 }
 
 /// Polls a stream inside `span`, so work done while it yields reports

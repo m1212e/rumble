@@ -15,7 +15,7 @@ use crate::abilities::Mask;
 use crate::loader::{ListArgs, Row};
 use crate::meta::Meta;
 use crate::session::Session;
-use crate::{batch, filter};
+use crate::{filter, text_rows};
 
 /// The rows of one model to read.
 #[derive(Default)]
@@ -42,13 +42,13 @@ pub(crate) struct Selected {
 
 impl Session {
     pub(super) fn compiler(&self) -> Compiler<'_> {
-        Compiler::new(&self.shared.meta, self.shared.db.schema(), self.shared.trigrams())
+        Compiler::new(&self.shared.meta, self.shared.db.schema(), self.shared.search.trigrams.get())
     }
 
     /// Reads rows without their relations.
     pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Selected> {
         let (sql, params, layout) = select_sql(self.compiler(), model, select)?;
-        let texts = batch::texts(&mut *self.db().await?, &sql, params).await?;
+        let texts = text_rows::texts(&mut *self.db().await?, sql, params).await?;
         let rows = texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text));
 
         let known = |index: &usize| layout.columns.contains(index);

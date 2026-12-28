@@ -13,7 +13,7 @@ use crate::abilities::Resolved;
 use crate::loader::{resolve_limit, response_name};
 use crate::meta::{ColumnMeta, ModelMeta, RelationMeta};
 use crate::session::Session;
-use crate::{Error, filter, where_input};
+use crate::{Error, filter};
 
 /// One level of a read: what to select and how.
 pub(super) struct Level<'s> {
@@ -153,18 +153,14 @@ impl Session {
         let filter = filter::and(vec![
             args.filter.unwrap_or_else(filter::always),
             ability.filter.clone(),
-            where_input::visible_all(&ability, &relation.target_fields),
+            ability.exposing_all(&relation.target_fields),
             relation.rows(),
         ]);
 
         let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
             (false, _) => (Some(1), None, None),
             (true, false) => (limit, offset, None),
-            (true, true) => {
-                let offset = offset.unwrap_or(0) as usize;
-                let limit = limit.map_or(usize::MAX, |l| l.max(0) as usize);
-                (None, None, Some(Page { offset, limit }))
-            }
+            (true, true) => (None, None, Some(Page::new(limit, offset))),
         };
 
         let child_level = Level {
@@ -198,7 +194,7 @@ fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta) -> Res
         return Ok(value);
     }
 
-    let visible = where_input::visible(&level.ability, col.index);
+    let visible = level.ability.exposing(col.index);
     if filter::is_always(&visible) {
         return Ok(value);
     }
@@ -219,7 +215,7 @@ fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent
 
         // a row hiding the columns a relation joins on must not reveal it
         for f in &parent.relation.source_fields {
-            let visible = where_input::visible(parent.ability, *f);
+            let visible = parent.ability.exposing(*f);
             if !filter::is_always(&visible) {
                 conditions.push(c.expr(&visible, parent.scopes)?);
             }
@@ -253,7 +249,7 @@ fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], condition
 /// The keys of an `ORDER BY`; empty without any.
 pub(super) fn order_by(c: &mut Compiler<'_>, order: &[(Expr, Direction)], scopes: &[Scope]) -> Result<String> {
     let keys = order.iter().map(|(e, direction)| {
-        let (sql, _) = c.compared(e, scopes, None)?;
+        let sql = c.compared(e, scopes, None)?.sql;
         Ok(format!("{sql} {}", if *direction == Direction::Desc { "DESC" } else { "ASC" }))
     });
 

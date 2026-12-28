@@ -1,7 +1,8 @@
 //! Rows as resources (`rumble://post/{id}`), read and followed by agents.
 
 use async_graphql::parser::types::OperationType;
-use async_graphql::{Request, Response, Variables};
+use async_graphql::registry::MetaTypeName;
+use async_graphql::{Response, ServerError};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use rmcp::model::{
@@ -14,9 +15,10 @@ use serde_json::{Map, Value as Json};
 
 use super::McpConfig;
 use super::protocol::{Call, Fail, to_json};
+use crate::graphql::code_of;
+use crate::http::HttpResponse;
 use crate::http::url::decode;
-use crate::http::{HttpResponse, error_code};
-use crate::rest::{Route, named};
+use crate::rest::Route;
 use crate::session::{Refresh, Transport};
 use crate::{Ctx, Engine};
 
@@ -32,7 +34,7 @@ impl Engine {
         self.api.routes.iter().filter(|r| {
             r.kind == OperationType::Query
                 && !r.path_args.is_empty()
-                && !self.api.hidden_from_ai.types.contains(named(&r.ty))
+                && !self.api.hidden_from_ai.types.contains(MetaTypeName::concrete_typename(&r.ty))
         })
     }
 
@@ -40,7 +42,10 @@ impl Engine {
         self.resource_routes()
             .map(|r| {
                 let keys: Vec<String> = r.path_args.iter().map(|a| format!("{{{a}}}")).collect();
-                let description = r.description.clone().unwrap_or_else(|| format!("One `{}` as JSON.", named(&r.ty)));
+                let description = r
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| format!("One `{}` as JSON.", MetaTypeName::concrete_typename(&r.ty)));
 
                 ResourceTemplate::new(format!("{SCHEME}{}/{}", r.field, keys.join("/")), &r.field)
                     .with_description(description)
@@ -72,9 +77,10 @@ impl Engine {
         let not_found = || Fail::new(200, ErrorCode::INVALID_PARAMS, format!("Resource not found: {uri}"));
         let (route, args) = self.resource(uri).ok_or_else(not_found)?;
         let ctx = self.mcp_context(&context).await?;
-        let (value, errors) = self.read_route(config, route, args, ctx).await;
+        let (value, errors) =
+            self.read_route(route, self.ai_view(config), args, self.session_via(ctx, Transport::Mcp)).await;
         if value.is_null() {
-            let failed = errors.iter().find(|e| error_code(e) != Some(crate::ErrorCode::NotFound.name()));
+            let failed = errors.iter().find(|e| !is_not_found(e));
             return Err(match failed {
                 Some(e) => Fail::new(200, ErrorCode::INTERNAL_ERROR, e.message.clone()),
                 None => not_found(),
@@ -139,8 +145,7 @@ impl Engine {
         context: &Refresh,
     ) -> BoxStream<'static, ServerJsonRpcMessage> {
         let Some((route, args)) = self.resource(&updated.uri) else { return stream::empty().boxed() };
-        let query = route.operation(self.ai_view(config), &args).replacen("query", "subscription", 1);
-        let request = Request::new(query).variables(Variables::from_json(Json::Object(args)));
+        let request = route.request(OperationType::Subscription, self.ai_view(config), args);
 
         // the first result is the row as it is now: only later ones are updates
         let session = self.session_refreshing(ctx.clone(), Transport::Mcp, context.clone());
@@ -157,6 +162,9 @@ impl Engine {
 /// Whether a result says something about the row: it changed or is gone. Other
 /// failures, such as a caller who lost their rights, only end the subscription.
 fn is_update(response: &Response) -> bool {
-    let not_found = Some(crate::ErrorCode::NotFound.name());
-    response.data != async_graphql::Value::Null || response.errors.iter().any(|e| error_code(e) == not_found)
+    response.data != async_graphql::Value::Null || response.errors.iter().any(is_not_found)
+}
+
+fn is_not_found(error: &ServerError) -> bool {
+    code_of(error.extensions.as_ref()) == Some(crate::ErrorCode::NotFound.name())
 }

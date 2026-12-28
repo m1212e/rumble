@@ -151,7 +151,14 @@ fn scalar_filter(t: &str, kind: ScalarKind, list: bool) -> InputObject {
         }
     }
 
-    o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
+    combinable(o)
+}
+
+/// A filter with the operators that combine it with others of its kind.
+pub(super) fn combinable(filter: InputObject) -> InputObject {
+    let name = filter.type_name().to_owned();
+    filter
+        .field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
         .field(InputValue::new("NOT", TypeRef::named(&name)))
 }
@@ -186,9 +193,7 @@ pub(super) fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: 
         }
     }
 
-    o.field(InputValue::new("AND", TypeRef::named_nn_list(&name)))
-        .field(InputValue::new("OR", TypeRef::named_nn_list(&name)))
-        .field(InputValue::new("NOT", TypeRef::named(&name)))
+    combinable(o)
 }
 
 /// The field that filters by a column. Lists of structs have none.

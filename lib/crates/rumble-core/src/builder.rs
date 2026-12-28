@@ -1,17 +1,20 @@
 //! [`Builder`]: what a host configures before the [`Engine`] serves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_graphql::dynamic::Schema;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::abilities::AiHidden;
-use crate::engine::Subscriptions;
+use crate::loader::FuzzySearch;
 use crate::meta::ModelHints;
 use crate::pubsub::exchange;
 use crate::shared::Shared;
+use crate::subscriptions::Subscriptions;
+use crate::tx::Transactions;
 use crate::{
     Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
     TelemetryConfig, change_feed, graphql, pubsub, random_id, rest, scalars, ui,
@@ -150,71 +153,33 @@ impl Builder {
     pub fn finish(mut self) -> Result<Engine, Error> {
         self.check()?;
 
-        // the type of a table takes the place of the built-in one
-        if self.schema.objects.iter().any(|object| object.type_name == "Address") {
-            self.schema.types.objects.remove("Address");
-        }
-
-        for scalar in graphql::enum_scalars(&self.meta) {
-            if self.schema.types.has(&scalar.name) {
-                return Err(Error::new(format!(
-                    "an enum of the database has the name of another type: `{}`",
-                    scalar.name
-                )));
-            }
-
-            self.schema.types.scalars.insert(scalar.name.clone(), scalar);
-        }
+        self.settle_type_names()?;
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;
         let abilities = self.abilities.compile(&self.meta)?;
-        let hidden_from_ai = hidden_from_ai(&self.meta, &self.schema, &abilities.ai_hidden);
-        let scalars = std::mem::take(&mut self.schema.types.scalars);
-        let api = rest::Api {
-            routes: rest::routes(schema.registry(), &self.schema.mutation_fields),
-            keys: rest::keys(&self.meta, &self.schema.objects),
-            scalars: scalars.into_iter().filter_map(|(name, scalar)| Some((name, scalar.json_schema?))).collect(),
-            hidden_from_ai,
-        };
-
-        let own_fields =
-            |o: &graphql::ObjectConfig| o.fields.iter().map(|f| (o.model, f.name.clone())).collect::<Vec<_>>();
-        let custom_fields = self.schema.objects.iter().flat_map(own_fields).collect();
-
-        // transactions rumble opens hold a connection each: no more at once
-        // than the driver allows
-        // one connection stays free for the rules and filters that ask the
-        // database while a transaction waits for them
-        let tx_slots = self.db.driver().max_connections().unwrap_or(10).saturating_sub(1).max(1);
-
+        let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
+        let forward = self.forward();
         let errors = self.schema.errors;
         let report = errors.report.clone();
-        let forward = match &self.pubsub {
-            Some(backend) => Some(exchange::forward(
-                backend.clone(),
-                self.on_change,
-                self.instance.clone(),
-                &self.runtime,
-                report.clone(),
-            )),
-            None => self.on_change,
-        };
 
         // members of a group may be callers of different databases
         let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
 
         let shared = Arc::new(Shared {
+            transactions: Transactions::new(self.db.driver(), self.atomic_writes),
             db: self.db,
             callers: self.callers,
             meta: self.meta,
             abilities: Arc::new(abilities),
             default_limit: self.default_limit,
             read_action: self.read_action,
-            search,
-            search_threshold: self.schema.search.and_then(|s| s.threshold),
-            search_ready: Default::default(),
-            custom_fields,
+            search: FuzzySearch {
+                columns: search,
+                threshold: self.schema.search.and_then(|s| s.threshold),
+                trigrams: Default::default(),
+            },
+            custom_fields: custom_fields(&self.schema.objects),
             pubsub: pubsub::PubSub::new(forward),
             followers: Default::default(),
             telemetry: self.telemetry,
@@ -223,9 +188,6 @@ impl Builder {
             ai_detect: self.ai_detect,
             runtime: self.runtime,
             debounce: self.subscription_debounce,
-            tx_connections: Default::default(),
-            tx_slots: Arc::new(tokio::sync::Semaphore::new(tx_slots)),
-            atomic_writes: self.atomic_writes,
             batcher: Default::default(),
         });
 
@@ -238,7 +200,7 @@ impl Builder {
         }
 
         Ok(Engine {
-            api: Arc::new(api),
+            api,
             schema,
             shared,
             errors,
@@ -254,6 +216,46 @@ impl Builder {
             }),
             ui: self.ui_assets,
         })
+    }
+
+    /// Decides between types of the same name.
+    fn settle_type_names(&mut self) -> Result<(), Error> {
+        let types = &mut self.schema.types;
+
+        // the type of a table takes the place of the built-in one
+        if self.schema.objects.iter().any(|object| object.type_name == "Address") {
+            types.objects.remove("Address");
+        }
+
+        for scalar in graphql::enum_scalars(&self.meta) {
+            if types.has(&scalar.name) {
+                let name = &scalar.name;
+                return Err(Error::new(format!("an enum of the database has the name of another type: `{name}`")));
+            }
+
+            types.scalars.insert(scalar.name.clone(), scalar);
+        }
+
+        Ok(())
+    }
+
+    /// What REST, MCP and webhooks need to know of the built `schema`.
+    fn api(&mut self, schema: &Schema, ai_hidden: &HashMap<ModelId, AiHidden<usize>>) -> rest::Api {
+        let scalars = std::mem::take(&mut self.schema.types.scalars);
+        rest::Api {
+            routes: rest::routes(schema.registry(), &self.schema.mutation_fields),
+            keys: rest::keys(&self.meta, &self.schema.objects),
+            scalars: scalars.into_iter().filter_map(|(name, scalar)| Some((name, scalar.json_schema?))).collect(),
+            hidden_from_ai: hidden_from_ai(&self.meta, &self.schema, ai_hidden),
+        }
+    }
+
+    /// Where the changes of this instance go: to the other instances, and to
+    /// the host.
+    fn forward(&self) -> Option<pubsub::Forward> {
+        let Some(backend) = self.pubsub.clone() else { return self.on_change.clone() };
+        let report = self.schema.errors.report.clone();
+        Some(exchange::forward(backend, self.on_change.clone(), self.instance.clone(), &self.runtime, report))
     }
 
     /// Refuses options that contradict each other or make no sense.
@@ -275,6 +277,11 @@ impl Builder {
 
         Ok(())
     }
+}
+
+fn custom_fields(objects: &[graphql::ObjectConfig]) -> HashSet<(ModelId, String)> {
+    let fields = objects.iter().flat_map(|object| object.fields.iter().map(|field| (object.model, field.name.clone())));
+    fields.collect()
 }
 
 /// The GraphQL types and fields hidden from AI callers.

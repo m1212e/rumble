@@ -303,7 +303,7 @@ impl Catalog {
     }
 
     /// The scalar per (model, field index).
-    fn column_scalars(&self) -> Result<HashMap<(ModelId, usize), Arc<ScalarType>>, Error> {
+    fn column_scalars(&self) -> Result<HashMap<FieldId, Arc<ScalarType>>, Error> {
         let known: HashMap<String, Arc<ScalarType>> = scalars::built_in()
             .chain(self.scalars.values().cloned())
             .map(|scalar| (scalar.name.clone(), Arc::new(scalar)))
@@ -317,7 +317,7 @@ impl Catalog {
                     Error::new(format!("{}.{}: there is no scalar called `{name}`", model.name, field.name))
                 })?;
 
-                found.insert((ModelId(i), index), scalar.clone());
+                found.insert(ModelId(i).field(index), scalar.clone());
             }
         }
 
@@ -403,7 +403,7 @@ impl CatalogModel {
         let (ty, storage_ty, kind) = column_type(ty, enum_kind)
             .map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
 
-        hints.kinds.insert((id.model, id.index), kind);
+        hints.kinds.insert(id, kind);
         Ok(FieldPrimitive { ty, storage_ty, serialize: None })
     }
 }

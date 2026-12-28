@@ -7,10 +7,10 @@ use async_graphql::{SelectionField, Value as Gql};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Value};
 
-use crate::filter;
 use crate::loader::{Related, Row, key_text, response_name};
 use crate::meta::{Meta, RelationMeta};
 use crate::pubsub::{Change, ChangeKind};
+use crate::{filter, where_input};
 
 /// Rows by model and key (see [`key_text`]).
 pub(super) type Rows = HashSet<(ModelId, String)>;
@@ -74,7 +74,7 @@ impl Watch {
         // wrong arguments fail the run
         for (name, value) in field.arguments().unwrap_or_default() {
             match (name.as_str(), value) {
-                ("where", value) => models_in_where(meta, model, &value, &mut self.filtered_by),
+                ("where", value) => where_input::related_models(meta, model, &value, &mut self.filtered_by),
                 ("offset", Gql::Number(n)) if n.as_i64().is_some_and(|n| n > 0) => {
                     self.paged.insert(model);
                 }
@@ -191,24 +191,6 @@ pub(crate) fn models_read(
     }
 
     models
-}
-
-/// Adds the models whose rows a client's `where` on `model` asks about.
-fn models_in_where(meta: &Meta, model: ModelId, input: &Gql, into: &mut HashSet<ModelId>) {
-    match input {
-        Gql::List(conditions) => conditions.iter().for_each(|c| models_in_where(meta, model, c, into)),
-        Gql::Object(fields) => {
-            for (key, value) in fields {
-                if matches!(key.as_str(), "AND" | "OR" | "NOT") {
-                    models_in_where(meta, model, value, into);
-                } else if let Some(relation) = meta.model(model).relation(key) {
-                    into.insert(relation.target);
-                    models_in_where(meta, relation.target, value, into);
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

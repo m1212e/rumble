@@ -7,6 +7,8 @@ use toasty_core::stmt::{Type, Value};
 use crate::Error;
 use crate::meta::ScalarKind;
 
+use text::TextType;
+
 pub(crate) mod text;
 
 /// A column value as JSON, read as `kind`: JSON documents and numeric text
@@ -202,7 +204,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
             Json::Array(items) => Value::List(items.iter().map(|i| from_json(inner, i)).collect::<Result<_, _>>()?),
             _ => return Err(bad()),
         },
-        ty if text::is_text_only(ty) => text::parse(ty, json)?,
+        ty if let Some(text_type) = TextType::of(ty) => text::parse(ty, text_type, json)?,
         _ => return Err(Error::new(format!("unsupported column type {ty:?}"))),
     })
 }
@@ -231,17 +233,7 @@ fn float(json: &Json) -> Option<f64> {
 
 /// The number an integer value holds, whatever its width.
 pub(crate) fn integer(value: &Value) -> Option<i128> {
-    Some(match value {
-        Value::I8(n) => (*n).into(),
-        Value::I16(n) => (*n).into(),
-        Value::I32(n) => (*n).into(),
-        Value::I64(n) => (*n).into(),
-        Value::U8(n) => (*n).into(),
-        Value::U16(n) => (*n).into(),
-        Value::U32(n) => (*n).into(),
-        Value::U64(n) => (*n).into(),
-        _ => return None,
-    })
+    value.to_i64().map(i128::from).or_else(|| value.to_u64().map(i128::from))
 }
 
 /// A whole number, `None` for one `T` can't hold and for a fraction.

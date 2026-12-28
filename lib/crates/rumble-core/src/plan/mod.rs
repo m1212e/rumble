@@ -32,7 +32,7 @@ pub(crate) use self::compile::{Part, column_in};
 pub(crate) use self::flat::Select;
 use self::level::Level;
 use crate::abilities::Mask;
-use crate::loader::{ListArgs, Stretch};
+use crate::loader::{ListArgs, Page, Stretch};
 use crate::meta::RelationMeta;
 use crate::session::{Session, Transport};
 use crate::{Error, filter};
@@ -72,18 +72,15 @@ struct Layout {
 }
 
 struct Child {
+    /// Where the rows have the related ones, see [`Row::related`].
     key: String,
+
     relation: RelationMeta,
     layout: Layout,
 
     /// Paging done after the application filters ran, because they can drop
     /// rows the database already counted.
     page: Option<Page>,
-}
-
-struct Page {
-    offset: usize,
-    limit: usize,
 }
 
 impl Session {
@@ -160,11 +157,10 @@ impl Session {
     /// [`crate::batch`]).
     async fn one(&self, sql: String, params: Vec<TypedValue>) -> std::result::Result<String, Error> {
         if self.tx.is_some() {
-            return crate::batch::one(&mut *self.db().await?, &sql, params).await;
+            return crate::text_rows::one(&mut *self.db().await?, sql, params).await;
         }
 
-        let window =
-            (self.transport == Transport::Shared).then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
+        let window = (self.transport == Transport::Shared).then_some(crate::batch::SUBSCRIPTION_WINDOW);
 
         self.shared.batcher.read(&self.shared, sql, params, window).await
     }

@@ -7,6 +7,11 @@ pub fn escaped(name: &str) -> String {
     name.replace('"', "\"\"")
 }
 
+/// `name` between quotes, for SQL.
+pub fn quoted(name: &str) -> String {
+    format!("\"{}\"", escaped(name))
+}
+
 /// The name in the database behind one Toasty has.
 pub fn unescaped(name: &str) -> Cow<'_, str> {
     if name.contains('"') { name.replace("\"\"", "\"").into() } else { name.into() }

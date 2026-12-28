@@ -27,7 +27,10 @@ use crate::Error;
 pub type Forward = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) struct PubSub {
+    /// Hands changes to the subscriptions of this instance.
     local: broadcast::Sender<Arc<Change>>,
+
+    /// Sends changes to the other instances.
     forward: Option<Forward>,
 
     /// How many changes were announced.

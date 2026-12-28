@@ -5,7 +5,7 @@ use std::sync::Arc;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{self, Expr, Path, Query, Returning, Statement, Value};
 
-use super::{ListArgs, Row, key_chunks, key_filter, key_text};
+use super::{ListArgs, Page, Row, key_chunks, key_filter, key_text};
 use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
@@ -14,7 +14,6 @@ use crate::plan::{PlanError, Select};
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
 use crate::sql_bridge::marked;
-use crate::where_input;
 
 /// A row or its changes, from the host.
 type JsonRow = serde_json::Map<String, serde_json::Value>;
@@ -176,12 +175,24 @@ impl Session {
             return Err(Error::forbidden(format!("Not allowed to {} this `{}`", write.action, m.name)));
         }
 
-        let rows = self.read_by_keys(m.id, keys.clone(), None).await;
+        self.finish_write(write, ChangeKind::Insert, keys).await
+    }
+
+    /// Reads written rows for the caller and announces them.
+    async fn finish_write(
+        &self,
+        write: &Allowed,
+        kind: ChangeKind,
+        keys: Vec<Vec<Value>>,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        let model = write.model.id;
+        let rows = self.read_by_keys(model, keys.clone(), None).await;
         if let Ok(rows) = &rows {
             write.accept(rows)?;
         }
 
-        self.changed(m.id, ChangeKind::Insert, &keys);
+        // the rows did change, even when reading them again failed
+        self.changed(model, kind, &keys);
         rows
     }
 
@@ -347,14 +358,7 @@ impl Session {
             return Err(Error::forbidden(format!("Not allowed to {} this `{}` like that", write.action, m.name)));
         }
 
-        let rows = self.read_by_keys(m.id, keys.clone(), None).await;
-        if let Ok(rows) = &rows {
-            write.accept(rows)?;
-        }
-
-        // the rows did change, even when reading them again failed
-        self.changed(m.id, ChangeKind::Update, &keys);
-        rows
+        self.finish_write(write, ChangeKind::Update, keys).await
     }
 
     /// The rows a write goes to, as many as it may match. They stay as they
@@ -370,11 +374,9 @@ impl Session {
         let select = |args| Select { args, mask: None, lock: true };
         let targets = if self.shared.abilities.has_app_filter(m.id, action) {
             // the page counts the rows the filters keep
-            let (limit, offset) = (args.limit.take(), args.offset.take());
-            let size = |n: i64| usize::try_from(n.max(0)).unwrap_or(usize::MAX);
+            let page = Page::new(args.limit.take(), args.offset.take());
             let rows = self.select(m.id, select(args)).await?;
-            let kept = self.app_filter_unmasked(m.id, action, rows).await?.into_iter();
-            kept.skip(offset.map_or(0, size)).take(limit.map_or(usize::MAX, size)).collect()
+            page.of(self.app_filter_unmasked(m.id, action, rows).await?).collect()
         } else {
             self.select(m.id, select(args)).await?
         };
@@ -488,7 +490,7 @@ fn new_record(m: &ModelMeta, ability: &Resolved, defaults: Assignments, row: Ass
 
     for (index, value) in row {
         let c = m.column_at(index)?;
-        if !filter::is_always(&where_input::visible(ability, index)) {
+        if !filter::is_always(&ability.exposing(index)) {
             return Err(not_allowed_to_set(&c.name, m));
         }
 
@@ -516,7 +518,7 @@ fn grants_to_set(m: &ModelMeta, ability: &Resolved, set: &Assignments) -> Result
             )));
         }
 
-        let granted = where_input::visible(ability, *index);
+        let granted = ability.exposing(*index);
         if filter::is_never(&granted) {
             return Err(not_allowed_to_set(name, m));
         }

@@ -6,8 +6,9 @@
 mod address;
 mod name;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use regex_lite::Regex;
 use serde_json::{Value as Json, json};
 
 pub use address::{NormalizedAddress, parse_address_input};
@@ -26,6 +27,13 @@ fn shown(value: &Json) -> String {
     }
 }
 
+/// The pattern of the HTML standard for a valid e-mail address.
+static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+    let label = "[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+    let pattern = format!(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{{|}}~-]+@{label}(?:\.{label})*$");
+    Regex::new(&pattern).expect("a valid pattern")
+});
+
 /// Validates an email address as the HTML standard defines it and lowercases
 /// it, exactly as the `EmailAddress` scalar does.
 pub fn normalize_email_address(value: &Json) -> Result<String, Error> {
@@ -33,30 +41,11 @@ pub fn normalize_email_address(value: &Json) -> Result<String, Error> {
         return Err(Error::new(format!("Email address is not a string: {}", shown(value))));
     };
 
-    if !valid_email(s) {
+    if !EMAIL.is_match(s) {
         return Err(Error::new(format!("Invalid email address: {s}")));
     }
 
     Ok(s.to_lowercase())
-}
-
-/// The HTML living standard's valid e-mail address.
-fn valid_email(s: &str) -> bool {
-    let Some((local, domain)) = s.split_once('@') else { return false };
-    let local_ok =
-        !local.is_empty() && local.chars().all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
-
-    let label_ok = |l: &str| {
-        let b = l.as_bytes();
-
-        !b.is_empty()
-            && b.len() <= 63
-            && b[0].is_ascii_alphanumeric()
-            && b[b.len() - 1].is_ascii_alphanumeric()
-            && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
-    };
-
-    local_ok && domain.split('.').all(label_ok)
 }
 
 /// Validates a phone number with libphonenumber's rules (real per-country
@@ -180,7 +169,7 @@ mod tests {
     fn emails() {
         assert_eq!(normalize_email_address(&json!("Ada@Example.ORG")).unwrap(), "ada@example.org");
 
-        for bad in ["a@", "@b.c", "a b@c.d", "a@-b.c", "a@b..c"] {
+        for bad in ["a@", "@b.c", "a b@c.d", "a@-b.c", "a@b..c", "a@b.c\n", "a@b@c"] {
             assert!(normalize_email_address(&json!(bad)).is_err(), "{bad}");
         }
     }

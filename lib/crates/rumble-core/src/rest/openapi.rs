@@ -1,13 +1,15 @@
 //! The OpenAPI 3 description of the REST routes.
 
 use async_graphql::parser::types::OperationType;
-use async_graphql::registry::{MetaType, Registry};
+use async_graphql::registry::{MetaType, MetaTypeName, Registry};
 use serde_json::{Map, Value as Json, json};
 
 use super::RestConfig;
-use super::routes::{Keys, Route, View, named};
+use super::routes::Route;
 use super::schema::{named_schemas, output_schema, type_schema};
+use super::view::{Keys, View};
 use crate::Engine;
+use crate::types::TypedName;
 
 /// The tag of the webhook routes.
 const WEBHOOKS: &str = "Webhooks";
@@ -36,17 +38,14 @@ impl Engine {
         for r in self.api.routes.iter().filter(|r| r.kind != OperationType::Subscription) {
             let tag = entity(registry, &self.api.routes, r);
             let docs = route_docs(view, r, tag, &mut used);
-            // a query and a mutation of one name share a path
-            let item = paths.entry(format!("{base}{}", r.template())).or_insert_with(|| json!({}));
-            if let (Json::Object(item), Json::Object(docs)) = (item, docs) {
-                item.extend(docs);
-            }
+            add_path(&mut paths, format!("{base}{}", r.template()), docs);
         }
 
         let mut schemas = named_schemas(view, used);
         let webhooks = config.webhooks.is_some() && self.has_subscriptions();
         if webhooks {
-            webhook_docs(&self.api.routes, base, &mut paths, &mut schemas);
+            webhook_paths(base, &mut paths);
+            webhook_schemas(&self.api.routes, &mut schemas);
         }
 
         json!({
@@ -59,156 +58,183 @@ impl Engine {
     }
 }
 
+/// Adds the methods of a path, which may have others: a query and a mutation of
+/// one name share theirs, and a table may be called `webhook`.
+fn add_path(paths: &mut Map<String, Json>, path: String, methods: Json) {
+    match (paths.entry(path).or_insert_with(|| json!({})), methods) {
+        (Json::Object(known), Json::Object(methods)) => known.extend(methods),
+        (known, methods) => *known = methods,
+    }
+}
+
+/// The arguments of a route, where a request has them.
+#[derive(Default)]
+struct Arguments {
+    path: Vec<Json>,
+
+    /// Those of a `GET` besides the path.
+    query: Vec<Json>,
+
+    /// The same in the body of every other method; `None` without any.
+    body: Option<Json>,
+}
+
+impl Arguments {
+    fn of(view: View<'_>, r: &Route, used: &mut Vec<String>) -> Self {
+        let mut arguments = Self::default();
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for TypedName { name, ty, .. } in &r.args {
+            let schema = type_schema(view, ty, used);
+            if r.path_args.contains(name) {
+                arguments.path.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
+                continue;
+            }
+
+            let mut parameter = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
+            if is_json(view, ty) {
+                parameter["content"] = json!({ "application/json": { "schema": schema } });
+            } else {
+                parameter["schema"] = schema.clone();
+            }
+
+            arguments.query.push(parameter);
+            properties.insert(name.clone(), schema);
+            required.extend(ty.ends_with('!').then_some(name));
+        }
+
+        if !properties.is_empty() {
+            let schema = json!({ "type": "object", "properties": properties, "required": required });
+            arguments.body = Some(json!({
+                "required": !required.is_empty(),
+                "content": { "application/json": { "schema": schema } },
+            }));
+        }
+
+        arguments
+    }
+}
+
+/// Whether a query string has an argument of this type as JSON.
+fn is_json(view: View<'_>, ty: &str) -> bool {
+    let name = MetaTypeName::concrete_typename(ty);
+    MetaTypeName::create(ty).unwrap_non_null().is_list()
+        || matches!(view.registry.types.get(name), Some(MetaType::InputObject { .. }))
+        || view.scalars.get(name).is_some_and(|s| s["type"] == "object" || s["type"] == "array")
+}
+
 /// The OpenAPI path item of a route: the mutation's method, or QUERY with
 /// a body and GET with query parameters.
 fn route_docs(view: View<'_>, r: &Route, tag: String, used: &mut Vec<String>) -> Json {
-    let mut path_params = Vec::new();
-    let mut query_params = Vec::new();
-    let mut body = Map::new();
-    let mut required = Vec::new();
-    for (name, ty) in &r.args {
-        let schema = type_schema(view, ty, used);
-        if r.path_args.contains(name) {
-            path_params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
-            continue;
-        }
-
-        let complex = ty.starts_with('[')
-            || matches!(view.registry.types.get(named(ty)), Some(MetaType::InputObject { .. }))
-            || view.scalars.get(named(ty)).is_some_and(|s| s["type"] == "object" || s["type"] == "array");
-
-        let mut p = json!({ "name": name, "in": "query", "required": ty.ends_with('!') });
-        if complex {
-            p["content"] = json!({ "application/json": { "schema": schema.clone() } });
-        } else {
-            p["schema"] = schema.clone();
-        }
-
-        query_params.push(p);
-        body.insert(name.clone(), schema);
-
-        if ty.ends_with('!') {
-            required.push(Json::String(name.clone()));
-        }
-    }
-
+    let Arguments { path, query, body } = Arguments::of(view, r, used);
     let output = output_schema(view, &r.ty, view.top(), used);
-    let op = |id: String, parameters: Vec<Json>, with_body: bool| {
-        let mut op = json!({
+    let errors = json!({ "type": "object", "properties": {
+        "errors": { "type": "array", "items": { "type": "object" } } } });
+
+    let operation = |id: String, parameters: Vec<Json>, body: Option<Json>| {
+        let mut docs = json!({
             "operationId": id,
             "tags": [tag],
             "parameters": parameters,
             "responses": {
                 "200": { "description": "", "content": { "application/json": { "schema": output } } },
-                "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "object" } } } } } } }
+                "default": { "description": "GraphQL errors", "content": { "application/json": { "schema": errors } } }
             }
         });
 
-        if let Some(d) = &r.description {
-            op["description"] = Json::String(d.clone());
+        if let Some(description) = &r.description {
+            docs["description"] = json!(description);
         }
 
-        if with_body && !body.is_empty() {
-            op["requestBody"] = json!({
-                "required": !required.is_empty(),
-                "content": { "application/json": { "schema": { "type": "object", "properties": body, "required": required } } },
-            });
+        if let Some(body) = body {
+            docs["requestBody"] = body;
         }
 
-        op
+        docs
     };
 
-    let mut item = Map::new();
     if r.kind == OperationType::Mutation {
-        item.insert(r.method.to_ascii_lowercase(), op(r.name.clone(), path_params, true));
-    } else {
-        item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
-        path_params.extend(query_params);
-        item.insert("get".into(), op(format!("{}_get", r.field), path_params, false));
+        return json!({ (r.method.to_ascii_lowercase()): operation(r.name.clone(), path, body) });
     }
 
-    Json::Object(item)
+    let all = [path.clone(), query].concat();
+    json!({
+        "query": operation(r.field.clone(), path, body),
+        "get": operation(format!("{}_get", r.field), all, None),
+    })
 }
 
-fn webhook_docs(routes: &[Route], base: &str, paths: &mut Map<String, Json>, schemas: &mut Map<String, Json>) {
-    let subscriptions: Vec<&str> =
-        routes.iter().filter(|r| r.kind == OperationType::Subscription).map(|r| r.field.as_str()).collect();
-
+/// The routes that start, restart and stop a webhook.
+fn webhook_paths(base: &str, paths: &mut Map<String, Json>) {
     let id = json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } });
-    let answer = json!({ "200": { "description": "The subscription", "content": { "application/json": {
-        "schema": { "$ref": "#/components/schemas/WebhookDetailResponse" } } } } });
+    let schema =
+        |name: &str| json!({ "application/json": { "schema": { "$ref": format!("#/components/schemas/{name}") } } });
 
-    // a table called `webhooks` may have them, too
-    let mut add = |path: String, methods: Json| match (paths.entry(path).or_insert_with(|| json!({})), methods) {
-        (Json::Object(known), Json::Object(methods)) => known.extend(methods),
-        (known, methods) => *known = methods,
-    };
-
-    add(
-        format!("{base}/webhook"),
-        json!({ "post": {
+    let answer = json!({ "200": { "description": "The subscription", "content": schema("WebhookDetailResponse") } });
+    let create = json!({ "post": {
         "operationId": "webhook_create",
         "tags": [WEBHOOKS],
         "description": "Starts a subscription; every event is POSTed to `url` as a GraphQL result.",
-        "requestBody": { "required": true, "content": { "application/json": {
-            "schema": { "$ref": "#/components/schemas/WebhookCreateBody" } } } },
+        "requestBody": { "required": true, "content": schema("WebhookCreateBody") },
         "responses": answer,
-    } }),
-    );
+    } });
 
-    add(
-        format!("{base}/webhook/{{id}}"),
-        json!({
-            "post": {
-                "operationId": "webhook_update",
-                "tags": [WEBHOOKS],
-                "description": "Restarts a subscription with new variables.",
-                "parameters": [id],
-                "requestBody": { "required": true, "content": { "application/json": {
-                    "schema": { "$ref": "#/components/schemas/WebhookUpdateBody" } } } },
-                "responses": answer,
-            },
-            "delete": {
-                "operationId": "webhook_delete",
-                "tags": [WEBHOOKS],
-                "description": "Stops a subscription.",
-                "parameters": [id],
-                "responses": answer,
-            },
-        }),
-    );
+    let change = json!({
+        "post": {
+            "operationId": "webhook_update",
+            "tags": [WEBHOOKS],
+            "description": "Restarts a subscription with new variables.",
+            "parameters": [id],
+            "requestBody": { "required": true, "content": schema("WebhookUpdateBody") },
+            "responses": answer,
+        },
+        "delete": {
+            "operationId": "webhook_delete",
+            "tags": [WEBHOOKS],
+            "description": "Stops a subscription.",
+            "parameters": [id],
+            "responses": answer,
+        },
+    });
+
+    add_path(paths, format!("{base}/webhook"), create);
+    add_path(paths, format!("{base}/webhook/{{id}}"), change);
+}
+
+/// The bodies of these routes.
+fn webhook_schemas(routes: &[Route], schemas: &mut Map<String, Json>) {
+    let subscriptions: Vec<&str> =
+        routes.iter().filter(|r| r.kind == OperationType::Subscription).map(|r| r.field.as_str()).collect();
 
     let variables = json!({ "type": "object", "description": "The subscription's arguments." });
-    schemas.insert(
-        "WebhookCreateBody".into(),
-        json!({
-            "type": "object",
-            "required": ["subscription", "url"],
-            "properties": {
-                "subscription": { "type": "string", "enum": subscriptions, "description": "The subscription field." },
-                "variables": variables,
-                "url": { "type": "string", "format": "uri", "description": "Where events are POSTed." },
-            },
-        }),
-    );
+    let create = json!({
+        "type": "object",
+        "required": ["subscription", "url"],
+        "properties": {
+            "subscription": { "type": "string", "enum": subscriptions, "description": "The subscription field." },
+            "variables": variables,
+            "url": { "type": "string", "format": "uri", "description": "Where events are POSTed." },
+        },
+    });
 
+    let detail = json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "Use it to update or stop the subscription." } },
+    });
+
+    schemas.insert("WebhookCreateBody".into(), create);
     schemas.insert("WebhookUpdateBody".into(), json!({ "type": "object", "properties": { "variables": variables } }));
-
-    schemas.insert(
-        "WebhookDetailResponse".into(),
-        json!({
-            "type": "object",
-            "properties": { "id": { "type": "string", "description": "Use it to update or stop the subscription." } },
-        }),
-    );
+    schemas.insert("WebhookDetailResponse".into(), detail);
 }
 
 /// The entity a route serves, to group the docs by: the object type it
 /// returns, or for scalar results (counts, custom fields) the type of a
 /// query its name starts with (`postsCount` -> `Post`).
 fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
-    let object =
-        |ty: &str| matches!(registry.types.get(named(ty)), Some(MetaType::Object { .. })).then(|| named(ty).to_owned());
+    let object = |ty: &str| {
+        matches!(registry.types.get(MetaTypeName::concrete_typename(ty)), Some(MetaType::Object { .. }))
+            .then(|| MetaTypeName::concrete_typename(ty).to_owned())
+    };
 
     if let Some(name) = object(&route.ty) {
         return name;

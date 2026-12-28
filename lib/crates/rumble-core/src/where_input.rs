@@ -9,7 +9,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Path, Value};
 
 use crate::Error;
-use crate::abilities::{ColumnAccess, Resolved};
+use crate::abilities::Resolved;
 use crate::filter::{self, Op};
 use crate::loader::key_filter;
 use crate::meta::{ColumnMeta, EmbeddedMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
@@ -59,45 +59,29 @@ impl Guard {
     pub fn visible(&self, model: ModelId, index: usize) -> Expr {
         match self.ability(model) {
             None => filter::never(),
-            Some(a) => visible(a, index),
+            Some(a) => a.exposing(index),
         }
     }
 
     fn visible_all(&self, model: ModelId, fields: &[usize]) -> Expr {
-        self.ability(model).map(|a| visible_all(a, fields)).unwrap_or_else(filter::never)
+        self.ability(model).map(|a| a.exposing_all(fields)).unwrap_or_else(filter::never)
     }
-}
-
-/// Rows exposing column `index` under a resolved ability.
-pub fn visible(ability: &Resolved, index: usize) -> Expr {
-    match &ability.columns {
-        ColumnAccess::All => filter::always(),
-        ColumnAccess::Masked(mask) => {
-            if mask.guaranteed[index] {
-                return filter::always();
-            }
-
-            filter::or(mask.groups.iter().filter(|(_, cols)| cols.contains(&index)).map(|(f, _)| f.clone()).collect())
-        }
-    }
-}
-
-/// Rows exposing all of `fields`. Related rows only belong to a row if they
-/// expose the columns the relation joins on.
-pub(crate) fn visible_all(ability: &Resolved, fields: &[usize]) -> Expr {
-    filter::and(fields.iter().map(|f| visible(ability, *f)).collect())
 }
 
 /// The models a where input reaches, so their abilities can be resolved first.
 pub fn models_used(meta: &Meta, model: ModelId, input: &Gql, out: &mut HashSet<ModelId>) {
     out.insert(model);
+    related_models(meta, model, input, out);
+}
 
+/// The models whose rows a `where` on `model` asks about.
+pub(crate) fn related_models(meta: &Meta, model: ModelId, input: &Gql, out: &mut HashSet<ModelId>) {
     let Gql::Object(fields) = input else { return };
     let m = meta.model(model);
     for (key, value) in fields {
         match key.as_str() {
-            "AND" | "OR" => items(value).iter().for_each(|i| models_used(meta, model, i, out)),
-            "NOT" => models_used(meta, model, value, out),
+            "AND" | "OR" => items(value).iter().for_each(|i| related_models(meta, model, i, out)),
+            "NOT" => related_models(meta, model, value, out),
             k => {
                 if let Some(r) = m.relation(k) {
                     models_used(meta, r.target, value, out);
@@ -314,56 +298,68 @@ fn field_filter(
         return embedded_filter(meta, path, nullable, &meta.embedded[i], value);
     }
 
-    let one = |v: &Gql| operand(meta, c, v);
     if !matches!(value, Gql::Object(_) | Gql::Null) {
-        return Ok(Some(filter::compare(path.clone(), Op::Eq, one(value)?)));
+        return operator(meta, path, c, "eq", value).map(Some);
     }
 
-    let nested = |v: &Gql| field_filter(meta, path, outer, c, v);
-    let each = |list: &Gql| items(list).iter().map(nested).collect::<Result<Vec<_>, Error>>();
     let mut operands = Vec::new();
-    for (op, arg) in object(value, &c.name)? {
-        let p = || path.clone();
-        operands.push(Some(match op.as_str() {
-            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => filter::compare(p(), Op::parse(op.as_str())?, one(arg)?),
-            "in" if c.list => {
-                filter::or(list_operand(meta, c, arg)?.into_iter().map(|v| same_elements(p(), v)).collect())
-            }
-            "notIn" if c.list => filter::and(
-                list_operand(meta, c, arg)?.into_iter().map(|v| filter::not(same_elements(p(), v))).collect(),
-            ),
-            "in" => filter::in_list(p(), list_operand(meta, c, arg)?),
-            "notIn" => filter::not_in_list(p(), list_operand(meta, c, arg)?),
-            // array columns
-            "arrayContains" => Expr::array_is_superset(p().into_stmt(), one(arg)?),
-            "arrayContained" => Expr::array_is_superset(one(arg)?, p().into_stmt()),
-            "arrayOverlaps" => Expr::array_intersects(p().into_stmt(), one(arg)?),
-            "like" => filter::like(p(), pattern(arg)?),
-            "ilike" => filter::ilike(p(), pattern(arg)?),
-            "notLike" => filter::not(filter::like(p(), pattern(arg)?)),
-            "notIlike" => filter::not(filter::ilike(p(), pattern(arg)?)),
-            "isNull" => match arg {
-                Gql::Boolean(false) => filter::is_not_null(p()),
-                _ => filter::is_null(p()),
-            },
-            "isNotNull" => match arg {
-                Gql::Boolean(false) => filter::is_null(p()),
-                _ => filter::is_not_null(p()),
-            },
-            "AND" | "OR" | "NOT" => {
-                operands.push(match op.as_str() {
-                    "AND" => join(each(arg)?, filter::and),
-                    "OR" => join(each(arg)?, filter::or),
-                    _ => nested(arg)?.map(filter::not),
-                });
-
-                continue;
-            }
-            other => return Err(Error::new(format!("unknown filter operator `{other}`"))),
-        }));
+    for (key, value) in object(value, &c.name)? {
+        operands.push(match logic(key, value, |value| field_filter(meta, path, outer, c, value)) {
+            Some(condition) => condition?,
+            None => Some(operator(meta, path, c, key, value)?),
+        });
     }
 
     Ok(join(operands, filter::and))
+}
+
+/// The condition of `AND`, `OR` or `NOT`, whose operands `nested` reads; `None`
+/// for any other key.
+fn logic(
+    key: &str,
+    value: &Gql,
+    nested: impl Fn(&Gql) -> Result<Option<Expr>, Error>,
+) -> Option<Result<Option<Expr>, Error>> {
+    let each = || items(value).iter().map(&nested).collect::<Result<Vec<_>, Error>>();
+    Some(match key {
+        "AND" => each().map(|operands| join(operands, filter::and)),
+        "OR" => each().map(|operands| join(operands, filter::or)),
+        "NOT" => nested(value).map(|operand| operand.map(filter::not)),
+        _ => return None,
+    })
+}
+
+/// The condition of one operator, such as `gt`, on the column at `path`.
+fn operator(meta: &Meta, path: &Path, c: &ColumnMeta, name: &str, arg: &Gql) -> Result<Expr, Error> {
+    let p = || path.clone();
+    let one = || operand(meta, c, arg);
+    let list = || list_operand(meta, c, arg);
+    let compare = |op| Ok::<_, Error>(filter::compare(p(), op, one()?));
+    let null = |wanted| if wanted { filter::is_null(p()) } else { filter::is_not_null(p()) };
+
+    Ok(match name {
+        "eq" => compare(Op::Eq)?,
+        "ne" => compare(Op::Ne)?,
+        "gt" => compare(Op::Gt)?,
+        "gte" => compare(Op::Ge)?,
+        "lt" => compare(Op::Lt)?,
+        "lte" => compare(Op::Le)?,
+        "in" if c.list => filter::or(list()?.into_iter().map(|v| same_elements(p(), v)).collect()),
+        "notIn" if c.list => filter::and(list()?.into_iter().map(|v| filter::not(same_elements(p(), v))).collect()),
+        "in" => filter::in_list(p(), list()?),
+        "notIn" => filter::not_in_list(p(), list()?),
+        // array columns
+        "arrayContains" => Expr::array_is_superset(p().into_stmt(), one()?),
+        "arrayContained" => Expr::array_is_superset(one()?, p().into_stmt()),
+        "arrayOverlaps" => Expr::array_intersects(p().into_stmt(), one()?),
+        "like" => filter::like(p(), pattern(arg)?),
+        "ilike" => filter::ilike(p(), pattern(arg)?),
+        "notLike" => filter::not(filter::like(p(), pattern(arg)?)),
+        "notIlike" => filter::not(filter::ilike(p(), pattern(arg)?)),
+        "isNull" => null(!matches!(arg, Gql::Boolean(false))),
+        "isNotNull" => null(matches!(arg, Gql::Boolean(false))),
+        other => return Err(Error::new(format!("unknown filter operator `{other}`"))),
+    })
 }
 
 /// Conditions on the fields of an embedded struct, or on the variant of an
@@ -375,16 +371,16 @@ fn embedded_filter(
     embedded: &EmbeddedMeta,
     value: &Gql,
 ) -> Result<Option<Expr>, Error> {
-    let nested = |v: &Gql| embedded_filter(meta, path, nullable, embedded, v);
-    let each = |list: &Gql| items(list).iter().map(nested).collect::<Result<Vec<_>, Error>>();
     let is_null = || nullable.map_or_else(filter::never, |path| filter::is_null(path.clone()));
 
     let mut operands = Vec::new();
     for (key, value) in object(value, &embedded.name)? {
+        if let Some(condition) = logic(key, value, |value| embedded_filter(meta, path, nullable, embedded, value)) {
+            operands.push(condition?);
+            continue;
+        }
+
         operands.push(match (key.as_str(), value) {
-            ("AND", _) => join(each(value)?, filter::and),
-            ("OR", _) => join(each(value)?, filter::or),
-            ("NOT", _) => nested(value)?.map(filter::not),
             ("isNull", Gql::Boolean(false)) | ("isNotNull", Gql::Boolean(true)) => Some(filter::not(is_null())),
             ("isNull" | "isNotNull", _) => Some(is_null()),
             (name, _) => {

@@ -1,7 +1,9 @@
 //! GraphQL over WebSocket with the `graphql-transport-ws` protocol (the one
 //! of the `graphql-ws` client), independent of any server framework and
 //! runtime: hosts feed the text messages they receive into
-//! [`Engine::websocket`] and send out what it yields.
+//! [`Engine::websocket`] and send out what it yields. async-graphql's own
+//! `WebSocket` reads the system clock, which panics in wasm, and has no timeout
+//! for the init message and no limit of operations.
 
 use std::collections::HashMap;
 use std::pin::pin;
@@ -110,12 +112,16 @@ enum Event {
 struct Connection<I, F> {
     engine: Engine,
     incoming: I,
+
+    /// The host's function that makes a context of the init payload.
     context: Arc<F>,
 
     /// The `connection_init` payload, once the client sent it.
     params: Option<Json>,
 
+    /// The context of the caller, once `context` let them in.
     ctx: Option<Ctx>,
+
     operations: SelectAll<BoxStream<'static, Event>>,
 
     /// The running operations by the client's ids.
