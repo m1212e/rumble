@@ -375,8 +375,7 @@ test("columns a write leaves out are filled as Drizzle fills them", async () => 
   }
 });
 
-// Today whole number columns cut the fraction off and take the others as null.
-test.failing("numbers that are not whole are refused for whole number columns", async () => {
+test("numbers that are not whole are refused for whole number columns", async () => {
   const stored = [];
   for (const column of ["small", "int", "bigNumber"]) {
     for (const value of [19.99, -0.5, NaN, Infinity]) {
@@ -388,13 +387,11 @@ test.failing("numbers that are not whole are refused for whole number columns", 
   expect(stored.filter(({ text }) => text !== "refused")).toEqual([]);
 });
 
-// Today it is stored as Infinity.
-test.failing("a number too large for a `real` column is refused", async () => {
+test("a number too large for a `real` column is refused", async () => {
   expect(await WRITERS.insert!.guarded("real", 1e39)).toBe("refused");
 });
 
-// Today the database refuses arrays with null, and [null] is stored as null.
-test.failing("arrays with null are written as they were read", async () => {
+test("arrays with null are written as they were read", async () => {
   await db.execute(
     sql`insert into samples (id, texts, ints) values (-1, '{a,NULL}', '{NULL}')`,
   );
@@ -414,8 +411,7 @@ test.failing("arrays with null are written as they were read", async () => {
   });
 });
 
-// Today the row can't be written back, so the refused update stays.
-test.failing("a refused update of a row with null in an array is undone", async () => {
+test("a refused update of a row with null in an array is undone", async () => {
   const r: any = await rumble({ db: withoutTransactions(db) });
   r.abilities.samples.allow("read");
   r.abilities.samples.allow("update").when({ where: { flag: true } });
@@ -443,9 +439,8 @@ test.failing("a refused update of a row with null in an array is undone", async 
   expect(rows).toEqual([{ flag: true, texts: ["a", null] }]);
 });
 
-// Today it stops the engine, and each later request of the process fails.
-test.failing("an update with nothing to set leaves the engine running", async () => {
+test("an update with nothing to set leaves the engine running", async () => {
   expect(await isolated("nothingToSet")).toEqual({
-    value: { data: { jobs: [{ id: 1, note: "old" }] } },
+    value: { data: { jobs: [{ id: "1", note: "old" }] } },
   });
 });

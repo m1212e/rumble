@@ -2,10 +2,13 @@
 
 mod codecs;
 mod fields;
+mod held;
+mod results;
 mod scalars;
 mod subscriptions;
 
 use std::cell::{OnceCell, RefCell, RefMut};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,8 +29,9 @@ use crate::engine::Engine;
 use crate::errors::{err, js_error, rumble_err, setup_error};
 use crate::filters::{self, Filter};
 use crate::js::{self, Js};
-use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions};
+use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions, known};
 use crate::{abilities, config, runtime, tracing_js, where_object};
+use results::Results;
 pub(crate) use scalars::Scalars;
 
 /// Everything the app configures before the first request: tables, abilities,
@@ -44,6 +48,9 @@ pub(crate) struct Shared {
     pub(crate) tables: Tables,
     fields: Rc<filters::FieldCache>,
     scalars: Scalars,
+
+    /// Known once the engine is built.
+    results: OnceCell<Results>,
 }
 
 impl Shared {
@@ -149,7 +156,11 @@ pub fn create_setup(
         let options = options.apply(data, &mut builder);
         let columns = Rc::new(Columns::new(builder.meta(), &catalog, columns));
         let tables = Tables { builder: Rc::new(RefCell::new(Some(builder))), built: Rc::default(), columns };
-        Ok(Setup { shared: Rc::new(Shared { tables, fields: Rc::default(), scalars }), options }.into())
+        Ok(Setup {
+            shared: Rc::new(Shared { tables, fields: Rc::default(), scalars, results: OnceCell::new() }),
+            options,
+        }
+        .into())
     })
 }
 
@@ -200,15 +211,16 @@ impl Setup {
     #[wasm_bindgen(js_name = inputType)]
     pub fn input_type(&self, name: String, config: &JsValue) -> Result<String, JsValue> {
         let mut b = self.open(|| format!("inputType(\"{name}\")"))?;
+        known::check_names(config, &format!("inputType(\"{name}\")"), &["fields", "description", "validate"])?;
         let place = format!("input type \"{name}\"");
         let input = InputType {
             name: name.clone(),
             description: js::text(config, "description")?,
             fields: config::typed_names(&js::get(config, "fields")?, &format!("{place} field"), &self.shared.scalars)?,
-            validate: config::optional_function(config, "validate", &place)?.map(codecs::codec),
+            validate: config::optional_function(config, "validate", &place)?.map(codecs::holding),
         };
 
-        b.schema.types.inputs.insert(name.clone(), input);
+        define(&mut b.schema.types.inputs, &name, input)?;
         Ok(name)
     }
 
@@ -216,6 +228,7 @@ impl Setup {
     #[wasm_bindgen(js_name = objectType)]
     pub fn object_type(&self, name: String, config: &JsValue) -> Result<String, JsValue> {
         let mut b = self.open(|| format!("objectType(\"{name}\")"))?;
+        known::check_names(config, &format!("objectType(\"{name}\")"), &["fields", "description"])?;
         let object = ObjectType {
             name: name.clone(),
             description: js::text(config, "description")?,
@@ -226,7 +239,7 @@ impl Setup {
             )?,
         };
 
-        b.schema.types.objects.insert(name.clone(), object);
+        define(&mut b.schema.types.objects, &name, object)?;
         Ok(name)
     }
 
@@ -234,13 +247,14 @@ impl Setup {
     #[wasm_bindgen(js_name = enumType)]
     pub fn enum_type(&self, name: String, config: &JsValue) -> Result<String, JsValue> {
         let mut b = self.open(|| format!("enumType(\"{name}\")"))?;
+        known::check_names(config, &format!("enumType(\"{name}\")"), &["values", "description"])?;
         let e = EnumType {
             name: name.clone(),
             description: js::text(config, "description")?,
             values: config::strings(config, "values", &format!("enum \"{name}\""))?,
         };
 
-        b.schema.types.enums.insert(name.clone(), e);
+        define(&mut b.schema.types.enums, &name, e)?;
         Ok(name)
     }
 
@@ -256,14 +270,16 @@ impl Setup {
 
         let fields = options.fields.iter().flat_map(|fields| js::entries(fields));
         let fields = fields
-            .map(|(name, field)| fields::custom_field(&b, &self.shared, name, &field))
+            .map(|(name, field)| fields::custom_field(&b, &self.shared, name, &field, false))
             .collect::<Result<Vec<_>, _>>()?;
 
         let search =
             search_columns(options.search.as_deref(), &format!("the `search` of table \"{}\"", options.table))?;
 
         let object = ObjectConfig { search, fields, ..ObjectConfig::new(id, name.clone()) };
-        replace(&mut b.schema.objects, object, |a, b| a.model == b.model);
+        add(&mut b.schema.objects, object, &format!("implementObject({{ table: \"{}\" }})", options.table), |a, b| {
+            a.model == b.model
+        })?;
         Ok(name)
     }
 
@@ -277,8 +293,9 @@ impl Setup {
         let QueryOptions { list_name, single_name, list_action, read_action, .. } = options;
 
         let query = QueryConfig { model, list_name, single_name, list_action, read_action };
-        replace(&mut b.schema.queries, query, |a, b| a.model == b.model);
-        Ok(())
+        add(&mut b.schema.queries, query, &format!("implementQuery({{ table: \"{}\" }})", options.table), |a, b| {
+            a.model == b.model
+        })
     }
 
     /// The count query of a table.
@@ -292,16 +309,17 @@ impl Setup {
         let is_allowed = is_allowed.map(count_guard);
 
         let count = CountConfig { model, name, is_allowed, list_action };
-        replace(&mut b.schema.counts, count, |a, b| a.model == b.model && a.name == b.name);
-        Ok(())
+        add(&mut b.schema.counts, count, &format!("implementCount({{ table: \"{}\" }})", options.table), |a, b| {
+            a.model == b.model && a.name == b.name
+        })
     }
 
     #[wasm_bindgen(js_name = queryField)]
     pub fn query_field(&self, name: String, config: &JsValue) -> Result<(), JsValue> {
         let mut b = self.open(|| format!("queryField(\"{name}\")"))?;
-        let field = fields::custom_field(&b, &self.shared, name, config)?;
-        replace(&mut b.schema.query_fields, field, |a, b| a.name == b.name);
-        Ok(())
+        let field = fields::custom_field(&b, &self.shared, name, config, false)?;
+        let call = format!("queryField(\"{}\")", field.name);
+        add(&mut b.schema.query_fields, field, &call, |a, b| a.name == b.name)
     }
 
     /// A subscription field: `config.subscribe(args, ctx, session, signal)`
@@ -310,16 +328,16 @@ impl Setup {
     pub fn subscription_field(&self, name: String, config: &JsValue) -> Result<(), JsValue> {
         let mut b = self.open(|| format!("subscriptionField(\"{name}\")"))?;
         let field = subscriptions::subscription_field(&b, &self.shared, name, config)?;
-        replace(&mut b.schema.subscription_fields, field, |a, b| a.name == b.name);
-        Ok(())
+        let call = format!("subscriptionField(\"{}\")", field.name);
+        add(&mut b.schema.subscription_fields, field, &call, |a, b| a.name == b.name)
     }
 
     #[wasm_bindgen(js_name = mutationField)]
     pub fn mutation_field(&self, name: String, config: &JsValue) -> Result<(), JsValue> {
         let mut b = self.open(|| format!("mutationField(\"{name}\")"))?;
-        let field = fields::custom_field(&b, &self.shared, name, config)?;
-        replace(&mut b.schema.mutation_fields, field, |a, b| a.name == b.name);
-        Ok(())
+        let field = fields::custom_field(&b, &self.shared, name, config, true)?;
+        let call = format!("mutationField(\"{}\")", field.name);
+        add(&mut b.schema.mutation_fields, field, &call, |a, b| a.name == b.name)
     }
 
     pub fn build(&self) -> Result<Engine, JsValue> {
@@ -327,7 +345,8 @@ impl Setup {
             self.shared.tables.builder.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
         let _ = self.shared.tables.built.set(builder.meta().clone());
 
-        builder.schema.types.scalars.extend(self.shared.scalars.types());
+        builder.schema.types.scalars.extend(self.shared.scalars.types_of_fields());
+        let _ = self.shared.results.set(Results::new(&builder.schema.types, self.shared.scalars.clone()));
 
         // the pubsub runs as tasks of the runtime
         let rumble = runtime::enter(|| builder.finish()).map_err(err)?;
@@ -371,13 +390,28 @@ impl Setup {
 
 /// Reads the options of `r.<call>(options)`.
 fn table_options<T: DeserializeOwned>(call: &str, options: JsValue) -> Result<T, JsValue> {
+    known::check::<T>(&options, call, &[])?;
     serde_wasm_bindgen::from_value(options).map_err(|e| setup_error(format!("{call}: {e}")))
 }
 
-/// Adds `item`, instead of the one that is the `same`.
-fn replace<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T, &T) -> bool) {
-    list.retain(|old| !same(old, &item));
+/// Adds the `item` that `call` makes, unless there is one that is the `same`:
+/// that may restrict more, and must not go unnoticed.
+fn add<T>(list: &mut Vec<T>, item: T, call: &str, same: impl Fn(&T, &T) -> bool) -> Result<(), JsValue> {
+    if list.iter().any(|old| same(old, &item)) {
+        return Err(setup_error(format!("{call} was called twice, put both together")));
+    }
+
     list.push(item);
+    Ok(())
+}
+
+fn define<T>(types: &mut HashMap<String, T>, name: &str, ty: T) -> Result<(), JsValue> {
+    if types.contains_key(name) {
+        return Err(setup_error(format!("two types are called \"{name}\", rename one of them")));
+    }
+
+    types.insert(name.into(), ty);
+    Ok(())
 }
 
 /// The columns fuzzy search looks at: `false`, `{ columns }` or nothing.
@@ -387,6 +421,7 @@ fn search_columns(search: Option<&JsValue>, place: &str) -> Result<SearchColumns
         return Ok(SearchColumns::Off);
     }
 
+    known::check_names(search, place, &["columns"])?;
     if js::get(search, "columns")?.is_undefined() {
         return Ok(SearchColumns::Text);
     }

@@ -7,6 +7,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::errors::setup_error;
 use crate::js::{entries, get, json_text, text};
+use crate::options::known::check_names;
 use crate::setup::Scalars;
 
 /// The GraphQL type of a type definition, `"Int"`, `["Int"]`, a scalar of the
@@ -45,6 +46,10 @@ pub(crate) fn typed_names(defs: &JsValue, place: &str, scalars: &Scalars) -> Res
     entries(defs)
         .into_iter()
         .map(|(name, def)| {
+            if def.is_object() && !Array::is_array(&def) && scalars.read(&def)?.is_none() {
+                check_names(&def, &format!("{place} \"{name}\""), &["type", "nullable", "description"])?;
+            }
+
             let ty = graphql_type(&def, &format!("{place} \"{name}\""), scalars)?;
             Ok(TypedName { description: text(&def, "description")?, name, ty })
         })

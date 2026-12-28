@@ -18,6 +18,7 @@ use crate::catalog::Catalog;
 use crate::convert::{js_to_json, js_to_text};
 use crate::driver::pg_text::{iso_day, postgres_time};
 use crate::errors::{err, rumble_err, setup_error};
+use crate::host;
 use crate::js::{self, Js};
 
 /// What the engine needs to know about a column besides the catalog.
@@ -415,6 +416,11 @@ impl Column {
         buffer(Uint8Array::new(&data))
     }
 
+    fn refused(&self, value: &JsValue) -> JsValue {
+        let value = host::js_text(value).unwrap_or_default();
+        err(format!("rumble: `{}` can't hold {value}", self.meta.name))
+    }
+
     fn is_float(&self) -> bool {
         matches!(self.meta.item_type(), Type::F32 | Type::F64)
     }
@@ -452,10 +458,22 @@ impl Column {
             return Ok(Value::String(format!("\\x{hex}")));
         }
 
-        match (value.as_f64(), ty) {
-            (Some(n), Type::F64) => return Ok(Value::F64(n)),
-            (Some(n), Type::F32) => return Ok(Value::F32(n as f32)),
-            _ => {}
+        if let Some(n) = value.as_f64() {
+            match ty {
+                Type::F64 => return Ok(Value::F64(n)),
+                Type::F32 if n.is_finite() && (n as f32).is_infinite() => return Err(self.refused(value)),
+                Type::F32 => return Ok(Value::F32(n as f32)),
+                // `numeric` holds them, too
+                Type::String if !n.is_finite() => return Ok(Value::String(host::js_text(value)?)),
+                // JSON would make them null
+                _ if !n.is_finite() => return Err(self.refused(value)),
+                _ => {}
+            }
+        }
+
+        // as would an invalid date
+        if value.dyn_ref::<Date>().is_some_and(|date| date.get_time().is_nan()) {
+            return Err(self.refused(value));
         }
 
         // only JSON columns hold JSON, though others are read as such

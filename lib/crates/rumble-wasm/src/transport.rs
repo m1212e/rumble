@@ -1,6 +1,7 @@
 //! How requests reach the engine: in process, over HTTP (GraphQL, REST, MCP and
 //! server-sent events) and over WebSockets.
 
+mod ahead;
 mod http;
 mod subscription;
 mod websocket;

@@ -3,13 +3,17 @@
 //! plain data is in [`data`].
 
 mod data;
+pub(crate) mod known;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Reflect, Uint8Array};
-use rumble_core::{AiDetect, Builder, ErrorReport, McpCallHook, Termination, WebhookConfig, ui, webhook};
+use rumble_core::{
+    AiDetect, Builder, Cors, ErrorReport, McpCallHook, McpConfig, RestConfig, Search, Termination, WebhookConfig, ui,
+    webhook,
+};
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
 use wasm_bindgen::prelude::*;
@@ -261,6 +265,7 @@ impl JsOptions {
 /// The options that are data. Read as JSON, which leaves out nested fields
 /// that are `undefined` (they mean the default) or functions.
 pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
+    check_options(options)?;
     let mut data = serde_json::to_value(Options::default()).map_err(err)?;
 
     for (name, value) in data.as_object_mut().into_iter().flatten() {
@@ -268,6 +273,24 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
     }
 
     serde_json::from_value(data).map_err(err)
+}
+
+/// Refuses options rumble doesn't know, at every level.
+fn check_options(options: &JsValue) -> Result<(), JsValue> {
+    let from_ts = known::fields_of::<Options>().iter().copied().chain(["db", "context", "actions"]);
+    known::check::<JsOptions>(options, "rumble()", &from_ts.collect::<Vec<_>>())?;
+
+    let rest = js::get(options, "rest")?;
+    let of = |name: &str| js::get(options, name);
+    known::check::<RestConfig>(&rest, "`rest`", &["webhooks"])?;
+    known::check::<WebhookOptions>(&js::get(&rest, "webhooks")?, "`rest.webhooks`", &[])?;
+    known::check::<Search>(&of("search")?, "`search`", &[])?;
+    known::check::<Limits>(&of("limits")?, "`limits`", &[])?;
+    known::check::<Cors>(&of("cors")?, "`cors`", &[])?;
+    known::check::<McpConfig>(&of("mcp")?, "`mcp`", &[])?;
+    known::check::<ChangeFeed>(&of("changeFeed")?, "`changeFeed`", &[])?;
+    known::check::<OtelOptions>(&of("otel")?, "`otel`", &[])?;
+    known::check::<LoggerOptions>(&of("logger")?, "`logger`", &[])
 }
 
 impl WebhookOptions {

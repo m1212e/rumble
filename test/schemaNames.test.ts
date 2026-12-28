@@ -15,11 +15,12 @@ const id = () => pg.integer().primaryKey();
 
 /**
  * The error of building an API over `tables`, which needs no database rows.
- * `more` adds to the API.
+ * `more` adds to the API, `objects` to the object types of the tables.
  */
 async function refusal(
   tables: Record<string, any>,
   more: (r: any) => void = () => {},
+  objects: Record<string, any> = {},
 ) {
   const db = await makeDBForTest(
     "select 1",
@@ -28,7 +29,7 @@ async function refusal(
 
   const r: any = await rumble({ db });
   for (const table of Object.keys(tables)) {
-    r.implementObject({ table });
+    r.implementObject({ table, ...objects[table] });
     r.implementQuery({ table });
   }
 
@@ -69,9 +70,7 @@ describe("two types of one name", () => {
     const tables = { users, days: pg.pgTable("days", { id: id(), m: mood() }) };
 
     expect(
-      await refusal(tables, (r) =>
-        r.implementObject({ table: "days", refName: "User" }),
-      ),
+      await refusal(tables, undefined, { days: { refName: "User" } }),
     ).toContain("the type of `users` and the type of `days`");
 
     for (const add of [
@@ -125,14 +124,13 @@ describe("two fields of one name", () => {
 
   test("a field of the app takes the place of a column", async () => {
     expect(
-      await refusal({ users }, (r) =>
-        r.implementObject({
-          table: "users",
+      await refusal({ users }, undefined, {
+        users: {
           fields: ({ field }: any) => ({
             name: field({ type: "Int", resolve: () => 1 }),
           }),
-        }),
-      ),
+        },
+      }),
     ).toBeUndefined();
   });
 

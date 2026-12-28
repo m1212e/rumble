@@ -10,13 +10,15 @@ use rumble_core::{Builder, Error, ResolveParams, SubscriptionDef};
 use send_wrapper::SendWrapper;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::AbortController;
 
-use super::Shared;
-use super::fields::{Signature, read_result, returned_rows, signature};
+use super::fields::{Returned, Signature, signature};
+use super::{Shared, held};
 use crate::call::{ctx_js, promised};
-use crate::convert::to_js;
 use crate::errors::{err, js_error};
+use crate::options::known::check_names;
+use crate::scope::Scope;
 use crate::tools::Session;
 use crate::{config, js, runtime};
 
@@ -29,16 +31,19 @@ pub(super) fn subscription_field(
     name: String,
     config: &JsValue,
 ) -> Result<SubscriptionDef, JsValue> {
+    let known = ["type", "nullable", "args", "description", "subscribe"];
+    check_names(config, &format!("subscription field \"{name}\""), &known)?;
+
     let subscribe = config::function(config, "subscribe", &format!("subscription field \"{name}\""))?;
     let Signature { output, args, description } = signature(b, shared, &name, config)?;
-    let rows = returned_rows(&output);
-    let host = SendWrapper::new((subscribe, shared.clone()));
+    let returned = Returned::of(&output);
+    let host = SendWrapper::new((subscribe, shared.clone(), returned));
 
     let subscribe = move |params: ResolveParams| {
-        let (subscribe, shared) = &*host;
-        let columns = shared.tables.columns.clone();
+        let (subscribe, shared, returned) = &*host;
+        let (shared_results, returned) = (shared.clone(), returned.clone());
         let source = Source::start(subscribe, shared, params);
-        events(source, move |event| read_result(&columns, rows, event))
+        events(source, move |event| returned.read(&shared_results, event))
     };
 
     Ok(SubscriptionDef { name, output, args, description, subscribe: Arc::new(subscribe) })
@@ -70,13 +75,29 @@ impl Drop for Source {
             abort.abort();
         }
 
-        if let Ok(Events::Iterator(iterator)) = &self.events
-            && let Some(end) = js::method(iterator, "return")
-            && let Ok(ended) = end.call0(iterator).and_then(|ended| ended.dyn_into::<Promise>())
-        {
-            // a generator stuck in an await rejects or never settles: fine
-            runtime::ignore(ended);
+        match &self.events {
+            Ok(Events::Iterator(iterator)) => end(iterator),
+            // the client left before there was something to end
+            Ok(Events::Later(promise)) => {
+                let promise = promise.clone();
+                spawn_local(Scope::current().hold(async move {
+                    if let Ok(iterator) = JsFuture::from(promise).await.and_then(|events| iterator_of(&events)) {
+                        end(&iterator);
+                    }
+                }));
+            }
+            Err(_) => {}
         }
+    }
+}
+
+/// Tells an iterator that nobody asks for more.
+fn end(iterator: &JsValue) {
+    if let Some(end) = js::method(iterator, "return")
+        && let Ok(ended) = end.call0(iterator).and_then(|ended| ended.dyn_into::<Promise>())
+    {
+        // a generator stuck in an await rejects or never settles: fine
+        runtime::ignore(ended);
     }
 }
 
@@ -85,7 +106,7 @@ impl Source {
         let abort = AbortController::new().ok();
         let signal = abort.as_ref().map_or(JsValue::UNDEFINED, |abort| abort.signal().into());
 
-        let started = to_js(&params.args).and_then(|args| {
+        let started = held::arguments(&params.args).and_then(|args| {
             let session = Session { inner: params.session.clone(), shared: shared.clone() };
             let args = Array::of4(&args, &ctx_js(&params.session.ctx()), &session.into(), &signal);
             subscribe.apply(&JsValue::UNDEFINED, &args)

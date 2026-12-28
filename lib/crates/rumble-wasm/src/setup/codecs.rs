@@ -8,6 +8,7 @@ use rumble_core::{Error, scalars};
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
+use super::held;
 use crate::convert::{js_to_json, to_js};
 use crate::errors::js_error;
 use crate::js::Js;
@@ -20,6 +21,17 @@ pub(super) fn codec(f: Function) -> Codec {
         let arg = to_js(&value).map_err(js_error)?;
         let out = f.call1(&JsValue::NULL, &arg).map_err(js_error)?;
         js_to_json(&out).map_err(js_error)
+    })
+}
+
+/// A codec whose results resolvers get as they are, JSON or not. `f` may get
+/// some of another one.
+pub(super) fn holding(f: Function) -> Codec {
+    let f = Js::new(f);
+
+    Arc::new(move |value: Value| {
+        let arg = held::with_held(&value).map_err(js_error)?;
+        f.call1(&JsValue::NULL, &arg).and_then(held::hold).map_err(js_error)
     })
 }
 

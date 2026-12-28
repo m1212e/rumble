@@ -2,6 +2,7 @@
 //! and tables in a schema. The [`Bridge`] driver rewrites the SQL Toasty
 //! planned, right before it runs.
 
+mod null_items;
 mod table_name;
 mod trigram;
 
@@ -17,6 +18,7 @@ use toasty_core::stmt::{Type, Value};
 
 use crate::Error;
 
+pub(crate) use self::null_items::marked;
 pub use self::table_name::{split_table_name, table_name};
 use self::trigram::has_marker;
 pub(crate) use self::trigram::{distance_term, match_term};
@@ -88,7 +90,13 @@ fn query_span(schema: &Schema, op: &Operation) -> tracing::Span {
 }
 
 /// The operation with what Toasty can't express written as SQL.
-fn bridged(schema: &Schema, op: Operation) -> Operation {
+fn bridged(schema: &Schema, mut op: Operation) -> Operation {
+    match &mut op {
+        Operation::Insert(insert) => null_items::unmark(&mut insert.params),
+        Operation::QuerySql(query) => null_items::unmark(&mut query.params),
+        _ => {}
+    }
+
     match op {
         Operation::QuerySql(q) if has_marker(&q.params) => {
             let statement = toasty_sql::Statement::from(q.stmt);

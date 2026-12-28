@@ -67,3 +67,63 @@ test("requests at the same time each get the rows of their context", async () =>
 test("requests at the same time each get the rows of their storage", async () => {
   expect(await readAtOnce("storage")).toEqual(own);
 });
+
+test("resolvers and the events of subscriptions run in the storage of their request", async () => {
+  const db = await makeDBForTest(
+    "",
+    defineRelations({}, () => ({})),
+  );
+
+  const storage = new AsyncLocalStorage<string>();
+  const ended: unknown[] = [];
+  const r = await rumble({ db });
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+  r.queryField("me", {
+    type: ["String"],
+    resolve: async () => {
+      const before = `${storage.getStore()}`;
+      await pause();
+      return [before, `${storage.getStore()}`];
+    },
+  });
+
+  r.subscriptionField("me", {
+    type: "String",
+    subscribe: async function* () {
+      try {
+        for (;;) {
+          await pause();
+          yield `${storage.getStore()}`;
+        }
+      } finally {
+        ended.push(storage.getStore());
+      }
+    },
+  });
+
+  await Promise.all(
+    USERS.map((user) =>
+      storage.run(user, async () => {
+        const { data } = await r.execute({ query: "{ me }" }, {});
+        expect(data).toEqual({ me: [user, user] });
+
+        const seen: unknown[] = [];
+        for await (const event of r.subscribe(
+          { query: "subscription { me }" },
+          {},
+        )) {
+          seen.push(event.data.me);
+          if (seen.length === 3) {
+            break;
+          }
+        }
+
+        expect(seen).toEqual([user, user, user]);
+      }),
+    ),
+  );
+
+  await pause();
+  expect(ended.sort()).toEqual([...USERS].sort());
+});

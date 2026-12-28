@@ -14,6 +14,7 @@ use crate::meta::ModelMeta;
 use crate::plan::{PlanError, Select};
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
+use crate::sql_bridge::marked;
 use crate::where_input;
 
 /// A row or its changes, from the host.
@@ -224,7 +225,13 @@ impl Session {
     }
 
     /// Inserts records of `m`; their primary keys.
-    async fn insert_unchecked(&self, m: &ModelMeta, records: Vec<Expr>) -> Result<Vec<Vec<Value>>, Error> {
+    async fn insert_unchecked(&self, m: &ModelMeta, mut records: Vec<Expr>) -> Result<Vec<Vec<Value>>, Error> {
+        for record in &mut records {
+            if let Expr::Record(record) = record {
+                record.fields.iter_mut().for_each(mark_nulls);
+            }
+        }
+
         let insert = stmt::Insert {
             target: stmt::InsertTarget::Model(m.id),
             source: Query::values(stmt::Values::new(records)),
@@ -458,7 +465,9 @@ impl Session {
         let mut update = Query::new_select(m.id, filter).update();
         update.returning = Some(Returning::Project(Expr::record_from_vec(key)));
         for (index, value) in set {
-            update.assignments.set(stmt::Projection::single(*index), value.clone());
+            let mut value = value.clone();
+            mark_nulls(&mut value);
+            update.assignments.set(stmt::Projection::single(*index), value);
         }
 
         let updated = self.exec(Statement::Update(update)).await?;
@@ -520,6 +529,13 @@ impl Session {
 /// parameters.
 fn records_at_once(m: &ModelMeta) -> usize {
     (60_000 / m.field_count.max(1)).max(1)
+}
+
+/// See [`marked`].
+fn mark_nulls(value: &mut Expr) {
+    if let Expr::Value(list @ Value::List(_)) = value {
+        *list = marked(std::mem::replace(list, Value::Null));
+    }
 }
 
 fn keys_of(rows: &[Row], pk: &[usize]) -> Vec<Vec<Value>> {

@@ -261,7 +261,6 @@ describe("abilities", () => {
     const { r, posts } = await setup();
     const a = posts[0]!;
     r.abilities.posts.allow("update").when(r.fields.posts.id.eq(a.id));
-    r.implementObject({ table: "posts" });
 
     r.queryField("updatable", {
       type: ["String"],

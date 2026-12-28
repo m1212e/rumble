@@ -1,15 +1,14 @@
 //! GraphQL, REST, MCP and server-sent events over HTTP, as the fetch API has it.
 
-use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::BoxStream;
 use js_sys::{Array, Function, Promise, Uint8Array};
 use rumble_core::{Body, HttpRequest, HttpResponse};
 use send_wrapper::SendWrapper;
+use tokio::sync::Mutex;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
@@ -17,6 +16,7 @@ use web_sys::{
     ResponseInit,
 };
 
+use super::ahead::one_ahead;
 use super::context_from;
 use crate::engine::Engine;
 use crate::errors::err;
@@ -131,7 +131,7 @@ fn http_response(response: HttpResponse, request: &Request) -> Result<Response, 
 
 /// Server-sent events as the body of a response, until the client goes away.
 fn event_stream(events: BoxStream<'static, Vec<u8>>, request: &Request) -> Result<ReadableStream, JsValue> {
-    let (abort, registration) = AbortHandle::new_pair();
+    let (abort, events) = one_ahead(events);
     let stop = Closure::<dyn Fn()>::new(move || {
         abort.abort();
         runtime::pump();
@@ -150,25 +150,24 @@ fn event_stream(events: BoxStream<'static, Vec<u8>>, request: &Request) -> Resul
         }
     }
 
-    let controller = Rc::new(OnceCell::new());
-    let started = controller.clone();
-    let start = Closure::once_into_js(move |c: ReadableStreamDefaultController| {
-        let _ = started.set(c);
-    });
+    // called when the client can take more, and not again until it answered
+    let events = Rc::new(Mutex::new(events));
+    let pull = Closure::<dyn Fn(ReadableStreamDefaultController) -> Promise>::new(
+        move |controller: ReadableStreamDefaultController| {
+            let events = events.clone();
 
-    let source = js::object(&[("start", start), ("cancel", stop)]);
-    let stream = ReadableStream::new_with_underlying_source(&source)?;
-    let controller = controller.get().cloned().ok_or_else(|| err("the response stream did not start"))?;
+            runtime::spawn(async move {
+                // both fail when the client cancelled, which closed it already
+                let _ = match events.lock().await.next().await {
+                    Some(chunk) => controller.enqueue_with_chunk(&Uint8Array::from(&chunk[..])),
+                    None => controller.close(),
+                };
 
-    let mut events = Abortable::new(events, registration);
-    runtime::spawn_detached(async move {
-        while let Some(chunk) = events.next().await {
-            let _ = controller.enqueue_with_chunk(&Uint8Array::from(&chunk[..]));
-        }
+                Ok(JsValue::UNDEFINED)
+            })
+        },
+    )
+    .into_js_value();
 
-        // fails when the client cancelled, which closed it already
-        let _ = controller.close();
-    });
-
-    Ok(stream)
+    ReadableStream::new_with_underlying_source(&js::object(&[("pull", pull), ("cancel", stop)]))
 }

@@ -163,7 +163,7 @@ describe("abilities", () => {
 
     expect(when("allow")).toThrow('an ability of "users" needs a filter');
     expect(when({ where: 42 })).toThrow('expected a filter for "users"');
-    expect(when({ limit: "5" })).toThrow("needs a number");
+    expect(when({ limit: "5" })).toThrow("needs a whole number");
     expect(when({ columns: "id" })).toThrow("needs a list of names");
     expect(when({ columns: { id: 1 } })).toThrow("a map of booleans");
   });

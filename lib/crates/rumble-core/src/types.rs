@@ -110,12 +110,12 @@ pub struct Types {
 }
 
 /// A GraphQL type string split into its shape.
-enum Shape<'a> {
+pub enum Shape<'a> {
     List(&'a str),
     Named(&'a str),
 }
 
-fn shape(ty: &str) -> Shape<'_> {
+pub fn shape(ty: &str) -> Shape<'_> {
     let ty = ty.trim().trim_end_matches('!');
     match ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         Some(inner) => Shape::List(inner),

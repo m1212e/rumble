@@ -182,6 +182,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   they never see, or go with, what a refused write takes back. Transactions leave
   one connection of the pool free for rules and filters that ask the database.
   That can't work in a pool of one, so give it two connections or more.
+- **Mistakes grant nothing:** a rule without `where` grants every row. One
+  whose `where` is `undefined`, `null` or a promise, or that has keys or columns
+  rumble doesn't know, is refused.
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.
@@ -386,6 +389,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                                    |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                                |
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
+| `implementObject({ adjust })`                    | `implementObject({ fields: (t) => ({ ... }) })`                                          |
+| `implementQuery({ findMany, findFirst })`        | `queryField` with a resolver of your own, or a rule in `abilities`                       |
+| an option rumble doesn't know                    | an error, as it may have restricted something                                            |
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |
 | `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |

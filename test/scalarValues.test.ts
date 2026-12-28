@@ -233,21 +233,86 @@ describe("values JSON doesn't have", async () => {
     resolve: ({ args }) => new Date(args.after.getTime() + 86_400_000),
   });
 
-  // `parse`'s result goes through JSON: the resolver gets a rounded number.
-  test.failing("a scalar whose values are bigints", async () => {
+  test("a scalar whose values are bigints", async () => {
     expect(
       await r.execute({ query: `{ double(of: "9007199254740993") }` }, {}),
     ).toEqual({ data: { double: "18014398509481986" } });
   });
 
-  // The resolver gets a string, and `serialize` too.
-  test.failing("a scalar whose values are Dates", async () => {
+  test("a scalar whose values are Dates", async () => {
     expect(
       await r.execute(
         { query: `{ nextDay(after: "2024-02-28T10:00:00Z") }` },
         {},
       ),
     ).toEqual({ data: { nextDay: "2024-02-29T10:00:00.000Z" } });
+  });
+});
+
+describe("values of any class", async () => {
+  class Distance {
+    constructor(readonly meters: number) {}
+  }
+
+  const Length = scalar("Length", {
+    parse: (value) => new Distance(Number.parseFloat(value as string)),
+    serialize: (value) => {
+      if (value.meters < 0) {
+        throw new RumbleError("no length");
+      }
+
+      return `${value.meters}m`;
+    },
+  });
+
+  const db = await makeDBForTest(
+    "",
+    defineRelations({}, () => ({})),
+  );
+  const r = await rumble({ db });
+
+  const Box = r.inputType("Box", {
+    fields: { sides: [Length] },
+    validate: ({ sides }) => {
+      if (!sides.every((side) => side instanceof Distance)) {
+        throw new RumbleError("no distances");
+      }
+
+      return { sides: [...sides].reverse() };
+    },
+  });
+
+  const Sides = r.objectType("Sides", {
+    fields: { all: [Length], wrong: { type: Length, nullable: true } },
+  });
+
+  r.queryField("sides", {
+    type: Sides,
+    args: { box: Box },
+    resolve: ({ args }) => ({
+      all: args.box.sides.map((side) => new Distance(side.meters * 2)),
+      wrong: new Distance(-1),
+    }),
+  });
+
+  const run = (fields: string) =>
+    r.execute(
+      { query: `{ sides(box: { sides: ["1m", "2m"] }) { ${fields} } }` },
+      {},
+    ) as Promise<any>;
+
+  test("reach input types, resolvers and serialize as they are", async () => {
+    expect(await run("all")).toEqual({
+      data: { sides: { all: ["4m", "2m"] } },
+    });
+  });
+
+  test("a value that can't be serialized fails only where it is asked for", async () => {
+    const { data, errors } = await run("all wrong");
+    expect(data).toEqual({ sides: { all: ["4m", "2m"], wrong: null } });
+    expect(errors).toMatchObject([
+      { message: "no length", path: ["sides", "wrong"] },
+    ]);
   });
 });
 
