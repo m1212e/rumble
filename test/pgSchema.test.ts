@@ -4,14 +4,17 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 import { rumble } from "../lib/ts";
+import { insideResolver } from "./insideResolver";
+
+const connectionString =
+  process.env.DATABASE_URL ??
+  "postgresql://postgres:postgres@localhost:5432/postgres";
 
 // Tables in their own Postgres schema (`pgSchema`), not on the search path.
 describe("pgSchema tables", async () => {
   const name = `rumble_pgschema_${process.pid}`;
   const pool = new Pool({
-    connectionString:
-      process.env.DATABASE_URL ??
-      "postgresql://postgres:postgres@localhost:5432/postgres",
+    connectionString,
     max: 4,
     idleTimeoutMillis: 100,
     allowExitOnIdle: true,
@@ -99,4 +102,62 @@ describe("pgSchema tables", async () => {
     expect(b1?.title).toBe("One!");
     await pool.query(`drop schema ${name} cascade`);
   });
+});
+
+test("a cascade reaches the table in the right schema, not one of the same name", async () => {
+  const [shop, archive] = ["shop", "archive"].map(
+    (name) => `rumble_${name}_${process.pid}`,
+  ) as [string, string];
+
+  const pool = new Pool({ connectionString });
+  await pool.query(`
+    drop schema if exists ${shop} cascade; create schema ${shop};
+    drop schema if exists ${archive} cascade; create schema ${archive};
+    create table ${shop}.authors (id text primary key);
+    create table ${shop}.books (id text primary key, "authorId" text references ${shop}.authors on delete cascade);
+    create table ${archive}.books (id text primary key, "authorId" text);
+    insert into ${shop}.authors values ('a1');`);
+
+  const books = {
+    id: pg.text().primaryKey(),
+    authorId: pg.text(),
+  };
+
+  const relations = defineRelations(
+    {
+      authors: pg.pgSchema(shop).table("authors", { id: books.id }),
+      books: pg.pgSchema(shop).table("books", books),
+      oldBooks: pg.pgSchema(archive).table("books", books),
+    },
+    () => ({}),
+  );
+
+  const announced: string[] = [];
+  const r = await rumble({
+    db: drizzle({ client: pool, relations }),
+    pubsub: {
+      publish: (message) => void announced.push(message),
+      subscribe: () => {},
+    },
+  });
+
+  try {
+    r.abilities.authors.allow(["read", "delete"]);
+    r.implementObject({ table: "authors" });
+    await insideResolver(r)((guarded) =>
+      guarded.authors.delete({ where: { id: "a1" } }),
+    );
+
+    await new Promise((done) => setTimeout(done, 50));
+    const text = announced.join("\n");
+    expect(text).toContain(`${shop}.authors`);
+    expect(text).toContain(`${shop}.books`);
+    expect(text).not.toContain(archive);
+  } finally {
+    await r.close();
+    await pool.query(
+      `drop schema ${shop} cascade; drop schema ${archive} cascade`,
+    );
+    await pool.end();
+  }
 });

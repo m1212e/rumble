@@ -25,8 +25,15 @@ const schema = introspectionFromSchema(
       children(limit: Int): [Item]
     }
 
+    input ItemOrder {
+      name: String
+      at: String
+      THEN: ItemOrder
+    }
+
     type Query {
       items(limit: Int): [Item]
+      sorted(orderBy: ItemOrder): Int
       count(limit: Int): Int
       now: DateTime
       big(value: BigInt): BigInt
@@ -162,6 +169,33 @@ describe("the operation sent", () => {
 
     expect(sent(12n)).toBe(12);
     expect(sent(2n ** 60n)).toBe("1152921504606846976");
+  });
+
+  test("an order by several fields is sent with one of them per level", () => {
+    const sent = (orderBy: object) =>
+      sentQuery("sorted", { __args: { orderBy } }).variables.orderBy;
+
+    const order = { name: "asc", THEN: { at: "desc" } };
+    expect(sent({ name: "asc", at: "desc" })).toEqual(order);
+    expect(sent({ name: "asc", at: undefined })).toEqual({ name: "asc" });
+
+    // one that says what comes next itself
+    expect(sent(order)).toEqual(order);
+    expect(sent({ THEN: { at: "desc" }, name: "asc" })).toEqual(order);
+    expect(sent({})).toEqual({});
+  });
+
+  test("a field that an input type does not have is refused", () => {
+    expect(() =>
+      sentQuery("sorted", { __args: { orderBy: { nam: "asc" } } }),
+    ).toThrow("ItemOrder has no field nam, only name, at, THEN");
+  });
+
+  test("the name of a type can be asked for", () => {
+    const { operationString } = sentQuery("items", { __typename: true });
+    expect(squash(operationString)).toBe(
+      squash("query ItemsQuery { items { __typename } }"),
+    );
   });
 
   test("a field the API does not have is refused", () => {

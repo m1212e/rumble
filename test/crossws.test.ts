@@ -93,6 +93,23 @@ describe("websocketHooks", async () => {
     }
   });
 
+  // Bun agrees by itself, other servers go by what the hook answers
+  test.each([
+    [WEBSOCKET_PROTOCOL, true],
+    [`graphql-ws, ${WEBSOCKET_PROTOCOL}`, true],
+    ["graphql-ws", false],
+    [undefined, false],
+  ])("the offer %p is taken: %p", async (offer, taken) => {
+    const headers: Record<string, string> = offer
+      ? { "sec-websocket-protocol": offer }
+      : {};
+
+    const request = new Request("http://localhost/graphql", { headers });
+    expect(r.websocketHooks.upgrade(request)).toEqual(
+      taken ? { protocol: WEBSOCKET_PROTOCOL } : undefined,
+    );
+  });
+
   test("reads binary frames too", async () => {
     const c = await connected("a");
     const message = {
