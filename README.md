@@ -96,7 +96,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   read a `bytea` as base64 text and filter by it.
 - **Deleting is up to your foreign keys.** `guarded.<table>.delete` deletes the
   matching rows of that table; `on delete` in the database decides about the
-  rows that refer to them.
+  rows that refer to them. A mutation can answer with the row it deleted if it
+  deletes it this way (`return guarded.posts.deleteOne({ where: { id } })`).
+  Returned rows are read again under the caller's rules, so one your own Drizzle
+  query deleted is "Not allowed to read this": rumble never saw it.
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
   tells subscriptions of its writes: use it wherever it can express what you
   need. For joins, aggregates and the like use your own Drizzle instance, which
@@ -461,12 +464,34 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 
 Queries and subscriptions work alike: awaiting one gives its first result, and
 the result is also an observable (and a Svelte store) of the ones that follow.
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. Awaiting a query gives the current data, also when the cache has an older one, which a subscriber gets first. Equal subscriptions share one. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. It does the same when the connection is lost or the server fails, for instance during a deploy: it waits up to a second, then longer after every failed attempt, up to 30 seconds, and goes on with the current result. `onError` hears of such an outage once. A subscription ends for good when the server refuses it (missing rights, an invalid request) or when its first result fails, and a field of your own also when it is done or throws. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. Awaiting a query gives the current data, also when the cache has an older one, which a subscriber gets first. Equal subscriptions share one. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. It does the same when the connection is lost or the server fails, for instance during a deploy: it waits up to a second, then longer after every failed attempt, up to 30 seconds, and goes on with the current result. `onError` hears of such an outage once. A subscription ends for good when the server refuses it (missing rights, an invalid request) or when the server fails on its first result, and a field of your own also when it is done or throws. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
 
-If you build the urql client yourself, put `eventErrors` from
-`@m1212e/rumble/client` between its cache and its fetch exchange, as the
-generated `defaultOptions` do: urql otherwise repeats the errors of one event
-of a subscription for all later ones.
+If you build the urql client yourself, put `rumbleExchange` from
+`@m1212e/rumble/client` below its cache and right above the exchanges that talk
+to the API, as the generated `defaultOptions` do:
+
+```ts
+import { rumbleExchange } from "@m1212e/rumble/client";
+
+const urqlClient = new Client({
+  url: "/graphql",
+  exchanges: [
+    offlineExchange({ schema, storage }), // or cacheExchange
+    rumbleExchange,
+    subscriptionExchange({ forwardSubscription }), // only for WebSockets
+    fetchExchange,
+  ],
+});
+```
+
+With it, the exchanges above see `client.subscribe.posts` as the query `posts`:
+the cache keeps its result for `client.query.posts` and the other way round, an
+offline cache shows it without a connection, and an exchange that answers
+queries while a server renders the page answers it too. The API gets one
+subscription. Only when that says nothing for two seconds, as a WebSocket without
+a connection does, the client also asks once with a query, and awaiting the
+subscription gives what the cache has until the current result is there. Without
+the exchange, subscriptions work, but none of this.
 
 `orderBy` sorts by its keys in their order. JSON objects may lose that on the
 way, so what comes next can also go into `THEN`:

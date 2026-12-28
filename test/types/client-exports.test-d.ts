@@ -22,7 +22,7 @@ import type {
 
 // what the client entry offers
 expectTypeOf<keyof typeof client>().toEqualTypeOf<
-  "eventErrors" | "makeMutation" | "makeQuery" | "makeSubscription"
+  "makeMutation" | "makeQuery" | "makeSubscription" | "rumbleExchange"
 >();
 
 // @ts-expect-error the client reads dates itself

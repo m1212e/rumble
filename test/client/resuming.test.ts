@@ -84,6 +84,21 @@ describe("after a result, it starts again when", () => {
   });
 });
 
+test("it starts again when there was no connection for the first result", () => {
+  const { runs, seen, send, end } = start();
+  end(lost());
+  jest.advanceTimersByTime(1000);
+  send(1);
+  expect(runs).toHaveLength(2);
+  expect(seen).toEqual(["[Network] lost", 1]);
+
+  // the app's own field fails for good
+  const own = start(false);
+  own.end(lost());
+  jest.advanceTimersByTime(60_000);
+  expect([own.runs.length, own.isEnded()]).toEqual([1, true]);
+});
+
 describe("it stays ended when", () => {
   test.each([
     ["the caller lost the rights", failed("FORBIDDEN")],

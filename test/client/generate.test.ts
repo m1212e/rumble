@@ -42,7 +42,7 @@ describe("generateClient", () => {
       `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
       `import { cacheExchange } from '@urql/exchange-graphcache';`,
       `import { schema } from './schema.js';`,
-      `import { eventErrors, makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
+      `import { makeMutation, makeSubscription, makeQuery, rumbleExchange } from 'rumble/client';`,
     ]);
 
     expect(code).toContain(`url: "http://api/graphql"`);

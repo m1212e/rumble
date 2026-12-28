@@ -1,7 +1,7 @@
 // Runs requests with urql and hands their results out: as a promise, as an
 // observable, and as Svelte state.
 
-import { type Client, CombinedError } from "@urql/core";
+import { type Client, CombinedError, type OperationResult } from "@urql/core";
 import { isEqual, once } from "es-toolkit";
 import type { IntrospectionQuery } from "graphql";
 import {
@@ -15,7 +15,9 @@ import {
   take,
   toObservable,
 } from "wonka";
+import { liveQueryContext, runsLiveQueries } from "./exchange";
 import { isTwinOfQuery, makeOperation } from "./operation";
+import { isOffline, patience } from "./patience";
 import {
   dedupeResults,
   isPartial,
@@ -23,6 +25,7 @@ import {
   type Result,
   shareLatest,
 } from "./results";
+import { resuming } from "./resuming";
 import type { Unsubscriber } from "./types";
 
 // svelte is optional: without it, nothing subscribes
@@ -123,16 +126,23 @@ export function makeGraphQLQueryRequest({
     autoIncludeIdField,
   });
 
+  const isTwin =
+    operationVerb === "subscription" && isTwinOfQuery(schema, queryName);
+
+  const listen = (): Source<OperationResult> =>
+    isTwin && runsLiveQueries(client)
+      ? client.query(
+          operationString.replace(/^subscription/, "query"),
+          variables,
+          liveQueryContext,
+        )
+      : resuming(() => client.subscription(operationString, variables), isTwin);
+
   const run = (): Source<Result> =>
     pipe(
       operationVerb === "query"
         ? client.query(operationString, variables)
-        : joinSubscription(
-            client,
-            operationString,
-            variables,
-            isTwinOfQuery(schema, queryName),
-          ),
+        : joinSubscription(client, operationString, variables, listen),
       filter((result) => !isPartial(result)),
       map(({ data, error, stale }) => ({
         data: read(data?.[queryName]),
@@ -233,12 +243,31 @@ export function makeGraphQLQueryRequest({
     return dataProxy();
   };
 
-  const promise = FirstResult.of(firstRequest, awaited, () => {
-    settled = true;
+  const promise = FirstResult.of(firstRequest, {
+    read: awaited,
+    onSettled: () => {
+      settled = true;
+    },
+    // a live query goes on to the current data, a plain one has no second chance
+    cacheMayAnswer: () => isTwin || isOffline(),
   });
 
   return Object.assign(promise, subscribeable);
 }
+
+type FirstResultOptions<T> = {
+  /**
+   * What the promise resolves to for the first data.
+   */
+  read: (data: any) => T | PromiseLike<T>;
+
+  onSettled: () => void;
+
+  /**
+   * Whether data from the cache will do when the API stays silent.
+   */
+  cacheMayAnswer: () => boolean;
+};
 
 /**
  * The first current result of a request, as a promise. It asks at once.
@@ -260,16 +289,17 @@ class FirstResult<T> extends Promise<T> {
 
   static of<T>(
     source: Source<Result>,
-    read: (data: any) => T | PromiseLike<T>,
-    onSettled: () => void,
+    { read, onSettled, cacheMayAnswer }: FirstResultOptions<T>,
   ): FirstResult<T> {
     const { promise, resolve, reject } = withResolvers<T>();
     let settled = false;
     let asking: { unsubscribe(): void } | undefined;
     let last: Result | undefined;
+    let impatience: ReturnType<typeof setTimeout> | undefined;
 
     const settle = ({ data, error }: Result) => {
       settled = true;
+      clearTimeout(impatience);
       onSettled();
 
       // let go of the request a tick later, never from inside its push: a streamed response
@@ -299,10 +329,23 @@ class FirstResult<T> extends Promise<T> {
         }),
         subscribe((result) => {
           last = result;
-          // the cache's answer: the API's is on its way
-          if (!settled && !result.stale) {
-            settle(result);
+          if (settled) {
+            return;
           }
+
+          if (!result.stale) {
+            settle(result);
+            return;
+          }
+
+          // the cache's answer: the API's is on its way, or there is no
+          // connection
+          clearTimeout(impatience);
+          impatience = setTimeout(() => {
+            if (cacheMayAnswer()) {
+              settle(result);
+            }
+          }, patience());
         }),
       );
 
@@ -313,6 +356,7 @@ class FirstResult<T> extends Promise<T> {
       const request = settled ? undefined : asking;
       if (request) {
         asking = undefined;
+        clearTimeout(impatience);
         request.unsubscribe();
       }
     };

@@ -18,7 +18,6 @@ import {
   type Source,
   subscribe,
 } from "wonka";
-import { resuming } from "./resuming";
 
 /**
  * One result of the requested field.
@@ -44,8 +43,7 @@ const reported = new WeakSet<object>();
 
 /**
  * An urql exchange that gives every event of a subscription its own errors
- * only. urql's fetch exchange keeps those of an event for all later ones. Goes
- * between the cache and the fetch exchange.
+ * only. urql's fetch exchange keeps those of an event for all later ones.
  */
 export const eventErrors: Exchange =
   ({ forward }) =>
@@ -82,13 +80,13 @@ const running = new WeakMap<Client, Map<number, Source<OperationResult>>>();
 /**
  * Runs a subscription, or joins the equal one that runs already and starts with
  * its latest result: urql itself would give the second one nothing until the
- * next event. For `isEndless`, see {@link resuming}.
+ * next event.
  */
 export function joinSubscription(
   client: Client,
   operation: string,
   variables: Record<string, any>,
-  isEndless: boolean,
+  run: () => Source<OperationResult>,
 ): Source<OperationResult> {
   const { key } = createRequest(operation, variables);
 
@@ -101,7 +99,7 @@ export function joinSubscription(
     if (!source) {
       source = shareLatest(
         pipe(
-          resuming(() => client.subscription(operation, variables), isEndless),
+          run(),
           onEnd(() => own.delete(key)),
         ),
       );

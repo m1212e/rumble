@@ -16,8 +16,8 @@ const LONGEST_WAIT = 30_000;
 
 /**
  * Runs a subscription, and again when it ends too early: when the server ends
- * it for its age (`maxSubscriptionLifetimeSeconds`), and once it had a result
- * also when the connection is lost or the server fails. The new run starts with
+ * it for its age (`maxSubscriptionLifetimeSeconds`), when the connection is lost,
+ * and once it had a result also when the server fails. The new run starts with
  * the current result, so nothing is missed.
  *
  * `isEndless`: the server never completes it by itself, so any end without a
@@ -54,7 +54,7 @@ export function resuming(
           return;
         }
 
-        if (!hadResult || !isInterrupted(error, isEndless)) {
+        if (!isInterrupted(error, isEndless, hadResult)) {
           observer.complete();
           return;
         }
@@ -87,7 +87,7 @@ export function resuming(
             hadResult = true;
             isReported = false;
             isRetrying = false;
-          } else if (hadResult && isInterrupted(result.error, isEndless)) {
+          } else if (isInterrupted(result.error, isEndless, hadResult)) {
             // once, not for every attempt
             if (isReported && isRetrying) {
               return;
@@ -121,12 +121,16 @@ const isExpired = (error: CombinedError | undefined) =>
  * Whether a subscription that ended after `error`, if there was one, is worth
  * another try.
  */
-function isInterrupted(error: CombinedError | undefined, isEndless: boolean) {
+function isInterrupted(
+  error: CombinedError | undefined,
+  isEndless: boolean,
+  hadResult: boolean,
+) {
   if (error?.networkError) {
-    return !isRefusal(error.response?.status);
+    return (hadResult || isEndless) && !isRefusal(error.response?.status);
   }
 
-  if (!isEndless) {
+  if (!isEndless || !hadResult) {
     return false;
   }
 

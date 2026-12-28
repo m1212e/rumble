@@ -3,9 +3,9 @@
 // finishes (TS7's incremental check emits declarations of every changed file), and every result's
 // data three times over.
 
+export { rumbleExchange } from "./exchange";
 export { makeMutation } from "./mutation";
 export { makeQuery } from "./query";
-export { eventErrors } from "./results";
 export type { SubscriptionObject } from "./subscription";
 export { makeSubscription } from "./subscription";
 
