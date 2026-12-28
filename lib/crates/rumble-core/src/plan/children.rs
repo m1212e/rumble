@@ -12,7 +12,7 @@ use crate::session::Session;
 impl Session {
     /// Runs the application filters of `model`, judging the rows before their
     /// columns are masked (as the level by level read does).
-    pub(super) async fn app_filter_unmasked(
+    pub(crate) async fn app_filter_unmasked(
         &self,
         model: ModelId,
         action: &str,
@@ -23,12 +23,12 @@ impl Session {
     }
 
     async fn unmasked_keep(&self, model: ModelId, action: &str, rows: &[Row]) -> Result<Vec<bool>, Error> {
-        if !self.shared.abilities.has_app_filter(model, action) {
+        if !self.shared.filters_reads(model, action) {
             return Ok(vec![true; rows.len()]);
         }
 
         let unmasked: Vec<Row> = rows.iter().map(|r| Row { hidden: None, ..r.clone() }).collect();
-        let keep = self.app_filter_keep(model, action, &unmasked).await?;
+        let keep = self.app_filter_keep(model, &self.shared.read_actions(action), &unmasked).await?;
         Ok(keep.unwrap_or_else(|| vec![true; rows.len()]))
     }
 
@@ -54,7 +54,7 @@ impl Session {
 
     /// Whether an application filter applies to `child` or anything below it.
     fn is_filtered(&self, child: &Child) -> bool {
-        self.shared.abilities.has_app_filter(child.relation.target, &self.shared.read_action)
+        self.shared.filters_reads(child.relation.target, &self.shared.read_action)
             || child.layout.relations.iter().any(|c| self.is_filtered(c))
     }
 }

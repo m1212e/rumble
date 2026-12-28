@@ -485,8 +485,7 @@ describe("where", async () => {
     return { list: data.things.length, count: data.thingsCount };
   };
 
-  // The count takes the part in brackets for false, also where `size` is null.
-  test.failing("a count leaves out nulls when a filter contradicts itself", async () => {
+  test("a count leaves out nulls when a filter contradicts itself", async () => {
     const { list, count } = await listAndCount(
       "{ NOT: { size: { AND: [{ eq: 1 }, { ne: 1 }] } } }",
     );
@@ -494,8 +493,7 @@ describe("where", async () => {
     expect(count).toBe(list);
   });
 
-  // The count takes the condition for true, also where the array is null.
-  test.failing("a count leaves out null arrays when all others contain the empty list", async () => {
+  test("a count leaves out null arrays when all others contain the empty list", async () => {
     const { list, count } = await listAndCount(
       "{ nums: { arrayContains: [] } }",
     );
@@ -503,9 +501,7 @@ describe("where", async () => {
     expect(count).toBe(list);
   });
 
-  // The statement of the count compares an array with a record, which Postgres
-  // refuses. The list works.
-  test.failing("rows with one of two arrays can be counted", async () => {
+  test("rows with one of two arrays can be counted", async () => {
     const { list, count } = await listAndCount(
       '{ tags: { OR: [{ eq: ["x"] }, { eq: ["z"] }] } }',
     );

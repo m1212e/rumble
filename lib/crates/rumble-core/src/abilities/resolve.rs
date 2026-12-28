@@ -49,6 +49,14 @@ impl Resolved {
         Self { filter: filter::never(), limit: None, columns: ColumnAccess::All, blocked: true }
     }
 
+    /// Tells the columns shown on some rows only.
+    pub(crate) fn mask(&self) -> Option<Arc<Mask>> {
+        match &self.columns {
+            ColumnAccess::Masked(mask) => Some(mask.clone()),
+            ColumnAccess::All => None,
+        }
+    }
+
     /// The rows matching `filter` (every row without one) that are granted.
     pub(crate) fn narrow(&self, filter: Option<Expr>) -> Expr {
         filter::and(vec![filter.unwrap_or_else(filter::always), self.filter.clone()])

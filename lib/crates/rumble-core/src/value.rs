@@ -170,10 +170,10 @@ pub(crate) fn integer(value: &Value) -> Option<i128> {
     })
 }
 
-/// A whole number, `None` for one `T` can't hold. Fractions are cut off.
+/// A whole number, `None` for one `T` can't hold and for a fraction.
 fn int<T: TryFrom<i128>>(json: &Json) -> Option<T> {
     let n = match json {
-        Json::Number(n) => n.as_i128().or_else(|| n.as_f64().map(|f| f as i128))?,
+        Json::Number(n) => n.as_i128().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i128))?,
         Json::String(s) => s.parse().ok()?,
         _ => return None,
     };

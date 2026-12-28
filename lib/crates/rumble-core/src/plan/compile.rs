@@ -7,8 +7,10 @@ use toasty_core::schema::mapping;
 use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Type, Value};
 
 use super::{Result, unsupported};
+use crate::abilities::Mask;
 use crate::filter::constant;
 use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, Meta, RelationMeta, ScalarKind};
+use crate::shared::Trigrams;
 use crate::{filter, sql_bridge};
 
 /// A table in scope: its model and SQL alias.
@@ -24,6 +26,10 @@ pub(super) struct Compiler<'a> {
     schema: &'a toasty_core::Schema,
     pub params: Vec<TypedValue>,
     aliases: usize,
+
+    /// Where the operators of the fuzzy search are; `None` before the first
+    /// search.
+    trigrams: Option<&'a Trigrams>,
 }
 
 /// A column at the end of a path.
@@ -47,8 +53,8 @@ pub(crate) enum Part {
 }
 
 impl<'a> Compiler<'a> {
-    pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema) -> Self {
-        Self { meta, schema, params: vec![], aliases: 0 }
+    pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema, trigrams: Option<&'a Trigrams>) -> Self {
+        Self { meta, schema, params: vec![], aliases: 0, trigrams }
     }
 
     /// A table of `model` under a new alias.
@@ -198,6 +204,34 @@ impl<'a> Compiler<'a> {
         Ok(parts.join(" AND "))
     }
 
+    /// The condition of a `WHERE`. `scopes` ends with the table of its query.
+    pub(super) fn filter(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        let condition = self.expr(e, scopes)?;
+
+        Ok(match self.trigrams.and_then(|t| t.threshold).filter(|_| searches(e)) {
+            // for this statement only, and on whatever connection it runs. A
+            // condition without columns is evaluated before the rows are read.
+            Some(threshold) => format!(
+                "(SELECT set_config('pg_trgm.similarity_threshold', '{threshold}', true)) IS NOT NULL AND {condition}"
+            ),
+            None => condition,
+        })
+    }
+
+    /// Whether the row matches each group of `mask`, to tell hidden from null.
+    pub(super) fn mask_items(&mut self, mask: &Mask, scopes: &[Scope]) -> Result<Vec<String>> {
+        let groups = mask.groups.iter();
+        groups.map(|(group, _)| Ok(format!("coalesce({}, FALSE)", self.expr(group, scopes)?))).collect()
+    }
+
+    /// An operator of pg_trgm, whose schema need not be on the search path.
+    fn trigram_operator(&self, operator: &str) -> String {
+        match self.trigrams {
+            Some(Trigrams { schema: Some(schema), .. }) => format!("OPERATOR({}.{operator})", quote(schema)),
+            _ => operator.to_owned(),
+        }
+    }
+
     /// A boolean expression. `scopes` ends with the current table; outer
     /// queries come before it.
     pub(super) fn expr(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
@@ -287,7 +321,6 @@ impl<'a> Compiler<'a> {
     }
 
     fn in_list(&mut self, i: &stmt::ExprInList, scopes: &[Scope]) -> Result<String> {
-        let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
         let Some(Value::List(items)) = constant(&i.list) else {
             return unsupported("IN with something else than a list of values");
         };
@@ -300,8 +333,61 @@ impl<'a> Compiler<'a> {
             return unsupported("IN with lists");
         }
 
+        if let Expr::Record(columns) = i.expr.as_ref() {
+            return self.in_records(&columns.fields, items, scopes);
+        }
+
+        let (lhs, ty) = self.operand(&i.expr, scopes, None)?;
+        // one parameter, whatever the number of values: Postgres takes 65,535
+        if items.len() > 1
+            && let Some(ty) = &ty
+            && let Some(name) = type_name(ty)
+        {
+            let list = self.list_param(items, ty, &name, false)?;
+            return Ok(format!("({lhs} = ANY({list}))"));
+        }
+
         let params = items.into_iter().map(|v| self.param(v, ty.as_ref())).collect::<Result<Vec<_>>>()?;
         Ok(format!("({lhs} IN ({}))", params.join(", ")))
+    }
+
+    /// `(a, b) IN ((1, 2), (3, 4))` with a parameter per column.
+    fn in_records(&mut self, columns: &[Expr], records: Vec<Value>, scopes: &[Scope]) -> Result<String> {
+        let mut lists = vec![Vec::with_capacity(records.len()); columns.len()];
+        for record in records {
+            let Value::Record(record) = record else { return unsupported("a record compared with one value") };
+            for (list, value) in lists.iter_mut().zip(record.fields) {
+                list.push(value);
+            }
+        }
+
+        let mut names = Vec::new();
+        let mut params = Vec::new();
+        for (column, values) in columns.iter().zip(lists) {
+            let (sql, Some(ty)) = self.operand(column, scopes, None)? else {
+                return unsupported("a record of something else than columns");
+            };
+
+            let Some(name) = type_name(&ty) else { return unsupported(format!("a list of {ty:?}")) };
+            names.push(sql);
+            params.push(self.list_param(values, &ty, &name, true)?);
+        }
+
+        Ok(format!("(({}) IN (SELECT * FROM unnest({})))", names.join(", "), params.join(", ")))
+    }
+
+    /// One parameter with all of `values`, which a column of type `ty`, called
+    /// `name` in SQL, is compared with. What needs no cast has one if `cast`.
+    fn list_param(&mut self, values: Vec<Value>, ty: &db::Type, name: &str, cast: bool) -> Result<String> {
+        let values = values.into_iter().map(scalar).collect::<Result<Vec<_>>>()?;
+        let is_text = values.iter().all(|v| matches!(v, Value::String(_) | Value::Null));
+        // drivers don't know every type, but all know lists of text
+        let sent = if is_text { db::Type::Text } else { ty.clone() };
+        let through = if is_text && name != "text" { "::text[]" } else { "" };
+
+        self.params.push(TypedValue { value: Value::List(values), ty: db::Type::List(Box::new(sent)) });
+        let param = format!("${}", self.params.len());
+        Ok(if name == "text" && !cast { param } else { format!("{param}{through}::{name}[]") })
     }
 
     /// LIKE, or a fuzzy search match (`%`) when the pattern is the marker.
@@ -309,7 +395,7 @@ impl<'a> Compiler<'a> {
         if let Some(term) = text(&l.pattern).and_then(sql_bridge::match_term) {
             let (lhs, _) = self.operand(&l.expr, scopes, None)?;
             let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
-            return Ok(format!("({lhs} % {p})"));
+            return Ok(format!("({lhs} {} {p})", self.trigram_operator("%")));
         }
 
         let (lhs, ty) = self.operand(&l.expr, scopes, None)?;
@@ -327,7 +413,7 @@ impl<'a> Compiler<'a> {
         if let Some(term) = text(&s.prefix).and_then(sql_bridge::distance_term) {
             let (lhs, _) = self.operand(&s.expr, scopes, None)?;
             let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
-            return Ok(format!("COALESCE({lhs}::text <-> {p}, 1)"));
+            return Ok(format!("COALESCE({lhs}::text {} {p}, 1)", self.trigram_operator("<->")));
         }
 
         let (lhs, ty) = self.operand(&s.expr, scopes, None)?;
@@ -512,6 +598,40 @@ impl<'a> Compiler<'a> {
 
         Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))
     }
+}
+
+/// Whether a condition has a fuzzy search in it.
+fn searches(e: &Expr) -> bool {
+    match e {
+        Expr::And(e) => e.operands.iter().any(searches),
+        Expr::Or(e) => e.operands.iter().any(searches),
+        Expr::Like(l) => text(&l.pattern).and_then(sql_bridge::match_term).is_some(),
+        _ => false,
+    }
+}
+
+/// Postgres' name for a type, `None` for one it isn't safe to cast to.
+fn type_name(ty: &db::Type) -> Option<String> {
+    Some(match ty {
+        db::Type::Boolean => "bool".into(),
+        db::Type::Integer(1 | 2) | db::Type::UnsignedInteger(1) => "int2".into(),
+        db::Type::Integer(4) | db::Type::UnsignedInteger(2) => "int4".into(),
+        db::Type::Integer(8) | db::Type::UnsignedInteger(4 | 8) => "int8".into(),
+        db::Type::Float(4) => "float4".into(),
+        db::Type::Float(8) => "float8".into(),
+        db::Type::Text | db::Type::VarChar(_) => "text".into(),
+        db::Type::Uuid => "uuid".into(),
+        // without precision, which would round
+        db::Type::Numeric(_) => "numeric".into(),
+        db::Type::Timestamp(_) => "timestamptz".into(),
+        db::Type::DateTime(_) => "timestamp".into(),
+        db::Type::Date => "date".into(),
+        db::Type::Time(_) => "time".into(),
+        db::Type::Enum(e) => quote(e.name.as_ref()?),
+        // `bit` alone means `bit(1)`
+        db::Type::Custom(name) if name != "bit" && !name.contains('(') => name.clone(),
+        _ => return None,
+    })
 }
 
 /// The values a condition is about.

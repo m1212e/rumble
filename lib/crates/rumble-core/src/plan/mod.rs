@@ -18,6 +18,7 @@
 mod children;
 mod compile;
 mod decode;
+mod flat;
 mod level;
 
 use std::sync::Arc;
@@ -25,10 +26,10 @@ use std::sync::Arc;
 use async_graphql::SelectionField;
 use toasty_core::driver::operation::TypedValue;
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::Expr;
 
-use self::compile::{Compiler, Scope};
+use self::compile::Scope;
 pub(crate) use self::compile::{Part, column_in};
+pub(crate) use self::flat::Select;
 use self::level::Level;
 use crate::abilities::Mask;
 use crate::loader::{ListArgs, Stretch};
@@ -103,8 +104,7 @@ impl Session {
             return Ok(("FALSE".into(), vec![]));
         }
 
-        let schema = self.shared.db.schema().clone();
-        let mut c = Compiler::new(&self.shared.meta, &schema);
+        let mut c = self.compiler();
         let scope = Scope { model, alias: table.to_string() };
         let sql = c.expr(&ability.filter, &[scope]).map_err(|e| match e {
             PlanError::Unsupported(what) => Error::new(format!("this ability can't be written as SQL: {what}")),
@@ -112,28 +112,6 @@ impl Session {
         })?;
 
         Ok((sql, c.params))
-    }
-
-    /// Deletes the rows of `model` matching `filter`, and no others; `None` for
-    /// a filter the compiler can't express.
-    pub(crate) fn delete_statement(
-        &self,
-        model: ModelId,
-        filter: &Expr,
-    ) -> Result<Option<toasty::sql::Statement>, Error> {
-        let schema = self.shared.db.schema().clone();
-        let mut c = Compiler::new(&self.shared.meta, &schema);
-        let scope = c.scope(model);
-        let from = c.from(&scope);
-
-        let condition = match c.expr(filter, &[scope]) {
-            Ok(condition) => condition,
-            Err(PlanError::Unsupported(_)) => return Ok(None),
-            Err(PlanError::Failed(e)) => return Err(e),
-        };
-
-        let statement = toasty::sql::statement(format!("DELETE FROM {from} WHERE {condition}"));
-        Ok(Some(c.params.into_iter().fold(statement, |s, p| s.bind_typed(p.value, p.ty))))
     }
 
     /// Reads `model` with the relations `selection` asks for in one
@@ -152,8 +130,7 @@ impl Session {
             return Ok(Stretch { rows: vec![], found: 0 });
         }
 
-        let schema = self.shared.db.schema().clone();
-        let mut c = Compiler::new(&self.shared.meta, &schema);
+        let mut c = self.compiler();
         let level = Level {
             model,
             filter,
@@ -162,7 +139,7 @@ impl Session {
             offset: args.offset,
             ability,
             selection: *selection,
-            unmasked: self.shared.abilities.has_app_filter(model, action),
+            unmasked: self.shared.filters_reads(model, action),
             scopes: vec![c.scope(model)],
         };
 

@@ -159,6 +159,10 @@ impl Builder {
             hidden_from_ai,
         };
 
+        let own_fields =
+            |o: &graphql::ObjectConfig| o.fields.iter().map(|f| (o.model, f.name.clone())).collect::<Vec<_>>();
+        let custom_fields = self.schema.objects.iter().flat_map(own_fields).collect();
+
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
         let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
@@ -187,6 +191,7 @@ impl Builder {
             search,
             search_threshold: self.schema.search.and_then(|s| s.threshold),
             search_ready: Default::default(),
+            custom_fields,
             pubsub: pubsub::PubSub::new(forward, tables),
             followers: Default::default(),
             telemetry: self.telemetry,

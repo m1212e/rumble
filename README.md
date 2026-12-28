@@ -166,14 +166,16 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   expires: start webhooks with a long-lived key.
 - **Search:** list queries and relations take `search: { term, fields }` and
   answer the closest matches first, through Postgres' `pg_trgm`. The first
-  search installs the extension if it is missing, which needs the privilege to
-  do so. Pick a type's columns with `search: { columns }` in `implementObject`,
+  search installs the extension into the `public` schema if it is missing,
+  which needs the privilege to do so. Pick a type's columns with `search: { columns }` in `implementObject`,
   or turn search off with `search: false`, there or in `rumble()`.
 - **App level filters:** `abilities.posts.filter("read").by(...)` runs after
   the database, and limits, offsets and counts still only count the rows it
   keeps. That has a price: a page reads on until it is full, and a count reads
-  every row. Use `allow` conditions where the database can decide, and
-  filters for the rest. With several filters, a row has to pass all of them.
+  every row. A client's filter through a relation reads all matching related
+  rows first, as only the filter knows which of them it may find. Use `allow`
+  conditions where the database can decide, and filters for
+  the rest. With several filters, a row has to pass all of them.
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.

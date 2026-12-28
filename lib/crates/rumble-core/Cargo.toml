@@ -31,6 +31,7 @@ unicode-general-category = "1.1"
 unicode-normalization = "0.1"
 regex-lite = "0.1"
 nanoid = "0.5"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 # only the protocol's types (`rmcp::model`); its server needs a tokio runtime
 rmcp = { version = "3.17", default-features = false }
 tsify = { workspace = true, optional = true }

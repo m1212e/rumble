@@ -11,6 +11,7 @@ use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
 use crate::meta::ModelMeta;
+use crate::plan::PlanError;
 use crate::pubsub::ChangeKind;
 use crate::session::Session;
 use crate::where_input;
@@ -213,18 +214,23 @@ impl Session {
     /// delete changes related rows too, whatever the foreign keys say, and
     /// never ends for a table with a relation to itself.
     async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<(), Error> {
-        let statement = match self.delete_statement(model, &filter)? {
-            Some(statement) => statement,
+        let failed = |e| match e {
+            PlanError::Failed(e) => e,
+            PlanError::Unsupported(why) => Error::new(format!("the rows to delete can't be written as SQL: {why}")),
+        };
+
+        let statement = match self.delete_statement(model, &filter) {
+            Ok(statement) => statement,
+            Err(PlanError::Failed(e)) => return Err(e),
             // a condition SQL can't express: by key
-            None => {
+            Err(PlanError::Unsupported(_)) => {
                 let pk = &self.meta().model(model).primary_key;
                 let rows = self.select_all(model, filter).await?;
                 if rows.is_empty() {
                     return Ok(());
                 }
 
-                let by_key = self.delete_statement(model, &key_filter(model, pk, keys_of(&rows, pk)))?;
-                by_key.ok_or_else(|| Error::new("the keys of the rows to delete can't be written as SQL"))?
+                self.delete_statement(model, &key_filter(model, pk, keys_of(&rows, pk))).map_err(failed)?
             }
         };
 

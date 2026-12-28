@@ -301,7 +301,7 @@ impl Session {
 
         let mut key = format!("ai={};", self.is_ai());
         for (model, action) in abilities.iter() {
-            if self.shared.abilities.has_app_filter(model, action) {
+            if self.shared.filters_reads(model, action) {
                 return None;
             }
 

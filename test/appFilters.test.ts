@@ -79,8 +79,7 @@ describe("a post the read filter drops", () => {
     expect(found.map((post: any) => post.title)).toEqual(["open"]);
   });
 
-  // Today the owner is found, which tells that the post exists.
-  test.failing("can't be found by a filter of its owner", async () => {
+  test("can't be found by a filter of its owner", async () => {
     const { ask } = await setup("read");
     expect(
       await ask(
@@ -89,8 +88,7 @@ describe("a post the read filter drops", () => {
     ).toEqual({ users: [], usersCount: 0 });
   });
 
-  // Today a query with an action of its own doesn't ask the filter of `read`.
-  test.failing("is not in a list with an action of its own", async () => {
+  test("is not in a list with an action of its own", async () => {
     const { ask } = await setup("read", "list");
     expect(await ask("{ posts { title } }")).toEqual({
       posts: [{ title: "open" }],
@@ -126,8 +124,7 @@ describe("a filter through many relations", () => {
     expect(ms).toBeLessThan(1000);
   });
 
-  // Today the time doubles with every relation, and nothing else runs meanwhile.
-  test.failing("is quick or refused with 40", async () => {
+  test("is quick or refused with 40", async () => {
     const { ms } = await isolated("nestedFilter", ["40"], { ms: 4000 });
     expect(ms).toBeLessThan(1000);
   });

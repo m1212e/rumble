@@ -12,6 +12,7 @@ use crate::abilities::AiHidden;
 use crate::filter;
 use crate::meta::{ColumnMeta, EmbeddedShape, Meta, ScalarKind};
 use crate::session::Session;
+use crate::shared::Trigrams;
 use crate::sql_bridge::{trigram_distance, trigram_match};
 use crate::where_input::{self, Guard};
 
@@ -37,20 +38,29 @@ impl Session {
         action: Option<&str>,
     ) -> Result<ListArgs, Error> {
         let guard = self.list_guard(model, args, action).await?;
-        let mut out = ListArgs::default();
-        for (name, value) in args {
-            if matches!(value, Gql::Null) {
-                continue;
-            }
+        let argument = |name: &str| {
+            let sent = args.iter().find(|(sent, _)| sent.as_str() == name);
+            sent.map(|(_, value)| value).filter(|value| !matches!(value, Gql::Null))
+        };
 
-            match name.as_str() {
-                "where" => out.filter = Some(where_input::to_guarded_expr(self.meta(), model, value, &guard)?),
-                "orderBy" => out.order.extend(order_by(self.meta(), model, value, &guard)?),
-                "limit" => out.limit = int(value),
-                "offset" => out.offset = int(value),
-                "search" => self.search(model, value, &guard, &mut out).await?,
-                _ => {}
-            }
+        let mut out = ListArgs {
+            limit: argument("limit").map(|value| page_number("limit", value)).transpose()?,
+            offset: argument("offset").map(|value| page_number("offset", value)).transpose()?,
+            ..Default::default()
+        };
+
+        if let Some(value) = argument("where") {
+            out.filter = Some(self.client_filter(model, value, &guard).await?);
+        }
+
+        if let Some(value) = argument("orderBy") {
+            out.order = order_by(self.meta(), model, value, &guard)?;
+        }
+
+        // last, whatever the order of the arguments: it narrows the filter and
+        // sorts what the client leaves open
+        if let Some(value) = argument("search") {
+            self.search(model, value, &guard, &mut out).await?;
         }
 
         Ok(out)
@@ -100,7 +110,10 @@ impl Session {
             return Ok(());
         };
 
-        let Gql::Object(input) = input else { return Ok(()) };
+        let Gql::Object(input) = input else {
+            return Err(Error::bad_request(format!("`search` needs an object, got {input}")));
+        };
+
         let term = match input.get("term") {
             Some(Gql::String(t)) if !t.is_empty() => t,
             _ => return Ok(()),
@@ -134,33 +147,29 @@ impl Session {
         Ok(())
     }
 
-    /// Installs pg_trgm and sets the similarity threshold, once. Goes on
-    /// without the privileges for it: the host may have done both already.
+    /// Installs pg_trgm and finds out where it is, once. Goes on without the
+    /// privileges for it: the host may have installed it already.
     async fn prepare_search(&self) {
         let shared = &self.shared;
         shared
             .search_ready
             .get_or_init(|| async {
                 let mut db = shared.db.clone();
-                let mut run = async |what: &str, sql: String| {
-                    if let Err(e) = toasty::sql::statement(sql).exec(&mut db).await {
-                        tracing::warn!(error = %e, "preparing the search failed: {what}");
-                    }
-                };
-
-                run("installing pg_trgm", "CREATE EXTENSION IF NOT EXISTS pg_trgm".into()).await;
-
-                if let Some(t) = shared.search_threshold {
-                    // new connections pick it up; the current one right away
-                    let database = format!(
-                        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trgm.similarity_threshold = {t}', current_database()); END $$"
-                    );
-
-                    run("setting the threshold of the database", database).await;
-
-                    let connection = format!("SET pg_trgm.similarity_threshold = {t}");
-                    run("setting the threshold of a connection", connection).await;
+                // where every connection finds it, not in the first schema of the
+                // search path this one happens to have
+                let public = "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public";
+                let anywhere = "CREATE EXTENSION IF NOT EXISTS pg_trgm";
+                if toasty::sql::statement(public).exec(&mut db).await.is_err()
+                    && let Err(e) = toasty::sql::statement(anywhere).exec(&mut db).await
+                {
+                    tracing::warn!(error = %e, "installing pg_trgm failed");
                 }
+
+                let schema = "SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                              WHERE e.extname = 'pg_trgm'";
+
+                let found = crate::batch::texts(&mut db, schema, vec![]).await.ok();
+                Trigrams { schema: found.and_then(|mut names| names.pop()), threshold: shared.search_threshold }
             })
             .await;
     }
@@ -168,7 +177,10 @@ impl Session {
 
 /// The sort keys of an `orderBy` object, in its order.
 fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<Vec<(Expr, Direction)>, Error> {
-    let Gql::Object(fields) = input else { return Ok(vec![]) };
+    let Gql::Object(fields) = input else {
+        return Err(Error::bad_request(format!("`orderBy` needs an object, got {input}")));
+    };
+
     let m = meta.model(model);
     let mut order = Vec::new();
     for (name, direction) in fields {
@@ -206,9 +218,12 @@ fn sort_keys(
     let ScalarKind::Embedded(i) = c.kind else {
         let descending = match direction {
             Gql::Null => return Ok(()),
-            Gql::Enum(e) => e.as_str() == "desc",
-            Gql::String(s) => s == "desc",
-            _ => false,
+            Gql::Enum(e) if matches!(e.as_str(), "asc" | "desc") => e.as_str() == "desc",
+            Gql::String(s) if matches!(s.as_str(), "asc" | "desc") => s == "desc",
+            other => {
+                let message = format!("`{}` sorts `asc` or `desc`, not {other}", c.name);
+                return Err(Error::bad_request(message));
+            }
         };
 
         order.push((path.into_stmt(), if descending { Direction::Desc } else { Direction::Asc }));
@@ -240,11 +255,10 @@ fn names(list: &Gql) -> Option<Vec<String>> {
     Some(names.collect())
 }
 
-fn int(v: &Gql) -> Option<i64> {
-    match v {
-        Gql::Number(n) => n.as_i64(),
-        _ => None,
-    }
+/// `limit` or `offset`.
+fn page_number(name: &str, value: &Gql) -> Result<i64, Error> {
+    let number = if let Gql::Number(n) = value { n.as_i64() } else { None };
+    number.ok_or_else(|| Error::bad_request(format!("`{name}` needs a whole number, got {value}")))
 }
 
 /// The limit of a list read: an explicit limit wins unless the ability allows

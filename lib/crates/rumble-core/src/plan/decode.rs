@@ -26,6 +26,15 @@ pub(super) fn decode(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row
     Ok(rows)
 }
 
+/// One row of a statement without relations.
+pub(super) fn decode_row(meta: &Meta, layout: &Layout, text: &str) -> Result<Row> {
+    use serde::de::DeserializeSeed;
+
+    OneRow { meta, layout }
+        .deserialize(&mut serde_json::Deserializer::from_str(text))
+        .map_err(|e| PlanError::Failed(Error::new(format!("decoding a row: {e}"))))
+}
+
 struct Rows<'a> {
     meta: &'a Meta,
     layout: &'a Layout,

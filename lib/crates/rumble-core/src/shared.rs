@@ -1,6 +1,7 @@
 //! What the [`Engine`](crate::Engine), its sessions and its background tasks
 //! use together.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use toasty_core::schema::app::ModelId;
@@ -22,7 +23,12 @@ pub(crate) struct Shared {
     pub search: std::collections::HashMap<ModelId, Vec<usize>>,
 
     pub search_threshold: Option<f64>,
-    pub search_ready: tokio::sync::OnceCell<()>,
+    pub search_ready: tokio::sync::OnceCell<Trigrams>,
+
+    /// The fields the host wrote itself, by model. They take the place of a
+    /// column or relation of the same name.
+    pub custom_fields: HashSet<(ModelId, String)>,
+
     pub pubsub: crate::pubsub::PubSub,
 
     /// The models whose rows go or change with those of another.
@@ -53,4 +59,36 @@ pub(crate) struct Shared {
 
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
+}
+
+/// The pg_trgm extension, for the fuzzy search.
+#[derive(Debug)]
+pub(crate) struct Trigrams {
+    /// The schema it is in, which need not be on the search path.
+    pub schema: Option<String>,
+
+    /// The similarity a match needs, if not that of the database.
+    pub threshold: Option<f64>,
+}
+
+impl Shared {
+    /// What the fuzzy search needs, once there was one.
+    pub fn trigrams(&self) -> Option<&Trigrams> {
+        self.search_ready.get()
+    }
+
+    pub fn is_custom_field(&self, model: ModelId, name: &str) -> bool {
+        self.custom_fields.contains(&(model, name.to_owned()))
+    }
+
+    /// The actions whose application filters a read under `action` asks: a
+    /// query with an action of its own is still a read.
+    pub fn read_actions<'a>(&'a self, action: &'a str) -> Vec<&'a str> {
+        if action == self.read_action { vec![action] } else { vec![action, &self.read_action] }
+    }
+
+    /// Whether application filters see the rows of a read under `action`.
+    pub fn filters_reads(&self, model: ModelId, action: &str) -> bool {
+        self.read_actions(action).iter().any(|action| self.abilities.has_app_filter(model, action))
+    }
 }

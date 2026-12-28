@@ -337,10 +337,7 @@ async fn a_row_is_found_by_its_uuid() {
     assert_eq!(found, json!({ "thing": { "name": "one" } }), "no thing by its uuid: {:?}", answer.errors);
 }
 
-// Today a read level by level leaves such a column out, so it is null as soon
-// as something else in the query needs that way.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the deferred column is lost")]
 async fn a_deferred_column_is_read_on_both_ways() {
     let (database, r) = connect("deferred").await;
     database.sql("insert into articles values (1, 'the summary', null)");

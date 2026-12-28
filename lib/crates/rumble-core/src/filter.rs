@@ -42,6 +42,7 @@ impl Op {
 /// - Null checks over a relation's path (`author.email IS NULL`), which it
 ///   folds to a constant, ask for the related row: null means there is none
 ///   with a value. So do conditions on the embedded values of one.
+/// - A list of composite keys becomes one comparison after another.
 /// - The variant of an enum with data, null checks inside of an embedded
 ///   struct and, outside of comparisons, the values in an optional one become
 ///   their columns.
@@ -319,6 +320,10 @@ impl VisitMut for Fitting<'_> {
     }
 
     fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Some(each) = each_record(e) {
+            *e = each;
+        }
+
         if let Expr::IsNull(n) = e
             && let Some(has_value) = self.has_value(&n.expr)
         {
@@ -356,6 +361,21 @@ impl VisitMut for Fitting<'_> {
         self.visit_compared(&mut e.expr);
         self.visit_expr_mut(&mut e.list);
     }
+}
+
+/// `(a, b) IN ((1, 2), (3, 4))` as `a = 1 AND b = 2 OR a = 3 AND b = 4`.
+fn each_record(e: &Expr) -> Option<Expr> {
+    let Expr::InList(i) = e else { return None };
+    let Expr::Record(columns) = i.expr.as_ref() else { return None };
+    let Expr::Value(Value::List(records)) = i.list.as_ref() else { return None };
+
+    let equal = |record: &Value| {
+        let Value::Record(values) = record else { return never() };
+        let pairs = columns.fields.iter().zip(&values.fields);
+        and(pairs.map(|(column, value)| Expr::eq(column.clone(), value.clone())).collect())
+    };
+
+    Some(or(records.iter().map(equal).collect()))
 }
 
 fn column(field: &mapping::Field, inside: &[usize], part: Part, nesting: usize) -> Option<Expr> {

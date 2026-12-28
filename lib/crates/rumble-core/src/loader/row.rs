@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::{Expr, Path, Value};
+use toasty_core::stmt::{Expr, Path, Value, ValueRecord};
 
 use crate::Error;
 use crate::filter;
@@ -98,12 +98,18 @@ pub fn key_filter(model: ModelId, fields: &[usize], keys: Vec<Vec<Value>>) -> Ex
         return filter::in_list(path, values);
     }
 
-    let equals = |key: Vec<Value>| {
-        let columns = fields.iter().zip(key);
-        filter::and(columns.map(|(f, v)| Expr::eq(key_path(model, *f, &v).into_stmt(), inside(v))).collect())
-    };
+    let Some(first) = keys.first() else { return filter::never() };
+    let columns = fields.iter().zip(first).map(|(f, v)| key_path(model, *f, v).into_stmt()).collect();
+    let records =
+        keys.into_iter().map(|key| Value::Record(ValueRecord::from_vec(key.into_iter().map(inside).collect())));
+    Expr::in_list(Expr::record_from_vec(columns), Expr::Value(Value::List(records.collect())))
+}
 
-    filter::or(keys.into_iter().map(equals).collect())
+/// `keys` in parts that one statement of Toasty takes: a statement has at most
+/// 65,535 parameters, and Toasty compares composite keys one by one.
+pub(super) fn key_chunks(keys: Vec<Vec<Value>>) -> Vec<Vec<Vec<Value>>> {
+    let size = if keys.first().is_some_and(|key| key.len() > 1) { 250 } else { 10_000 };
+    keys.chunks(size).map(<[_]>::to_vec).collect()
 }
 
 /// The path to the value inside of the newtypes (`struct UserId(String)`)

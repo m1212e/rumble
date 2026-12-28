@@ -17,16 +17,14 @@ describe("a count of posts", () => {
     });
   });
 
-  // The rule on users compares the id as well. The engine can't do this twice.
-  test.failing("by the id of an author who only reads their own row", async () => {
+  test("by the id of an author who only reads their own row", async () => {
     expect(await count('{ author: { id: { eq: "ada" } } }')).toEqual({
       answer: { data: { postsCount: 2 } },
       next,
     });
   });
 
-  // Only p2 has no tags. The engine finds no type for the empty list.
-  test.failing("whose tags are all in an empty list", async () => {
+  test("whose tags are all in an empty list", async () => {
     expect(await count("{ tags: { arrayContained: [] } }")).toEqual({
       answer: { data: { postsCount: 1 } },
       next,

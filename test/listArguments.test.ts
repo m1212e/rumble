@@ -59,7 +59,7 @@ const r = await makeInstance();
 const filtered = await makeInstance();
 filtered.abilities.books.filter("read").by(({ entities }) => entities);
 
-const run = async (query: string, variables?: any, on = r) => {
+const run = async (query: string, variables?: any, on: any = r) => {
   const { data, errors } = await on.execute({ query, variables }, {});
   expect(errors).toBeUndefined();
   return data;
@@ -156,9 +156,7 @@ describe("pages", () => {
     },
   );
 
-  // One statement takes a negative number for 0. Level by level Postgres
-  // refuses it, and the caller gets an unexpected error.
-  test.failing("with a negative limit are the same on both ways to read", async () => {
+  test("with a negative limit are the same on both ways to read", async () => {
     const { books } = await run("{ books(limit: -1) { id } }");
     expect((await run("{ books(limit: -1) { id blob } }")).books).toEqual(
       books,
@@ -175,8 +173,7 @@ describe("the order of the arguments", () => {
     expect(ids(books)).toEqual([43, 41]);
   });
 
-  // The filter replaces what the search has set, so all books of the shelf come.
-  test.failing("search before a filter still searches", async () => {
+  test("search before a filter still searches", async () => {
     const { books } = await run(
       `{ books(search: { term: "garden" }, where: { shelfId: { eq: "a" } }) { id } }`,
     );
@@ -184,8 +181,7 @@ describe("the order of the arguments", () => {
     expect(ids(books)).toEqual([41, 43]);
   });
 
-  // The closest match comes first today, whatever the client sorts by.
-  test.failing("search before an order still keeps the client's order", async () => {
+  test("search before an order still keeps the client's order", async () => {
     const { books } = await run(
       `{ books(search: { term: "garden" }, orderBy: { copies: asc }) { id } }`,
     );
@@ -231,8 +227,7 @@ describe("the keys of an order", async () => {
 });
 
 describe("filters of another shape", () => {
-  // They count as empty today, so the answer has every row.
-  test.failing("are refused", async () => {
+  test("are refused", async () => {
     const shapes = ['"a"', "[1]", "{ shelf: 2 }", "{ OR: [5] }"];
     const answers = await Promise.all(
       shapes.map((where) =>
@@ -243,9 +238,8 @@ describe("filters of another shape", () => {
     expect(shapes.filter((_, i) => !answers[i]!.errors)).toEqual([]);
   });
 
-  // GraphQL reads one value where a list is expected as a list of one. The
-  // condition on the relation gets lost today, and nothing is found.
-  test.failing("one condition in OR is a list of one", async () => {
+  // GraphQL reads one value where a list is expected as a list of one.
+  test("one condition in OR is a list of one", async () => {
     const list = await run(
       '{ books(where: { OR: [{ shelf: { id: { eq: "a" } } }] }) { id } }',
     );
@@ -256,4 +250,54 @@ describe("filters of another shape", () => {
 
     expect(single).toEqual(list);
   });
+});
+
+describe("values", () => {
+  test("a list of more values than a statement has parameters", async () => {
+    const many = Array.from({ length: 70_000 }, (_, i) => String(i + 40));
+    const query =
+      "query ($ids: [ID!]!) { books(where: { id: { in: $ids } }, orderBy: { id: asc }) { id } }";
+
+    const { books } = await run(query, { ids: many });
+    expect(ids(books)).toEqual([40, 41, 42, 43]);
+  });
+
+  test("a time in another zone is the same moment in a column without one", async () => {
+    const visits = pg.pgTable("visits", {
+      id: pg.integer().primaryKey(),
+      at: pg.timestamp().notNull(),
+    });
+
+    const db = await makeDBForTest(
+      `create table visits (id integer primary key, at timestamp not null);
+       insert into visits values (1, '2024-03-01 12:00'), (2, '2024-03-01 14:00');`,
+      defineRelations({ visits }, () => ({})),
+    );
+
+    const r = await rumble({ db });
+    r.abilities.visits.allow("read");
+    r.implementObject({ table: "visits" });
+    r.implementQuery({ table: "visits" });
+    const at = async (text: string) =>
+      (await run(`{ visits(where: { at: { eq: "${text}" } }) { id } }`, {}, r))
+        .visits;
+
+    expect(await at("2024-03-01T14:00:00+02:00")).toEqual([{ id: "1" }]);
+    expect(await at("2024-03-01T14:00:00Z")).toEqual([{ id: "2" }]);
+    expect(await at("2024-03-01T14:00:00")).toEqual([{ id: "2" }]);
+  });
+});
+
+test("rows a resolver returns are not cut to the limit of lists", async () => {
+  const r = await rumble({ db, defaultLimit: 2 });
+  r.abilities.books.allow("read");
+  const Book = r.implementObject({ table: "books" });
+  r.implementQuery({ table: "books" });
+  r.queryField("chosen", {
+    type: [Book],
+    resolve: ({ guarded }) => guarded.books.findMany({ limit: 5 }),
+  });
+
+  const { books, chosen } = await run("{ books { id } chosen { id } }", {}, r);
+  expect([books.length, chosen.length]).toEqual([2, 5]);
 });

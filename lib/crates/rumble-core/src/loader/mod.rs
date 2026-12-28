@@ -11,5 +11,6 @@ mod write;
 
 pub use list_args::{ListArgs, column_value, resolve_limit};
 pub(crate) use read::{Stretch, response_name};
+use row::key_chunks;
 pub use row::{Related, Row, hkey, key_filter, key_text};
 pub use write::{Assignments, Matches, Update};

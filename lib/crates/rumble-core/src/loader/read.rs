@@ -9,15 +9,15 @@ use toasty::Executor;
 use toasty_core::driver::Rows;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{
-    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Query, Returning, Statement, Value,
+    self, Direction, Expr, Limit, LimitOffset, OrderBy, OrderByExpr, Path, Query, Returning, Statement, Value,
 };
 
-use super::{ListArgs, Related, Row, hkey, key_filter, resolve_limit};
+use super::{ListArgs, Related, Row, hkey, key_chunks, key_filter, resolve_limit};
 use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter;
 use crate::meta::RelationMeta;
-use crate::plan::PlanError;
+use crate::plan::{PlanError, Select};
 use crate::session::Session;
 use crate::where_input;
 
@@ -107,7 +107,7 @@ impl Session {
     ) -> Result<Vec<Row>, Error> {
         self.note_reads(crate::graphql::models_read(self.meta(), model, args.filter.as_ref(), selection));
 
-        if !self.shared.abilities.has_app_filter(model, action) {
+        if !self.shared.filters_reads(model, action) {
             return Ok(self.read_stretch(model, &args, selection, action).await?.rows);
         }
 
@@ -191,14 +191,16 @@ impl Session {
     async fn read_level(&self, model: ModelId, args: &ListArgs, action: &str) -> Result<Stretch, Error> {
         let ability = self.ability(model, action).await?;
         let filter = Some(ability.narrow(args.filter.clone()));
-        let rows = self.select(model, ListArgs { filter, ..args.clone() }).await?;
+        let args = ListArgs { filter, ..args.clone() };
+        let rows = self.select(model, Select { args, mask: ability.mask(), lock: false }).await?;
         let found = rows.len();
-        let mut rows = self.app_filter(model, action, rows).await?;
+        let mut rows = self.app_filter_unmasked(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
         Ok(Stretch { rows, found })
     }
 
-    /// Reads rows by primary key, e.g. the rows a mutation returned.
+    /// Reads rows by primary key, e.g. the rows a mutation returned. No limit
+    /// applies: those are for lists.
     pub async fn read_by_keys(
         &self,
         model: ModelId,
@@ -206,16 +208,12 @@ impl Session {
         selection: Option<&SelectionField<'_>>,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let pk = self.meta().model(model).primary_key.clone();
-        let args = ListArgs {
-            filter: Some(key_filter(model, &pk, keys.clone())),
-            limit: Some(i64::MAX),
-            ..Default::default()
-        };
+        let args = ListArgs { filter: Some(key_filter(model, &pk, keys.clone())), ..Default::default() };
 
-        let rows = self.read(model, args, selection).await?;
+        let rows = self.read_page(model, args, selection, &self.shared.read_action).await?;
 
         // keep the order the keys came in
-        let by_key: HashMap<String, Arc<Row>> = rows.into_iter().map(|r| (r.hkey(&pk), r)).collect();
+        let by_key: HashMap<String, Arc<Row>> = rows.into_iter().map(|r| (r.hkey(&pk), Arc::new(r))).collect();
         Ok(keys.iter().filter_map(|k| by_key.get(&hkey(k)).cloned()).collect())
     }
 
@@ -251,10 +249,21 @@ impl Session {
             return Ok(0);
         }
 
-        if self.shared.abilities.has_app_filter(model, action) {
-            return self.count_kept(model, filter, action).await;
+        if self.shared.filters_reads(model, action) {
+            return Ok(self.kept_keys(model, filter, action).await?.len() as u64);
         }
 
+        match self.count_flat(model, &filter).await {
+            Err(PlanError::Unsupported(why)) => {
+                tracing::debug!(why, "Toasty counts what the planner can't");
+                self.count_by_toasty(model, filter).await
+            }
+            Err(PlanError::Failed(e)) => Err(e),
+            Ok(count) => Ok(count),
+        }
+    }
+
+    async fn count_by_toasty(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
         let mut query = Query::new_select(model, filter);
         let select = query.body.as_select_mut_unwrap();
         select.returning = Returning::Project(Expr::count_star());
@@ -274,38 +283,96 @@ impl Session {
         }
     }
 
-    /// Counts the rows matching `filter` that the application filters keep,
-    /// which takes reading them.
-    async fn count_kept(&self, model: ModelId, filter: Expr, action: &str) -> Result<u64, Error> {
+    /// The keys of the rows matching `filter` that the application filters
+    /// keep, which takes reading the rows.
+    pub(crate) async fn kept_keys(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<Vec<Value>>, Error> {
+        self.note_reads(crate::graphql::models_read(self.meta(), model, Some(&filter), None));
+
+        let pk = &self.meta().model(model).primary_key;
         let order = self.key_order(model).collect();
         let mut args = ListArgs { filter: Some(filter), order, ..Default::default() };
         let mut stretches = Stretches::new(Stretches::LARGEST);
-        let mut count = 0;
+        let mut keys = Vec::new();
         loop {
             (args.limit, args.offset) = (Some(stretches.size), Some(stretches.offset));
-            let rows = self.select(model, args.clone()).await?;
+            let rows = self.select(model, Select { args: args.clone(), ..Default::default() }).await?;
             let found = rows.len();
-            count += self.app_filter(model, action, rows).await?.len() as u64;
+            let kept = self.app_filter_unmasked(model, action, rows).await?;
+            keys.extend(kept.iter().map(|row| row.key(pk)));
 
             if !stretches.advance(found) {
-                return Ok(count);
+                return Ok(keys);
             }
         }
     }
 
     /// Every row matching `filter`, without any checks.
     pub(super) async fn select_all(&self, model: ModelId, filter: Expr) -> Result<Vec<Row>, Error> {
-        self.select(model, ListArgs { filter: Some(filter), ..Default::default() }).await
+        let args = ListArgs { filter: Some(filter), ..Default::default() };
+        self.select(model, Select { args, ..Default::default() }).await
     }
 
-    /// Runs a select, without any checks.
-    async fn select(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
-        let ListArgs { filter, order, limit, offset } = args;
-        let filter = filter.unwrap_or_else(filter::always);
-        if filter::is_never(&filter) || limit == Some(0) {
+    /// Runs a select, without any checks. Toasty does what the planner can't,
+    /// but knows neither masks nor locks.
+    pub(super) async fn select(&self, model: ModelId, select: Select) -> Result<Vec<Row>, Error> {
+        let args = &select.args;
+        if args.filter.as_ref().is_some_and(filter::is_never) || args.limit.is_some_and(|limit| limit <= 0) {
             return Ok(vec![]);
         }
 
+        match self.select_flat(model, &select).await {
+            Ok(mut selected) => {
+                self.fill(model, &mut selected.rows, &selected.missing).await?;
+                Ok(selected.rows)
+            }
+            Err(PlanError::Unsupported(why)) => {
+                tracing::debug!(why, "Toasty reads what the planner can't");
+                self.select_by_toasty(model, select.args).await
+            }
+            Err(PlanError::Failed(e)) => Err(e),
+        }
+    }
+
+    /// Reads the columns `missing` from `rows`, by their keys.
+    async fn fill(&self, model: ModelId, rows: &mut [Row], missing: &[usize]) -> Result<(), Error> {
+        if missing.is_empty() || rows.is_empty() {
+            return Ok(());
+        }
+
+        let m = self.meta().model(model);
+        let pk = &m.primary_key;
+        let columns: Vec<Expr> = pk.iter().chain(missing).map(|f| Path::field(model, *f).into_stmt()).collect();
+        let mut found: HashMap<String, Vec<Value>> = HashMap::new();
+        for keys in key_chunks(rows.iter().map(|row| row.key(pk)).collect()) {
+            let mut query = Query::new_select(model, key_filter(model, pk, keys));
+            query.single = false;
+            query.body.as_select_mut_unwrap().returning = Returning::Project(Expr::record_from_vec(columns.clone()));
+
+            for record in self.exec(Statement::Query(query)).await? {
+                let Value::Record(record) = record else {
+                    return Err(Error::new(format!("expected a record, got {record:?}")));
+                };
+
+                let mut key: Vec<Value> = record.fields.into_iter().collect();
+                let values = key.split_off(pk.len());
+                found.insert(hkey(&key), values);
+            }
+        }
+
+        for row in rows {
+            // gone since: null, as for a row that never had a value
+            let Some(values) = found.get(&row.hkey(pk)) else { continue };
+            for (index, value) in missing.iter().zip(values) {
+                row.values[*index] = value.clone();
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn select_by_toasty(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
+        let ListArgs { filter, order, limit, offset } = args;
+        let filter = filter.unwrap_or_else(filter::always);
         let mut query = Query::new_select(model, filter);
         query.single = false;
 
@@ -317,7 +384,7 @@ impl Session {
         if limit.is_some() || offset.is_some() {
             query.limit = Some(Limit::Offset(LimitOffset {
                 limit: Expr::Value(Value::I64(limit.unwrap_or(i64::MAX))),
-                offset: offset.map(|o| Expr::Value(Value::I64(o))),
+                offset: offset.map(|o| Expr::Value(Value::I64(o.max(0)))),
             }));
         }
 
@@ -339,33 +406,26 @@ impl Session {
         })
     }
 
-    /// Runs the application level filters of `model` and `action`. Each gets
-    /// every row; a row stays if all of them keep it.
-    async fn app_filter(&self, model: ModelId, action: &str, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
-        let Some(keep) = self.app_filter_keep(model, action, &rows).await? else {
-            return Ok(rows);
-        };
-
-        Ok(rows.into_iter().zip(keep).filter_map(|(r, k)| k.then_some(r)).collect())
-    }
-
-    /// Which rows all application level filters keep; `None` without filters.
+    /// Which rows all application level filters of `actions` keep; `None`
+    /// without filters.
     pub(crate) async fn app_filter_keep(
         &self,
         model: ModelId,
-        action: &str,
+        actions: &[&str],
         rows: &[Row],
     ) -> Result<Option<Vec<bool>>, Error> {
-        let Some(filters) = self.shared.abilities.app_filters.get(&(model, action.to_string())) else {
+        let registered = |action: &&str| self.shared.abilities.app_filters.get(&(model, (*action).to_owned()));
+        let filters: Vec<_> = actions.iter().filter_map(registered).flatten().collect();
+        if filters.is_empty() {
             return Ok(None);
-        };
+        }
 
         self.context_dependent();
 
         let span = crate::telemetry::span!(
             "rumble.filters.apply",
             rumble.table = self.meta().model(model).name.as_str(),
-            rumble.action = action,
+            rumble.action = actions[0],
             rumble.filters.total = rows.len(),
             rumble.filters.allowed = tracing::field::Empty,
         );
@@ -396,7 +456,8 @@ impl Session {
             return Ok(());
         };
 
-        if rows.is_empty() {
+        // the statement that read them may have told already
+        if rows.iter().all(|row| row.hidden.is_some()) {
             return Ok(());
         }
 
@@ -438,7 +499,7 @@ impl Session {
         let meta = self.shared.meta.clone();
         let m = meta.model(model);
         for child in selection.selection_set() {
-            let Some(relation) = m.relation(child.name()) else {
+            let Some(relation) = self.relation(m, child.name()) else {
                 continue;
             };
 
@@ -510,9 +571,9 @@ impl Session {
             relation.rows(),
         ]);
 
-        let all = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
-        let children = self.select(relation.target, all).await?;
-        let mut children = self.app_filter(relation.target, &self.shared.read_action, children).await?;
+        let args = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
+        let children = self.select(relation.target, Select { args, mask: ability.mask(), lock: false }).await?;
+        let mut children = self.app_filter_unmasked(relation.target, &self.shared.read_action, children).await?;
         self.mask(relation.target, ability, &mut children).await?;
         Ok(children)
     }

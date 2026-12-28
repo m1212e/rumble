@@ -275,10 +275,21 @@ describe("a driver of the host", () => {
     expect(await run("{ things { id } }")).toEqual({ things: [{ id: "7" }] });
   });
 
-  test("gives timestamps as dates and bytes as arrays", async () => {
+  test("gives timestamps as dates and bytes as arrays for a written row", async () => {
     const at = new Date("2024-03-01T12:30:00.500Z");
     const read = async (bytes: unknown) => {
-      const query = async () => [[1, at, bytes]];
+      // a row is written with its id only, read again as one text, and what
+      // that text can't hold is read on its own
+      const query = async (sql: string) => {
+        if (sql.startsWith("INSERT")) {
+          return [[at, bytes]];
+        }
+
+        return sql.startsWith("SELECT json")
+          ? [[JSON.stringify([1, at])]]
+          : [[1, bytes]];
+      };
+
       const stamped = pg.pgTable("stamped", {
         id: pg.integer().primaryKey(),
         at: pg.timestamp(),
@@ -296,11 +307,11 @@ describe("a driver of the host", () => {
         onError: (message) => seen.push(message),
       });
 
-      r.abilities.stamped.allow("read");
+      r.abilities.stamped.allow(["read", "create"]);
       r.queryField("read", {
         type: "Boolean",
         resolve: async ({ guarded }) => {
-          seen.push(await guarded.stamped.findMany());
+          seen.push(await guarded.stamped.insert({ id: 1 }));
           return true;
         },
       });
@@ -310,7 +321,7 @@ describe("a driver of the host", () => {
     };
 
     expect(await read(new Uint8Array([1, 255]))).toEqual([
-      [{ id: 1, at, bytes: Buffer.from([1, 255]) }],
+      { id: 1, at, bytes: Buffer.from([1, 255]) },
     ]);
 
     // text of bytes looks like any other

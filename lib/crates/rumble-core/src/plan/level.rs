@@ -9,7 +9,7 @@ use toasty_core::stmt::{Direction, Expr};
 
 use super::compile::{Compiler, Scope, json_array};
 use super::{Child, Layout, Page, Result};
-use crate::abilities::{ColumnAccess, Resolved};
+use crate::abilities::Resolved;
 use crate::loader::{resolve_limit, response_name};
 use crate::meta::{ColumnMeta, ModelMeta, RelationMeta};
 use crate::session::Session;
@@ -62,12 +62,9 @@ impl Session {
         let m = c.meta.model(level.model);
 
         // the row: columns (masked ones only where visible), then relations
-        let mask = match &level.ability.columns {
-            ColumnAccess::Masked(mask) => Some(mask.clone()),
-            ColumnAccess::All => None,
-        };
+        let mask = level.ability.mask();
 
-        let needed = needed_columns(m, &level, parent.as_ref().map(|p| p.relation));
+        let needed = self.needed_columns(m, &level, parent.as_ref().map(|p| p.relation));
         let read: Vec<&ColumnMeta> =
             m.columns.iter().filter(|col| needed.as_ref().is_none_or(|n| n.contains(&col.index))).collect();
 
@@ -76,14 +73,12 @@ impl Session {
         let columns = read.iter().map(|col| col.index).collect();
         // whether each mask group matched, to tell hidden from null
         if let Some(mask) = &mask {
-            for (group, _) in &mask.groups {
-                items.push(format!("coalesce({}, FALSE)", c.expr(group, &level.scopes)?));
-            }
+            items.extend(c.mask_items(mask, &level.scopes)?);
         }
 
         let mut relations = Vec::new();
         for child in level.selection.selection_set() {
-            let Some(relation) = m.relation(child.name()) else { continue };
+            let Some(relation) = self.relation(m, child.name()) else { continue };
             let parent = Parent { scopes: &level.scopes, relation, ability: &level.ability };
             let (item, child) = self.relation_item(c, child, parent).await?;
             items.push(item);
@@ -93,6 +88,51 @@ impl Session {
         let conditions = row_conditions(c, &level, parent)?;
         let sql = rows_sql(c, &level, &items, &conditions)?;
         Ok((sql, Layout { model: level.model, columns, mask, relations }))
+    }
+
+    /// The columns a level has to return, `None` for all: the selected ones,
+    /// keys, and the columns relations join on. All of them when host code
+    /// sees the rows (custom fields, application filters).
+    fn needed_columns(
+        &self,
+        m: &ModelMeta,
+        level: &Level<'_>,
+        parent: Option<&RelationMeta>,
+    ) -> Option<HashSet<usize>> {
+        if level.unmasked {
+            return None;
+        }
+
+        let mut needed: HashSet<usize> = m.primary_key.iter().copied().collect();
+        if let Some(r) = parent {
+            needed.extend(r.target_fields.iter().copied());
+        }
+
+        for field in level.selection.selection_set() {
+            let name = field.name();
+            if name.starts_with("__") {
+                continue;
+            }
+
+            if self.shared.is_custom_field(m.id, name) {
+                // its resolver gets the whole row
+                return None;
+            }
+
+            if let Some(c) = m.column(name) {
+                needed.insert(c.index);
+            } else if let Some(r) = m.relation(name) {
+                needed.extend(r.source_fields.iter().copied());
+            }
+        }
+
+        Some(needed)
+    }
+
+    /// The relation the field `name` shows, unless the host's own field of that
+    /// name does.
+    pub(crate) fn relation<'m>(&self, m: &'m ModelMeta, name: &str) -> Option<&'m RelationMeta> {
+        m.relation(name).filter(|_| !self.shared.is_custom_field(m.id, name))
     }
 
     /// The related rows of one row, as a JSON value in the row.
@@ -107,7 +147,7 @@ impl Session {
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
-        let app_filtered = self.shared.abilities.has_app_filter(relation.target, &self.shared.read_action);
+        let app_filtered = self.shared.filters_reads(relation.target, &self.shared.read_action);
         let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let offset = args.offset.filter(|o| *o > 0);
         let filter = filter::and(vec![
@@ -172,7 +212,7 @@ fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta) -> Res
 
 /// The level's filter and, for relations, the join to the parent row.
 fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent<'_>>) -> Result<Vec<String>> {
-    let mut conditions = vec![c.expr(&level.filter, &level.scopes)?];
+    let mut conditions = vec![c.filter(&level.filter, &level.scopes)?];
     if let Some(parent) = parent {
         let parent_scope = parent.scopes.last().expect("a level has its own scope");
         conditions.push(c.join(parent.relation, parent_scope, level.scope())?);
@@ -190,18 +230,10 @@ fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent
 }
 
 fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], conditions: &[String]) -> Result<String> {
-    let order = level
-        .order
-        .iter()
-        .map(|(e, d)| {
-            let (sql, _) = c.operand(e, &level.scopes, None)?;
-            Ok(format!("{sql} {}", if *d == Direction::Desc { "DESC" } else { "ASC" }))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let order = order_by(c, &level.order, &level.scopes)?;
 
     // without an order there is nothing to keep: skip the window
-    let position =
-        if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {})", order.join(", ")) };
+    let position = if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {order})") };
 
     let mut sql = format!(
         "SELECT {} AS r, {position} AS o FROM {} WHERE {}",
@@ -211,44 +243,26 @@ fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], condition
     );
 
     if !order.is_empty() {
-        sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+        sql.push_str(&format!(" ORDER BY {order}"));
     }
 
-    if let Some(l) = level.limit {
-        sql.push_str(&format!(" LIMIT {}", l.max(0)));
-    }
-
-    if let Some(o) = level.offset {
-        sql.push_str(&format!(" OFFSET {}", o.max(0)));
-    }
-
+    sql.push_str(&page(level.limit, level.offset));
     Ok(sql)
 }
 
-/// The columns a level has to return, `None` for all: the selected ones,
-/// keys, and the columns relations join on. All of them when host code
-/// sees the rows (custom fields, application filters).
-fn needed_columns(m: &ModelMeta, level: &Level<'_>, parent: Option<&RelationMeta>) -> Option<HashSet<usize>> {
-    if level.unmasked {
-        return None;
-    }
+/// The keys of an `ORDER BY`; empty without any.
+pub(super) fn order_by(c: &mut Compiler<'_>, order: &[(Expr, Direction)], scopes: &[Scope]) -> Result<String> {
+    let keys = order.iter().map(|(e, direction)| {
+        let (sql, _) = c.operand(e, scopes, None)?;
+        Ok(format!("{sql} {}", if *direction == Direction::Desc { "DESC" } else { "ASC" }))
+    });
 
-    let mut needed: HashSet<usize> = m.primary_key.iter().copied().collect();
-    if let Some(r) = parent {
-        needed.extend(r.target_fields.iter().copied());
-    }
+    Ok(keys.collect::<Result<Vec<_>>>()?.join(", "))
+}
 
-    for field in level.selection.selection_set() {
-        let name = field.name();
-        if let Some(c) = m.column(name) {
-            needed.insert(c.index);
-        } else if let Some(r) = m.relation(name) {
-            needed.extend(r.source_fields.iter().copied());
-        } else if !name.starts_with("__") {
-            // a custom field: its resolver gets the whole row
-            return None;
-        }
-    }
-
-    Some(needed)
+/// `LIMIT` and `OFFSET`. A negative number counts as 0.
+pub(super) fn page(limit: Option<i64>, offset: Option<i64>) -> String {
+    let limit = limit.map(|limit| format!(" LIMIT {}", limit.max(0)));
+    let offset = offset.map(|offset| format!(" OFFSET {}", offset.max(0)));
+    limit.unwrap_or_default() + &offset.unwrap_or_default()
 }

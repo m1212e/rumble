@@ -18,6 +18,7 @@ use crate::errors_ext::SUBSCRIPTION;
 use crate::loader::Row;
 use crate::meta::Meta;
 use crate::session::Session;
+use crate::time_text::is_time;
 
 mod config;
 mod custom;
@@ -210,8 +211,8 @@ fn register_shared_types(
     builder = builder
         .register(Enum::new("SortingParameter").item("asc").item("desc"))
         .register(Scalar::new("JSON").description("Any JSON value"))
-        .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text"))
-        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD"));
+        .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text").validator(is_time))
+        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD").validator(is_time));
 
     builder = names.host_types.register(builder);
 

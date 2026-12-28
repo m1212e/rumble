@@ -138,9 +138,7 @@ describe("a date", () => {
     expect(received).toEqual([at]);
   });
 
-  // Any JSON passes as a DateTime. The resolver runs with it, and a filter
-  // fails in the database as an internal error.
-  test.failing("that is none is refused as a bad request", async () => {
+  test("that is none is refused as a bad request", async () => {
     const { r, internalErrors, received } = await setup();
     const where = { at: { gt: "yesterday" } };
     const statuses = [
@@ -184,9 +182,7 @@ describe("a number in the query string", () => {
   });
 });
 
-// A filter of another type counts as no filter, so an agent that sends its
-// filter as JSON in a string gets every row.
-test.failing("a filter that is no object is refused instead of left out", async () => {
+test("a filter that is no object is refused instead of left out", async () => {
   const { r } = await setup();
   const where = '{"id":{"eq":"b"}}';
   const tool = { name: "visits", arguments: { where } };

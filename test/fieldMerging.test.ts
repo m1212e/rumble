@@ -143,8 +143,7 @@ describe("a table with a custom field", async () => {
     expect(person).toEqual({ label });
   });
 
-  // Only the column of the same name is read, so `born` is null.
-  test.failing("gets the whole row when it replaces a column", async () => {
+  test("gets the whole row when it replaces a column", async () => {
     const { person } = await run(`{ person(id: "${first}") { name } }`);
     expect(person).toEqual({ name: label });
   });

@@ -235,6 +235,9 @@ impl ColumnMeta {
             serde_json::Value::Array(items) if self.list => {
                 items.into_iter().map(|item| convert(parse, item)).collect::<Result<_, _>>()?
             }
+            serde_json::Value::String(text) if self.kind == ScalarKind::DateTime => {
+                serde_json::Value::String(crate::time_text::in_utc(&text).unwrap_or(text))
+            }
             json => convert(parse, json)?,
         };
 

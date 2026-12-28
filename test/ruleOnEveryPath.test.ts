@@ -418,9 +418,7 @@ describe("a rule reaches the same rows on every path", async () => {
     }
   });
 
-  // Two values of an array column in one OR become an `in` that Postgres
-  // refuses. Lists work, everything else fails with "Unexpected error.".
-  test.failing("a rule that grants two values of an array column", async () => {
+  test("a rule that grants two values of an array column", async () => {
     const read = { OR: [{ tags: { eq: ["x"] } }, { tags: { eq: ["y"] } }] };
     expect(await query("{ notes { id } }", { read })).toEqual({
       notes: [{ id: "n2" }, { id: "n5" }],
@@ -457,8 +455,7 @@ describe("a rule on a column of a related row", async () => {
     expect(await reached(onOwner)).toEqual({ list: ids, update: ids });
   });
 
-  // The list leaves out the notes without an owner, the update changes them.
-  test.failing("lists and updates reach the same rows with `not`", async () => {
+  test("lists and updates reach the same rows with `not`", async () => {
     const { list, update } = await reached(notOnOwner);
     expect(update).toEqual(list);
   });

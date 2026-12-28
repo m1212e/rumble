@@ -223,13 +223,20 @@ async fn run_together(db: &toasty::Db, sql: &str, sets: Vec<ParamSet>) {
 
 /// Runs a statement returning one row with one text column.
 pub(crate) async fn one(db: &mut toasty::Db, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
+    let mut rows = texts(db, sql, params).await?;
+    rows.pop().ok_or_else(|| Error::new("unexpected plan result"))
+}
+
+/// Runs a statement whose rows are one text column each.
+pub(crate) async fn texts(db: &mut toasty::Db, sql: &str, params: Vec<TypedValue>) -> Result<Vec<String>, Error> {
     let mut query = toasty::sql::query(sql.to_string()).column_types([Type::String]);
     for p in params {
         query = query.bind_typed(p.value, p.ty);
     }
 
     let rows = query.exec(db).await.map_err(Error::from)?;
-    rows.into_iter().next().and_then(text).ok_or_else(|| Error::new("unexpected plan result"))
+    let rows = rows.into_iter().map(|row| text(row).ok_or_else(|| Error::new("unexpected plan result")));
+    rows.collect()
 }
 
 async fn many(db: &toasty::Db, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {

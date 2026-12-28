@@ -35,6 +35,7 @@ mod session;
 mod shared;
 pub mod sql_bridge;
 pub mod telemetry;
+mod time_text;
 mod tx;
 pub mod types;
 pub mod ui;

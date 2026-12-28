@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { defineRelations } from "drizzle-orm";
+import { defineRelations, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
@@ -318,4 +318,34 @@ describe("search", () => {
       expect(some).toMatch(/enum AuthorSearchFieldEnum \{\s*name\s*\}/);
     });
   });
+});
+
+test("the threshold holds on every connection", async () => {
+  const db = await makeDBForTest(DDL, relations);
+  const r = await rumble({ db, search: { threshold: 0.9 } });
+  r.abilities.book.allow("read");
+  r.implementObject({ table: "author" });
+  r.implementObject({ table: "book" });
+  r.implementQuery({ table: "book" });
+
+  // requests of their own at the same time take connections of their own
+  const found = await Promise.all(
+    Array.from({ length: 8 }, (_, i) =>
+      r.execute(
+        { query: `{ book${i}: books(search: { term: "Smal Gods" }) { id } }` },
+        {},
+      ),
+    ),
+  );
+
+  expect(found.flatMap((f) => f.errors ?? [])).toEqual([]);
+  const rows = found.flatMap(({ data }) => Object.values(data as object));
+  expect(rows).toEqual(Array(8).fill([]));
+
+  // and only for the engine's own statements
+  const { rows: shown } = await db.execute<object>(
+    sql`show pg_trgm.similarity_threshold`,
+  );
+
+  expect(shown).toEqual([{ "pg_trgm.similarity_threshold": "0.3" }]);
 });

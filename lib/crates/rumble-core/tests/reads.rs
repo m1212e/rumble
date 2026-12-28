@@ -752,14 +752,17 @@ const POST_FILTERS: &[(&str, &[&str])] = &[
     (r#"{ title: { AND: [{ ilike: "%o%" }, { notLike: "%World" }] } }"#, &["p2", "p3", "p4"]),
     ("{ views: { OR: [{ lt: 5 }, { gt: 1000 }] } }", &["p3", "p4"]),
     ("{ views: { NOT: { gt: 100 } } }", &["p1", "p4"]),
-    ("{ views: { OR: [] } }", &[]),
+    ("{ views: { OR: [] } }", &["p1", "p2", "p3", "p4"]),
     ("{ views: { AND: [] } }", &["p1", "p2", "p3", "p4"]),
     // model level logic
     ("{ AND: [{ published: { eq: true } }, { rating: { gt: 2 } }] }", &["p1", "p3"]),
     (r#"{ OR: [{ ownerId: { eq: "u2" } }, { body: { isNull: true } }] }"#, &["p2", "p3"]),
     ("{ NOT: { published: { eq: true } } }", &["p2"]),
     (r#"{ NOT: { ownerId: { eq: "u1" } } }"#, &["p3"]),
-    ("{ OR: [] }", &[]),
+    ("{ OR: [] }", &["p1", "p2", "p3", "p4"]),
+    ("{ OR: [{}, { ownerId: { eq: \"u2\" } }] }", &["p3"]),
+    ("{ NOT: {} }", &["p1", "p2", "p3", "p4"]),
+    ("{ NOT: { views: { gt: null } } }", &["p1", "p2", "p3", "p4"]),
     ("{ AND: [] }", &["p1", "p2", "p3", "p4"]),
     (
         r#"{ OR: [{ NOT: { published: { eq: true } } }, { AND: [{ views: { gt: 1 } }, { views: { lt: 100 } }] }] }"#,
@@ -1729,25 +1732,25 @@ async fn abilities_as_sql_for_host_queries() {
     assert_eq!(
         sql,
         concat!(
-            r#"(((p."views" > $1) AND (p."views" <= $2) AND (p."rating" <> $3)) OR (p."id" IN ($4, $5))"#,
-            r#" OR (NOT (p."body" IS NULL)) OR (p."owner_id" IS NOT NULL) OR (p."title" LIKE $6)"#,
-            r#" OR (p."title" ILIKE $7) OR starts_with(p."title", $8) OR (p."labels" @> $9)"#,
-            r#" OR (p."labels" && $10) OR (cardinality(p."labels") = $11)"#,
-            r#" OR EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = p."owner_id" AND r1."age" < $12)"#,
+            r#"(((p."views" > $1) AND (p."views" <= $2) AND (p."rating" <> $3)) OR (p."id" = ANY($4))"#,
+            r#" OR (NOT (p."body" IS NULL)) OR (p."owner_id" IS NOT NULL) OR (p."title" LIKE $5)"#,
+            r#" OR (p."title" ILIKE $6) OR starts_with(p."title", $7) OR (p."labels" @> $8)"#,
+            r#" OR (p."labels" && $9) OR (cardinality(p."labels") = $10)"#,
+            r#" OR EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = p."owner_id" AND r1."age" < $11)"#,
             r#" OR EXISTS (SELECT 1 FROM "comments" r2 WHERE r2."post_id" = p."id" AND (r2."author_id" IS NULL)))"#,
         )
     );
 
     let types: Vec<String> = params.iter().map(|p| format!("{:?}", p.ty)).collect();
     let values: Vec<String> = params.iter().map(|p| format!("{:?}", p.value)).collect();
-    assert_eq!(params.len(), 12, "{values:?}");
+    assert_eq!(params.len(), 11, "{values:?}");
     // values are typed like the column they meet; elements like the array's items
     assert!(matches!(params[0].ty, Db::Integer(8)), "{types:?}");
     assert!(matches!(params[2].ty, Db::Float(8)), "{types:?}");
-    assert!(matches!(params[3].ty, Db::Text), "{types:?}");
-    assert!(matches!(&params[8].ty, Db::List(inner) if matches!(**inner, Db::Text)), "{types:?}");
-    assert!(matches!(params[9].ty, Db::Text), "an element compared with an array: {types:?}");
-    assert!(matches!(params[11].ty, Db::Integer(4)), "{types:?}");
+    assert!(matches!(&params[3].ty, Db::List(inner) if matches!(**inner, Db::Text)), "{types:?}");
+    assert!(matches!(&params[7].ty, Db::List(inner) if matches!(**inner, Db::Text)), "{types:?}");
+    assert!(matches!(params[8].ty, Db::Text), "an element compared with an array: {types:?}");
+    assert!(matches!(params[10].ty, Db::Integer(4)), "{types:?}");
 
     // no rule: nothing; a rule the planner can't write: an error
     let (sql, params) = s.ability_sql(comments, "read", "c").await.unwrap();
@@ -2138,7 +2141,7 @@ async fn the_planner_writes_expressions_as_sql() {
         ok(sql_of(&r, "posts", Expr::in_list(title(), Expr::list([Expr::from(V::from("a")), V::from("b").into()])))
             .await);
 
-    assert_eq!((sql.as_str(), params.len()), (r#"(t."title" IN ($1, $2))"#, 2));
+    assert_eq!((sql.as_str(), params.len()), (r#"(t."title" = ANY($1))"#, 1));
     assert_eq!(ok(sql_of(&r, "posts", Expr::in_list(title(), Expr::list(Vec::<Expr>::new()))).await).0, "FALSE");
 
     assert_eq!(
@@ -2589,7 +2592,7 @@ mod values {
         assert_eq!(ok(T::Bool, json!(true)), V::Bool(true));
         assert_eq!(ok(T::I8, json!(-3)), V::I8(-3));
         assert_eq!(ok(T::I16, json!("12")), V::I16(12), "numeric text");
-        assert_eq!(ok(T::I32, json!(2.9)), V::I32(2), "floats are cut");
+        assert_eq!(ok(T::I32, json!(2.0)), V::I32(2));
         assert_eq!(ok(T::I64, json!(i64::MAX)), V::I64(i64::MAX));
         assert_eq!(ok(T::U8, json!(255)), V::U8(255));
         assert_eq!(ok(T::U16, json!(65535)), V::U16(65535));
@@ -2602,6 +2605,7 @@ mod values {
         let err = |ty: T, json: serde_json::Value| from_json(&ty, &json).unwrap_err().message().to_string();
         assert_eq!(err(T::Bool, json!("yes")), r#"expected a value of type Bool, got "yes""#);
         assert_eq!(err(T::I32, json!("x")), r#"expected a value of type I32, got "x""#);
+        assert_eq!(err(T::I32, json!(2.9)), "expected a value of type I32, got 2.9");
         assert_eq!(err(T::I32, json!([1])), "expected a value of type I32, got [1]");
         assert_eq!(err(T::F64, json!("1.5")), r#"expected a value of type F64, got "1.5""#);
         assert_eq!(err(T::String, json!({})), "expected a value of type String, got {}");
@@ -3014,16 +3018,19 @@ async fn list_arguments_from_clients() {
     );
 
     assert_eq!(
-        ok(find(json!({ "where": "anything but an object", "orderBy": { "rank": "desc" }, "limit": 2 })).await),
-        ["p4", "p3"]
+        ok(find(json!({ "where": null, "orderBy": { "rank": "asc", "id": null }, "offset": 3, "limit": null })).await),
+        ["p4"],
+        "null is as good as left out"
     );
 
-    assert_eq!(
-        ok(find(json!({ "where": null, "orderBy": { "rank": "sideways", "id": null }, "offset": 3, "limit": "x" }))
-            .await),
-        ["p4"],
-        "anything but desc sorts ascending; a limit that is not a number is no limit"
-    );
+    for (given, message) in [
+        (json!({ "where": "text" }), r#"expected conditions on the fields of `posts`, got "text""#),
+        (json!({ "orderBy": { "rank": "sideways" } }), r#"`rank` sorts `asc` or `desc`, not "sideways""#),
+    ] {
+        assert_eq!(err(find(given).await), message);
+    }
+
+    assert!(err(find(json!({ "limit": "x" })).await).contains("limit"));
 
     assert_eq!(
         err(find(json!({ "where": { "nope": { "eq": 1 } } })).await),
@@ -3048,10 +3055,11 @@ async fn list_arguments_from_clients() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn guarded_filters_see_only_what_the_caller_may_read() {
-    use rumble_core::where_input::{Guard, models_used, to_guarded_expr};
+    use rumble_core::where_input::{Guard, models_used};
     use std::collections::HashMap;
 
     let b = blog_builder("guard").await;
+    let open = blog_builder("guard_session").await.finish().unwrap();
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
@@ -3073,13 +3081,14 @@ async fn guarded_filters_see_only_what_the_caller_may_read() {
     assert_eq!(nothing.visible(posts, 0), rumble_core::filter::never());
 
     let title = async_graphql::Value::from_json(json!({ "title": { "eq": "x" } })).unwrap();
-    assert_eq!(to_guarded_expr(meta, posts, &title, &nothing).unwrap(), rumble_core::filter::never());
+    let session = open.session(Arc::new(()));
+    assert_eq!(session.client_filter(posts, &title, &nothing).await.unwrap(), rumble_core::filter::never());
 
     let all = Arc::new(rumble_core::abilities::Resolved::unrestricted());
     let everything =
         Guard { abilities: [(posts, all.clone()), (users, all)].into_iter().collect(), hidden: HashMap::new() };
 
-    let expr = to_guarded_expr(meta, posts, &title, &everything).unwrap();
+    let expr = session.client_filter(posts, &title, &everything).await.unwrap();
     assert_eq!(
         expr,
         rumble_core::filter::compare(path(&b, "posts", &["title"]), rumble_core::filter::Op::Eq, "x".into())
