@@ -1,10 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { fromValue, makeSubject, merge } from "wonka";
+import { fromValue, makeSubject, merge, onEnd, onStart, pipe } from "wonka";
 
 // Stands in for svelte's createSubscriber: the first read starts the subscription right away
 // (as an effect reading the result would), and every update() call is counted.
 let updates = 0;
+let endEffect = () => {};
 mock.module("svelte/reactivity", () => ({
   createSubscriber: (start: (update: () => void) => () => void) => {
     let started = false;
@@ -15,7 +16,7 @@ mock.module("svelte/reactivity", () => ({
       }
 
       started = true;
-      start(() => updates++);
+      endEffect = start(() => updates++);
     };
   },
 }));
@@ -72,12 +73,17 @@ describe("svelte subscriber of a subscription", () => {
   test("the replay on subscribing is not announced, a change is", async () => {
     const subject = makeSubject<any>();
     // like a query's subscription twin: every (re)start sends the current result first
+    let running = 0;
     const client = {
       subscription: () =>
-        merge([
-          fromValue({ data: { items: [{ id: "1", name: "a" }] } }),
-          subject.source,
-        ]),
+        pipe(
+          merge([
+            fromValue({ data: { items: [{ id: "1", name: "a" }] } }),
+            subject.source,
+          ]),
+          onStart(() => running++),
+          onEnd(() => running--),
+        ),
     } as any;
 
     const result: any = await makeGraphQLQueryRequest({
@@ -103,5 +109,10 @@ describe("svelte subscriber of a subscription", () => {
     await tick();
     expect(updates).toBe(1);
     expect(result[0].name).toBe("b");
+
+    // nobody shows the result any more
+    expect(running).toBe(1);
+    endEffect();
+    expect(running).toBe(0);
   });
 });

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { empty, fromValue, lazy, make, makeSubject, merge } from "wonka";
+import { empty, fromValue, lazy, make, makeSubject, merge, never } from "wonka";
 
 // Stands in for svelte's createSubscriber: the first read starts the subscription right away
 // (as an effect reading the result would), and every update() call is counted. With
@@ -324,6 +324,51 @@ describe("the requests behind a result", () => {
 
     expect(subscriptions()).toBe(1);
     expect(seen).toContain("a");
+  });
+
+  // urql joins equal subscriptions by itself, but not equal queries
+  test("subscribing to a query before its first result asks once, too", async () => {
+    const answers = makeSubject<any>();
+    let queries = 0;
+    const query = () => {
+      queries++;
+      return answers.source;
+    };
+
+    const result = request({ query }, "query");
+    const seen: string[] = [];
+    (result as any).subscribe((items: any) => seen.push(items?.[0]?.name));
+    answers.next({ data: { items: [{ id: "1", name: "a" }] } });
+    await result;
+    expect(queries).toBe(1);
+    expect(seen).toEqual(["a"]);
+  });
+
+  test("a later subscriber gets the current data while the API is asked again", async () => {
+    inEffect = false;
+    const first = fromValue({ data: { items: [{ id: "1", name: "a" }] } });
+    const answers = [first, never];
+    const result = await request({ query: () => answers.shift() }, "query");
+    await tick();
+
+    const seen: string[] = [];
+    const stop = result.subscribe((items: any) => seen.push(items[0].name));
+    expect(seen).toEqual(["a"]);
+    expect(answers).toEqual([]);
+    stop();
+  });
+
+  test("a failed first load needs no catch from who only subscribed", async () => {
+    const error = new Error("offline");
+    const errors: unknown[] = [];
+    const client = { query: () => fromValue({ error }) };
+    const result: any = request(client, "query", (e) => errors.push(e));
+
+    // the test runner fails a test that leaves a rejection unhandled
+    const stop = result.subscribe(() => {});
+    await tick();
+    expect(errors).toEqual([error]);
+    stop();
   });
 
   test("subscribe answers the unsubscribe function, which also carries it as unsubscribe", async () => {
