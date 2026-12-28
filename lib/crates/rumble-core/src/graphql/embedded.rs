@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use async_graphql::dynamic::{InputObject, InputValue, TypeRef};
 
 use super::SchemaConfig;
-use super::inputs::{filter_field, order_field, order_name, where_name};
+use super::inputs::{filter_field, order_field, order_name, order_object, where_name};
 use super::objects::column_type;
 use crate::Error;
 use crate::meta::{ColumnMeta, EmbeddedShape, EnumMeta, Meta, ScalarKind};
@@ -116,8 +116,8 @@ pub(super) fn inputs(meta: &Meta, config: &SchemaConfig) -> Vec<InputObject> {
         );
 
         if let EmbeddedShape::Struct(fields) = &embedded.shape {
-            let order = InputObject::new(order_name(&embedded.name));
-            inputs.push(fields.iter().filter_map(|c| order_field(meta, c)).fold(order, InputObject::field));
+            let fields = fields.iter().filter_map(|c| order_field(meta, c));
+            inputs.push(order_object(&order_name(&embedded.name), fields));
         }
     }
 

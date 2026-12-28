@@ -5,6 +5,7 @@ use tsify::Tsify;
 use wasm_bindgen::prelude::*;
 
 use super::otel::Tracer;
+use super::otel::OtelApi;
 use crate::js::Js;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -64,6 +65,18 @@ pub struct OtelOptions {
     /// The tracer to use. Leave it out to use the global tracer provider.
     #[tsify(optional, type = "import('@opentelemetry/api').Tracer")]
     pub tracer: Option<Js<Tracer>>,
+
+    /// The module `@opentelemetry/api`. rumble loads it by itself where the
+    /// installed packages are at hand; pass it in a bundle without them.
+    ///
+    /// @example
+    /// ```ts
+    /// import * as api from "@opentelemetry/api";
+    ///
+    /// const r = await rumble({ db, otel: { api } });
+    /// ```
+    #[tsify(optional, type = "typeof import('@opentelemetry/api')")]
+    pub api: Option<Js<OtelApi>>,
 
     /// Adds the GraphQL document to each span. Turn it off if documents may
     /// hold user data.

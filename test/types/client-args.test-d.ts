@@ -40,6 +40,8 @@ type Query = {
   maybe: () => Item | null;
   slots: (p?: { limit?: number | null }) => (Item | null)[] | null;
   grid: () => Item[][];
+  opaque: (p: { of: string }) => unknown;
+  opaques: (p?: { of?: string }) => (unknown[] | null)[];
 };
 
 declare const query: QueryableObjectFromGeneratedTypes<Query, false>;
@@ -152,3 +154,11 @@ export async function results() {
   const grid = await query.grid({ children: { name: true } });
   expectTypeOf(grid[0]![0]!).toEqualTypeOf<{ children: { name: string }[] }>();
 }
+
+// --- a scalar that does not say what its values are is a value ---
+
+query.opaque({ __args: { of: "a" } });
+query.opaques();
+query.opaques({ __args: { of: "a" } });
+// @ts-expect-error there is nothing to select
+query.opaque({ __args: { of: "a" }, id: true });

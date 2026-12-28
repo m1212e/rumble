@@ -22,7 +22,7 @@ import type {
 
 // what the client entry offers
 expectTypeOf<keyof typeof client>().toEqualTypeOf<
-  "makeMutation" | "makeQuery" | "makeSubscription"
+  "eventErrors" | "makeMutation" | "makeQuery" | "makeSubscription"
 >();
 
 // @ts-expect-error the client reads dates itself

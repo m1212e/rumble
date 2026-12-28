@@ -10,6 +10,7 @@ use toasty_core::stmt::{Direction, Expr, Path, Value};
 use crate::Error;
 use crate::abilities::AiHidden;
 use crate::filter;
+use crate::graphql::THEN;
 use crate::meta::{ColumnMeta, EmbeddedShape, Meta, ScalarKind};
 use crate::session::Session;
 use crate::shared::Trigrams;
@@ -175,7 +176,7 @@ impl Session {
     }
 }
 
-/// The sort keys of an `orderBy` object, in its order.
+/// The sort keys of an `orderBy` object, in its order, then those of its `THEN`.
 fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<Vec<(Expr, Direction)>, Error> {
     let Gql::Object(fields) = input else {
         return Err(Error::bad_request(format!("`orderBy` needs an object, got {input}")));
@@ -183,7 +184,7 @@ fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<V
 
     let m = meta.model(model);
     let mut order = Vec::new();
-    for (name, direction) in fields {
+    for (name, direction) in fields.iter().filter(|(name, _)| *name != THEN) {
         let c = m.column(name.as_str()).ok_or_else(|| Error::new(format!("cannot order by `{name}`")))?;
         if matches!(direction, Gql::Null) {
             continue;
@@ -202,6 +203,10 @@ fn order_by(meta: &Meta, model: ModelId, input: &Gql, guard: &Guard) -> Result<V
         }
 
         sort_keys(meta, c, c.path(model), direction, &mut order)?;
+    }
+
+    if let Some(next) = fields.get(THEN).filter(|next| !matches!(next, Gql::Null)) {
+        order.extend(order_by(meta, model, next, guard)?);
     }
 
     Ok(order)
@@ -234,13 +239,16 @@ fn sort_keys(
         return Err(Error::new(format!("cannot order by `{}`", c.name)));
     };
 
-    for (name, direction) in fields {
+    for (name, direction) in fields.iter().filter(|(name, _)| *name != THEN) {
         let field = columns.iter().find(|f| f.name == name.as_str());
         let field = field.ok_or_else(|| Error::new(format!("cannot order by `{name}` of `{}`", c.name)))?;
         sort_keys(meta, field, field.path_from(path.clone()), direction, order)?;
     }
 
-    Ok(())
+    match fields.get(THEN) {
+        None | Some(Gql::Null) => Ok(()),
+        Some(next) => sort_keys(meta, c, path, next, order),
+    }
 }
 
 /// The names in a list of enum values or strings.

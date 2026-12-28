@@ -37,7 +37,7 @@ export function generateClient({
     `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
     `import { cacheExchange } from '@urql/exchange-graphcache';`,
     `import { schema } from '${schemaPath}';`,
-    `import { makeMutation, makeSubscription, makeQuery } from '${rumbleImportPath}';`,
+    `import { eventErrors, makeMutation, makeSubscription, makeQuery } from '${rumbleImportPath}';`,
   ];
 
   if (typeof useExternalUrqlClient === "string") {
@@ -73,6 +73,7 @@ export const defaultOptions: ConstructorParameters<typeof UrqlClient>[0] = {
       keys: {
 ${cacheKeys}      },
     }),
+    eventErrors,
     fetchExchange,
   ],
   fetchOptions: {

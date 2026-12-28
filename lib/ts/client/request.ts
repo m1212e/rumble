@@ -1,23 +1,28 @@
 // Runs requests with urql and hands their results out: as a promise, as an
 // observable, and as Svelte state.
 
-import type { Client, CombinedError } from "@urql/core";
+import { type Client, CombinedError } from "@urql/core";
 import { isEqual, once } from "es-toolkit";
 import type { IntrospectionQuery } from "graphql";
 import {
   filter,
-  lazy,
   make,
   map,
   onEnd,
   pipe,
   type Source,
-  share,
   subscribe,
   take,
   toObservable,
 } from "wonka";
 import { makeOperation } from "./operation";
+import {
+  dedupeResults,
+  isPartial,
+  joinSubscription,
+  type Result,
+  shareLatest,
+} from "./results";
 import type { Unsubscriber } from "./types";
 
 // svelte is optional: without it, nothing subscribes
@@ -30,11 +35,6 @@ const svelteReactivityReady: Promise<void> = import("svelte/reactivity")
   })
   .catch(() => {});
 
-/**
- * One result of the requested field.
- */
-type Result = { data?: any; error?: CombinedError };
-
 type Observable = ReturnType<typeof toObservable<any>>;
 
 /**
@@ -42,146 +42,16 @@ type Observable = ReturnType<typeof toObservable<any>>;
  * unsubscribe function (Svelte's store contract, and what the types promise) and carries
  * `unsubscribe` (the observable contract wonka's `toObservable` follows).
  */
-function asSubscribeable(observable: Observable) {
+function asSubscribeable(observable: Observable, onSubscribe = () => {}) {
   return {
     ...observable,
     subscribe(next: (value: any) => void): Unsubscriber {
+      onSubscribe();
       const subscription = observable.subscribe(next);
       const unsubscribe = () => subscription.unsubscribe();
       return Object.assign(unsubscribe, { unsubscribe });
     },
   };
-}
-
-/**
- * Drops results whose data is deeply equal to the previously emitted one, so
- * observers are only notified when something actually changed. Errors always pass.
- * State is reset on every (re)start of the pipeline so new subscriptions still
- * receive their initial value.
- */
-function dedupeResults(source: Source<Result>): Source<Result> {
-  // not `onStart`: that runs after a value the source pushes at once
-  return lazy(() => {
-    let hasLast = false;
-    let last: unknown;
-
-    return pipe(
-      source,
-      filter(({ data, error }) => {
-        if (error) {
-          return true;
-        }
-
-        if (hasLast && isEqual(last, data)) {
-          return false;
-        }
-
-        hasLast = true;
-        last = data;
-        return true;
-      }),
-    );
-  });
-}
-
-/**
- * `share`, except that a subscriber joining while the source runs gets the latest value first.
- * Plain `share` gives it nothing until the next push, so a second subscriber of a result (or
- * one that subscribes after Svelte's subscriber started the source) saw no data until it changed.
- */
-function shareLatest<T>(source: Source<T>): Source<T> {
-  const observers = new Set<Parameters<Parameters<typeof make<T>>[0]>[0]>();
-  let latest: { value: T } | undefined;
-  let running: { unsubscribe(): void } | undefined;
-
-  // not on wonka's `share`: started again after its last sink left, that one never pulls
-  const start = () =>
-    pipe(
-      source,
-      onEnd(() => {
-        const ended = [...observers];
-        observers.clear();
-
-        for (const observer of ended) {
-          observer.complete();
-        }
-      }),
-      subscribe((value) => {
-        latest = { value };
-
-        for (const observer of [...observers]) {
-          observer.next(value);
-        }
-      }),
-    );
-
-  return make((observer) => {
-    if (observers.size > 0 && latest) {
-      observer.next(latest.value);
-    }
-
-    observers.add(observer);
-
-    if (observers.size === 1) {
-      latest = undefined;
-      running = start();
-    }
-
-    return () => {
-      if (observers.delete(observer) && observers.size === 0) {
-        running?.unsubscribe();
-      }
-    };
-  });
-}
-
-/**
- * Runs a subscription, and again whenever the server ends it for its age
- * (`maxSubscriptionLifetimeSeconds`).
- */
-function renewing(run: () => Source<Result>): Source<Result> {
-  return make((observer) => {
-    let running: { unsubscribe(): void } | undefined;
-    let renewal: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-
-    const start = () => {
-      let expired = false;
-
-      running = pipe(
-        run(),
-        onEnd(() => {
-          if (stopped) {
-            return;
-          }
-
-          if (expired) {
-            // later: urql still counts this one as active, and would join it
-            renewal = setTimeout(start, 0);
-          } else {
-            observer.complete();
-          }
-        }),
-        subscribe((result) => {
-          expired = !!result.error?.graphQLErrors?.some(
-            (e) => e.extensions?.code === "SUBSCRIPTION_EXPIRED",
-          );
-
-          if (!expired) {
-            observer.next(result);
-          }
-        }),
-      );
-    };
-
-    start();
-
-    return () => {
-      stopped = true;
-      clearTimeout(renewal);
-      running?.unsubscribe();
-    };
-  });
 }
 
 /**
@@ -253,39 +123,30 @@ export function makeGraphQLQueryRequest({
     autoIncludeIdField,
   });
 
-  const request = () =>
+  const run = (): Source<Result> =>
     pipe(
-      (operationVerb === "query"
+      operationVerb === "query"
         ? client.query(operationString, variables)
-        : client.subscription(operationString, variables)) as Source<any>,
-      map(
-        ({ data, error }): Result => ({ data: read(data?.[queryName]), error }),
-      ),
+        : joinSubscription(client, operationString, variables),
+      filter((result) => !isPartial(result)),
+      map(({ data, error, stale }) => ({
+        data: read(data?.[queryName]),
+        error,
+        stale,
+      })),
     );
-
-  const run = () => (operationVerb === "query" ? request() : renewing(request));
 
   // The promise's request. Shared, so an observable started while it is still on its way joins it
   // rather than asking a second time: without a cache exchange, the observable's own query would
-  // go to the network too. A subscription stays joinable while it runs, so subscribing right after
-  // awaiting the first result keeps the one the server already serves.
-  let firstResultArrived = false;
-  let firstRunning = true;
-  const firstRequest = pipe(
-    run(),
-    onEnd(() => {
-      firstRunning = false;
-    }),
-    share,
-  );
+  // go to the network too.
+  const firstRequest = shareLatest(run());
 
-  const joinFirst = () =>
-    !firstResultArrived || (operationVerb === "subscription" && firstRunning);
-
-  // Otherwise a (re)started observable asks again: a query with the client's policy, its only way
-  // to refresh, a subscription for the current result and what follows.
+  // Later, a (re)started observable asks again: a query with the client's policy, its only way to
+  // refresh. A subscription joins the one that still runs, or gets the current result and what
+  // follows from a new one.
   // The current data comes before that, as the answer may come at once. (`merge` would drop such an
   // answer.)
+  let settled = false;
   let replaysCurrent = false;
   const results = make<Result>((observer) => {
     if (replaysCurrent) {
@@ -293,12 +154,15 @@ export function makeGraphQLQueryRequest({
     }
 
     const running = pipe(
-      joinFirst() ? firstRequest : run(),
+      settled ? run() : firstRequest,
       onEnd(() => observer.complete()),
       subscribe((v) => observer.next(v)),
     );
 
-    return () => running.unsubscribe();
+    return () => {
+      running.unsubscribe();
+      promise.leave();
+    };
   });
 
   const observable = toObservable(
@@ -327,7 +191,7 @@ export function makeGraphQLQueryRequest({
     ),
   );
 
-  const subscribeable = asSubscribeable(observable);
+  const subscribeable = asSubscribeable(observable, () => promise.watch());
 
   const subscriberReady = svelteReactivityReady.then(() => {
     svelteSubscriber = createSubscriber((update) => {
@@ -345,54 +209,157 @@ export function makeGraphQLQueryRequest({
     });
   });
 
-  const promise = new Promise<any>((resolve, reject) => {
-    let settled = false;
-    const first = pipe(
-      firstRequest,
-      subscribe(({ data, error }) => {
-        if (settled) {
-          return;
-        }
+  /**
+   * What awaiting gives for the first data.
+   */
+  const awaited = async (data: any) => {
+    currentData = data;
+    replaysCurrent = true;
+    if (!isObject(data)) {
+      return data;
+    }
 
-        settled = true;
-        firstResultArrived = true;
-        // let go of the request a tick later, never from inside its push: a streamed response
-        // torn down while it hands over a result throws its abort into nowhere
-        setTimeout(() => first.unsubscribe(), 0);
+    await subscriberReady;
+    if (forceReactivity) {
+      return subscribeable;
+    }
 
-        if (error) {
-          reject(error);
-          return;
-        }
+    ownMembers = subscribeable;
+    return dataProxy();
+  };
 
-        if (!isObject(data)) {
-          resolve(data);
-          return;
-        }
-
-        if (forceReactivity) {
-          subscriberReady.then(() => resolve(subscribeable));
-          return;
-        }
-
-        currentData = data;
-        replaysCurrent = true;
-
-        subscriberReady.then(() => {
-          try {
-            ownMembers = subscribeable;
-            resolve(dataProxy());
-          } catch (err) {
-            reject(err);
-          }
-        });
-      }),
-    );
+  const promise = FirstResult.of(firstRequest, awaited, () => {
+    settled = true;
   });
 
-  Object.assign(promise, subscribeable);
-  return promise;
+  return Object.assign(promise, subscribeable);
 }
+
+/**
+ * The first current result of a request, as a promise. It asks at once.
+ */
+class FirstResult<T> extends Promise<T> {
+  // what `then` returns is a plain promise
+  static get [Symbol.species]() {
+    return Promise;
+  }
+
+  /**
+   * Whether someone waits for it, so it has to go on asking.
+   */
+  #isAwaited = false;
+
+  #ask = () => {};
+
+  #release = () => {};
+
+  static of<T>(
+    source: Source<Result>,
+    read: (data: any) => T | PromiseLike<T>,
+    onSettled: () => void,
+  ): FirstResult<T> {
+    const { promise, resolve, reject } = withResolvers<T>();
+    let settled = false;
+    let asking: { unsubscribe(): void } | undefined;
+    let last: Result | undefined;
+
+    const settle = ({ data, error }: Result) => {
+      settled = true;
+      onSettled();
+
+      // let go of the request a tick later, never from inside its push: a streamed response
+      // torn down while it hands over a result throws its abort into nowhere
+      setTimeout(() => asking?.unsubscribe(), 0);
+
+      if (error) {
+        reject(error);
+      } else {
+        resolve(read(data));
+      }
+    };
+
+    promise.#ask = () => {
+      if (settled || asking) {
+        return;
+      }
+
+      asking = { unsubscribe() {} };
+      const request = pipe(
+        source,
+        onEnd(() => {
+          // not when it was let go
+          if (asking && !settled) {
+            settle(last ?? { error: endedEarly() });
+          }
+        }),
+        subscribe((result) => {
+          last = result;
+          // the cache's answer: the API's is on its way
+          if (!settled && !result.stale) {
+            settle(result);
+          }
+        }),
+      );
+
+      asking = request;
+    };
+
+    promise.#release = () => {
+      const request = settled ? undefined : asking;
+      if (request) {
+        asking = undefined;
+        request.unsubscribe();
+      }
+    };
+
+    promise.#ask();
+    return promise;
+  }
+
+  // biome-ignore lint/suspicious/noThenProperty: a promise has one
+  override then<A = T, B = never>(
+    onResolve?: ((value: T) => A | PromiseLike<A>) | null,
+    onReject?: ((reason: any) => B | PromiseLike<B>) | null,
+  ): Promise<A | B> {
+    this.#isAwaited = true;
+    this.#ask();
+    return super.then(onResolve, onReject);
+  }
+
+  /**
+   * Someone subscribed: a failure reaches `onError`, so nobody has to catch the
+   * promise's.
+   */
+  watch() {
+    super.then(undefined, () => {});
+  }
+
+  /**
+   * The last subscriber left. Without someone waiting for the promise, there is
+   * nobody to ask for.
+   */
+  leave() {
+    if (!this.#isAwaited) {
+      this.#release();
+    }
+  }
+}
+
+function withResolvers<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new FirstResult<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+
+  return { promise, resolve, reject };
+}
+
+const endedEarly = () =>
+  new CombinedError({
+    networkError: new Error("The request ended without a result"),
+  });
 
 export function makeGraphQLMutationRequest({
   mutationName,

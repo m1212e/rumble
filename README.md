@@ -336,6 +336,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   and the operation span keeps the real message, so log lines and traces
   find each other. In Rust, internal errors are `tracing` error events, and
   `on_error` runs inside the operation span (`tracing::Span::current()`).
+  In TypeScript `otel` loads the package `@opentelemetry/api`; an app bundled
+  without its packages passes it in: `otel: { api }`.
 - **Secure by default:** document limits like graphql-armor's (depth 6,
   complexity 5000, 50 directives, 15 aliases, 16 KiB per document, no introspection
   and no "did you mean" hints; `apiDocs` lifts them), request bodies and
@@ -402,7 +404,17 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 
 Queries and subscriptions work alike: awaiting one gives its first result, and
 the result is also an observable (and a Svelte store) of the ones that follow.
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. Awaiting a query gives the current data, also when the cache has an older one, which a subscriber gets first. Equal subscriptions share one. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+
+If you build the urql client yourself, put `eventErrors` from
+`@m1212e/rumble/client` between its cache and its fetch exchange, as the
+generated `defaultOptions` do: urql otherwise repeats the errors of one event
+of a subscription for all later ones.
+
+`orderBy` sorts by its keys in their order. JSON objects may lose that on the
+way, so what comes next can also go into `THEN`:
+`orderBy: { title: asc, THEN: { id: asc } }`. The generated client does so by
+itself.
 
 The client hands out `Date` and `DateTime` values as `Date`s, going by the
 schema, so text that looks like a date stays text. `BigInt` is a `number`, and

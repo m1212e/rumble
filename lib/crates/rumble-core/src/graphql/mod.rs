@@ -29,7 +29,7 @@ mod subscription;
 mod watch;
 
 pub use config::*;
-pub(crate) use inputs::{input_names, search_columns};
+pub(crate) use inputs::{THEN, input_names, search_columns};
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::models_read;

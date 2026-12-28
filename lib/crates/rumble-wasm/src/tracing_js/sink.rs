@@ -72,11 +72,15 @@ impl Sink {
         logger: Option<LoggerOptions>,
         on_error: Option<Js<Function>>,
     ) -> Option<Self> {
-        let otel = api.zip(otel.filter(|o| o.enabled.unwrap_or(true))).map(|(api, options)| Otel {
-            tracer: options.tracer.unwrap_or_else(|| Js::new(api.trace().get_tracer("rumble"))),
-            document: options.include_document.unwrap_or(true),
-            variables: Variables::new(options.include_variables),
-            api,
+        let otel = otel.filter(|o| o.enabled.unwrap_or(true)).and_then(|options| {
+            let api = options.api.or(api)?;
+
+            Some(Otel {
+                tracer: options.tracer.unwrap_or_else(|| Js::new(api.trace().get_tracer("rumble"))),
+                document: options.include_document.unwrap_or(true),
+                variables: Variables::new(options.include_variables),
+                api,
+            })
         });
 
         let log = logger.filter(|l| l.enabled.unwrap_or(true)).map(|options| Log {

@@ -38,21 +38,48 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
 }
 
 /**
- * How the cache finds the key of objects without an `id`: by the id field of
- * your choice, or not at all, which keeps them with the object they belong to.
+ * How the cache finds the key of objects it isn't just the `id` of: by the id
+ * field of your choice, the primary key, or not at all, which keeps them with
+ * the object they belong to.
  */
-function cacheKeys(types: GraphQLNamedType[], idField?: string | boolean) {
+function cacheKeys(
+  types: GraphQLNamedType[],
+  primaryKeys: Record<string, string[]>,
+  idField?: string | boolean,
+) {
   const keys: Record<string, string> = {};
   for (const type of types.filter(isObjectType)) {
-    const fields = type.getFields();
-    if (typeof idField === "string" && idField !== "id" && fields[idField]) {
-      keys[type.name] = `(data) => data.${idField} as string | null`;
-    } else if (!fields.id && !fields._id) {
+    const has = (field: string) => field in type.getFields();
+    const candidates = [
+      typeof idField === "string" ? [idField] : [],
+      primaryKeys[type.name] ?? [],
+      ["id"],
+      // urql takes it for an `id`
+      ["_id"],
+    ];
+
+    const key = candidates.find((key) => key.length > 0 && key.every(has));
+    if (!key) {
       keys[type.name] = "() => null";
+    } else if (!["id", "_id"].includes(key.join())) {
+      keys[type.name] = keyOf(key);
     }
   }
 
   return keys;
+}
+
+/**
+ * Code that reads a key of these fields; none when one was not selected.
+ */
+function keyOf(fields: string[]) {
+  if (fields.length === 1) {
+    return `(data) => data.${fields[0]} as string | null`;
+  }
+
+  const values = fields.map((field) => `data.${field}`);
+  const missing = values.map((value) => `${value} == null`).join(" || ");
+  return `(data) => ${missing} ? null : JSON.stringify([${values.join(", ")}])`;
 }
 
 /**
@@ -74,6 +101,8 @@ export async function generateFromSchema({
   forceReactivity,
   autoIncludeIdField,
   minifySchema = false,
+  primaryKeys = {},
+  importExtension = ".js",
 }: {
   /**
    * The schema to generate the client for.
@@ -125,6 +154,27 @@ export async function generateFromSchema({
    * Writes the schema file on one line instead of indented.
    */
   minifySchema?: boolean;
+
+  /**
+   * The fields that identify an object, by type, for types where that is not
+   * the `id` alone. The cache would mix rows up otherwise. `r.clientCreator`
+   * fills them in.
+   *
+   * @example
+   * ```ts
+   * primaryKeys: { Member: ["teamId", "userId"] },
+   * ```
+   */
+  primaryKeys?: Record<string, string[]>;
+
+  /**
+   * How `client.ts` imports `schema.ts`. `.js` works in bundlers that know
+   * TypeScript and once `tsc` has compiled both. Use `.ts` to run the files as
+   * they are in Node, and `""` for webpack.
+   *
+   * @default ".js"
+   */
+  importExtension?: ".js" | ".ts" | "";
 }) {
   if (removeExisting) {
     try {
@@ -170,14 +220,14 @@ export async function generateFromSchema({
 
   const client = generateClient({
     apiUrl,
-    // with the extension, so the import resolves under Node's ESM rules too
-    schemaPath: `./${schemaFileName}.js`,
+    schemaPath: `./${schemaFileName}${importExtension}`,
     useExternalUrqlClient,
     rumbleImportPath,
     forceReactivity,
     autoIncludeId: autoIncludeIdField,
     keys: cacheKeys(
       types.filter((type) => !roots.includes(type)),
+      primaryKeys,
       autoIncludeIdField,
     ),
   });

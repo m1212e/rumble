@@ -381,6 +381,9 @@ async fn clients_sort_by_embedded_values() {
             ("{ role: desc, id: desc }", ["u1", "u3", "u2"]),
             ("{ nick: asc, id: desc }", ["u1", "u3", "u2"]),
             ("{ work: { geo: { lat: asc } }, id: desc }", ["u1", "u3", "u2"]),
+            ("{ role: desc, THEN: { id: desc } }", ["u1", "u3", "u2"]),
+            ("{ home: { THEN: { streetName: asc } } }", ["u3", "u1", "u2"]),
+            ("{ THEN: { id: asc }, home: { geo: { THEN: { lat: desc } } } }", ["u1", "u3", "u2"]),
         ] {
             let out = ask(&b, &format!("{{ users(orderBy: {order}) {{ id {more} }} }}")).await;
             let got: Vec<_> = out["users"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap()).collect();

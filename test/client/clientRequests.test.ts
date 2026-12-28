@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { IntrospectionQuery } from "graphql";
-import { fromValue, lazy, make, makeSubject, merge } from "wonka";
+import { empty, fromValue, lazy, make, makeSubject, merge } from "wonka";
 
 // Stands in for svelte's createSubscriber: the first read starts the subscription right away
 // (as an effect reading the result would), and every update() call is counted. With
@@ -295,6 +295,21 @@ describe("the requests behind a result", () => {
     } as any;
 
     await expect(request(client, "subscription")).rejects.toThrow("nope");
+  });
+
+  test("a subscription that ends before its first result rejects", async () => {
+    const client = { subscription: () => empty } as any;
+    await expect(request(client, "subscription")).rejects.toThrow(
+      "ended without a result",
+    );
+  });
+
+  test("a query that only has the cache's answer gives that one", async () => {
+    const client = {
+      query: () => fromValue({ ...first, stale: true }),
+    } as any;
+
+    expect((await request(client, "query"))[0].name).toBe("a");
   });
 
   test("subscribing before the first result joins its request rather than asking again", async () => {

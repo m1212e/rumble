@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
+import * as otelApi from "@opentelemetry/api";
 import {
   type Context,
   context as otelContext,
@@ -636,6 +637,24 @@ describe("telemetry sinks", () => {
     } finally {
       trace.disable();
     }
+  });
+
+  test("`otel.api` is used instead of the installed package", async () => {
+    const { db } = await makeSeededDBInstanceForTest();
+    const names: string[] = [];
+    const api = {
+      ...otelApi,
+      trace: Object.assign(Object.create(otelApi.trace), {
+        getTracer: (name: string) => {
+          names.push(name);
+          return otelApi.trace.getTracer(name);
+        },
+      }),
+    };
+
+    await rumble({ db, otel: { api } });
+    await rumble({ db, otel: { api, enabled: false } });
+    expect(names).toEqual(["rumble"]);
   });
 
   test("no trace ids from an invalid span context", async () => {

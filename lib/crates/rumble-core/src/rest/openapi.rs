@@ -5,7 +5,7 @@ use async_graphql::registry::{MetaType, Registry};
 use serde_json::{Map, Value as Json, json};
 
 use super::RestConfig;
-use super::routes::{Route, View, named};
+use super::routes::{Keys, Route, View, named};
 use super::schema::{named_schemas, output_schema, type_schema};
 use crate::Engine;
 
@@ -16,6 +16,12 @@ const WEBHOOKS: &str = "Webhooks";
 const OTHER: &str = "Other";
 
 impl Engine {
+    /// The primary key fields of every model's object type, e.g. for the cache
+    /// of a client.
+    pub fn primary_keys(&self) -> &Keys {
+        &self.api.keys
+    }
+
     /// An OpenAPI 3 description of the REST routes.
     pub fn openapi(&self) -> Json {
         self.openapi_for(self.http.rest.as_ref().unwrap_or(&RestConfig::default()))

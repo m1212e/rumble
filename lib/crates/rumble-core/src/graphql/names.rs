@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use async_graphql::dynamic::{Enum, InputObject, Object, Scalar, SchemaBuilder, Subscription, Type};
 
+use super::inputs::THEN;
 use super::queries::{count_name, query_names};
 use super::{Names, ObjectConfig, SchemaConfig};
 use crate::Error;
@@ -99,6 +100,7 @@ pub(super) fn check(meta: &Meta, config: &SchemaConfig, names: &Names) -> Result
     for object in &config.objects {
         check_object(meta.model(object.model), object, names)?;
         check_where(meta.model(object.model), names)?;
+        check_order(meta.model(object.model))?;
     }
 
     check_roots(meta, config)?;
@@ -144,6 +146,17 @@ fn check_where(m: &ModelMeta, names: &Names) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// The fields of an order, which has [`THEN`], too.
+fn check_order(m: &ModelMeta) -> Result<(), Error> {
+    match m.column(THEN) {
+        Some(_) => Err(Error::new(format!(
+            "a column of `{}` is called `{THEN}` like the field of `orderBy` that says what to sort by next; give it another name",
+            m.name
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The queries, mutations and subscriptions.

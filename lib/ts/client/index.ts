@@ -5,6 +5,7 @@
 
 export { makeMutation } from "./mutation";
 export { makeQuery } from "./query";
+export { eventErrors } from "./results";
 export type { SubscriptionObject } from "./subscription";
 export { makeSubscription } from "./subscription";
 

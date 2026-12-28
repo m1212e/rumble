@@ -16,22 +16,24 @@ export type ArgsSelection<P> = unknown extends P
 /**
  * The type inside any lists and nulls.
  */
-export type Unwrapped<T> =
-  NonNullable<T> extends readonly (infer Item)[]
+export type Unwrapped<T> = unknown extends T
+  ? T
+  : NonNullable<T> extends readonly (infer Item)[]
     ? Unwrapped<Item>
     : NonNullable<T>;
 
 /**
- * Whether a field answers objects, whose fields are selected. Dates and JSON
- * (`any`) are values.
+ * Whether a field answers objects, whose fields are selected. Dates, JSON
+ * (`any`) and scalars that don't say what they are (`unknown`) are values.
  */
-export type IsSelectable<T> = 0 extends 1 & T
-  ? false
-  : Unwrapped<T> extends Date
+export type IsSelectable<T> =
+  unknown extends Unwrapped<T>
     ? false
-    : Unwrapped<T> extends object
-      ? true
-      : false;
+    : Unwrapped<T> extends Date
+      ? false
+      : Unwrapped<T> extends object
+        ? true
+        : false;
 
 export type RequireAtLeastOneFieldSet<T> = {
   [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>>;

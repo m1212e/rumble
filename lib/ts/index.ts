@@ -81,6 +81,22 @@ export type * from "./types/schema";
 // the errors the engine throws are the ones apps catch
 provideErrorClass(RumbleError);
 
+/**
+ * Loads `@opentelemetry/api`, which only apps that trace have installed. Its
+ * name is no literal, which bundlers would look up in every app.
+ */
+async function openTelemetry() {
+  const name = "@opentelemetry/api";
+
+  try {
+    return await import(/* @vite-ignore */ /* webpackIgnore: true */ name);
+  } catch (error) {
+    throw new RumbleError(
+      `rumble: \`otel\` needs the package ${name}: install it, or pass the module as \`otel.api\` if you bundle your app (${error})`,
+    );
+  }
+}
+
 type ClientOptions = Parameters<typeof generateFromSchema>[0];
 
 /**
@@ -106,10 +122,10 @@ export async function rumble<
     );
   }
 
-  const tracing = options.otel && (options.otel.enabled ?? true);
+  const tracing = (options.otel?.enabled ?? true) && options.otel;
   const setup = await createSetup(catalogFromDrizzle(relations), options.db, {
     ...options,
-    otelApi: tracing ? await import("@opentelemetry/api") : undefined,
+    otelApi: tracing && !tracing.api ? await openTelemetry() : undefined,
     columns: columnsFromDrizzle(relations),
   });
 
@@ -416,7 +432,9 @@ export async function rumble<
      * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
      * ```
      */
-    clientCreator: async (config: Omit<ClientOptions, "schema">) => {
+    clientCreator: async (
+      config: Omit<ClientOptions, "schema" | "primaryKeys">,
+    ) => {
       if (globalThis.process?.env?.NODE_ENV !== "development") {
         console.warn(
           `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
@@ -431,6 +449,7 @@ export async function rumble<
       await generateFromSchema({
         ...config,
         schema: buildSchema(build().sdl()),
+        primaryKeys: JSON.parse(build().primaryKeys()),
       });
     },
 

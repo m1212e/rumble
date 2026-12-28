@@ -31,6 +31,12 @@ impl Engine {
         self.inner.sdl()
     }
 
+    /// The primary key fields of every table's object type, as JSON.
+    #[wasm_bindgen(js_name = primaryKeys)]
+    pub fn primary_keys(&self) -> String {
+        serde_json::json!(self.inner.primary_keys()).to_string()
+    }
+
     /// An OpenAPI 3 description of the REST routes, as JSON.
     pub fn openapi(&self) -> String {
         self.inner.openapi().to_string()

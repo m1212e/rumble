@@ -42,7 +42,7 @@ describe("generateClient", () => {
       `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
       `import { cacheExchange } from '@urql/exchange-graphcache';`,
       `import { schema } from './schema.js';`,
-      `import { makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
+      `import { eventErrors, makeMutation, makeSubscription, makeQuery } from 'rumble/client';`,
     ]);
 
     expect(code).toContain(`url: "http://api/graphql"`);
@@ -299,6 +299,68 @@ describe("generateFromSchema", () => {
       await rm(out, { recursive: true, force: true });
     }
   });
+
+  test("the cache gets the primary keys it can read", async () => {
+    const out = await fresh();
+    try {
+      await generateFromSchema({
+        outputPath: out,
+        primaryKeys: {
+          User: ["id"],
+          Member: ["team", "id"],
+          Tag: ["slug"],
+          // one of them is not in the schema
+          Seat: ["room", "secret"],
+          Gone: ["id"],
+        },
+        schema: buildSchema(/* GraphQL */ `
+          type User { id: ID! }
+          type Member { team: ID! id: ID! }
+          type Tag { slug: ID! }
+          type Seat { room: ID! }
+          type Query { user: User member: Member tag: Tag seat: Seat }
+        `),
+      });
+
+      const client = await readFile(join(out, "client.ts"), "utf8");
+      const [, code] = client.match(/keys: (\{[^}]*\})/)!;
+      const keys = new Function(
+        `return ${code!.replaceAll(/ as [^,]*(?=,\n)/g, "")}`,
+      )();
+
+      expect(Object.keys(keys).sort()).toEqual(["Member", "Seat", "Tag"]);
+      expect(keys.Tag({ slug: "a" })).toBe("a");
+      expect(keys.Seat({ room: "a" })).toBeNull();
+
+      // without one of its columns nobody knows which row it is
+      expect(keys.Member({ id: "1" })).toBeNull();
+      const members = [
+        ["a", "1"],
+        ["b", "1"],
+        ["a,1", ""],
+        ["a", ",1"],
+      ];
+      const found = members.map(([team, id]) => keys.Member({ team, id }));
+      expect(new Set(found).size).toBe(members.length);
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  test.each([".js", ".ts", ""] as const)(
+    "imports the schema with the extension %p",
+    async (importExtension) => {
+      const out = await fresh();
+      try {
+        await generateFromSchema({ outputPath: out, schema, importExtension });
+        expect(await readFile(join(out, "client.ts"), "utf8")).toContain(
+          `import { schema } from './schema${importExtension}';`,
+        );
+      } finally {
+        await rm(out, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("minifySchema writes the schema on one line", async () => {
     const out = await fresh();

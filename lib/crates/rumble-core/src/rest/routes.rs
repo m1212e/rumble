@@ -112,7 +112,7 @@ pub(crate) fn named(ty: &str) -> &str {
 }
 
 /// The primary key fields per object type.
-pub(crate) type Keys = HashMap<String, Vec<String>>;
+pub type Keys = HashMap<String, Vec<String>>;
 
 /// The primary keys of the exposed models, by the names of their types.
 pub(crate) fn keys(meta: &Meta, objects: &[ObjectConfig]) -> Keys {

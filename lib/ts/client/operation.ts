@@ -4,6 +4,7 @@
 import { capitalize } from "es-toolkit";
 import type {
   IntrospectionField,
+  IntrospectionInputObjectType,
   IntrospectionInputValue,
   IntrospectionQuery,
   IntrospectionType,
@@ -85,6 +86,19 @@ function toVariable(
   }
 
   const name = nameOf(type);
+  const input = types.get(name);
+  if (
+    typeof value === "object" &&
+    !(value instanceof Date) &&
+    input?.kind === "INPUT_OBJECT"
+  ) {
+    return toInputObject(value, input, types);
+  }
+
+  return toScalar(value, name);
+}
+
+function toScalar(value: any, name: string): unknown {
   if (value instanceof Date) {
     return dateToText(value, name);
   }
@@ -98,22 +112,51 @@ function toVariable(
     throw new Error(`Cannot stringify a ${typeof value} to send as gql arg`);
   }
 
-  const input = types.get(name);
-  if (typeof value !== "object" || input?.kind !== "INPUT_OBJECT") {
-    return value;
+  return value;
+}
+
+function toInputObject(
+  value: object,
+  { name, inputFields }: IntrospectionInputObjectType,
+  types: Types,
+): object {
+  const entries = givenEntries(value).map(([key, item]): [string, unknown] => {
+    const field = inputFields.find((f) => f.name === key);
+    if (!field) {
+      const known = inputFields.map((f) => f.name).join(", ");
+      throw new Error(`${name} has no field ${key}, only ${known}`);
+    }
+
+    return [key, toVariable(item, field.type, types)];
+  });
+
+  return inputFields.some((f) => f.name === thenKey)
+    ? inOrder(entries)
+    : Object.fromEntries(entries);
+}
+
+/**
+ * The field of an `orderBy` with what to sort by next.
+ */
+const thenKey = "THEN";
+
+/**
+ * An `orderBy` with one key per level: urql sorts the keys of an object before
+ * it sends them, and takes two requests for one that differ in their order only.
+ */
+function inOrder(entries: [string, unknown][]): object {
+  const next = entries.find(([key]) => key === thenKey)?.[1];
+  const levels: object[] = entries
+    .filter(([key]) => key !== thenKey)
+    .map(([key, direction]) => ({ [key]: direction }));
+
+  if (next) {
+    levels.push(next);
   }
 
-  return Object.fromEntries(
-    givenEntries(value).map(([key, item]) => {
-      const field = input.inputFields.find((f) => f.name === key);
-      if (!field) {
-        const known = input.inputFields.map((f) => f.name).join(", ");
-        throw new Error(`${name} has no field ${key}, only ${known}`);
-      }
-
-      return [key, toVariable(item, field.type, types)];
-    }),
-  );
+  return levels.length > 0
+    ? levels.reduceRight((then, level) => ({ ...level, [thenKey]: then }))
+    : {};
 }
 
 function dateToText(date: Date, scalar: string): string {

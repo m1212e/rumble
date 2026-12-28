@@ -86,6 +86,9 @@ pub(super) fn where_name(type_name: &str) -> String {
     format!("{type_name}WhereInputArgument")
 }
 
+/// The field of an order with what to sort by next.
+pub(crate) const THEN: &str = "THEN";
+
 pub(super) fn order_name(type_name: &str) -> String {
     format!("{type_name}OrderInputArgument")
 }
@@ -196,10 +199,16 @@ pub(super) fn filter_field(meta: &Meta, c: &ColumnMeta) -> Option<InputValue> {
 }
 
 pub(super) fn order_input(meta: &Meta, m: &ModelMeta, type_name: &str) -> InputObject {
-    m.columns
-        .iter()
-        .filter_map(|c| order_field(meta, c))
-        .fold(InputObject::new(order_name(type_name)), InputObject::field)
+    order_object(&order_name(type_name), m.columns.iter().filter_map(|c| order_field(meta, c)))
+}
+
+/// Sorts by its fields in their order. Not everything that carries JSON keeps
+/// the order of keys, so [`THEN`] says it another way.
+pub(super) fn order_object(name: &str, fields: impl Iterator<Item = InputValue>) -> InputObject {
+    let then = InputValue::new(THEN, TypeRef::named(name))
+        .description("Sorts what the other fields leave equal. Says the order where keys may lose theirs");
+
+    fields.fold(InputObject::new(name), InputObject::field).field(then)
 }
 
 /// The field that sorts by a column, or by the fields of an embedded struct.
