@@ -7,19 +7,15 @@ use toasty_core::stmt::Type;
 
 use crate::Error;
 
-/// Runs a statement returning one row with one text column.
-pub(crate) async fn one(
-    db: &mut dyn toasty::Executor,
-    sql: impl Into<String>,
-    params: Vec<TypedValue>,
-) -> Result<String, Error> {
-    let mut rows = texts(db, sql, params).await?;
-    rows.pop().ok_or_else(|| Error::new("unexpected plan result"))
+/// The text of the only row.
+pub(crate) fn only(mut texts: Vec<String>) -> Result<String, Error> {
+    texts.pop().ok_or_else(|| Error::new("unexpected plan result"))
 }
 
-/// [`one`] for the text `$1`.
+/// Runs a statement returning one row with one text column, for the text `$1`.
 pub(crate) async fn one_for(db: &mut dyn toasty::Executor, sql: &str, param: &str) -> Result<String, Error> {
-    one(db, sql, vec![TypedValue { value: Value::String(param.to_owned()), ty: db::Type::Text }]).await
+    let param = TypedValue { value: Value::String(param.to_owned()), ty: db::Type::Text };
+    only(texts(db, sql, vec![param]).await?)
 }
 
 /// Runs a statement whose rows are one text column each.

@@ -203,7 +203,7 @@ fn column_item(c: &mut Compiler<'_>, level: &Level<'_>, col: &ColumnMeta) -> Res
         return Ok("NULL".into());
     }
 
-    Ok(format!("CASE WHEN {} THEN {value} END", c.expr(&visible, &level.scopes)?))
+    Ok(format!("CASE WHEN {} THEN {value} END", c.unjoinable(|c| c.expr(&visible, &level.scopes))?))
 }
 
 /// The level's filter and, for relations, the join to the parent row.
@@ -249,7 +249,7 @@ fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], condition
 /// The keys of an `ORDER BY`; empty without any.
 pub(super) fn order_by(c: &mut Compiler<'_>, order: &[(Expr, Direction)], scopes: &[Scope]) -> Result<String> {
     let keys = order.iter().map(|(e, direction)| {
-        let sql = c.compared(e, scopes, None)?.sql;
+        let sql = c.unjoinable(|c| c.compared(e, scopes, None))?.sql;
         Ok(format!("{sql} {}", if *direction == Direction::Desc { "DESC" } else { "ASC" }))
     });
 

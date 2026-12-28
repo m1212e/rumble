@@ -125,7 +125,7 @@ pub(crate) struct Transactions {
     slots: Arc<Semaphore>,
 
     /// Writes run in a transaction (see [`crate::Builder::atomic_writes`]).
-    atomic_writes: bool,
+    pub atomic_writes: bool,
 }
 
 impl Transactions {

@@ -20,6 +20,7 @@ mod compile;
 mod decode;
 mod flat;
 mod level;
+mod related;
 
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ pub(crate) use self::compile::{Part, column_in};
 pub(crate) use self::flat::Select;
 use self::level::Level;
 use crate::abilities::Mask;
+use crate::heavy::Text;
 use crate::loader::{ListArgs, Page, Stretch};
 use crate::meta::RelationMeta;
 use crate::session::{Session, Transport};
@@ -142,9 +144,9 @@ impl Session {
 
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, None)).await?;
         let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
-        let params = c.params;
+        let (statement, params) = c.finish(sql);
 
-        let text = self.one(sql, params).await?;
+        let text = self.one(statement, params).await?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;
         let found = rows.len();
         let rows = self.app_filter_unmasked(model, action, rows).await?;
@@ -155,13 +157,13 @@ impl Session {
     /// Runs a statement returning one row with one text column. Outside
     /// transactions, equal ones at the same moment share one round trip (see
     /// [`crate::batch`]).
-    async fn one(&self, sql: String, params: Vec<TypedValue>) -> std::result::Result<String, Error> {
+    async fn one(&self, statement: Text, params: Vec<TypedValue>) -> std::result::Result<String, Error> {
         if self.tx.is_some() {
-            return crate::text_rows::one(&mut *self.db().await?, sql, params).await;
+            return crate::text_rows::only(self.texts(&statement, params).await?);
         }
 
         let window = (self.transport == Transport::Shared).then_some(crate::batch::SUBSCRIPTION_WINDOW);
 
-        self.shared.batcher.read(&self.shared, sql, params, window).await
+        self.shared.batcher.read(&self.shared, statement, params, window).await
     }
 }

@@ -1,5 +1,6 @@
 // Looks up the types of the schema the generated client ships.
 
+import { isEqual } from "es-toolkit";
 import type {
   IntrospectionQuery,
   IntrospectionType,
@@ -21,6 +22,25 @@ export function typesOf(schema: IntrospectionQuery): Types {
   }
 
   return types;
+}
+
+/**
+ * Whether the subscription field `name` is the twin rumble gives to the query of
+ * that name, and no field of the app's own.
+ */
+export function isTwinOfQuery(
+  schema: IntrospectionQuery,
+  name: string,
+): boolean {
+  const { queryType, subscriptionType } = schema.__schema;
+  const [query, subscription] = [queryType, subscriptionType].map((root) => {
+    const type = root && typesOf(schema).get(root.name);
+    const field =
+      type?.kind === "OBJECT" && type.fields.find((f) => f.name === name);
+    return field && { type: field.type, args: field.args };
+  });
+
+  return !!query && isEqual(query, subscription);
 }
 
 export function typeToString(type: IntrospectionTypeRef): string {

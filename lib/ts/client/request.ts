@@ -1,7 +1,7 @@
 // Runs requests with urql. Their results come as a promise that is an
 // observable too.
 
-import type { Client, CombinedError } from "@urql/core";
+import type { Client, CombinedError, OperationResult } from "@urql/core";
 import type { IntrospectionQuery } from "graphql";
 import {
   filter,
@@ -14,9 +14,11 @@ import {
   take,
   toObservable,
 } from "wonka";
+import { liveQueryContext, runsLiveQueries } from "./exchange";
 import { FirstResult } from "./firstResult";
 import { LiveData } from "./liveData";
 import { makeOperation } from "./operation";
+import { isOffline } from "./patience";
 import {
   dedupeResults,
   isPartial,
@@ -24,6 +26,8 @@ import {
   type Result,
   shareLatest,
 } from "./results";
+import { resuming } from "./resuming";
+import { isTwinOfQuery } from "./schemaTypes";
 import { announceChanges, loadCreateSubscriber } from "./svelte";
 import type { Unsubscriber } from "./types";
 
@@ -144,7 +148,13 @@ function requestOf({
   input,
   client,
   autoIncludeIdField,
-}: FieldRequest): () => Source<Result> {
+  isTwin,
+}: FieldRequest & {
+  /**
+   * Whether it is the subscription twin of a query.
+   */
+  isTwin: boolean;
+}): () => Source<Result> {
   const { operationString, variables, read } = makeOperation({
     operationVerb,
     queryName,
@@ -153,11 +163,20 @@ function requestOf({
     autoIncludeIdField,
   });
 
+  const listen = (): Source<OperationResult> =>
+    isTwin && runsLiveQueries(client)
+      ? client.query(
+          operationString.replace(/^subscription/, "query"),
+          variables,
+          liveQueryContext,
+        )
+      : resuming(() => client.subscription(operationString, variables), isTwin);
+
   return () =>
     pipe(
       operationVerb === "query"
         ? client.query(operationString, variables)
-        : joinSubscription(client, operationString, variables),
+        : joinSubscription(client, operationString, variables, listen),
       filter((result) => !isPartial(result)),
       map(({ data, error, stale }) => ({
         data: read(data?.[queryName]),
@@ -184,7 +203,10 @@ export function makeGraphQLQueryRequest({
    */
   onError?: (error: CombinedError) => void;
 }) {
-  const run = requestOf(request);
+  const isTwin =
+    request.operationVerb === "subscription" &&
+    isTwinOfQuery(request.schema, request.queryName);
+  const run = requestOf({ ...request, isTwin });
 
   // The promise's request. Shared, so an observable started while it is still on its way joins it
   // rather than asking a second time: without a cache exchange, the observable's own query would
@@ -230,8 +252,13 @@ export function makeGraphQLQueryRequest({
     return live.proxy();
   };
 
-  const promise = FirstResult.of(firstRequest, awaited, () => {
-    settled = true;
+  const promise = FirstResult.of(firstRequest, {
+    read: awaited,
+    onSettled: () => {
+      settled = true;
+    },
+    // a live query goes on to the current data, a plain one has no second chance
+    cacheMayAnswer: () => isTwin || isOffline(),
   });
 
   return Object.assign(promise, subscribeable);

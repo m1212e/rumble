@@ -119,6 +119,10 @@ impl<'a> Compiler<'a> {
             current = next;
         }
 
+        if !from.is_empty() {
+            self.subquery(|_| Ok(()))?;
+        }
+
         let column = self.column(current.model, column, part)?;
 
         Ok(ColumnPath {
@@ -164,8 +168,8 @@ impl<'a> Compiler<'a> {
         nested.push(current);
 
         let filter = match filter {
-            Some(e) => self.expr(e, &nested)?,
-            None => "TRUE".into(),
+            Some(e) => self.subquery(|c| c.expr(e, &nested))?,
+            None => self.subquery(|_| Ok("TRUE".into()))?,
         };
 
         Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))

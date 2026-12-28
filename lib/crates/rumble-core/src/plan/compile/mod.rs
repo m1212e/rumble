@@ -12,9 +12,11 @@ use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Value};
 pub(super) use self::output::json_array;
 pub(crate) use self::paths::{Part, column_in};
 use self::types::{cast_from_text, has_patterns, in_text, infer, is_json, scalar, type_name};
+use super::related::merged;
 use super::{Result, unsupported};
 use crate::abilities::Mask;
 use crate::filter::{FieldPath, constant};
+use crate::heavy::{PlanCount, Text};
 use crate::loader::Trigrams;
 use crate::meta::{Meta, RelationMeta};
 use crate::sql_bridge::{self, quoted, unescaped};
@@ -42,6 +44,9 @@ pub(super) struct Compiler<'a> {
     /// Where the operators of the fuzzy search are; `None` before the first
     /// search.
     trigrams: Option<&'a Trigrams>,
+
+    /// Tells whether the statement is heavy.
+    count: PlanCount,
 }
 
 /// A side of a comparison.
@@ -54,7 +59,27 @@ pub(super) struct Operand {
 
 impl<'a> Compiler<'a> {
     pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema, trigrams: Option<&'a Trigrams>) -> Self {
-        Self { meta, schema, params: vec![], aliases: 0, trigrams }
+        Self { meta, schema, params: vec![], aliases: 0, trigrams, count: PlanCount::default() }
+    }
+
+    /// The statement with this SQL, and its parameters.
+    pub(super) fn finish(self, sql: String) -> (Text, Vec<TypedValue>) {
+        (Text { sql, heavy: self.count.is_heavy() }, self.params)
+    }
+
+    /// Compiles what stands where Postgres makes no joins of its subqueries.
+    pub(super) fn unjoinable<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let before = self.count.enter_unjoinable();
+        let compiled = compile(self);
+        self.count.leave(before);
+        compiled
+    }
+
+    fn subquery<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let before = self.count.enter_subquery();
+        let compiled = compile(self);
+        self.count.leave(before);
+        compiled
     }
 
     /// A table of `model` under a new alias.
@@ -133,8 +158,12 @@ impl<'a> Compiler<'a> {
 
     /// Whether the row matches each group of `mask`, to tell hidden from null.
     pub(super) fn mask_items(&mut self, mask: &Mask, scopes: &[Scope]) -> Result<Vec<String>> {
-        let groups = mask.groups.iter();
-        groups.map(|group| Ok(format!("coalesce({}, FALSE)", self.expr(&group.rows, scopes)?))).collect()
+        let groups = mask.groups.iter().map(|group| {
+            let shows = self.unjoinable(|c| c.expr(&group.rows, scopes))?;
+            Ok(format!("coalesce({shows}, FALSE)"))
+        });
+
+        groups.collect()
     }
 
     /// An operator of pg_trgm, whose schema need not be on the search path.
@@ -167,7 +196,7 @@ impl<'a> Compiler<'a> {
             Expr::Value(Value::Bool(false)) => "FALSE".into(),
             Expr::And(and) => self.joined(&and.operands, " AND ", "TRUE", scopes)?,
             Expr::Or(or) => self.or(&or.operands, scopes)?,
-            Expr::Not(not) => format!("(NOT {})", self.expr(&not.expr, scopes)?),
+            Expr::Not(not) => format!("(NOT {})", self.unjoinable(|c| c.expr(&not.expr, scopes))?),
             Expr::IsNull(n) => {
                 let sql = match FieldPath::to_value(&n.expr) {
                     Some(path) => self.field(path.nesting, &path.steps, Part::Presence, scopes)?.sql,
@@ -204,7 +233,10 @@ impl<'a> Compiler<'a> {
             return Ok(format!("({})", parts.join(" + ")));
         }
 
-        self.joined(operands, " OR ", "FALSE", scopes)
+        match merged(operands).as_deref().unwrap_or(operands) {
+            [one] => self.expr(one, scopes),
+            operands => self.unjoinable(|c| c.joined(operands, " OR ", "FALSE", scopes)),
+        }
     }
 
     fn binary_op(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<String> {

@@ -2,7 +2,22 @@
 
 import { CombinedError } from "@urql/core";
 import { onEnd, pipe, type Source, subscribe } from "wonka";
+import { patience } from "./patience";
 import type { Result } from "./results";
+
+type FirstResultOptions<T> = {
+  /**
+   * What the promise resolves to for the first data.
+   */
+  read: (data: any) => T | PromiseLike<T>;
+
+  onSettled: () => void;
+
+  /**
+   * Whether data from the cache will do when the API stays silent.
+   */
+  cacheMayAnswer: () => boolean;
+};
 
 /**
  * The first current result of a request, as a promise. It asks at once.
@@ -24,16 +39,17 @@ export class FirstResult<T> extends Promise<T> {
 
   static of<T>(
     source: Source<Result>,
-    read: (data: any) => T | PromiseLike<T>,
-    onSettled: () => void,
+    { read, onSettled, cacheMayAnswer }: FirstResultOptions<T>,
   ): FirstResult<T> {
     const { promise, resolve, reject } = withResolvers<T>();
     let settled = false;
     let asking: { unsubscribe(): void } | undefined;
     let last: Result | undefined;
+    let impatience: ReturnType<typeof setTimeout> | undefined;
 
     const settle = ({ data, error }: Result) => {
       settled = true;
+      clearTimeout(impatience);
       onSettled();
 
       // let go of the request a tick later, never from inside its push: a streamed response
@@ -63,10 +79,23 @@ export class FirstResult<T> extends Promise<T> {
         }),
         subscribe((result) => {
           last = result;
-          // the cache's answer: the API's is on its way
-          if (!settled && !result.stale) {
-            settle(result);
+          if (settled) {
+            return;
           }
+
+          if (!result.stale) {
+            settle(result);
+            return;
+          }
+
+          // the cache's answer: the API's is on its way, or there is no
+          // connection
+          clearTimeout(impatience);
+          impatience = setTimeout(() => {
+            if (cacheMayAnswer()) {
+              settle(result);
+            }
+          }, patience());
         }),
       );
 
@@ -77,6 +106,7 @@ export class FirstResult<T> extends Promise<T> {
       const request = settled ? undefined : asking;
       if (request) {
         asking = undefined;
+        clearTimeout(impatience);
         request.unsubscribe();
       }
     };

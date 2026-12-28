@@ -12,10 +12,11 @@ use super::compile::{Compiler, json_array};
 use super::level::order_by;
 use super::{Layout, PlanError, Result, decode};
 use crate::abilities::Mask;
+use crate::filter;
+use crate::heavy::Text;
 use crate::loader::{ListArgs, Row};
 use crate::meta::Meta;
 use crate::session::Session;
-use crate::{filter, text_rows};
 
 /// The rows of one model to read.
 #[derive(Default)]
@@ -47,8 +48,8 @@ impl Session {
 
     /// Reads rows without their relations.
     pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Selected> {
-        let (sql, params, layout) = select_sql(self.compiler(), model, select)?;
-        let texts = text_rows::texts(&mut *self.db().await?, sql, params).await?;
+        let (statement, params, layout) = select_sql(self.compiler(), model, select)?;
+        let texts = self.texts(&statement, params).await?;
         let rows = texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text));
 
         let known = |index: &usize| layout.columns.contains(index);
@@ -64,7 +65,8 @@ impl Session {
         let condition = c.filter(filter, &[scope])?;
         let sql = format!("SELECT count(*)::text FROM {from} WHERE {condition}");
 
-        let count = self.one(sql, c.params).await?;
+        let (statement, params) = c.finish(sql);
+        let count = self.one(statement, params).await?;
         count.parse().map_err(|_| PlanError::Failed(crate::Error::new(format!("unexpected count {count}"))))
     }
 
@@ -81,7 +83,7 @@ impl Session {
 }
 
 /// The statement of `select`, one row of text for each row, and how to read it.
-fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(String, Vec<TypedValue>, Layout)> {
+fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(Text, Vec<TypedValue>, Layout)> {
     let meta: &Meta = c.meta;
     let m = meta.model(model);
     let scopes = [c.scope(model)];
@@ -120,5 +122,6 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(S
         sql.push_str(&format!(" FOR NO KEY UPDATE OF {}", scope.alias));
     }
 
-    Ok((sql, c.params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))
+    let (statement, params) = c.finish(sql);
+    Ok((statement, params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))
 }

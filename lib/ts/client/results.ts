@@ -43,8 +43,7 @@ const reported = new WeakSet<object>();
 
 /**
  * An urql exchange that gives every event of a subscription its own errors
- * only. urql's fetch exchange keeps those of an event for all later ones. Goes
- * between the cache and the fetch exchange.
+ * only. urql's fetch exchange keeps those of an event for all later ones.
  */
 export const eventErrors: Exchange =
   ({ forward }) =>
@@ -87,6 +86,7 @@ export function joinSubscription(
   client: Client,
   operation: string,
   variables: Record<string, any>,
+  run: () => Source<OperationResult>,
 ): Source<OperationResult> {
   const { key } = createRequest(operation, variables);
 
@@ -99,7 +99,7 @@ export function joinSubscription(
     if (!source) {
       source = shareLatest(
         pipe(
-          renewing(() => client.subscription(operation, variables)),
+          run(),
           onEnd(() => own.delete(key)),
         ),
       );
@@ -219,55 +219,6 @@ export function shareLatest<T>(source: Source<T>): Source<T> {
       if (observers.delete(observer) && observers.size === 0) {
         running?.unsubscribe();
       }
-    };
-  });
-}
-
-/**
- * Runs a subscription, and again whenever the server ends it for its age
- * (`maxSubscriptionLifetimeSeconds`).
- */
-function renewing(run: () => Source<OperationResult>): Source<OperationResult> {
-  return make((observer) => {
-    let running: { unsubscribe(): void } | undefined;
-    let renewal: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-
-    const start = () => {
-      let expired = false;
-
-      running = pipe(
-        run(),
-        onEnd(() => {
-          if (stopped) {
-            return;
-          }
-
-          if (expired) {
-            // later: urql still counts this one as active, and would join it
-            renewal = setTimeout(start, 0);
-          } else {
-            observer.complete();
-          }
-        }),
-        subscribe((result) => {
-          expired = !!result.error?.graphQLErrors?.some(
-            (e) => e.extensions?.code === "SUBSCRIPTION_EXPIRED",
-          );
-
-          if (!expired) {
-            observer.next(result);
-          }
-        }),
-      );
-    };
-
-    start();
-
-    return () => {
-      stopped = true;
-      clearTimeout(renewal);
-      running?.unsubscribe();
     };
   });
 }

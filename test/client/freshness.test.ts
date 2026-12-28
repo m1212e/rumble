@@ -47,6 +47,56 @@ async function freshClient(options = {}) {
 }
 
 /**
+ * Ends the streamed responses that run, as a server that goes away does.
+ */
+let breakStreams: ((how: "cut" | "close") => void)[] = [];
+
+/**
+ * What the server answers instead of the API, while it is away.
+ */
+let away: Response | undefined;
+
+function breakable(response: Response): Response {
+  if (away) {
+    return away.clone();
+  }
+
+  if (!response.headers.get("content-type")?.includes("event-stream")) {
+    return response;
+  }
+
+  const reader = response.body!.getReader();
+  const body = new ReadableStream({
+    start(controller) {
+      breakStreams.push((how) => {
+        if (how === "cut") {
+          controller.error(new Error("cut"));
+        } else {
+          controller.close();
+        }
+
+        reader.cancel();
+      });
+    },
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      try {
+        if (done) {
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch {
+        // broken meanwhile
+      }
+    },
+    cancel: () => reader.cancel(),
+  });
+
+  return new Response(body, response);
+}
+
+/**
  * Waits until `check` holds, for 3 seconds at most.
  */
 async function until(check: () => boolean) {
@@ -94,7 +144,7 @@ beforeAll(async () => {
     subscribe: async function* () {},
   });
 
-  server = await serve(r.handle);
+  server = await serve(async (request) => breakable(await r.handle(request)));
   // inside the package, so the generated code finds its dependencies
   dir = await mkdtemp(join(import.meta.dir, ".generated-"));
 });
@@ -316,6 +366,85 @@ describe("after a failure", () => {
     expect(seen).toEqual(["here", "back", "again"]);
     stop();
     await until(() => r.activeSubscriptions() === 0);
+  });
+
+  describe("a subscription comes back with the current data", () => {
+    const change = async (title: string) => {
+      await db.update(notes).set({ title });
+      r.updated("notes", ["r"]);
+    };
+
+    const follow = async () => {
+      await db.delete(notes);
+      await db.insert(notes).values({ id: "r", title: "before" });
+      breakStreams = [];
+
+      const client = await freshClient();
+      const seen: string[] = [];
+      const live = client.subscribe.note(titleOf("r"));
+      const stop = live.subscribe((note: any) => seen.push(note.title));
+      await until(() => seen.includes("before"));
+      return { seen, stop };
+    };
+
+    const goesOn = async ({
+      seen,
+      stop,
+    }: Awaited<ReturnType<typeof follow>>) => {
+      await until(() => seen.includes("meanwhile"));
+      await change("after");
+      await until(() => seen.includes("after"));
+      expect(seen).toEqual(["before", "meanwhile", "after"]);
+
+      stop();
+      await until(() => r.activeSubscriptions() === 0);
+    };
+
+    test.each(["cut", "close"] as const)(
+      "after its connection was lost (%s)",
+      async (how) => {
+        const live = await follow();
+        for (const end of breakStreams) {
+          end(how);
+        }
+
+        await until(() => r.activeSubscriptions() === 0);
+        await change("meanwhile");
+        await goesOn(live);
+      },
+    );
+
+    test("after a proxy answered for a server that restarts", async () => {
+      const live = await follow();
+      away = new Response("<html>Bad Gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      });
+
+      try {
+        for (const end of breakStreams) {
+          end("cut");
+        }
+
+        await change("meanwhile");
+        // as long as the first attempt may take
+        await new Promise((done) => setTimeout(done, 1100));
+      } finally {
+        away = undefined;
+      }
+
+      await goesOn(live);
+    });
+
+    test("after the database failed", async () => {
+      const live = await follow();
+      await db.execute("alter table notes rename to notes_away");
+      r.updated("notes", ["r"]);
+      await until(() => r.activeSubscriptions() === 0);
+      await db.execute("alter table notes_away rename to notes");
+      await change("meanwhile");
+      await goesOn(live);
+    });
   });
 
   test("a failed first load rejects who awaits it, and leaves who only subscribed alone", async () => {

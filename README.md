@@ -96,7 +96,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   read a `bytea` as base64 text and filter by it.
 - **Deleting is up to your foreign keys.** `guarded.<table>.delete` deletes the
   matching rows of that table; `on delete` in the database decides about the
-  rows that refer to them.
+  rows that refer to them. A mutation can answer with the row it deleted if it
+  deletes it this way (`return guarded.posts.deleteOne({ where: { id } })`).
+  Returned rows are read again under the caller's rules, so one your own Drizzle
+  query deleted is "Not allowed to read this": rumble never saw it.
 - **`guarded` or Drizzle.** `guarded.<table>` checks the caller's abilities and
   tells subscriptions of its writes: use it wherever it can express what you
   need. For joins, aggregates and the like use your own Drizzle instance, which
@@ -202,9 +205,14 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   of your own that wait for a locked row can take the free one, too, and then all
   wait for each other. With a `connectionTimeoutMillis` on the pool, the filter's
   query fails instead, and the write is rolled back.
-- **Slow filters through relations:** for a filter with an `OR` over several
-  relations, Postgres may spend most of the time compiling the query (JIT). If
-  `explain analyze` shows that, turn it off for the pool:
+- **Filters through several relations:** Postgres takes a filter with an `OR`
+  over relations for far more expensive than it is, and may spend seconds
+  compiling it (JIT). So rumble asks for the rows of one relation once, and runs what is still
+  heavy in a short transaction of its own, without JIT and with
+  `limits.queryTimeoutMs` as its `statement_timeout`, so that Postgres stops
+  as well. That takes three more round trips, and your pool needs no settings. In a
+  transaction, only JIT goes off, until the transaction ends. Over a single `Client`, and
+  for your own queries with `guarded.posts.sql(...)`, turn it off yourself:
   `new Pool({ options: "-c jit=off" })`.
 - **Mistakes grant nothing:** a rule without `where` grants every row. One
   whose `where` is `undefined`, `null` or a promise, or that has keys or columns
@@ -456,12 +464,34 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 
 Queries and subscriptions work alike: awaiting one gives its first result, and
 the result is also an observable (and a Svelte store) of the ones that follow.
-`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. Awaiting a query gives the current data, also when the cache has an older one, which a subscriber gets first. Equal subscriptions share one. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
+`subscribe` answers the function that ends the subscription, which also carries it as `unsubscribe`, so both `stop()` and `stop.unsubscribe()` work. Awaiting a query gives the current data, also when the cache has an older one, which a subscriber gets first. Equal subscriptions share one. A result keeps its last data when an update fails; to hear about such failures, pass `onError` to `makeSubscription` (or `makeQuery`) when you build the client yourself. When the server ends a subscription for its age (`maxSubscriptionLifetimeSeconds`), the client starts it again. It does the same when the connection is lost or the server fails, for instance during a deploy: it waits up to a second, then longer after every failed attempt, up to 30 seconds, and goes on with the current result. `onError` hears of such an outage once. A subscription ends for good when the server refuses it (missing rights, an invalid request) or when the server fails on its first result, and a field of your own also when it is done or throws. With `autoIncludeIdField`, the generated client adds the id field to every selection of a type that has one, and the result types include it without it being selected.
 
-If you build the urql client yourself, put `eventErrors` from
-`@m1212e/rumble/client` between its cache and its fetch exchange, as the
-generated `defaultOptions` do: urql otherwise repeats the errors of one event
-of a subscription for all later ones.
+If you build the urql client yourself, put `rumbleExchange` from
+`@m1212e/rumble/client` below its cache and right above the exchanges that talk
+to the API, as the generated `defaultOptions` do:
+
+```ts
+import { rumbleExchange } from "@m1212e/rumble/client";
+
+const urqlClient = new Client({
+  url: "/graphql",
+  exchanges: [
+    offlineExchange({ schema, storage }), // or cacheExchange
+    rumbleExchange,
+    subscriptionExchange({ forwardSubscription }), // only for WebSockets
+    fetchExchange,
+  ],
+});
+```
+
+With it, the exchanges above see `client.subscribe.posts` as the query `posts`:
+the cache keeps its result for `client.query.posts` and the other way round, an
+offline cache shows it without a connection, and an exchange that answers
+queries while a server renders the page answers it too. The API gets one
+subscription. Only when that says nothing for two seconds, as a WebSocket without
+a connection does, the client also asks once with a query, and awaiting the
+subscription gives what the cache has until the current result is there. Without
+the exchange, subscriptions work, but none of this.
 
 `orderBy` sorts by its keys in their order. JSON objects may lose that on the
 way, so what comes next can also go into `THEN`:
@@ -710,7 +740,7 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Models                | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
 | Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
-| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `tx/`                             | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
+| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `heavy.rs`, `tx/`                 | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
 | Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook.rs`, `ui.rs`                      | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
 | Query subscriptions   | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 

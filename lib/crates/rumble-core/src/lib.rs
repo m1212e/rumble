@@ -23,6 +23,7 @@ mod errors_ext;
 pub mod filter;
 mod foreign_keys;
 pub mod graphql;
+mod heavy;
 pub mod http;
 mod id;
 pub mod loader;

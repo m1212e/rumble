@@ -21,6 +21,7 @@ use std::time::Duration;
 use toasty_core::driver::operation::TypedValue;
 use tokio::sync::oneshot;
 
+use crate::heavy::Text;
 use crate::shared::Shared;
 use crate::{Error, text_rows};
 
@@ -58,7 +59,7 @@ impl ParamSet {
 
 /// A statement, and the caller who must not share it with others (see
 /// [`crate::Callers::apart`]).
-type Key = (Option<u64>, String);
+type Key = (Option<u64>, Text);
 
 /// The callers waiting for each statement.
 type Pending = Mutex<HashMap<Key, Vec<Waiting>>>;
@@ -88,22 +89,22 @@ impl Drop for ForgetGone<'_> {
 }
 
 impl Batcher {
-    /// The text the statement `sql` (one row, one text column) returns for
-    /// `params`. `window`, if given, is how long the first read waits for
-    /// others besides the scheduler turns: query subscription runs pass one,
-    /// since each group wakes from a timer of its own.
+    /// The text a statement (one row, one text column) returns for `params`.
+    /// `window`, if given, is how long the first read waits for others besides
+    /// the scheduler turns: query subscription runs pass one, since each group
+    /// wakes from a timer of its own.
     pub async fn read(
         &self,
         shared: &Shared,
-        sql: String,
+        statement: Text,
         params: Vec<TypedValue>,
         window: Option<Duration>,
     ) -> Result<String, Error> {
         use futures_util::future::{Either, select};
 
         // before the channel, so it runs once the receiver is gone
-        let key = (shared.caller_apart(), sql);
-        let sql = &key.1;
+        let key = (shared.caller_apart(), statement);
+        let statement = &key.1;
         let _forget = ForgetGone { pending: &self.pending, key: &key };
         let (reply, rx) = oneshot::channel();
         let waiting = Waiting { params: params.clone(), reply };
@@ -124,15 +125,15 @@ impl Batcher {
         });
 
         let rx = match select(rx, wait).await {
-            Either::Left((answer, _)) => return answer_or_alone(shared, sql, params, answer).await,
+            Either::Left((answer, _)) => return answer_or_alone(shared, statement, params, answer).await,
             Either::Right(((), rx)) => rx,
         };
 
         let batch = self.pending.lock().unwrap().remove(&key).unwrap_or_default();
-        run(shared, sql, batch).await;
+        run(shared, statement, batch).await;
 
         let answer = rx.await;
-        answer_or_alone(shared, sql, params, answer).await
+        answer_or_alone(shared, statement, params, answer).await
     }
 }
 
@@ -140,24 +141,24 @@ impl Batcher {
 /// running the batch went away before answering.
 async fn answer_or_alone(
     shared: &Shared,
-    sql: &str,
+    statement: &Text,
     params: Vec<TypedValue>,
     answer: Result<Result<String, Error>, oneshot::error::RecvError>,
 ) -> Result<String, Error> {
     match answer {
         Ok(result) => result,
-        Err(_) => alone(shared, sql, params).await,
+        Err(_) => alone(shared, statement, params).await,
     }
 }
 
 /// Answers everyone in `batch`, with as few statements as possible.
-async fn run(shared: &Shared, sql: &str, batch: Vec<Waiting>) {
+async fn run(shared: &Shared, statement: &Text, batch: Vec<Waiting>) {
     for sets in by_types(distinct(batch)) {
         let width = sets[0].params.len().max(1);
         let mut sets = sets.into_iter().peekable();
         while sets.peek().is_some() {
             let chunk = sets.by_ref().take((MAX_PARAMS / width).max(1)).collect();
-            run_together(shared, sql, chunk).await;
+            run_together(shared, statement, chunk).await;
         }
     }
 }
@@ -200,9 +201,9 @@ fn by_types(sets: Vec<ParamSet>) -> Vec<Vec<ParamSet>> {
 }
 
 /// Runs sets of the same types as one statement.
-async fn run_together(shared: &Shared, sql: &str, sets: Vec<ParamSet>) {
+async fn run_together(shared: &Shared, statement: &Text, sets: Vec<ParamSet>) {
     if sets.len() > 1 {
-        match many(shared, sql, sets.iter().map(|s| s.params.clone()).collect()).await {
+        match many(shared, statement, sets.iter().map(|s| s.params.clone()).collect()).await {
             Ok(texts) => {
                 for (set, text) in sets.into_iter().zip(texts) {
                     set.answer(Ok(text));
@@ -217,16 +218,16 @@ async fn run_together(shared: &Shared, sql: &str, sets: Vec<ParamSet>) {
     // alone, or the batch failed: each set on its own, so one caller's failing
     // read does not fail the others
     for set in sets {
-        let result = alone(shared, sql, set.params.clone()).await;
+        let result = alone(shared, statement, set.params.clone()).await;
         set.answer(result);
     }
 }
 
-async fn alone(shared: &Shared, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
-    text_rows::one(&mut *shared.executor().await?, sql, params).await
+async fn alone(shared: &Shared, statement: &Text, params: Vec<TypedValue>) -> Result<String, Error> {
+    text_rows::only(shared.texts(statement, params).await?)
 }
 
-async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
+async fn many(shared: &Shared, statement: &Text, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
     let n = sets.len();
     let width = sets[0].len();
     let mut values = Vec::with_capacity(n);
@@ -242,15 +243,15 @@ async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
     }
 
     let columns: Vec<String> = std::iter::once("i".to_string()).chain((1..=width).map(|j| format!("p{j}"))).collect();
-    let inner = renumber(sql, "rumble_batch.p");
+    let inner = renumber(&statement.sql, "rumble_batch.p");
     let batched = format!(
         "SELECT ({inner}) FROM (VALUES {}) rumble_batch({}) ORDER BY rumble_batch.i",
         values.join(", "),
         columns.join(", ")
     );
 
-    let params = sets.into_iter().flatten().collect();
-    let texts = text_rows::texts(&mut *shared.executor().await?, batched, params).await?;
+    let batched = Text { sql: batched, heavy: statement.heavy };
+    let texts = shared.texts(&batched, sets.into_iter().flatten().collect()).await?;
     if texts.len() != n {
         return Err(Error::new("a batched read returned another number of rows"));
     }
@@ -278,7 +279,7 @@ mod tests {
     #[test]
     fn callers_that_went_away_leave_no_queue() {
         let pending = Pending::default();
-        let key = (None, "a".to_string());
+        let key = (None, Text { sql: "a".into(), heavy: false });
         let (gone, _) = oneshot::channel();
         let (reply, still_waiting) = oneshot::channel();
         let waiting = |reply| Waiting { params: vec![], reply };
