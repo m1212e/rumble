@@ -23,7 +23,7 @@ pub enum ScalarKind {
     String,
     Int,
 
-    /// 64 bit integers, the `BigInt` scalar.
+    /// Integers beyond 32 bits, the `BigInt` scalar.
     BigInt,
 
     Float,
@@ -52,8 +52,9 @@ impl ScalarKind {
         match ty {
             Type::List(inner) => Self::from_type(inner),
             Type::String | Type::Uuid => ScalarKind::String,
-            Type::I8 | Type::I16 | Type::I32 | Type::U8 | Type::U16 | Type::U32 => ScalarKind::Int,
-            Type::I64 | Type::U64 => ScalarKind::BigInt,
+            Type::I8 | Type::I16 | Type::I32 | Type::U8 | Type::U16 => ScalarKind::Int,
+            // an `Int` has 32 bits with a sign, which is too few for a `u32`
+            Type::U32 | Type::I64 | Type::U64 => ScalarKind::BigInt,
             Type::F32 | Type::F64 => ScalarKind::Float,
             Type::Bool => ScalarKind::Boolean,
             // behind Toasty features (jiff, rust_decimal, bigdecimal)

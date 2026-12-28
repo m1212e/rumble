@@ -414,7 +414,7 @@ describe("JSON", async () => {
   const text = `{"zip":1,"city":{"y":1,"x":2},"address":[{"b":1,"a":2}]}`;
 
   // `json` keeps the order in Postgres, but the API sorts the keys by name.
-  test.failing("a json column keeps the order of its keys", async () => {
+  test("a json column keeps the order of its keys", async () => {
     const { data }: any = await r.execute(
       { query: "{ forms { fields } }" },
       {},
@@ -425,7 +425,7 @@ describe("JSON", async () => {
   });
 
   // The same for arguments.
-  test.failing("a JSON argument keeps the order of its keys", async () => {
+  test("a JSON argument keeps the order of its keys", async () => {
     const { data }: any = await r.execute(
       {
         query: "query ($json: JSON!) { echo(json: $json) }",

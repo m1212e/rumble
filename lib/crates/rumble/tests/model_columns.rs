@@ -352,10 +352,7 @@ async fn a_deferred_column_is_read_on_both_ways() {
     assert_eq!(article["summary"], "the summary", "the deferred column is lost");
 }
 
-// Today such a column is an `Int!`, which GraphQL limits to 32 bits with a
-// sign, and answers with values beyond that.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "an `Int` can't hold every `u32`")]
 async fn an_unsigned_column_has_a_type_that_holds_its_values() {
     let (_database, r) = connect("unsigned").await;
     let sdl = r.sdl();

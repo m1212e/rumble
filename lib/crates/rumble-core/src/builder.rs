@@ -219,6 +219,7 @@ impl Builder {
                 running: Default::default(),
                 multiplex: self.multiplex_subscriptions,
                 groups: Default::default(),
+                own_fields: self.schema.subscription_fields.into_iter().map(|field| field.name).collect(),
             }),
             ui: self.ui_assets,
         })

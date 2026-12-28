@@ -20,10 +20,11 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
+use crate::document::Prepared;
 use crate::graphql::server_error;
 use crate::session::{Session, Transport, UsedAbilities};
 use crate::telemetry::{self, Parent};
-use crate::{Engine, clone_response};
+use crate::{Engine, Operation, clone_response, errors_ext};
 
 type Response = async_graphql::Response;
 
@@ -31,33 +32,26 @@ type Response = async_graphql::Response;
 #[derive(Clone)]
 pub(crate) struct Spec {
     query: String,
-    operation_name: Option<String>,
     variables: async_graphql::Variables,
+    operation: Operation,
+    prepared: Prepared,
 }
 
 impl Spec {
-    pub fn of(request: &async_graphql::Request) -> Self {
-        Self {
-            query: request.query.clone(),
-            operation_name: request.operation_name.clone(),
-            variables: request.variables.clone(),
-        }
+    pub fn new(request: &async_graphql::Request, operation: Operation, prepared: Prepared) -> Self {
+        Self { query: request.query.clone(), variables: request.variables.clone(), operation, prepared }
     }
 
-    pub fn request(&self) -> async_graphql::Request {
-        let mut r = async_graphql::Request::new(self.query.clone()).variables(self.variables.clone());
-        if let Some(name) = &self.operation_name {
-            r = r.operation_name(name.clone());
-        }
-
-        r
+    /// The request as the client sent it, for traces.
+    fn sent(&self) -> async_graphql::Request {
+        async_graphql::Request::new(self.query.clone()).variables(self.variables.clone())
     }
 
     fn key(&self) -> String {
         format!(
             "{}\u{0}{:?}\u{0}{}",
             self.query,
-            self.operation_name,
+            self.operation.name,
             serde_json::to_string(&self.variables).unwrap_or_default()
         )
     }
@@ -90,6 +84,9 @@ pub(crate) struct Group {
 /// member takes a result only when its own abilities still resolve alike.
 pub(crate) struct Run {
     response: Response,
+
+    /// An error of the root field ended the group.
+    failed: bool,
 
     /// `None` when host code saw the context: nobody may take it.
     fingerprint: Option<String>,
@@ -144,7 +141,7 @@ impl Subscriber {
     /// Runs alone, after `earlier` results.
     fn alone(&self, earlier: usize, parked: Parked) -> State {
         let resume = Resume { earlier, parked: parked.clone() };
-        let request = self.spec.request().data(self.session.clone()).data(resume);
+        let request = self.spec.prepared.request().data(self.session.clone()).data(resume);
         State::Alone(Alone { stream: self.engine.schema.execute_stream(request).boxed(), first: true, parked })
     }
 
@@ -158,14 +155,19 @@ impl Subscriber {
     }
 
     async fn step_alone(&self, mut alone: Alone) -> Option<(Response, State)> {
-        let response = alone.stream.next().await?;
+        let mut response = alone.stream.next().await?;
         if alone.parked.lock().unwrap().is_some() {
             return Some((response, self.alone(self.results + 1, alone.parked)));
         }
 
+        // an error below the root doesn't end the subscription
+        let failed = response.is_err();
+        errors_ext::collect(&self.session.errors, &mut response);
+        self.spec.prepared.clean(&mut response);
+
         let first = std::mem::replace(&mut alone.first, false);
         if first
-            && !response.is_err()
+            && !failed
             && let Some(group) = self.engine.join(&self.session, &self.spec).await
         {
             // unseen: the member gets the group's latest result
@@ -186,7 +188,7 @@ impl Subscriber {
         }
 
         // an error ended the group
-        if !self.may_take(&run).await || run.response.is_err() {
+        if !self.may_take(&run).await || run.failed {
             // run alone again, and maybe join another group
             drop(member);
             return Box::pin(self.step(self.alone(self.results, Parked::default()))).await;
@@ -212,6 +214,7 @@ struct GroupRun {
     session: Arc<Session>,
     span: tracing::Span,
     sender: watch::Sender<Option<Arc<Run>>>,
+    prepared: Prepared,
 
     /// The group's name in [`Groups`].
     key: String,
@@ -223,18 +226,21 @@ struct GroupRun {
 impl GroupRun {
     async fn send_all(self, mut results: BoxStream<'static, Response>) {
         while let Some(mut response) = results.next().await {
+            let failed = response.is_err();
+            errors_ext::collect(&self.session.errors, &mut response);
+            self.prepared.clean(&mut response);
             self.span.in_scope(|| self.engine.finish(&self.session.errors, &self.span, &mut response));
             *self.session.errors.lock().unwrap() = Default::default();
 
             let fingerprint = self.session.fingerprint().await;
             let abilities = self.session.touched().abilities;
-            if fingerprint.as_ref() != Some(&self.fingerprint) || response.is_err() {
+            if fingerprint.as_ref() != Some(&self.fingerprint) || failed {
                 // its abilities changed, or the error ends it: no new member may join it,
                 // and members leave it with this result
                 self.engine.subscriptions.groups.0.lock().unwrap().remove(&self.key);
             }
 
-            if self.sender.send(Some(Arc::new(Run { response, fingerprint, abilities }))).is_err() {
+            if self.sender.send(Some(Arc::new(Run { response, failed, fingerprint, abilities }))).is_err() {
                 break;
             }
         }
@@ -286,14 +292,14 @@ impl Engine {
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began
         // it, which may end first
-        let mut request = spec.request();
-        let operation = self.operation(&mut request);
-        let span = telemetry::operation_span(&session, &request, operation.as_ref(), Parent::Follows);
-        let results = telemetry::in_span(span.clone(), self.schema.execute_stream(request.data(session.clone())));
+        let span = telemetry::operation_span(&session, &spec.sent(), Some(&spec.operation), Parent::Follows);
+        let prepared = spec.prepared.clone();
+        let request = prepared.request().data(session.clone());
+        let results = telemetry::in_span(span.clone(), self.schema.execute_stream(request));
 
         let (sender, receiver) = watch::channel(None);
         let (stop, registration) = AbortHandle::new_pair();
-        let run = GroupRun { engine: self.clone(), session, span, sender, key, fingerprint };
+        let run = GroupRun { engine: self.clone(), session, span, sender, prepared, key, fingerprint };
         self.shared.runtime.spawn(Abortable::new(run.send_all(results), registration).map(drop));
         Arc::new(Group { results: receiver, stop })
     }

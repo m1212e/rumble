@@ -80,7 +80,7 @@ describe("arguments a client leaves out", async () => {
 
   // The resolver gets null for a variable without a value, so the name is
   // overwritten with NULL.
-  test.failing("an update leaves the column of a variable without a value alone", async () => {
+  test("an update leaves the column of a variable without a value alone", async () => {
     expect(await updated(mutation, { id: 1, firstName: "Eve" })).toEqual({
       id: 1,
       firstName: "Eve",
@@ -104,7 +104,7 @@ describe("arguments a client leaves out", async () => {
 
   // GraphQL treats a variable without a value as if the argument or field
   // weren't there. Both arrive as null.
-  test.failing("variables: only what has a value arrives", async () => {
+  test("variables: only what has a value arrives", async () => {
     const query = `query ($a: String, $b: String) {
       names(firstName: $a, names: { firstName: $b, lastName: "Lovelace" })
     }`;

@@ -140,10 +140,7 @@ async fn expect(socket: &mut Socket, message: Json) {
     }
 }
 
-/// Only `execute` has the timeout. A query that comes over a WebSocket runs
-/// for as long as it takes.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a query over a WebSocket was not cut after 30 s")]
 async fn a_query_over_a_websocket_is_cut_like_any_other() {
     let (_db, clock, mut b) = open("ws_query_timeout").await;
     let permits = Arc::new(Semaphore::new(0));
@@ -162,12 +159,13 @@ async fn a_query_over_a_websocket_is_cut_like_any_other() {
     expect(&mut socket, json!({ "type": "complete", "id": "1" })).await;
 
     say(&socket, json!({ "type": "subscribe", "id": "2", "payload": { "query": "{ slow }" } }));
-    // the pong shows that the query was taken in
-    say(&socket, json!({ "type": "ping" }));
-    expect(&mut socket, json!({ "type": "pong" })).await;
-    clock.advance(seconds(30));
+    // the socket runs its queries while it is read from
+    let half_a_minute = async {
+        clock.sleeping(seconds(30)).await;
+        clock.advance(seconds(30));
+    };
 
-    match hear(&mut socket, MISSING).await {
+    match tokio::join!(hear(&mut socket, host::DEADLINE), half_a_minute).0 {
         Some(WsOutput::Text(text)) => assert!(text.contains("TIMEOUT"), "{text}"),
         other => panic!("a query over a WebSocket was not cut after 30 s: {other:?}"),
     }
@@ -295,10 +293,7 @@ async fn a_subscription_ends_at_its_lifetime_however_busy_it_is() {
     assert_eq!(r.active_subscriptions(), 0);
 }
 
-/// With a lifetime set, a subscription whose stream is over stays open until
-/// the lifetime is, and then asks the client to subscribe again.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the finished subscription is still open")]
 async fn a_finished_subscription_ends_before_its_lifetime() {
     let (_db, _clock, mut b) = open("finished").await;
     b.max_subscription_lifetime = Some(seconds(60));

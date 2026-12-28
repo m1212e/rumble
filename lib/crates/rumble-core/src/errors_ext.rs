@@ -1,13 +1,16 @@
 //! GraphQL error semantics async-graphql's dynamic schema leaves out:
 //! resolver errors get their path, and a failed field nulls its parent up to
 //! the nearest nullable field, as the spec requires.
+//!
+//! Failed fields leave a null and their error here, not in async-graphql's own
+//! list: that one belongs to a whole subscription, whose events never see it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo};
-use async_graphql::{Name, PathSegment, QueryPathNode, QueryPathSegment, ServerResult, Value};
+use async_graphql::{Name, PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value};
 
 use crate::session::Session;
 
@@ -17,7 +20,17 @@ pub(crate) struct ErrorTrace {
     types: HashMap<String, String>,
 
     failed: Vec<Vec<PathSegment>>,
+
+    errors: Vec<ServerError>,
 }
+
+/// Moves the errors of the fields that failed into the response.
+pub(crate) fn collect(trace: &Mutex<ErrorTrace>, response: &mut Response) {
+    response.errors.append(&mut trace.lock().unwrap().errors);
+}
+
+/// The type subscriptions select from.
+pub(crate) const SUBSCRIPTION: &str = "Subscription";
 
 pub(crate) struct ErrorPath;
 
@@ -63,6 +76,8 @@ impl Extension for ErrorPathExtension {
     ) -> ServerResult<Option<Value>> {
         let node = info.path_node;
         let return_type = info.return_type;
+        // ends the subscription, so async-graphql has to see it
+        let ends_subscription = node.parent.is_none() && info.parent_type == SUBSCRIPTION;
         let result = next.run(ctx, info).await;
         // hot path: nothing failed so far, nothing to record
         if result.is_ok() && !self.failed.load(Ordering::Relaxed) {
@@ -81,7 +96,13 @@ impl Extension for ErrorPathExtension {
                 t.types.insert(key(&path), return_type.to_string());
                 t.failed.push(path);
                 self.failed.store(true, Ordering::Relaxed);
-                Err(e)
+
+                if ends_subscription {
+                    return Err(e);
+                }
+
+                t.errors.push(e);
+                Ok(None)
             }
             Ok(v) => {
                 let mut t = trace.lock().unwrap();
@@ -98,7 +119,13 @@ impl Extension for ErrorPathExtension {
     }
 }
 
+/// A null on the way is an object of which every field failed: what an error
+/// nulled takes the errors below it along (see [`propagate`]).
 fn get_mut<'a>(value: &'a mut Value, segment: &PathSegment) -> Option<&'a mut Value> {
+    if matches!((&*value, segment), (Value::Null, PathSegment::Field(_))) {
+        *value = Value::Object(Default::default());
+    }
+
     match (value, segment) {
         (Value::Object(o), PathSegment::Field(f)) => Some(o.entry(Name::new(f)).or_insert(Value::Null)),
         (Value::List(l), PathSegment::Index(i)) => l.get_mut(*i),
@@ -109,26 +136,13 @@ fn get_mut<'a>(value: &'a mut Value, segment: &PathSegment) -> Option<&'a mut Va
 fn set_null(data: &mut Value, path: &[PathSegment]) {
     let mut current = data;
     for (i, segment) in path.iter().enumerate() {
+        let Some(next) = get_mut(current, segment) else { return };
         if i + 1 == path.len() {
-            match (current, segment) {
-                (Value::Object(o), PathSegment::Field(f)) => {
-                    o.insert(Name::new(f), Value::Null);
-                }
-                (Value::List(l), PathSegment::Index(i)) => {
-                    if let Some(v) = l.get_mut(*i) {
-                        *v = Value::Null;
-                    }
-                }
-                _ => {}
-            }
-
+            *next = Value::Null;
             return;
         }
 
-        match get_mut(current, segment) {
-            Some(next) if !matches!(next, Value::Null) => current = next,
-            _ => return,
-        }
+        current = next;
     }
 }
 
@@ -152,8 +166,13 @@ fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
 /// Nulls failed fields and propagates through non-null parents. Errors
 /// below a field another error already nulled are dropped, as graphql-js
 /// does, so each nulled subtree reports one error.
-pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<async_graphql::ServerError>) {
+pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<ServerError>) {
     let t = trace.lock().unwrap();
+    // e.g. the result of a group, which went through this already
+    if t.failed.is_empty() {
+        return;
+    }
+
     errors.sort_by(|a, b| cmp_path(&a.path, &b.path));
 
     let mut nulled: Vec<Vec<PathSegment>> = Vec::new();

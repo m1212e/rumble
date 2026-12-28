@@ -318,7 +318,7 @@ describe("a required argument", () => {
   // The declared type of a variable is never compared with the argument's. A
   // variable that may be null fits a required argument, and when it is left
   // out, the resolver gets null and this mutation clears the column.
-  test.failing("doesn't take a variable that may be null", async () => {
+  test("doesn't take a variable that may be null", async () => {
     const query = `mutation ($text: String) { retitle(id: 1, subtitle: $text) { id } }`;
     expect(await send(query)).toEqual(missing);
   });
@@ -342,7 +342,7 @@ describe("a variable", () => {
 
   // GraphQL's Int has 32 bits and other values are request errors. The resolver
   // gets these, and a column of 32 bits refuses them later.
-  test.failing("beyond the 32 bits of an Int is refused", async () => {
+  test("beyond the 32 bits of an Int is refused", async () => {
     api.received.length = 0;
     for (const a of [2 ** 31, -(2 ** 31) - 1]) {
       await add("Int!", a);
@@ -352,13 +352,13 @@ describe("a variable", () => {
   });
 
   // White space means nothing between two tokens, but this is a syntax error.
-  test.failing("may have a space in front of the `!` of its type", async () => {
+  test("may have a space in front of the `!` of its type", async () => {
     expect(await add("Int !", 1)).toEqual({ data: { add: 0 } });
   });
 
   // It counts as false instead, so the client misses a part of the data
   // without an error.
-  test.failing("that a directive needs can't be left out", async () => {
+  test("that a directive needs can't be left out", async () => {
     const query = `query ($more: Boolean!) {
       book(id: 1) { id title @include(if: $more) }
     }`;
@@ -369,7 +369,7 @@ describe("a variable", () => {
 
   // Directives on `__typename` are skipped by the check for unused variables,
   // which then refuses the request.
-  test.failing("may be used by a directive on `__typename` only", async () => {
+  test("may be used by a directive on `__typename` only", async () => {
     const query = `query ($more: Boolean!) {
       book(id: 1) { id __typename @include(if: $more) }
     }`;

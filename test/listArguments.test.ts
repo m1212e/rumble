@@ -208,7 +208,7 @@ describe("the keys of an order", async () => {
   });
 
   // The keys of an object in a variable are sorted by name on the way.
-  test.failing("apply in the order of a variable", async () => {
+  test("apply in the order of a variable", async () => {
     const { books } = await run(
       "query ($orderBy: BookOrderInputArgument) { books(orderBy: $orderBy, limit: 5) { id } }",
       { orderBy },
@@ -217,7 +217,7 @@ describe("the keys of an order", async () => {
     expect(ids(books)).toEqual(expected);
   });
 
-  test.failing("apply in the order of a REST request", async () => {
+  test("apply in the order of a REST request", async () => {
     const response = await r.handle(
       new Request("http://localhost/api/books", {
         method: "QUERY",

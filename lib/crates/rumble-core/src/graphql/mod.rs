@@ -14,6 +14,7 @@ use self::custom::{custom_field, subscription_field};
 use self::inputs::{column_filters, order_input, search_types, where_input};
 use self::objects::object_type;
 use crate::Error;
+use crate::errors_ext::SUBSCRIPTION;
 use crate::loader::Row;
 use crate::meta::Meta;
 use crate::session::Session;
@@ -139,13 +140,13 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     let has_mutation = !config.mutation_fields.is_empty();
     let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
     let mut builder =
-        Schema::build("Query", has_mutation.then_some("Mutation"), has_subscription.then_some("Subscription"));
+        Schema::build("Query", has_mutation.then_some("Mutation"), has_subscription.then_some(SUBSCRIPTION));
 
     builder = register_shared_types(builder, &meta, config, &names);
     builder = register_model_types(builder, &meta, config, &names)?;
 
     let mut query = Object::new("Query");
-    let mut subscription = Subscription::new("Subscription");
+    let mut subscription = Subscription::new(SUBSCRIPTION);
     for q in &config.queries {
         let fields = queries::model_queries(&meta, q, &names)?;
         query = query.field(fields.list).field(fields.single);
@@ -185,7 +186,12 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         builder = builder.register(mutation);
     }
 
-    apply_limits(builder, &config.limits)
+    if !config.limits.introspection {
+        builder = builder.disable_introspection().disable_suggestions();
+    }
+
+    builder
+        .extension(crate::document::Phases)
         .extension(crate::errors_ext::ErrorPath)
         .finish()
         .map_err(|e| Error::new(format!("invalid schema: {e}")))
@@ -240,27 +246,4 @@ fn register_model_types(
     }
 
     Ok(builder)
-}
-
-fn apply_limits(mut builder: SchemaBuilder, limits: &Limits) -> SchemaBuilder {
-    if let Some(n) = limits.max_depth {
-        builder = builder.limit_depth(n);
-    }
-
-    if let Some(n) = limits.max_complexity {
-        builder = builder.limit_complexity(n);
-    }
-
-    if let Some(n) = limits.max_directives {
-        builder = builder.limit_directives(n);
-    }
-
-    if !limits.introspection {
-        builder = builder.disable_introspection().disable_suggestions();
-    }
-
-    builder.extension(crate::guard::Guard {
-        max_document_bytes: limits.max_document_bytes,
-        max_aliases: limits.max_aliases,
-    })
 }

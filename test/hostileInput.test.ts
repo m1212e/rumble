@@ -32,28 +32,32 @@ describe("a document nested far too deep", () => {
     expect(await isolated("hostileDocument", ["selection"])).toEqual({
       answer: {
         data: null,
-        errors: [{ message: "recursion limit exceeded." }],
+        errors: [{ message: "the document is nested deeper than 64 levels" }],
       },
       next,
     });
   });
 
-  // The parser and the checks behind it use the stack for every level. 8 KB of
-  // brackets overflow it, and the engine is down until the process restarts.
-  test.failing("is refused in its values, and the next request works", async () => {
+  // The parser and the checks behind it use the stack for every level: 8 KB of
+  // brackets would overflow it, and the engine were down until the process
+  // restarts. The bound therefore holds with every limit lifted, too.
+  test("is refused in its values, and the next request works", async () => {
     const kinds = ["list", "filter", "unclosed"];
     const got = await Promise.all(
-      kinds.map((kind) => isolated("hostileDocument", [kind])),
+      kinds.flatMap((kind) => [
+        isolated("hostileDocument", [kind]),
+        isolated("hostileDocument", [kind, "lifted"]),
+      ]),
     );
 
-    expect(got.map((result) => result.next)).toEqual([next, next, next]);
+    expect(got.map((result) => result.next)).toEqual(got.map(() => next));
     // longer than the 15 s an isolated fixture may take: a hung one fails here
   }, 20_000);
 });
 
-// Every level doubles the time the checks take, so less than 2 KB keep the
-// process busy for minutes before the document is refused as too complex.
-test.failing("fragments that double on every level are refused at once", async () => {
+// Every level would double the time the checks take, so less than 2 KB could
+// keep the process busy for minutes.
+test("fragments that double on every level are refused at once", async () => {
   const { answer } = await isolated("hostileDocument", ["fragments"], {
     ms: 4000,
   });

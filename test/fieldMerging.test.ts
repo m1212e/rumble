@@ -58,7 +58,7 @@ describe("queries get what graphql-js answers", async () => {
 
   // Each selection of the relation is read with its own columns only, and the
   // last one replaces those before it. The scores are null.
-  test.failing("a relation selected in two fragments has the columns of both", async () => {
+  test("a relation selected in two fragments has the columns of both", async () => {
     await expectSame(`
       { users(orderBy: { rank: asc }) { ...Scores ...Published } }
       fragment Scores on User { posts(orderBy: { rank: asc }) { score } }
@@ -75,12 +75,12 @@ describe("queries get what graphql-js answers", async () => {
   });
 
   // Directives take a variable that was left out for false and skip the names.
-  test.failing("a directive takes the default of a variable that was left out", async () => {
+  test("a directive takes the default of a variable that was left out", async () => {
     await expectSame(NAMES);
   });
 
   // The rows are null today, although the type of the list has no null rows.
-  test.failing("a row without a field left is an empty object", async () => {
+  test("a row without a field left is an empty object", async () => {
     await expectSame(
       `query ($names: Boolean!) {
         users(orderBy: { rank: asc }) { name @include(if: $names) }
@@ -151,7 +151,7 @@ describe("a table with a custom field", async () => {
 
   // Each selection has a statement of its own. The first rows of one are other
   // people than the first rows of the other, and the answer pairs them.
-  test.failing("a list selected twice pairs the fields of one row", async () => {
+  test("a list selected twice pairs the fields of one row", async () => {
     const { people } = await run(
       "{ people(limit: 100) { id } people(limit: 100) { label } }",
     );

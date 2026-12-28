@@ -313,7 +313,7 @@ test.failing("a write finishes on a full pool when a filter or a rule asks the d
 });
 
 // Today it runs once for each time it is selected.
-test.failing("a mutation field that two fragments select runs once", async () => {
+test("a mutation field that two fragments select runs once", async () => {
   const { r, balances } = await setup();
   r.mutationField("deposit", {
     type: "Int",

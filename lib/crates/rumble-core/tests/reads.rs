@@ -2410,7 +2410,7 @@ async fn rust_models_read_every_integer_width() {
             ("big", "BigInt"),
             ("ubyte", "Int"),
             ("ushort", "Int"),
-            ("uint", "Int"),
+            ("uint", "BigInt"),
             ("single", "Float"),
             ("double", "Float"),
             ("on", "Boolean"),

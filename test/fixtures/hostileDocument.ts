@@ -1,5 +1,5 @@
 // Sends the GraphQL document named by the first argument, then an ordinary one,
-// and prints both answers.
+// and prints both answers. The second argument "lifted" takes away the limits.
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
@@ -22,7 +22,18 @@ const db = drizzle({
   })),
 });
 
-const r = await rumble({ db, apiDocs: false });
+const limits =
+  process.argv[3] === "lifted"
+    ? {
+        maxDepth: null,
+        maxComplexity: null,
+        maxAliases: null,
+        maxDirectives: null,
+        maxDocumentBytes: null,
+      }
+    : {};
+
+const r = await rumble({ db, apiDocs: false, limits });
 
 r.abilities.book.allow("read");
 r.abilities.author.allow("read");
