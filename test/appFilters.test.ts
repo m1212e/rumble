@@ -128,7 +128,7 @@ describe("a filter through many relations", () => {
 
   // Today the time doubles with every relation, and nothing else runs meanwhile.
   test.failing("is quick or refused with 40", async () => {
-    const { ms } = await isolated("nestedFilter", ["40"], 4000);
+    const { ms } = await isolated("nestedFilter", ["40"], { ms: 4000 });
     expect(ms).toBeLessThan(1000);
   });
 });

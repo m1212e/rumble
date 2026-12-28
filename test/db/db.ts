@@ -40,10 +40,20 @@ async function dropStaleSchemas() {
   }
 }
 
-const cleaned = dropStaleSchemas();
+/**
+ * Search needs pg_trgm. The engine installs it where it is missing, into the
+ * first schema of its connection, which is the schema of a single test here:
+ * the others would not find it, and it would go with that schema.
+ */
+async function prepareDatabase() {
+  await dropStaleSchemas();
+  await admin.query("create extension if not exists pg_trgm schema public");
+}
+
+const prepared = prepareDatabase();
 
 export async function makeSeededDBInstanceForTest() {
-  await cleaned;
+  await prepared;
 
   const name = `rumble_test_${process.pid}_${counter++}`;
   await admin.query(
@@ -118,6 +128,8 @@ export async function makeDBForTest<R extends Record<string, any>>(
   ddl: string,
   relations: R,
 ) {
+  await prepared;
+
   const name = `rumble_test_${process.pid}_${counter++}`;
   await admin.query(
     `drop schema if exists ${name} cascade; create schema ${name}`,

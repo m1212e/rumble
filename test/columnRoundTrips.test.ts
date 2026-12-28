@@ -518,14 +518,9 @@ test("a table with 200 columns", async () => {
 });
 
 describe("time zones of the process and of the database session", async () => {
-  const { TZ } = process.env;
-  process.env.TZ = "Europe/Berlin";
-  const { offset, drizzle, guarded, api } = await isolated("timeZones");
-  if (TZ === undefined) {
-    delete process.env.TZ;
-  } else {
-    process.env.TZ = TZ;
-  }
+  const { offset, drizzle, guarded, api } = await isolated("timeZones", [], {
+    env: { TZ: "Europe/Berlin" },
+  });
 
   test("don't move a date", () => {
     // else the process has no time zone, and this shows nothing

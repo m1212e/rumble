@@ -3,12 +3,13 @@ import { fileURLToPath } from "node:url";
 /**
  * Runs `test/fixtures/<fixture>.ts` in a process of its own, for cases that
  * can crash the engine or hang: a crashed engine stays down for the whole
- * process. Returns the JSON the fixture printed as its last line.
+ * process. Returns the JSON the fixture printed as its last line. `env` adds
+ * to the environment of this process.
  */
 export async function isolated(
   fixture: string,
   args: string[] = [],
-  ms = 15_000,
+  { ms = 15_000, env = {} }: { ms?: number; env?: Record<string, string> } = {},
 ): Promise<any> {
   const file = fileURLToPath(
     new URL(`./fixtures/${fixture}.ts`, import.meta.url),
@@ -19,6 +20,7 @@ export async function isolated(
     env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
+    env: { ...process.env, ...env },
   });
 
   let late = false;

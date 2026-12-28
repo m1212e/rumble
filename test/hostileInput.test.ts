@@ -54,7 +54,9 @@ describe("a document nested far too deep", () => {
 // Every level doubles the time the checks take, so less than 2 KB keep the
 // process busy for minutes before the document is refused as too complex.
 test.failing("fragments that double on every level are refused at once", async () => {
-  const { answer } = await isolated("hostileDocument", ["fragments"], 4000);
+  const { answer } = await isolated("hostileDocument", ["fragments"], {
+    ms: 4000,
+  });
   expect(answer.data).toBeNull();
 }, 10_000);
 
