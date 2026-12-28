@@ -254,3 +254,122 @@ fn int<T: TryFrom<i128>>(json: &Json) -> Option<T> {
 
     T::try_from(n).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn text(s: &str) -> Value {
+        Value::String(s.to_owned())
+    }
+
+    #[test]
+    fn columns_are_read_as_what_they_hold() {
+        for (value, kind, expected) in [
+            (Value::I64(7), ScalarKind::Id, json!("7")),
+            (text("7"), ScalarKind::Id, json!("7")),
+            (text("0.10"), ScalarKind::Float, json!(0.1)),
+            (text("NaN"), ScalarKind::Float, json!("NaN")),
+            (text(r#"{"a":1}"#), ScalarKind::Json, json!({ "a": 1 })),
+            (text("no json"), ScalarKind::Json, json!("no json")),
+            (text("2024-03-01T12:30:00.123456Z"), ScalarKind::DateTime, json!("2024-03-01T12:30:00.123Z")),
+            // nothing to shorten: no fraction, or no offset
+            (text("2024-03-01T12:30:00Z"), ScalarKind::DateTime, json!("2024-03-01T12:30:00Z")),
+            (text("2024-03-01T12:30:00.1234567"), ScalarKind::DateTime, json!("2024-03-01T12:30:00.1234567")),
+            (text("infinity"), ScalarKind::DateTime, json!("infinity")),
+            (Value::Bytes(vec![0, 255]), ScalarKind::String, json!("AP8=")),
+            (Value::List(vec![Value::I64(1), Value::Null]), ScalarKind::Id, json!(["1", null])),
+        ] {
+            assert_eq!(to_json_as(&value, kind), expected, "{value:?} as {kind:?}");
+        }
+    }
+
+    #[test]
+    fn integers_javascript_would_round_are_text() {
+        let max = 9_007_199_254_740_991_i64;
+        for (n, expected) in [
+            (max, json!(max)),
+            (-max, json!(-max)),
+            (max + 1, json!("9007199254740992")),
+            (-max - 1, json!("-9007199254740992")),
+        ] {
+            assert_eq!(to_json_as(&Value::I64(n), ScalarKind::BigInt), expected);
+        }
+
+        assert_eq!(to_json_as(&Value::U64(u64::MAX), ScalarKind::BigInt), json!("18446744073709551615"));
+    }
+
+    #[test]
+    fn numbers_graphql_has_no_form_for_are_errors() {
+        for value in [
+            Value::F64(f64::NAN),
+            Value::F32(f32::INFINITY),
+            text("-Infinity"),
+            Value::List(vec![Value::F64(1.0), Value::F64(f64::NEG_INFINITY)]),
+        ] {
+            assert!(to_gql_as(&value, ScalarKind::Float).is_err(), "{value:?}");
+        }
+
+        for (value, kind) in [
+            (Value::F64(f64::MAX), ScalarKind::Float),
+            (text("1.5"), ScalarKind::Float),
+            // names, not numbers
+            (text("NaN"), ScalarKind::String),
+            (text("Infinity"), ScalarKind::Id),
+        ] {
+            assert!(to_gql_as(&value, kind).is_ok(), "{value:?} as {kind:?}");
+        }
+
+        assert_eq!(to_gql_as(&Value::Null, ScalarKind::Float).unwrap(), Gql::Null);
+    }
+
+    #[test]
+    fn only_lists_have_null_items() {
+        assert!(has_null_item(&Value::List(vec![Value::I64(1), Value::Null])));
+        assert!(!has_null_item(&Value::List(vec![Value::I64(1)])));
+        assert!(!has_null_item(&Value::List(vec![])));
+        assert!(!has_null_item(&Value::Null));
+    }
+
+    #[test]
+    fn a_real_is_as_short_as_postgres_writes_it() {
+        for (n, expected) in [
+            // shorter ones above and below what is stored
+            (0.1, 0.1),
+            (0.3, 0.3),
+            (0.7, 0.7),
+            (16_777_216.0, 16_777_216.0),
+            // the number ending in 0 is right between two
+            (36_777_448.0, 36_777_448.0),
+            (33_554_472.0, 33_554_472.0),
+            // the next below a power of two is nearer than the next above
+            (33_554_432.0, 33_554_432.0),
+            (f32::MAX, 3.402_823_5e38),
+            (f32::from_bits(1), 1e-45),
+            (-0.1, -0.1),
+            (0.0, 0.0),
+        ] {
+            assert_eq!(real(n), expected, "{n}");
+        }
+    }
+
+    #[test]
+    fn whole_numbers_fit_or_are_refused() {
+        for (ty, json, expected) in [
+            (Type::I16, json!(32767), Some(Value::I16(32767))),
+            (Type::I16, json!(32768), None),
+            (Type::I32, json!("-5"), Some(Value::I32(-5))),
+            (Type::I64, json!("9223372036854775807"), Some(Value::I64(i64::MAX))),
+            (Type::I64, json!("9223372036854775808"), None),
+            (Type::I32, json!(2.0), Some(Value::I32(2))),
+            (Type::I32, json!(2.5), None),
+            (Type::U8, json!(-1), None),
+            (Type::I32, json!(true), None),
+            (Type::I32, Json::Null, Some(Value::Null)),
+        ] {
+            assert_eq!(from_json(&ty, &json).ok(), expected, "{json} as {ty:?}");
+        }
+    }
+}

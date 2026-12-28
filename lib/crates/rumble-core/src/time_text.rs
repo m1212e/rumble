@@ -53,6 +53,9 @@ mod tests {
             assert!(is_time(&Gql::from(text)), "{text}");
         }
 
+        // of a nullable column
+        assert!(is_time(&Gql::Null));
+
         for value in [Gql::from("soon"), Gql::from("2024-02-30"), Gql::from(5), Gql::Boolean(true), Gql::List(vec![])] {
             assert!(!is_time(&value), "{value}");
         }

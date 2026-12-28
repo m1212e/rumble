@@ -143,6 +143,13 @@ describe("two fields of one name", () => {
       );
     },
   );
+
+  test("a column called THEN and the next level of orderBy", async () => {
+    const gates = pg.pgTable("gates", { id: id(), THEN: pg.text() });
+    expect(await refusal({ gates })).toContain(
+      "a column of `gates` is called `THEN` like the field of `orderBy`",
+    );
+  });
 });
 
 describe("names GraphQL can't write", () => {
@@ -172,6 +179,50 @@ describe("names GraphQL can't write", () => {
       const message = await refusal({ users }, add);
       expect(message).toContain(`\`${name}\`, which GraphQL can't write`);
     }
+  });
+
+  test("of a table's own fields and their arguments", async () => {
+    const field = { type: "Int", resolve: () => 1 };
+    for (const [name, fields] of [
+      ["first-name", { "first-name": field }],
+      ["a b", { a: { ...field, args: { "a b": "Int" } } }],
+    ] as const) {
+      const message = await refusal({ users }, undefined, {
+        users: {
+          fields: ({ field: own }: any) =>
+            Object.fromEntries(
+              Object.entries(fields).map(([key, value]) => [key, own(value)]),
+            ),
+        },
+      });
+      expect(message).toContain(`\`${name}\`, which GraphQL can't write`);
+    }
+  });
+
+  test("of a relation, unless its table is not in the schema", async () => {
+    const posts = pg.pgTable("posts", { id: id(), author: pg.integer() });
+    const db = await makeDBForTest(
+      "select 1",
+      defineRelations({ users, posts }, (r) => ({
+        users: { "all-posts": r.many.posts() },
+        posts: { user: r.one.users({ from: r.posts.author, to: r.users.id }) },
+      })),
+    );
+
+    const build = async (...tables: string[]) => {
+      const r: any = await rumble({ db });
+      for (const table of tables) {
+        r.implementObject({ table });
+        r.implementQuery({ table });
+      }
+      r.build();
+      return r.sdl();
+    };
+
+    await expect(build("users", "posts")).rejects.toThrow(
+      "a relation of `users` is called `all-posts`, which GraphQL can't write",
+    );
+    expect(await build("users")).not.toContain("all-posts");
   });
 });
 
@@ -265,6 +316,7 @@ describe("an enum of the database with values GraphQL can't write", () => {
 
     const document = JSON.stringify(r.openapi());
     expect(document).toContain(`"enum":["in-progress","done","true"]`);
+    expect(r.sdl()).toContain('One of "in-progress", "done", "true"');
   });
 });
 

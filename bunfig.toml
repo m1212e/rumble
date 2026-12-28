@@ -2,3 +2,4 @@
 # the tests run the wasm engine: build it first with `bun run build:wasm`,
 # and they need Postgres at DATABASE_URL (default postgres:postgres@localhost:5432)
 root = "test"
+preload = ["./test/setup.ts"]
