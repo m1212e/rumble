@@ -1,7 +1,7 @@
 // Writes the GraphQL text and variables of a request, and reads the dates in
 // its answer. Both follow the schema the generated client ships.
 
-import { capitalize } from "es-toolkit";
+import { capitalize, isEqual } from "es-toolkit";
 import type {
   IntrospectionField,
   IntrospectionInputObjectType,
@@ -35,6 +35,25 @@ function typesOf(schema: IntrospectionQuery): Types {
   }
 
   return types;
+}
+
+/**
+ * Whether the subscription field `name` is the twin rumble gives to the query of
+ * that name, and no field of the app's own.
+ */
+export function isTwinOfQuery(
+  schema: IntrospectionQuery,
+  name: string,
+): boolean {
+  const { queryType, subscriptionType } = schema.__schema;
+  const [query, subscription] = [queryType, subscriptionType].map((root) => {
+    const type = root && typesOf(schema).get(root.name);
+    const field =
+      type?.kind === "OBJECT" && type.fields.find((f) => f.name === name);
+    return field && { type: field.type, args: field.args };
+  });
+
+  return !!query && isEqual(query, subscription);
 }
 
 function typeToString(type: IntrospectionTypeRef): string {

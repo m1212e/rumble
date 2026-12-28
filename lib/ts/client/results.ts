@@ -18,6 +18,7 @@ import {
   type Source,
   subscribe,
 } from "wonka";
+import { resuming } from "./resuming";
 
 /**
  * One result of the requested field.
@@ -81,12 +82,13 @@ const running = new WeakMap<Client, Map<number, Source<OperationResult>>>();
 /**
  * Runs a subscription, or joins the equal one that runs already and starts with
  * its latest result: urql itself would give the second one nothing until the
- * next event.
+ * next event. For `isEndless`, see {@link resuming}.
  */
 export function joinSubscription(
   client: Client,
   operation: string,
   variables: Record<string, any>,
+  isEndless: boolean,
 ): Source<OperationResult> {
   const { key } = createRequest(operation, variables);
 
@@ -99,7 +101,7 @@ export function joinSubscription(
     if (!source) {
       source = shareLatest(
         pipe(
-          renewing(() => client.subscription(operation, variables)),
+          resuming(() => client.subscription(operation, variables), isEndless),
           onEnd(() => own.delete(key)),
         ),
       );
@@ -219,55 +221,6 @@ export function shareLatest<T>(source: Source<T>): Source<T> {
       if (observers.delete(observer) && observers.size === 0) {
         running?.unsubscribe();
       }
-    };
-  });
-}
-
-/**
- * Runs a subscription, and again whenever the server ends it for its age
- * (`maxSubscriptionLifetimeSeconds`).
- */
-function renewing(run: () => Source<OperationResult>): Source<OperationResult> {
-  return make((observer) => {
-    let running: { unsubscribe(): void } | undefined;
-    let renewal: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-
-    const start = () => {
-      let expired = false;
-
-      running = pipe(
-        run(),
-        onEnd(() => {
-          if (stopped) {
-            return;
-          }
-
-          if (expired) {
-            // later: urql still counts this one as active, and would join it
-            renewal = setTimeout(start, 0);
-          } else {
-            observer.complete();
-          }
-        }),
-        subscribe((result) => {
-          expired = !!result.error?.graphQLErrors?.some(
-            (e) => e.extensions?.code === "SUBSCRIPTION_EXPIRED",
-          );
-
-          if (!expired) {
-            observer.next(result);
-          }
-        }),
-      );
-    };
-
-    start();
-
-    return () => {
-      stopped = true;
-      clearTimeout(renewal);
-      running?.unsubscribe();
     };
   });
 }

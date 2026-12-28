@@ -15,7 +15,7 @@ import {
   take,
   toObservable,
 } from "wonka";
-import { makeOperation } from "./operation";
+import { isTwinOfQuery, makeOperation } from "./operation";
 import {
   dedupeResults,
   isPartial,
@@ -127,7 +127,12 @@ export function makeGraphQLQueryRequest({
     pipe(
       operationVerb === "query"
         ? client.query(operationString, variables)
-        : joinSubscription(client, operationString, variables),
+        : joinSubscription(
+            client,
+            operationString,
+            variables,
+            isTwinOfQuery(schema, queryName),
+          ),
       filter((result) => !isPartial(result)),
       map(({ data, error, stale }) => ({
         data: read(data?.[queryName]),
