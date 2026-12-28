@@ -599,9 +599,18 @@ async fn a_count_stays_within_the_page_of_its_query() {
 async fn related_rows_are_not_left_out_silently() {
     let out = run("include", |r| async move {
         let found = r.guarded.find_many(Author::all().include(Author::fields().books())).await;
-        Ok(Raw(json!(found.map(|authors| authors.len()).map_err(|e| e.message().to_string()).unwrap_err())))
+        let book = Book::create().id(9).title("nine").pages(9).published(true);
+        let added = r.guarded.insert(Author::create().id(9).name("Eve").books([book])).await;
+        let refused = [found.map(|_| ()), added.map(|_| ())];
+        Ok(Raw(json!(refused.map(|r| r.map_err(|e| e.message().to_string()).unwrap_err()))))
     })
     .await;
 
-    assert_eq!(out, "`guarded` can't run `include`; read the related rows with a call of their own");
+    assert_eq!(
+        out,
+        json!([
+            "`guarded` can't run `include`; read the related rows with a call of their own",
+            "`guarded` inserts one model at a time: insert the related rows of `author` on their own",
+        ])
+    );
 }

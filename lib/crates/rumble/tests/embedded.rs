@@ -497,6 +497,44 @@ async fn guarded_writes_and_reads_typed_rows() {
     );
 }
 
+#[derive(rumble::Args)]
+struct Whom {
+    id: String,
+}
+
+/// Rows are counted, updated and deleted by a rule only Toasty can ask, too.
+#[tokio::test]
+async fn guarded_writes_follow_rules_only_toasty_can_ask() {
+    let not_ada = || User::fields().contact().is_mail().not().and(everyone());
+    let b = connect("toasty_writes").await;
+    b.abilities::<User>().allow(["read", "update", "delete"]).when(move |_: &Me| not_ada());
+    exposed(&b);
+    b.implement_count::<User>();
+
+    b.mutation_field("promote").returns("Boolean").resolve(|r: rumble::Resolve<Me, Whom>| async move {
+        let user = User::filter_by_id(UserId(r.args.id));
+        r.guarded.update_one(user, |u| u.role(Role::TeamLead)).await?;
+        Ok(rumble::Raw(json!(true)))
+    });
+    b.mutation_field("remove").returns("Boolean").resolve(|r: rumble::Resolve<Me, Whom>| async move {
+        r.guarded.delete_one(User::filter_by_id(UserId(r.args.id))).await?;
+        Ok(rumble::Raw(json!(true)))
+    });
+
+    assert_eq!(ask(&b, "{ usersCount }").await["usersCount"], 2);
+    for (change, verb) in [("promote", "update"), ("remove", "delete")] {
+        let refusal = refused(&b, &format!(r#"mutation {{ {change}(id: "u1") }}"#)).await;
+        assert_eq!(refusal, format!("No matching `user` row to {verb}."));
+    }
+
+    ask(&b, r#"mutation { promote(id: "u3") }"#).await;
+    let users = ask(&b, "{ users(orderBy: { id: asc }) { id role } }").await["users"].take();
+    assert_eq!(users, json!([{ "id": "u2", "role": "MEMBER" }, { "id": "u3", "role": "TEAM_LEAD" }]));
+
+    ask(&b, r#"mutation { remove(id: "u3") }"#).await;
+    assert_eq!(ask(&b, "{ usersCount }").await["usersCount"], 1);
+}
+
 /// Optional, nested and repeated: the shapes `User` has none of.
 #[derive(Debug, Clone, PartialEq, toasty::Embed)]
 struct Contacts {
@@ -672,6 +710,11 @@ async fn rules_with_nulls_inside_of_embedded_values_hide_columns() {
     assert_eq!(refused(&b, own).await, "Not allowed to read `contact` of this User");
 }
 
+/// Holds for every user, and only Toasty can ask it.
+fn everyone() -> toasty::stmt::Expr<bool> {
+    User::fields().home().ne(address("Nowhere", None, 0.0))
+}
+
 /// Every way to compare embedded values in Rust, as a rule: which rows it
 /// grants, read both ways, and that a negated filter on what it hides tells
 /// nothing about the other rows.
@@ -716,7 +759,14 @@ async fn rules_compare_embedded_values_like_toasty() {
     let models = || toasty::models!(User, Post);
     let mut db = toasty::Db::builder().models(models()).build(PostgreSQL::new(&url).unwrap()).await.unwrap();
 
-    for (what, rule, ids) in rules {
+    // the planner has no comparison of several columns at once, so next to one
+    // Toasty reads by every rule
+    let by_toasty = rules.iter().map(|(what, rule, ids)| (*what, rule.clone().and(everyone()), *ids, false));
+    let is_planned = |what: &str| !what.starts_with("whole struct");
+    let rules: Vec<_> =
+        rules.iter().map(|(what, rule, ids)| (*what, rule.clone(), *ids, is_planned(what))).chain(by_toasty).collect();
+
+    for (what, rule, ids, is_planned) in rules {
         let mut rows = User::filter(rule.clone()).exec(&mut db).await.unwrap();
         rows.sort_by(|a, b| a.id.0.cmp(&b.id.0));
         assert_eq!(rows.iter().map(|u| u.id.0.as_str()).collect::<Vec<_>>(), ids, "{what}, read by Toasty");
@@ -727,9 +777,6 @@ async fn rules_compare_embedded_values_like_toasty() {
         b.abilities::<User>().allow("read").columns(|u| (rumble::column(u.id()), u.notes()));
         b.abilities::<User>().allow("read").columns(|u| rumble::column(u.email())).when(move |_: &Me| rule.clone());
         exposed(&b);
-
-        // the planner has no comparison of several columns at once
-        let is_planned = !what.starts_with("whole struct");
 
         // the email shows on the rows of the rule only
         assert_eq!(read(&b, r#"{ email: { like: "%" } }"#, is_planned).await, ids, "{what}");

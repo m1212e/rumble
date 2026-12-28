@@ -102,6 +102,50 @@ async fn the_limits_of_clients_leave_the_documents_of_rest_alone() {
     assert_eq!(serde_json::from_slice::<Json>(&body).unwrap().as_array().map(Vec::len), Some(3));
 }
 
+/// Refused before anything runs, each with a message that says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_that_ask_for_too_much_or_two_things_at_once_are_refused() {
+    let (_db, mut b) = open("doc_refused").await;
+    b.schema.limits.max_directives = Some(1);
+    let r = b.finish().unwrap();
+
+    let skip = "@skip(if: false)";
+    assert_eq!(execute(&r, &format!("{{ posts(limit: 1) {{ id {skip} }} }}")).await["errors"], Json::Null);
+
+    let hint = "Use different aliases on the fields to fetch both if this was intentional.";
+    let deep = format!("{}1{}", "[".repeat(65), "]".repeat(65));
+    for (query, message) in [
+        (
+            format!("{{ posts {{ id {skip} @include(if: true) }} }}"),
+            "The number of directives on the field `id` cannot be greater than `1`".to_owned(),
+        ),
+        (
+            "{ posts { ...a } } fragment a on Post { ...b } fragment b on Post { id ...a }".into(),
+            "Cannot spread fragment \"a\"".into(),
+        ),
+        (
+            "{ posts { id: title id } }".into(),
+            format!("Fields \"id\" conflict because \"title\" and \"id\" are different fields. {hint}"),
+        ),
+        (
+            "{ posts(limit: 1) { id } posts(limit: 2) { id } }".into(),
+            format!("Fields \"limit\" conflict because they have differing arguments. {hint}"),
+        ),
+        (
+            format!("query ($x: [Int] = {deep}) {{ posts {{ id }} }}"),
+            "the document is nested deeper than 64 levels".into(),
+        ),
+    ] {
+        let answer = execute(&r, &query).await;
+        assert_eq!(answer["data"], Json::Null, "{query}");
+        assert_eq!(answer["errors"][0]["message"], message, "{query}");
+    }
+
+    // a text that never ends
+    let answer = execute(&r, "{ posts(where: { title: { eq: \"\"\"A1 } }) { id } }").await;
+    assert!(answer["errors"][0]["message"].is_string() && answer["data"].is_null(), "{answer}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_schema_without_subscriptions_answers_queries_on_every_way() {
     let (_db, mut b) = open("doc_no_subscriptions").await;

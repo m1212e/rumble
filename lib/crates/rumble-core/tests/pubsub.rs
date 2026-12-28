@@ -609,6 +609,69 @@ async fn the_change_feed_names_no_rows_of_a_large_write() {
     drop_slot(&url, slot);
 }
 
+/// Postgres fails to decode some transactions every time, next to a change of
+/// the schema for example. A function of the same name does so here.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_change_feed_skips_what_postgres_cannot_decode() {
+    let url = database("feed_undecodable");
+    let slot = "rumble_rs_test_api_feed_undecodable";
+    drop_slot(&url, slot);
+
+    psql(
+        &url,
+        r#"create schema broken;
+        create table broken.before (lsn pg_lsn);
+        create function broken.pg_logical_slot_get_changes(slot name, upto pg_lsn, n int, variadic options text[])
+            returns table (lsn pg_lsn, xid xid, data text) language plpgsql as $$ begin
+                if exists (select from broken.before b, pg_replication_slots s
+                    where s.slot_name = slot and s.confirmed_flush_lsn < b.lsn) then
+                    raise 'could not map filenumber "base/5/1" to relation OID';
+                end if;
+                return query select * from pg_catalog.pg_logical_slot_get_changes(slot, upto, n, variadic options);
+            end $$"#,
+    );
+
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let mut b = builder(&format!("{url}{separator}options=-c%20search_path%3Dbroken%2Cpublic%2Cpg_catalog")).await;
+    let (log, reports) = (Log::default(), Log::default());
+    b.on_change = Some(Arc::new(record(&log)));
+    b.schema.errors.report = Some(Arc::new({
+        let reports = reports.clone();
+        move |e: &rumble_core::Error| reports.lock().unwrap().push(e.message().to_string())
+    }));
+    b.change_feed = Some(rumble_core::change_feed::ChangeFeed {
+        slot: slot.into(),
+        interval: Duration::from_millis(50),
+        schema: Some("public".into()),
+    });
+
+    let rumble = b.finish().unwrap();
+    slot_ready(&url, slot).await;
+
+    psql(
+        &url,
+        "begin; update posts set title = 'x' where id = 'p1';
+        insert into broken.before values (pg_current_wal_insert_lsn() + 50); commit",
+    );
+
+    eventually("any row may have changed", || log.lock().unwrap().len() == 2).await;
+    let mut sent = std::mem::take(&mut *log.lock().unwrap());
+    sent.sort();
+    assert_eq!(sent, ["post", "user"]);
+    assert_eq!(
+        *reports.lock().unwrap(),
+        [r#"change feed: db error: ERROR: could not map filenumber "base/5/1" to relation OID"#]
+    );
+
+    psql(&url, "update posts set title = 'y' where id = 'p2'");
+    eventually("the feed goes on", || !log.lock().unwrap().is_empty()).await;
+    assert_eq!(*log.lock().unwrap(), [r#"post;update;["p2"]"#]);
+
+    drop(rumble);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop_slot(&url, slot);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_change_feed_stops_when_its_slot_is_dropped() {
     let url = database("feed_dropped");

@@ -123,6 +123,21 @@ async fn ids(r: &Rumble, filter: &str) -> Result<Vec<String>, String> {
     Ok(data["members"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().into()).collect())
 }
 
+#[test]
+fn checked_texts_are_normalized_once_and_read_as_text() {
+    let email: EmailAddress = "Ada@Example.ORG".parse().unwrap();
+    assert_eq!(email.as_str(), "ada@example.org");
+    assert_eq!(email.to_string(), "ada@example.org");
+    assert_eq!(serde_json::to_value(&email).unwrap(), json!("ada@example.org"));
+    assert_eq!(serde_json::from_value::<EmailAddress>(json!("ADA@example.org")).unwrap(), email);
+    assert_eq!(String::from(email), "ada@example.org");
+
+    let refused = "no address".parse::<EmailAddress>().unwrap_err();
+    assert_eq!(refused.message(), "Invalid email address: no address");
+    let refused = serde_json::from_value::<EmailAddress>(json!("no address")).unwrap_err();
+    assert_eq!(refused.to_string(), "Invalid email address: no address");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn columns_are_the_scalars_of_their_fields() {
     let r = open("types").await;

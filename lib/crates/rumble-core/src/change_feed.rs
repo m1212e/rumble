@@ -56,6 +56,9 @@ const READ: &str = "
         else line end), '[]')::text
     from changes, size where line like 'table %'";
 
+/// Moves the slot past what it has collected, without decoding it.
+const SKIP: &str = "select pg_replication_slot_advance($1, pg_current_wal_lsn())::text";
+
 /// A table's model and primary key columns.
 struct Table {
     model: String,
@@ -100,7 +103,7 @@ impl Feed {
             let Some(engine) = shared.upgrade() else { return };
             let wait = match self.follow(&engine, &mut schema).await {
                 Ok(()) => {
-                    // the slot may have moved past changes a failed read lost
+                    // the slot moved past the changes of a failed read
                     if retry.succeeded() {
                         engine.meta.models().for_each(|m| engine.pubsub.publish(Change::any(&m.name)));
                     }
@@ -114,7 +117,10 @@ impl Feed {
                     retry.failed(&reported(format!("{}; stopped", e.message())));
                     return;
                 }
-                Err(e) => retry.failed(&reported(e.message())).max(interval),
+                Err(e) => {
+                    self.skip(&engine).await;
+                    retry.failed(&reported(e.message())).max(interval)
+                }
             };
 
             drop(engine);
@@ -176,6 +182,14 @@ impl Feed {
     async fn read(&self, shared: &Shared) -> Result<Vec<String>, Error> {
         let json = sql_bridge::text(&mut shared.db.clone(), READ, &self.config.slot).await?;
         serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))
+    }
+
+    /// Leaves out what could not be read. Postgres may never be able to decode
+    /// it ("could not map filenumber"), and the slot holds back WAL until then.
+    async fn skip(&self, shared: &Shared) {
+        if let Err(e) = sql_bridge::text(&mut shared.db.clone(), SKIP, &self.config.slot).await {
+            tracing::debug!(error = %e, "the change feed's slot stays where it is");
+        }
     }
 
     /// The changes of decoded lines, for tables of known models.

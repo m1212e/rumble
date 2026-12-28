@@ -258,6 +258,7 @@ fn int<T: TryFrom<i128>>(json: &Json) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use toasty_core::stmt::ValueRecord;
 
     use super::*;
 
@@ -371,5 +372,24 @@ mod tests {
         ] {
             assert_eq!(from_json(&ty, &json).ok(), expected, "{json} as {ty:?}");
         }
+    }
+
+    #[test]
+    fn floats_json_only_has_as_text_are_read() {
+        for (text, expected) in [("Infinity", f64::INFINITY), ("-Infinity", f64::NEG_INFINITY)] {
+            assert_eq!(from_json(&Type::F64, &json!(text)).unwrap(), Value::F64(expected));
+        }
+
+        let Value::F64(nan) = from_json(&Type::F64, &json!("NaN")).unwrap() else { panic!("no float") };
+        assert!(nan.is_nan());
+        assert!(from_json(&Type::F64, &json!("1.5")).is_err());
+    }
+
+    #[test]
+    fn a_key_in_newtypes_is_what_they_hold() {
+        let record = |fields: Vec<Value>| Value::Record(ValueRecord::from_vec(fields));
+        assert_eq!(key_to_json(&record(vec![record(vec![Value::I64(5)])])), json!(5));
+        assert_eq!(key_to_json(&record(vec![Value::I64(1), text("a")])), json!([1, "a"]));
+        assert_eq!(key_to_json(&text("a")), json!("a"));
     }
 }

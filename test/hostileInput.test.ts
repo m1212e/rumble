@@ -105,6 +105,39 @@ async function setup() {
   return { r, internalErrors, received };
 }
 
+test("a variable takes 64 levels of lists and objects, and no more", async () => {
+  const { r, received } = await setup();
+  r.queryField("keep", {
+    type: "Boolean",
+    args: { value: "JSON" },
+    resolve: ({ args }) => received.push(args.value) > 0,
+  });
+
+  const nested = (levels: number) => {
+    let value: unknown = 1;
+    for (let level = 0; level < levels; level++) {
+      value = level % 2 ? [value] : { value };
+    }
+
+    return value;
+  };
+
+  const query = "query ($value: JSON!) { keep(value: $value) }";
+  const keep = (value: unknown) =>
+    r.execute({ query, variables: { value } }, {});
+
+  expect(await keep(nested(64))).toEqual({ data: { keep: true } });
+  expect(received).toEqual([nested(64)]);
+
+  expect(await keep(nested(65))).toMatchObject({
+    data: null,
+    errors: [
+      { message: 'the variable "$value" is nested deeper than 64 levels' },
+    ],
+  });
+  expect(received).toHaveLength(1);
+});
+
 describe("an id that no row has", () => {
   test("is not found", async () => {
     const { r } = await setup();

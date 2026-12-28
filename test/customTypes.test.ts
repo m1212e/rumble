@@ -98,6 +98,13 @@ describe("own types", async () => {
         'two scalars are called "Twice", rename one of them',
       ],
       [
+        () => {
+          fresh.objectType("Double", { fields: { a: "Int" } });
+          fresh.objectType("Double", { fields: { b: "Int" } });
+        },
+        'two types are called "Double", rename one of them',
+      ],
+      [
         () => fresh.inputType("In", { fields: { a: "Int" }, validate: true }),
         '`validate` of input type "In" has to be a function, got true',
       ],
@@ -174,6 +181,46 @@ describe("own types", async () => {
 
     const bad = await run(`{ point(at: { x: -1, y: 0 }) { x } }`);
     expect(bad.errors[0].message).toContain("x must not be negative");
+  });
+
+  // its scalars are converted on every level, so this would never end
+  test("a result that contains itself is an error", async () => {
+    const errors: string[] = [];
+    const { db } = await makeSeededDBInstanceForTest();
+    const own = await rumble({ db, onError: (e) => errors.push(e) });
+    const Euros = scalar("Euros", {
+      parse: (value) => value as number,
+      serialize: (cents: number) => cents / 100,
+    });
+    const Step = own.objectType("Step", {
+      fields: { price: Euros, next: { type: "Step", nullable: true } } as any,
+    });
+
+    const ring: any = { price: 100 };
+    ring.next = ring;
+    for (const [name, value] of [
+      ["ring", ring],
+      ["line", { price: 100, next: { price: 200 } }],
+    ]) {
+      own.queryField(name, {
+        type: Step,
+        nullable: true,
+        resolve: () => value,
+      });
+    }
+
+    const { data } = (await own.execute(
+      { query: "{ ring { price } line { price next { price } } }" },
+      {},
+    )) as any;
+
+    expect(data).toEqual({
+      ring: null,
+      line: { price: 1, next: { price: 2 } },
+    });
+    expect(errors).toEqual([
+      "rumble: a resolver returned data that contains itself",
+    ]);
   });
 
   test("unknown enum values from resolvers are errors", async () => {

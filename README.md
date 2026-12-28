@@ -158,7 +158,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Writes from elsewhere** (experimental): `changeFeed: true` (or
   `{ slot, intervalMs, schema }`) follows writes made outside rumble
   through Postgres logical decoding (needs `wal_level = logical`; drop the
-  slot when you turn it off).
+  slot when you turn it off). Changes that can't be read are skipped, and
+  all query subscriptions run again.
 - **Context that follows the caller:** query subscriptions and subscription
   fields build the context again (and re-resolve abilities) before each run,
   so revoked rights apply at the next change and a context that throws ends
