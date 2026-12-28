@@ -186,6 +186,11 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether the host says the one row of a relation is always there.
+    pub fn is_required(&self, field: &Field) -> bool {
+        self.hints.required.contains(&field.id)
+    }
+
     /// A field that holds values; `None` for a relation.
     pub fn column(&mut self, field: &Field) -> Result<Option<ColumnMeta>, Error> {
         match &field.ty {

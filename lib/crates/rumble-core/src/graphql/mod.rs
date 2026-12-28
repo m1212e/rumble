@@ -4,9 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::dynamic::{
-    Enum, FieldValue, Object, ResolverContext, Scalar, Schema, SchemaBuilder, Subscription, TypeRef,
-};
+use async_graphql::dynamic::{Enum, FieldValue, Object, ResolverContext, Scalar, Schema, Subscription, TypeRef};
 use async_graphql::{ServerError, Value as Gql};
 use toasty_core::schema::app::ModelId;
 
@@ -24,6 +22,7 @@ mod config;
 mod custom;
 mod embedded;
 mod inputs;
+mod names;
 mod objects;
 mod queries;
 mod subscription;
@@ -31,6 +30,7 @@ mod watch;
 
 pub use config::*;
 pub(crate) use inputs::{input_names, search_columns};
+pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::models_read;
 
@@ -113,6 +113,12 @@ fn session<'a>(ctx: &ResolverContext<'a>) -> Result<&'a Arc<Session>, async_grap
     ctx.ctx.data::<Arc<Session>>()
 }
 
+/// Whether a column or relation of this name gets a field: one of the app
+/// replaces it, and `__` is reserved.
+fn is_generated(name: &str, config: &ObjectConfig) -> bool {
+    !name.starts_with("__") && !config.fields.iter().any(|field| field.name == name)
+}
+
 fn row<'a>(ctx: &ResolverContext<'a>) -> Result<&'a RowRef, async_graphql::Error> {
     ctx.parent_value.try_downcast_ref::<RowRef>()
 }
@@ -140,13 +146,18 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         host_types: Arc::new(embedded::with_embedded_types(&meta, config)?),
     };
 
+    names::check(&meta, config, &names)?;
+
     let has_mutation = !config.mutation_fields.is_empty();
     let has_subscription = !config.queries.is_empty() || !config.subscription_fields.is_empty();
-    let mut builder =
-        Schema::build("Query", has_mutation.then_some("Mutation"), has_subscription.then_some(SUBSCRIPTION));
+    let types = SchemaTypes::new(Schema::build(
+        "Query",
+        has_mutation.then_some("Mutation"),
+        has_subscription.then_some(SUBSCRIPTION),
+    ));
 
-    builder = register_shared_types(builder, &meta, config, &names);
-    builder = register_model_types(builder, &meta, config, &names)?;
+    let types = add_shared_types(types, &meta, config, &names)?;
+    let types = add_model_types(types, &meta, config, &names)?;
 
     let mut query = Object::new("Query");
     let mut subscription = Subscription::new(SUBSCRIPTION);
@@ -170,24 +181,17 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
         ));
     }
 
-    builder = builder.register(query);
-
-    if has_subscription {
-        for def in &config.subscription_fields {
-            subscription = subscription.field(subscription_field(def, &names)?);
-        }
-
-        builder = builder.register(subscription);
+    for def in &config.subscription_fields {
+        subscription = subscription.field(subscription_field(def, &names)?);
     }
 
-    if has_mutation {
-        let mut mutation = Object::new("Mutation");
-        for def in &config.mutation_fields {
-            mutation = mutation.field(custom_field(def, &names, false)?);
-        }
-
-        builder = builder.register(mutation);
+    let mut mutation = Object::new("Mutation");
+    for def in &config.mutation_fields {
+        mutation = mutation.field(custom_field(def, &names, false)?);
     }
+
+    let others = [has_subscription.then(|| subscription.into()), has_mutation.then(|| mutation.into())];
+    let mut builder = types.with_roots(query, others);
 
     if !config.limits.introspection {
         builder = builder.disable_introspection().disable_suggestions();
@@ -202,51 +206,56 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
 /// The built-in scalars, the host's own types, the database enums and the
 /// filter inputs of every column type in use.
-fn register_shared_types(
-    mut builder: SchemaBuilder,
+fn add_shared_types(
+    types: SchemaTypes,
     meta: &Meta,
     config: &SchemaConfig,
     names: &Names,
-) -> SchemaBuilder {
-    builder = builder
-        .register(Enum::new("SortingParameter").item("asc").item("desc"))
-        .register(Scalar::new("JSON").description("Any JSON value"))
-        .register(Scalar::new("DateTime").description("A point in time, ISO 8601 text").validator(is_time))
-        .register(Scalar::new("Date").description("A calendar date, YYYY-MM-DD").validator(is_time));
+) -> Result<SchemaTypes, Error> {
+    let own = "a type of rumble";
+    let mut types = types
+        .add(Enum::new("SortingParameter").item("asc").item("desc"), own)?
+        .add(Scalar::new("JSON").description("Any JSON value"), own)?
+        .add(Scalar::new("DateTime").description("A point in time, ISO 8601 text").validator(is_time), own)?
+        .add(Scalar::new("Date").description("A calendar date, YYYY-MM-DD").validator(is_time), own)?;
 
-    builder = names.host_types.register(builder);
+    types = names.host_types.add_to(types)?;
 
-    // those of embedded enums are among the host's types
-    for e in meta.enums.iter().filter(|e| e.stored.is_empty()) {
+    // embedded enums, and those that are scalars, are among the host's types
+    for e in meta.enums.iter().filter(|e| e.stored.is_empty() && names::is_graphql_enum(e)) {
+        // the app may declare it again to use it in its own fields
+        if names.host_types.enums.get(&e.name).is_some_and(|own| own.values == e.values) {
+            continue;
+        }
+
         let gql = e.values.iter().fold(Enum::new(&e.name), |gql, v| gql.item(v.clone()));
-        builder = builder.register(gql);
+        types = types.add(gql, "an enum of the database")?;
     }
 
-    column_filters(meta, config)
-        .into_iter()
-        .chain(embedded::inputs(meta, config))
-        .fold(builder, SchemaBuilder::register)
+    let filters = column_filters(meta, config).into_iter().chain(embedded::inputs(meta, config));
+    filters.into_iter().try_fold(types, |types, filter| types.add(filter, "a filter of columns"))
 }
 
 /// Per exposed model: its object type, its where, order and search inputs.
-fn register_model_types(
-    mut builder: SchemaBuilder,
+fn add_model_types(
+    mut types: SchemaTypes,
     meta: &Arc<Meta>,
     config: &SchemaConfig,
     names: &Names,
-) -> Result<SchemaBuilder, Error> {
+) -> Result<SchemaTypes, Error> {
     for object in &config.objects {
         let m = meta.model(object.model);
-        builder = builder
-            .register(object_type(meta, m, object, names)?)
-            .register(where_input(meta, m, names, &object.type_name))
-            .register(order_input(meta, m, &object.type_name));
+        let owner = |what: &str| format!("the {what} of `{}`", m.name);
+        types = types
+            .add(object_type(meta, m, object, names)?, owner("type"))?
+            .add(where_input(meta, m, names, &object.type_name), owner("filter"))?
+            .add(order_input(meta, m, &object.type_name), owner("order"))?;
 
         if let Some(columns) = names.search.get(&object.model) {
             let (e, input) = search_types(m, &object.type_name, columns);
-            builder = builder.register(e).register(input);
+            types = types.add(e, owner("search columns"))?.add(input, owner("search"))?;
         }
     }
 
-    Ok(builder)
+    Ok(types)
 }

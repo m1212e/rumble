@@ -93,6 +93,9 @@ export interface CatalogRelation {
    * Whether it is a list.
    */
   many: boolean;
+
+  /** Whether the one row may be missing, or be hidden from the caller. */
+  optional: boolean;
   from: string[];
   to: string[];
 }

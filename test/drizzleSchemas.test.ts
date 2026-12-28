@@ -195,9 +195,8 @@ describe("names", () => {
     ).toEqual({ data: { userThings: [{ firstName: "Ada" }] } });
   });
 
-  // Both types are called `Post`: one of them replaces the other, and rows of
-  // the first table come with nulls.
-  test.failing("two tables whose types have one name are refused or both read", async () => {
+  // both types would be called `Post`
+  test("two tables whose types have one name are refused or both read", async () => {
     const post = pg.pgTable("post", {
       id: id(),
       text: pg.text(),
@@ -244,9 +243,8 @@ describe("names", () => {
     }
   });
 
-  // The type of the table is `Query`, which the root type takes: every field
-  // of its rows is unknown.
-  test.failing("a table called queries is refused or read", async () => {
+  // the type of the table would be `Query`, which the root type has
+  test("a table called queries is refused or read", async () => {
     const queries = pg.pgTable("queries", { id: id(), text: pg.text() });
     const db = await makeDBForTest(
       `create table queries (id integer primary key, text text);
@@ -267,9 +265,7 @@ describe("names", () => {
     }
   });
 
-  // The values go into the schema as they are, which is no valid SDL, and
-  // `clientCreator` fails with a syntax error.
-  test.failing("enum values that are no GraphQL names", async () => {
+  test("enum values that are no GraphQL names", async () => {
     const state = pg.pgEnum("state", ["in-progress", "done"]);
     const tasks = pg.pgTable("tasks", { id: id(), state: state() });
     const db = await makeDBForTest(
@@ -294,7 +290,7 @@ describe("names", () => {
   });
 });
 
-describe("schemas that crash the engine", () => {
+describe("schemas that once crashed the engine", () => {
   /**
    * What rumble does with a schema of the fixture: the rows, or a refusal that
    * says which name is the problem. The engine keeps working in both cases.
@@ -315,29 +311,29 @@ describe("schemas that crash the engine", () => {
     expect(after).toEqual({ answer: { data: { plains: [] } } });
   };
 
-  // `rumble()` panics: Drizzle's columns of such a key don't say `notNull`.
-  test.failing("a key declared on the table, over columns without notNull", async () => {
+  // Drizzle's columns of such a key don't say `notNull`
+  test("a key declared on the table, over columns without notNull", async () => {
     const { answer, error, drizzle } = await isolated("oddSchemas", [
       "keyOfTwoColumns",
     ]);
 
-    expect(error ?? answer).toEqual({ data: drizzle });
+    expect(drizzle).toEqual({ rooms: [{ floor: 1, door: 2 }] });
+    expect(error ?? answer).toEqual({
+      data: { rooms: [{ floor: "1", door: "2" }] },
+    });
   });
 
-  // The first request panics: "Field `posts` already exists".
-  test.failing("tables whose queries have one name", () =>
+  test("tables whose queries have one name", () =>
     expectRowsOrRefusal("pluralNames", { posts: [] }, "posts"));
 
-  // The first request panics: "Field `AND` already exists".
-  test.failing("a column called AND", () =>
+  test("a column called AND", () =>
     expectRowsOrRefusal(
       "columnNamedLikeAnOperator",
       { gates: [{ id: "1", AND: "and" }] },
       "`AND`",
     ));
 
-  // `rumble()` panics: "handle mapping many models to one table".
-  test.failing("two objects of Drizzle for one table", () =>
+  test("two objects of Drizzle for one table", () =>
     expectRowsOrRefusal(
       "twoObjectsOfOneTable",
       { users: [{ id: "1", email: "a@b.de" }], people: [{ id: "1" }] },
@@ -370,8 +366,7 @@ describe("views", () => {
     expect(await read(db)).toEqual({ data });
   });
 
-  // `rumble()` throws "undefined is not an object".
-  test.failing("a view with a computed column", async () => {
+  test("a view with a computed column", async () => {
     const kinds = pg.pgView("kinds").as((qb) =>
       qb
         .select({ kind: items.kind, amount: count().as("amount") })
@@ -388,8 +383,7 @@ describe("views", () => {
     expect(await read(db)).toEqual({ data });
   });
 
-  // `rumble()` throws "undefined is not an object".
-  test.failing("a relation to a view", async () => {
+  test("a relation to a view", async () => {
     const kinds = pg
       .pgView("kinds", { kind: pg.text(), amount: pg.integer() })
       .existing();
@@ -617,9 +611,8 @@ describe("relations", () => {
     });
   });
 
-  // The type says `author: User!` as the key is not null, although Drizzle's
-  // relation is optional: one hidden author makes the whole answer null.
-  test.failing("a related row the caller may not read is null", async () => {
+  // the key is not null, but Drizzle's relation is optional
+  test("a related row the caller may not read is null", async () => {
     const users = pg.pgTable("users", { id: id() });
     const notes = pg.pgTable("notes", {
       id: id(),
@@ -720,9 +713,7 @@ describe("keys", () => {
     }
   });
 
-  // The `ID` comes as the JSON number 1.5 or as `true`, which no `ID!`
-  // argument takes back.
-  test.failing("the id of a row finds it if the key is a numeric", async () => {
+  test("the id of a row finds it if the key is a numeric", async () => {
     expect(await lookup(pg.numeric(), "numeric", "1.5")).toEqual({
       id: "1.5",
       row: { n: "found" },

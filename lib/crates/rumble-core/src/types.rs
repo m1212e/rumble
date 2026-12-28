@@ -7,13 +7,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_graphql::Value as Gql;
-use async_graphql::dynamic::{
-    Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar, SchemaBuilder,
-};
+use async_graphql::dynamic::{Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, Scalar};
 use serde_json::Value as Json;
 
 use crate::Error;
-use crate::graphql::{gql_err, type_ref};
+use crate::graphql::{SchemaTypes, gql_err, type_ref};
 use crate::value::json_to_gql;
 
 /// `$ty` with a description, if it has one.
@@ -238,11 +236,24 @@ impl Types {
     }
 
     /// Adds the host's types to the schema.
-    pub(crate) fn register(self: &Arc<Self>, mut builder: SchemaBuilder) -> SchemaBuilder {
-        builder = self.scalars.values().map(ScalarType::schema_type).fold(builder, SchemaBuilder::register);
-        builder = self.inputs.values().map(InputType::schema_type).fold(builder, SchemaBuilder::register);
-        builder = self.objects.values().map(|o| o.schema_type(self)).fold(builder, SchemaBuilder::register);
-        self.enums.values().map(EnumType::schema_type).fold(builder, SchemaBuilder::register)
+    pub(crate) fn add_to(self: &Arc<Self>, mut schema: SchemaTypes) -> Result<SchemaTypes, Error> {
+        for scalar in self.scalars.values() {
+            schema = schema.add(scalar.schema_type(), "a scalar")?;
+        }
+
+        for input in self.inputs.values() {
+            schema = schema.add(input.schema_type(), "an input type")?;
+        }
+
+        for object in self.objects.values() {
+            schema = schema.add(object.schema_type(self), "an object type")?;
+        }
+
+        for e in self.enums.values() {
+            schema = schema.add(e.schema_type(), "an enum")?;
+        }
+
+        Ok(schema)
     }
 }
 

@@ -1,13 +1,12 @@
 //! The object types of the exposed models.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
 use super::custom::custom_field;
 use super::inputs::list_inputs;
-use super::{Names, ObjectConfig, RowRef, gql_err, row, rows_value, session, singular};
+use super::{Names, ObjectConfig, RowRef, gql_err, is_generated, row, rows_value, session, singular};
 use crate::Error;
 use crate::loader::{Related, response_name};
 use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
@@ -20,9 +19,7 @@ pub(super) fn object_type(
     config: &ObjectConfig,
     names: &Names,
 ) -> Result<Object, Error> {
-    let custom: BTreeSet<&str> = config.fields.iter().map(|f| f.name.as_str()).collect();
-    // a custom field replaces the generated one, and `__` is reserved
-    let generated = |name: &str| !custom.contains(name) && !name.starts_with("__");
+    let generated = |name: &str| is_generated(name, config);
 
     let mut object = Object::new(&config.type_name);
     for column in m.columns.iter().filter(|c| generated(&c.name)) {

@@ -179,6 +179,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.
+- **Names:** types and fields are called like your tables and columns. Two of
+  one name are refused when the schema is built: pick another with `refName`,
+  `listName` or `singleName`. A database enum with values GraphQL can't write
+  (`in-progress`) becomes a scalar, whose values stay as they are.
+- **Relations to one row** are nullable, as the row may be hidden from the
+  caller. Drizzle's `optional: false` promises that it never is.
 - **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).
   [srvx](https://srvx.h3.dev) serves it on Node and other runtimes:
   `serve({ fetch: r.handle })`. In Express, mount it before body parsers:

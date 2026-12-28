@@ -47,6 +47,10 @@ pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, E
             Ok(Value::List(items.iter().map(|i| from_json_as(inner, kind, i)).collect::<Result<_, _>>()?))
         }
         (Type::String, ScalarKind::Json, _) => Ok(Value::String(json.to_string())),
+        (Type::F32 | Type::F64, ScalarKind::Id, Json::String(s)) => {
+            let bad = || Error::new(format!("`{s}` is not a valid id"));
+            from_json(ty, &s.parse::<f64>().map_err(|_| bad())?.into()).map_err(|_| bad())
+        }
         // ids arrive as strings, also for integer keys
         (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String && *ty != Type::Uuid => {
             from_json(ty, json).map_err(|_| Error::new(format!("`{s}` is not a valid id")))

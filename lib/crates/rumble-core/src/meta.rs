@@ -2,10 +2,10 @@
 //! app schema. Works the same for `#[derive(Model)]` structs and for models
 //! a host makes at runtime (see [`ModelHints`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use toasty_core::schema::app::{BelongsTo, Field, FieldPrimitive, FieldTy, Has, ModelId, ModelRoot, Schema};
+use toasty_core::schema::app::{BelongsTo, Field, FieldId, FieldPrimitive, FieldTy, Has, ModelId, ModelRoot, Schema};
 use toasty_core::stmt::{self, Expr, Path, Type, Value};
 
 mod embedded;
@@ -103,6 +103,20 @@ pub struct EnumMeta {
 }
 
 impl EnumMeta {
+    /// Refuses JSON that is none of the values, nor a list of them.
+    pub(crate) fn check(&self, json: &serde_json::Value) -> Result<(), Error> {
+        match json {
+            serde_json::Value::Null => Ok(()),
+            serde_json::Value::Array(items) => items.iter().try_for_each(|item| self.check(item)),
+            json if self.values.iter().any(|value| json == value) => Ok(()),
+            json => Err(self.unknown(json)),
+        }
+    }
+
+    fn unknown(&self, json: &serde_json::Value) -> Error {
+        Error::new(format!("{json} is not a value of `{}`", self.name))
+    }
+
     fn to_json(&self, stored: &Value) -> serde_json::Value {
         match self.stored.iter().position(|s| s == stored) {
             Some(i) => self.values[i].clone().into(),
@@ -118,7 +132,7 @@ impl EnumMeta {
 
         match index {
             Some(i) => Ok(self.stored[i].clone()),
-            None => Err(Error::new(format!("{json} is not a value of `{}`", self.name))),
+            None => Err(self.unknown(json)),
         }
     }
 }
@@ -257,7 +271,13 @@ impl ColumnMeta {
                 Err(Error::new(format!("`{}` holds several values: it can't be set or compared as one", self.name)))
             }
             ScalarKind::Enum(i) if !meta.enums[i].stored.is_empty() => meta.enums[i].parse(json),
-            kind => crate::value::from_json_as(&self.ty, kind, json),
+            kind => {
+                if let ScalarKind::Enum(i) = kind {
+                    meta.enums[i].check(json)?;
+                }
+
+                crate::value::from_json_as(&self.ty, kind, json)
+            }
         }
     }
 
@@ -317,7 +337,8 @@ impl RelationMeta {
     }
 
     /// A relation whose keys are those of the belongs-to on the other side.
-    fn has(schema: &Schema, field: &Field, relation: &Has, name: String) -> Result<Self, Error> {
+    fn has(schema: &Schema, field: &Field, relation: &Has, reader: &Reader<'_>) -> Result<Self, Error> {
+        let name = reader.name(field);
         let pair = &schema.model(relation.target).fields()[relation.pair_id.index];
         let FieldTy::BelongsTo(pair) = &pair.ty else {
             return Err(Error::new(format!("the pair of `{name}` is not a belongs-to relation")));
@@ -330,7 +351,7 @@ impl RelationMeta {
             name,
             target: relation.target,
             many: relation.is_many(),
-            nullable: !relation.is_many(),
+            nullable: !relation.is_many() && !reader.is_required(field),
             source_fields: keys.iter().map(|key| key.target.index).collect(),
             target_fields: keys.iter().map(|key| key.source.index).collect(),
             filter: None,
@@ -411,6 +432,9 @@ pub struct ModelHints {
     /// The model is also a newtype, whose scalar all its columns have.
     pub scalars: HashMap<(ModelId, usize), Arc<ScalarType>>,
 
+    /// Relations of one row that the host says is always there.
+    pub required: HashSet<FieldId>,
+
     /// Whether fields keep their names, as the host chose them. Otherwise
     /// they are names of Rust fields, and become camel case.
     pub host_names: bool,
@@ -428,7 +452,7 @@ impl ModelMeta {
                     relations.push(RelationMeta::belongs_to(root, field, relation, reader.name(field)));
                 }
                 FieldTy::Has(relation) => {
-                    relations.push(RelationMeta::has(schema, field, relation, reader.name(field))?);
+                    relations.push(RelationMeta::has(schema, field, relation, reader)?);
                 }
                 _ => columns.extend(reader.column(field)?),
             }
@@ -532,13 +556,16 @@ impl Meta {
     }
 }
 
-/// Primary and foreign keys of plain string or integer type become `ID`,
+/// The kinds a key shows as `ID`.
+const KEYS: [ScalarKind; 4] = [ScalarKind::String, ScalarKind::Int, ScalarKind::BigInt, ScalarKind::Float];
+
+/// Primary and foreign keys of plain string or number type become `ID`,
 /// whatever scalar they have.
 fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
     let foreign: Vec<usize> = relations.iter().flat_map(|r| r.source_fields.iter().copied()).collect();
     for c in columns {
         let key = c.primary_key || foreign.contains(&c.index);
-        if key && !c.list && matches!(c.kind, ScalarKind::String | ScalarKind::Int | ScalarKind::BigInt) {
+        if key && !c.list && KEYS.contains(&c.kind) {
             c.kind = ScalarKind::Id;
             c.scalar = None;
         }

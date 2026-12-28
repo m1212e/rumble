@@ -11,7 +11,7 @@ use super::subscription::{Ask, Run, subscription};
 use super::{CountConfig, Names, QueryConfig, RowRef, gql_err, plural, rows_value, session, singular};
 use crate::Error;
 use crate::loader::{ListArgs, Row};
-use crate::meta::Meta;
+use crate::meta::{Meta, ModelMeta, ScalarKind};
 use crate::session::Session;
 
 /// The fields one `query()` adds: the list and single query, and both
@@ -29,14 +29,7 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
         .ty(q.model)
         .ok_or_else(|| Error::new(format!("`{}` needs an object type before it gets a query", m.name)))?;
 
-    let list_name = q.list_name.clone().unwrap_or_else(|| plural(&m.name));
-    let single_name = q.single_name.clone().unwrap_or_else(|| singular(&m.name));
-    if list_name == single_name {
-        return Err(Error::new(format!(
-            "`{}` has the same plural and singular name; set the query names explicitly",
-            m.name
-        )));
-    }
+    let (list_name, single_name) = query_names(meta, q)?;
 
     let searchable = names.search.contains_key(&q.model);
     let list_description = format!("List all {list_name}");
@@ -51,8 +44,9 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
     let mut single = single_query(q, &single_name, type_name, pk.clone(), not_found.clone());
     let mut single_subscription = single_subscription(q, &single_name, type_name, pk.clone(), not_found);
     for name in pk {
-        single = single.argument(InputValue::new(name.clone(), TypeRef::named_nn(TypeRef::ID)));
-        single_subscription = single_subscription.argument(InputValue::new(name, TypeRef::named_nn(TypeRef::ID)));
+        let argument = || InputValue::new(name.clone(), key_type(m, &name));
+        single = single.argument(argument());
+        single_subscription = single_subscription.argument(argument());
     }
 
     Ok(ModelQueries {
@@ -62,6 +56,29 @@ pub(super) fn model_queries(meta: &Meta, q: &QueryConfig, names: &Names) -> Resu
         single_subscription: single_subscription
             .description(format!("{single_description}, again whenever it changes")),
     })
+}
+
+/// The type of the argument for a key: an `ID`, whose values are texts and
+/// numbers, or what else the column is.
+fn key_type(m: &ModelMeta, name: &str) -> TypeRef {
+    match m.column(name).map(|c| c.kind) {
+        Some(ScalarKind::Boolean) => TypeRef::named_nn(TypeRef::BOOLEAN),
+        _ => TypeRef::named_nn(TypeRef::ID),
+    }
+}
+
+/// What the list and the single query are called.
+pub(super) fn query_names(meta: &Meta, q: &QueryConfig) -> Result<(String, String), Error> {
+    let name = &meta.model(q.model).name;
+    let list = q.list_name.clone().unwrap_or_else(|| plural(name));
+    let single = q.single_name.clone().unwrap_or_else(|| singular(name));
+    if list == single {
+        return Err(Error::new(format!(
+            "`{name}` has the same plural and singular name; set the query names explicitly"
+        )));
+    }
+
+    Ok((list, single))
 }
 
 fn list_query(q: &QueryConfig, name: &str, type_name: &str) -> Field {

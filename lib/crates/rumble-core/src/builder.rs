@@ -146,6 +146,16 @@ impl Builder {
     /// Builds the schema: the engine is ready to serve.
     pub fn finish(mut self) -> Result<Engine, Error> {
         self.check()?;
+        for scalar in graphql::enum_scalars(&self.meta) {
+            if self.schema.types.has(&scalar.name) {
+                return Err(Error::new(format!(
+                    "an enum of the database has the name of another type: `{}`",
+                    scalar.name
+                )));
+            }
+
+            self.schema.types.scalars.insert(scalar.name.clone(), scalar);
+        }
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;

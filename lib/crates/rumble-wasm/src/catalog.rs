@@ -52,6 +52,10 @@ pub struct CatalogModel {
     pub relations: Vec<CatalogRelation>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Rows of `target` whose `to` columns equal the `from` columns of this model.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CatalogRelation {
@@ -60,6 +64,10 @@ pub struct CatalogRelation {
 
     /// Whether it is a list.
     pub many: bool,
+
+    /// Whether the one row may be missing, or be hidden from the caller.
+    #[serde(default = "yes")]
+    pub optional: bool,
 
     pub from: Vec<String>,
     pub to: Vec<String>,
@@ -132,6 +140,10 @@ pub struct CatalogHasMany {
 
     /// The `belongsTo` field on the target model that points back here.
     pub pair: String,
+
+    /// Whether the one row of a `hasOne` is always there.
+    #[serde(default)]
+    pub required: bool,
 }
 
 /// Name lookups resolved once from the catalog.
@@ -265,6 +277,8 @@ impl Catalog {
     /// Builds the Toasty models, and what their schema does not say about them.
     pub fn build(&self) -> Result<(ModelSet, ModelHints), Error> {
         let catalog = self.clone().resolved()?;
+        check_tables(&catalog.models)?;
+
         let names = Names::of(&catalog);
         let mut hints = ModelHints { host_names: true, ..Default::default() };
         let mut models = catalog
@@ -346,6 +360,10 @@ impl CatalogModel {
         } else if let Some(relation) = &field.has_many {
             has_relation(relation, true, names)?
         } else if let Some(relation) = &field.has_one {
+            if relation.required {
+                hints.required.insert(id);
+            }
+
             has_relation(relation, false, names)?
         } else {
             FieldTy::Primitive(self.column(id, field, hints)?)
@@ -383,6 +401,21 @@ impl CatalogModel {
         hints.kinds.insert((id.model, id.index), kind);
         Ok(FieldPrimitive { ty, storage_ty, serialize: None })
     }
+}
+
+/// Refuses two models of one table: which of them would a change concern?
+fn check_tables(models: &[CatalogModel]) -> Result<(), Error> {
+    let mut tables = HashMap::new();
+    for model in models {
+        if let Some(other) = tables.insert((&model.schema, &model.table), &model.name) {
+            return Err(Error::new(format!(
+                "`{other}` and `{}` are both the table \"{}\"; keep one of them in your schema",
+                model.name, model.table
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// The index of the enum in `enums`, added on first use.

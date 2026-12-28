@@ -28,6 +28,12 @@ fn one(name: &str, target: &str, from: &str, to: &str) -> Value {
     join(name, target, false, &[from], &[to])
 }
 
+/// Drizzle's `optional: false`.
+fn required(mut relation: Value) -> Value {
+    relation["optional"] = false.into();
+    relation
+}
+
 fn many(name: &str, target: &str, from: &str, to: &str) -> Value {
     join(name, target, true, &[from], &[to])
 }
@@ -79,7 +85,8 @@ fn relations_become_fields_with_their_back_relation() {
     .unwrap();
 
     assert_eq!(belongs_to(&c, "posts", "author"), joined("users", "authorId", "id"));
-    assert!(!field(&c, "posts", "author").nullable);
+    // the caller may not be allowed to read the row
+    assert!(field(&c, "posts", "author").nullable);
     assert_eq!(has_many(&c, "users", "posts"), ("posts", "author"));
 
     // no `one` back: a hidden one
@@ -171,10 +178,42 @@ fn a_one_between_two_primary_keys_may_find_no_row() {
 }
 
 #[test]
+fn a_one_is_there_when_the_schema_says_so() {
+    let profile = one("profile", "profiles", "id", "userId");
+    for (relation, always) in [(profile.clone(), false), (required(profile), true)] {
+        let c = catalog(json!([
+            table("users", &["id"], &[], json!([relation])),
+            table("profiles", &["id"], &["userId"], json!([])),
+        ]))
+        .unwrap();
+
+        assert_eq!(field(&c, "users", "profile").has_one.as_ref().unwrap().required, always);
+        assert_eq!(c.build().unwrap().1.required.len(), usize::from(always));
+    }
+}
+
+#[test]
+fn one_table_has_one_model() {
+    let twice = json!([table("users", &["id"], &[], json!([])), {
+        "name": "people", "table": "users", "fields": [{ "name": "id", "type": "text", "primaryKey": true }]
+    }]);
+
+    assert_eq!(
+        catalog(twice.clone()).unwrap().build().unwrap_err().message(),
+        "`users` and `people` are both the table \"users\"; keep one of them in your schema"
+    );
+
+    // another schema of the database has a table of its own
+    let mut apart = twice;
+    apart[1]["schema"] = "crm".into();
+    catalog(apart).unwrap().build().unwrap();
+}
+
+#[test]
 fn part_of_a_composite_key_is_no_key_of_its_own() {
     let c = catalog(json!([
         table("users", &["id"], &[], json!([one("member", "members", "id", "userId")])),
-        table("members", &["userId", "team"], &[], json!([one("user", "users", "userId", "id")])),
+        table("members", &["userId", "team"], &[], json!([required(one("user", "users", "userId", "id"))])),
     ]))
     .unwrap();
 

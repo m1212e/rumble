@@ -61,7 +61,8 @@ function fieldsOf(table: any): CatalogField[] {
       column: c.name !== name ? c.name : undefined,
       ...columnType(c),
       scalar: typeof scalar === "object" ? scalar.name : scalar,
-      nullable: !c.notNull,
+      // Postgres makes the columns of a key required, Drizzle does not say so
+      nullable: !c.notNull && !primaryKey,
       primaryKey,
       // the database fills other serial columns like any default
       auto: (primaryKey && c.columnType?.includes("Serial")) || undefined,
@@ -97,28 +98,35 @@ function relation(from: string, name: string, rel: any): CatalogRelation {
     name,
     target: rel.targetTableName,
     many: rel.relationType === "many",
+    optional: rel.optional ?? true,
     from: keysOf(rel.sourceTable, rel.sourceColumns),
     to: keysOf(rel.targetTable, rel.targetColumns),
   };
 }
 
 /**
+ * The tables among what Drizzle reads. Views have no primary key and are not
+ * exposed, nor are the relations to them.
+ */
+const tablesOf = (relations: Record<string, any>) =>
+  Object.entries(relations).filter(([, { table }]) => !is(table, View));
+
+/**
  * Builds the catalog from a drizzle instance created with `relations`.
  */
 export function catalogFromDrizzle(relations: Record<string, any>): Catalog {
   return {
-    models: Object.entries(relations)
-      // views have no primary key and are not exposed
-      .filter(([, { table }]) => !is(table, View))
-      .map(([key, { table, relations: own = {} }]) => ({
+    models: tablesOf(relations).map(
+      ([key, { table, relations: own = {} }]) => ({
         name: key,
         table: getTableName(table),
         schema: getTableSchema(table),
         fields: fieldsOf(table),
-        relations: Object.entries(own).map(([name, rel]) =>
-          relation(key, name, rel),
-        ),
-      })),
+        relations: Object.entries<any>(own)
+          .filter(([, rel]) => !is(rel.targetTable, View))
+          .map(([name, rel]) => relation(key, name, rel)),
+      }),
+    ),
   };
 }
 
@@ -143,10 +151,7 @@ export function columnsFromDrizzle(
     }));
 
   return Object.fromEntries(
-    Object.entries(relations).map(([name, { table }]) => [
-      name,
-      columnsOf(table),
-    ]),
+    tablesOf(relations).map(([name, { table }]) => [name, columnsOf(table)]),
   );
 }
 

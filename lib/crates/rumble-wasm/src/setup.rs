@@ -179,6 +179,10 @@ impl Setup {
 
             for (name, relation) in js::entries(&js::get(&entry, "relations")?) {
                 let target = js::text(&relation, "targetTableName")?.unwrap_or_default();
+                if self.meta()?.by_name(&target).is_err() {
+                    continue;
+                }
+
                 let filter = self.shared.read_filter(&target, js::get(&relation, "where")?)?;
 
                 if let Some(filter) = filter {

@@ -43,7 +43,7 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
         model.fields.push(CatalogField {
             name: relation.name,
             // a key shared by both tables: the other row may not exist
-            nullable: is_key(model, &relation.from),
+            nullable: relation.optional || is_key(model, &relation.from),
             belongs_to: Some(CatalogBelongsTo { target: relation.target, key: relation.from, references: relation.to }),
             ..Default::default()
         });
@@ -53,7 +53,7 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
     for edge in has {
         let pair = back_relation(catalog, &edge, &mut paired);
         let Edge { model, relation, .. } = edge;
-        let has = Some(CatalogHasMany { target: relation.target, pair });
+        let has = Some(CatalogHasMany { target: relation.target, pair, required: !relation.optional });
         let (has_many, has_one) = if relation.many { (has, None) } else { (None, has) };
         catalog.models[model].fields.push(CatalogField {
             name: relation.name,
