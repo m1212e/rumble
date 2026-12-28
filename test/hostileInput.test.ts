@@ -265,3 +265,23 @@ test("a filter that is no object is refused instead of left out", async () => {
     status: 400,
   });
 });
+
+// Written out at every use, it would keep the engine busy for seconds.
+test("a large variable that fragments use a thousand times is refused", async () => {
+  const { r } = await setup();
+  const ids = Array.from({ length: 50_000 }, (_, i) => `${i}`);
+  const run = (uses: number) =>
+    r.execute(
+      {
+        query: `query ($ids: [ID!]) { ${"...F ".repeat(uses)} }
+          fragment F on Query { visits(where: { id: { in: $ids } }) { id } }`,
+        variables: { ids },
+      },
+      {},
+    );
+
+  expect((await run(1)).errors).toBeUndefined();
+  expect((await run(1000)).errors).toMatchObject([
+    { message: "Query is too complex." },
+  ]);
+});

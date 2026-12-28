@@ -155,13 +155,15 @@ impl Session {
         shared
             .search_ready
             .get_or_init(|| async {
-                let mut db = shared.db.clone();
+                let Ok(mut db) = shared.executor().await else {
+                    return Trigrams { schema: None, threshold: shared.search_threshold };
+                };
                 // where every connection finds it, not in the first schema of the
                 // search path this one happens to have
                 let public = "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public";
                 let anywhere = "CREATE EXTENSION IF NOT EXISTS pg_trgm";
-                if toasty::sql::statement(public).exec(&mut db).await.is_err()
-                    && let Err(e) = toasty::sql::statement(anywhere).exec(&mut db).await
+                if toasty::sql::statement(public).exec(&mut *db).await.is_err()
+                    && let Err(e) = toasty::sql::statement(anywhere).exec(&mut *db).await
                 {
                     tracing::warn!(error = %e, "installing pg_trgm failed");
                 }
@@ -169,7 +171,7 @@ impl Session {
                 let schema = "SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
                               WHERE e.extname = 'pg_trgm'";
 
-                let found = crate::batch::texts(&mut db, schema, vec![]).await.ok();
+                let found = crate::batch::texts(&mut *db, schema, vec![]).await.ok();
                 Trigrams { schema: found.and_then(|mut names| names.pop()), threshold: shared.search_threshold }
             })
             .await;

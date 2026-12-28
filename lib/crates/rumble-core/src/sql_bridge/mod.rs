@@ -116,6 +116,12 @@ struct BridgeConnection(Box<dyn Connection>);
 #[async_trait]
 impl Connection for BridgeConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
+        if let Operation::RawSql(raw) = &op
+            && crate::callers::marked_caller(&raw.sql).is_some()
+        {
+            return self.0.exec(schema, op).await;
+        }
+
         let op = bridged(schema, op);
         let span = query_span(schema, &op);
         let result = tracing::Instrument::instrument(self.0.exec(schema, op), span.clone()).await;
@@ -153,7 +159,7 @@ impl Connection for BridgeConnection {
 }
 
 /// The one text that `sql` answers for the text `$1`.
-pub(crate) async fn text(db: &mut toasty::Db, sql: &str, param: &str) -> Result<String, Error> {
+pub(crate) async fn text(db: &mut dyn toasty::Executor, sql: &str, param: &str) -> Result<String, Error> {
     let query = toasty::sql::query(sql.to_owned())
         .column_types([Type::String])
         .bind_typed(Value::String(param.to_owned()), toasty_core::schema::db::Type::Text);

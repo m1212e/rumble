@@ -14,6 +14,7 @@ use crate::meta::Meta;
 /// weakly, so they end with the engine.
 pub(crate) struct Shared {
     pub db: toasty::Db,
+    pub callers: Option<crate::Callers>,
     pub meta: Arc<Meta>,
     pub abilities: Arc<Compiled>,
     pub default_limit: Option<i64>,
@@ -72,6 +73,18 @@ pub(crate) struct Trigrams {
 }
 
 impl Shared {
+    /// What a statement outside of transactions runs on.
+    pub async fn executor(&self) -> Result<Box<dyn toasty::Executor>, crate::Error> {
+        crate::callers::executor(&self.db, self.callers.as_ref()).await
+    }
+
+    /// The caller whose reads must not be answered together with those of
+    /// others.
+    pub fn caller_apart(&self) -> Option<u64> {
+        let callers = self.callers.as_ref().filter(|callers| callers.apart)?;
+        (callers.current)()
+    }
+
     /// What the fuzzy search needs, once there was one.
     pub fn trigrams(&self) -> Option<&Trigrams> {
         self.search_ready.get()

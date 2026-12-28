@@ -223,8 +223,8 @@ impl Guarded {
         self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::Any)
     }
 
-    /// Like [`update`](Self::update), but fails with `NOT_FOUND` when no
-    /// row the caller may update matches.
+    /// Like [`update`](Self::update), but changes nothing and fails with
+    /// `NOT_FOUND` when no row the caller may update and read matches.
     ///
     /// ```ignore
     /// let hidden = r.guarded.update_or_throw(Post::filter_by_author_id(id), |p| p.published(false)).await?;
@@ -236,7 +236,7 @@ impl Guarded {
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
         M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
     {
-        self.update(query, set).then(|rows| non_empty(rows, "update"))
+        self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::Some)
     }
 
     /// Updates the one row of a query and returns it. Changes nothing and
@@ -271,14 +271,14 @@ impl Guarded {
         self.delete_matching(page_of::<M>(query), Matches::One).then(only_row)
     }
 
-    /// Like [`delete`](Self::delete), but fails with `NOT_FOUND` when no
-    /// row the caller may delete matches.
+    /// Like [`delete`](Self::delete), but deletes nothing and fails with
+    /// `NOT_FOUND` when no row the caller may delete and read matches.
     pub fn delete_or_throw<M, Q>(&self, query: Q) -> GuardedRequest<Vec<M>>
     where
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
     {
-        self.delete(query).then(|rows| non_empty(rows, "delete"))
+        self.delete_matching(page_of::<M>(query), Matches::Some)
     }
 
     /// Deletes the rows of a query the caller may delete; returns them as
@@ -376,9 +376,4 @@ fn loads<M: Model + 'static>(session: &Arc<Session>) -> Accept {
 fn not_found<M: Model>(what: &str) -> Error {
     let name = std::any::type_name::<M>().rsplit("::").next().unwrap_or("row");
     Error::not_found(format!("No matching `{name}` row to {what}."))
-}
-
-/// `rows`, or `NOT_FOUND` when there are none.
-fn non_empty<M: Model>(rows: Vec<M>, what: &str) -> Result<Vec<M>, Error> {
-    if rows.is_empty() { Err(not_found::<M>(what)) } else { Ok(rows) }
 }

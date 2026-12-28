@@ -22,6 +22,7 @@ use toasty_sql as sql;
 use wasm_bindgen::prelude::*;
 
 use crate::errors::error_text;
+use crate::scope::Scope;
 
 pub(crate) use client::Client;
 pub(crate) use values::param;
@@ -51,7 +52,8 @@ impl Driver for JsDriver {
     }
 
     async fn connect(&self, _cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {
-        Ok(Box::new(JsConnection { client: self.client.clone(), pinned: None }))
+        let scope = Scope::running().map(SendWrapper::new);
+        Ok(Box::new(JsConnection { client: self.client.clone(), pinned: None, scope }))
     }
 
     fn max_connections(&self) -> Option<usize> {
@@ -63,13 +65,21 @@ impl Driver for JsDriver {
     }
 }
 
-#[derive(Debug)]
 struct JsConnection {
     client: SendWrapper<Client>,
 
     /// The connection a transaction runs on (a pool hands every query to any
     /// of its connections).
     pinned: Option<SendWrapper<Client>>,
+
+    /// Of the request the statements are for.
+    scope: Option<SendWrapper<Scope>>,
+}
+
+impl std::fmt::Debug for JsConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsConnection").field("client", &self.client).finish_non_exhaustive()
+    }
 }
 
 /// A transaction's connection dropped before it ended (its request went
@@ -91,10 +101,18 @@ fn js_err(e: JsValue) -> toasty_core::Error {
 }
 
 impl JsConnection {
+    /// Calls the client in the scope of the request.
+    fn call<T>(&self, f: impl FnOnce() -> T) -> T {
+        match &self.scope {
+            Some(scope) => scope.run(f),
+            None => f(),
+        }
+    }
+
     /// Takes a connection of its own for a transaction, if the client has more
     /// than one.
     async fn pin(&mut self) -> toasty_core::Result<()> {
-        let Some(begun) = self.client.begin().map_err(js_err)? else {
+        let Some(begun) = self.call(|| self.client.begin()).map_err(js_err)? else {
             return Ok(());
         };
 
@@ -106,7 +124,9 @@ impl JsConnection {
     /// Hands the transaction's connection back (`failed`: it is broken).
     fn unpin(&mut self, failed: bool) {
         if let Some(pinned) = self.pinned.take() {
-            pinned.release(failed);
+            self.call(|| pinned.release(failed));
+            // kept for another request
+            self.scope = None;
         }
     }
 
@@ -118,7 +138,7 @@ impl JsConnection {
         let returning = !matches!(ret, Ret::Count);
 
         // `Send`, as the wasm build has one thread; `SendWrapper` checks it
-        let answer = SendWrapper::new(client.query(&sql, &params, returning).map_err(js_err)?);
+        let answer = SendWrapper::new(self.call(|| client.query(&sql, &params, returning)).map_err(js_err)?);
         let answer = SendWrapper::new(answer.await.map_err(js_err)?);
         let types = match ret {
             Ret::Count => return Ok(ExecResponse::count(client.count(&answer))),
@@ -134,6 +154,18 @@ impl JsConnection {
 #[async_trait]
 impl Connection for JsConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
+        // a transaction's connection is used by the request itself
+        if let Some(scope) = Scope::running() {
+            self.scope = Some(SendWrapper::new(scope));
+        }
+
+        if let Operation::RawSql(raw) = &op
+            && let Some(caller) = rumble_core::marked_caller(&raw.sql)
+        {
+            self.scope = Scope::numbered(caller).map(SendWrapper::new);
+            return Ok(ExecResponse::count(0));
+        }
+
         let serializer = sql::Serializer::postgresql(&schema.db);
         let (statement, params, ret_tys) = match op {
             Operation::Transaction(t) => {

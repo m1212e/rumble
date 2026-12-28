@@ -27,6 +27,10 @@ pub type Assignments = Vec<(usize, Expr)>;
 pub enum Matches {
     Any,
 
+    /// At least one that the caller can read. Otherwise nothing changes and the
+    /// write fails.
+    Some,
+
     /// Exactly one, which the caller can read. Otherwise nothing changes and
     /// the write fails.
     One,
@@ -36,8 +40,10 @@ impl Matches {
     /// Refuses to `action` this many rows of `m`.
     fn check(self, rows: usize, m: &ModelMeta, action: &str) -> Result<(), Error> {
         match (self, rows) {
-            (Matches::Any, _) | (Matches::One, 1) => Ok(()),
-            (Matches::One, 0) => Err(Error::not_found(format!("No matching `{}` row to {action}.", m.name))),
+            (Matches::Any, _) | (Matches::Some, 1..) | (Matches::One, 1) => Ok(()),
+            (Matches::Some | Matches::One, 0) => {
+                Err(Error::not_found(format!("No matching `{}` row to {action}.", m.name)))
+            }
             (Matches::One, n) => Err(Error::bad_request(format!("{n} `{}` rows match, one was expected.", m.name))),
         }
     }
@@ -275,7 +281,7 @@ impl Session {
             }
         };
 
-        statement.exec(&mut self.db()).await?;
+        statement.exec(&mut *self.db().await?).await?;
         Ok(())
     }
 

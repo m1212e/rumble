@@ -16,6 +16,10 @@ const DRIVER: &str = r#"
 /**
  * Sends rumble's SQL to the database. rumble builds one from your Drizzle
  * instance's client; implement it only to wrap or replace that.
+ *
+ * All methods run in the `AsyncLocalStorage` context of the request they are
+ * for, so you can pick a database per tenant. Requests therefore never share
+ * statements, nor equal subscriptions their runs, as they do on a `Pool`.
  */
 export type Driver = {
     /**
@@ -33,8 +37,8 @@ export type Driver = {
 
     /**
      * Checks out one connection for a transaction. Guarded writes and
-     * `transaction` need it. rumble calls `release` when done, with `failed` set if
-     * the connection broke.
+     * `transaction` need it. rumble calls `release` when done, with `failed`
+     * set if the connection broke.
      */
     begin?(): Promise<Driver & { release(failed: boolean): void }>;
 
@@ -164,6 +168,10 @@ impl Client {
         let pool = js::get(&client, "totalCount")?.as_f64().is_some() && js::method(&client, "connect").is_some();
         let client = client.unchecked_into();
         Ok(if pool { Self::Pool(client) } else { Self::Connection(client) })
+    }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self, Self::Host(_))
     }
 
     /// Whether a transaction gets a connection of its own.

@@ -29,6 +29,11 @@ const MAX_NESTING: usize = 64;
 /// the complexity limit allows more. Holds with all limits lifted, too.
 const MAX_SELECTIONS: usize = 10_000;
 
+/// Bytes all arguments may have once fragments and variables are written out:
+/// a short document can name a large variable thousands of times. Eight times
+/// the variables are always fine.
+const MAX_VALUES: usize = 64 * 1024 * 1024;
+
 /// The alias of a field that stands in for a selection without fields, which
 /// async-graphql can't run. [`Prepared::clean`] takes it out of the response.
 const STAND_IN: &str = "__rumbleEmpty";
@@ -326,6 +331,7 @@ fn rewrite_operation(
         fragments: document,
         registry,
         variables: HashMap::new(),
+        values_left: 0,
         used: vec![],
         unchanged: operation.node.variable_definitions.is_empty(),
         has_stand_ins: false,
@@ -371,11 +377,19 @@ struct Rewriter<'d> {
     registry: &'d Registry,
 
     /// The variables of the operation; `None` for one without a value.
-    variables: HashMap<&'d str, Option<Value>>,
+    variables: HashMap<&'d str, Option<Variable>>,
+
+    /// See [`MAX_VALUES`].
+    values_left: usize,
 
     used: Vec<String>,
     unchanged: bool,
     has_stand_ins: bool,
+}
+
+struct Variable {
+    value: Value,
+    bytes: usize,
 }
 
 /// The selections of one response key.
@@ -387,6 +401,7 @@ struct Merged<'d> {
 
 impl<'d> Rewriter<'d> {
     fn read_variables(&mut self, operation: &'d OperationDefinition, sent: &Variables) -> Result<()> {
+        let mut bytes = 0usize;
         for definition in &operation.variable_definitions {
             let name = definition.node.name.node.as_str();
             let ty = definition.node.var_type.to_string();
@@ -402,8 +417,12 @@ impl<'d> Rewriter<'d> {
                 return Err(ServerError::new(message, Some(definition.pos)));
             }
 
-            self.variables.insert(name, value);
+            let variable = value.map(|value| Variable { bytes: size(&value), value });
+            bytes += variable.as_ref().map_or(0, |variable| variable.bytes);
+            self.variables.insert(name, variable);
         }
+
+        self.values_left = MAX_VALUES.max(bytes.saturating_mul(8));
 
         Ok(())
     }
@@ -540,7 +559,12 @@ impl<'d> Rewriter<'d> {
     ) -> Result<Vec<(Positioned<Name>, Positioned<Written>)>> {
         let mut arguments = Vec::with_capacity(field.node.arguments.len());
         for (name, written) in &field.node.arguments {
-            let Some(value) = self.value(&written.node) else { continue };
+            let value = self.value(&written.node);
+            if self.values_left == 0 {
+                return Err(refusal("Query is too complex."));
+            }
+
+            let Some(value) = value else { continue };
             if let Some(expected) = expected.and_then(|expected| expected.get(name.node.as_str())) {
                 self.check(&expected.ty, &value).map_err(|problem| {
                     let message = format!("Invalid value for argument \"{}\", {problem}", name.node);
@@ -554,12 +578,24 @@ impl<'d> Rewriter<'d> {
         Ok(arguments)
     }
 
-    /// The value of what the document says; `None` for a variable without one.
+    /// The value of what the document says; `None` for a variable without one,
+    /// and once `values_left` is used up.
     fn value(&mut self, written: &'d Written) -> Option<Value> {
+        let bytes = match written {
+            Written::Variable(name) => self.variables.get(name.as_str())?.as_ref().map_or(0, |v| v.bytes),
+            Written::String(text) => VALUE_BYTES + text.len(),
+            _ => VALUE_BYTES,
+        };
+
+        self.values_left = self.values_left.saturating_sub(bytes);
+        if self.values_left == 0 {
+            return None;
+        }
+
         Some(match written {
             Written::Variable(name) => {
                 self.used.push(name.to_string());
-                return self.variables.get(name.as_str()).cloned().flatten();
+                return self.variables.get(name.as_str())?.as_ref().map(|variable| variable.value.clone());
             }
             Written::Null => Value::Null,
             Written::Number(n) => Value::Number(n.clone()),
@@ -626,6 +662,21 @@ fn same_arguments(
 ) -> bool {
     let value = |name: &Name| other.iter().find(|(n, _)| n.node == *name).map(|(_, v)| &v.node);
     one.len() == other.len() && one.iter().all(|(name, v)| value(&name.node) == Some(&v.node))
+}
+
+/// What a value takes besides its text, roughly.
+const VALUE_BYTES: usize = 32;
+
+/// The bytes of a value, roughly.
+fn size(value: &Value) -> usize {
+    VALUE_BYTES
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Binary(bytes) => bytes.len(),
+            Value::List(items) => items.iter().map(size).sum(),
+            Value::Object(fields) => fields.iter().map(|(name, value)| name.len() + size(value)).sum(),
+            _ => 0,
+        }
 }
 
 /// How many lists and objects are inside of each other, up to one more than

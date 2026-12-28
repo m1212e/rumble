@@ -5,6 +5,7 @@ import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
+import { openSocket } from "./openSocket";
 import { until } from "./until";
 
 const counters = pg.pgTable("counters", {
@@ -158,3 +159,71 @@ test("a change reaches thousands of subscribers", async () => {
   ]).toEqual([1]);
   await Promise.all(subscribers.map((s) => s.return!()));
 }, 30_000);
+
+/**
+ * A socket with a subscription to `ticks`, whose client reads nothing until
+ * `read` is called. Each message counts as 100 kB.
+ */
+async function slowSocket() {
+  const { r, made } = await setup();
+  const sent: any[] = [];
+  const closed: number[] = [];
+  let waiting: (() => void) | undefined;
+  const peer = {
+    bufferedAmount: 0,
+    send(text: string) {
+      sent.push(JSON.parse(text));
+      peer.bufferedAmount += 100_000;
+    },
+    close: (code: number) => void closed.push(code),
+    waitForDrain: () =>
+      new Promise<void>((resolve) => {
+        waiting = resolve;
+      }),
+  };
+
+  const read = () => {
+    peer.bufferedAmount = 0;
+    waiting?.();
+  };
+
+  const socket = openSocket(r, peer as any);
+  socket.message(JSON.stringify({ type: "connection_init" }));
+  await until(() => sent.length === 1);
+  const payload = { query: "subscription { ticks }" };
+  socket.message(JSON.stringify({ type: "subscribe", id: "1", payload }));
+  await until(() => waiting !== undefined);
+
+  return { socket, sent, closed, made, read };
+}
+
+test("the events of a WebSocket wait for its client", async () => {
+  const { socket, sent, made, read } = await slowSocket();
+  await pause(50);
+  expect(sent.length).toBeLessThan(15);
+  expect(made.events).toBeLessThan(20);
+
+  const before = sent.length;
+  read();
+  await until(() => sent.length > before + 5);
+  const ticks = sent.slice(1).map((message) => message.payload.data.ticks);
+  expect(ticks).toEqual(ticks.map((_, i) => i + 1));
+
+  await socket.close();
+  await until(() => made.ended);
+});
+
+test("a WebSocket whose client sends much and reads nothing is closed", async () => {
+  const { socket, closed, made } = await slowSocket();
+  const ping = JSON.stringify({
+    type: "ping",
+    payload: { x: "x".repeat(1_000_000) },
+  });
+
+  for (let i = 0; i < 20; i++) {
+    socket.message(ping);
+  }
+
+  expect(closed).toEqual([1013]);
+  await until(() => made.ended);
+});

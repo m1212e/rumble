@@ -369,3 +369,20 @@ async fn a_composite_key_picks_one_row() {
     let left = database.sql("select shop, item, amount from stock order by shop, item");
     assert_eq!(left, "east|1|10\nnorth|1|50\nnorth|2|6\nsouth|1|7\nsouth|3|9");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_or_throw_write_to_rows_the_caller_cannot_read_changes_nothing() {
+    let (database, r) = connect("unseen").await;
+    r.abilities::<Account>().allow(["update", "delete"]);
+
+    let out = run(r, |r| async move {
+        let code = |e: Error| e.code().map(rumble::ErrorCode::name);
+        let updated = r.guarded.update_or_throw(Account::filter_by_id(1), |a| a.name("Eve")).await;
+        let deleted = r.guarded.delete_or_throw(Account::filter_by_id(2)).await;
+        Ok(Raw(json!([code(updated.unwrap_err()), code(deleted.unwrap_err())])))
+    })
+    .await;
+
+    assert_eq!(out, json!(["NOT_FOUND", "NOT_FOUND"]));
+    assert_eq!(database.sql("select id, name from accounts order by id"), "1|Ada\n2|Bob");
+}

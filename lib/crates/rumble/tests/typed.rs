@@ -209,8 +209,8 @@ async fn typed_db_reads_and_writes_through_abilities() {
         out["missing"],
         serde_json::json!([
             ["NOT_FOUND", "No matching `Post` row to read."],
-            ["NOT_FOUND", "No matching `Post` row to update."],
-            ["NOT_FOUND", "No matching `Post` row to delete."],
+            ["NOT_FOUND", "No matching `post` row to update."],
+            ["NOT_FOUND", "No matching `post` row to delete."],
         ]),
         "{out}"
     );

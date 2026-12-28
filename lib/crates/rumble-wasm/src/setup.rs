@@ -30,7 +30,7 @@ use crate::errors::{err, js_error, rumble_err, setup_error};
 use crate::filters::{self, Filter};
 use crate::js::{self, Js};
 use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions, known};
-use crate::{abilities, config, runtime, tracing_js, where_object};
+use crate::{abilities, config, runtime, scope, tracing_js, where_object};
 use results::Results;
 pub(crate) use scalars::Scalars;
 
@@ -146,9 +146,11 @@ pub fn create_setup(
         let client = Client::new(db)?;
         // writes run in transactions when one can have a connection of its own
         let atomic = client.has_transactions();
+        let callers = scope::callers(client.is_host());
         let mut builder = catalog.connect(JsDriver::new(client), runtime::js_runtime()).await.map_err(rumble_err)?;
 
         builder.atomic_writes = atomic;
+        builder.callers = callers;
         if let Some(scalar) = builder.schema.types.scalars.get_mut("BigInt") {
             scalar.parse = Some(Arc::new(codecs::parse_js_big_int));
         }

@@ -26,6 +26,7 @@ use toasty_core::driver::operation::TypedValue;
 use toasty_core::stmt::Type;
 use tokio::sync::oneshot;
 
+use crate::shared::Shared;
 use crate::{Error, Runtime};
 
 /// Scheduler turns the first read of a statement waits for others.
@@ -60,8 +61,12 @@ impl ParamSet {
     }
 }
 
+/// A statement, and the caller who must not share it with others (see
+/// [`crate::Callers::apart`]).
+type Key = (Option<u64>, String);
+
 /// The callers waiting for each statement.
-type Pending = Mutex<HashMap<String, Vec<Waiting>>>;
+type Pending = Mutex<HashMap<Key, Vec<Waiting>>>;
 
 #[derive(Default)]
 pub(crate) struct Batcher {
@@ -72,17 +77,17 @@ pub(crate) struct Batcher {
 /// gave up on does not stay queued.
 struct ForgetGone<'a> {
     pending: &'a Pending,
-    sql: &'a str,
+    key: &'a Key,
 }
 
 impl Drop for ForgetGone<'_> {
     fn drop(&mut self) {
         let mut pending = self.pending.lock().unwrap();
-        let Some(waiting) = pending.get_mut(self.sql) else { return };
+        let Some(waiting) = pending.get_mut(self.key) else { return };
         waiting.retain(|w| !w.reply.is_closed());
 
         if waiting.is_empty() {
-            pending.remove(self.sql);
+            pending.remove(self.key);
         }
     }
 }
@@ -94,7 +99,7 @@ impl Batcher {
     /// since each group wakes from a timer of its own.
     pub async fn read(
         &self,
-        db: &toasty::Db,
+        shared: &Shared,
         sql: String,
         params: Vec<TypedValue>,
         window: Option<(&Runtime, Duration)>,
@@ -102,10 +107,12 @@ impl Batcher {
         use futures_util::future::{Either, select};
 
         // before the channel, so it runs once the receiver is gone
-        let _forget = ForgetGone { pending: &self.pending, sql: &sql };
+        let key = (shared.caller_apart(), sql);
+        let sql = &key.1;
+        let _forget = ForgetGone { pending: &self.pending, key: &key };
         let (reply, rx) = oneshot::channel();
         let waiting = Waiting { params: params.clone(), reply };
-        self.pending.lock().unwrap().entry(sql.clone()).or_default().push(waiting);
+        self.pending.lock().unwrap().entry(key.clone()).or_default().push(waiting);
 
         // every caller waits, then runs whatever is queued for the statement
         // by then; the first to get there answers the others. No caller
@@ -122,41 +129,41 @@ impl Batcher {
         });
 
         let rx = match select(rx, wait).await {
-            Either::Left((answer, _)) => return self.answer(db, &sql, params, answer).await,
+            Either::Left((answer, _)) => return self.answer(shared, sql, params, answer).await,
             Either::Right(((), rx)) => rx,
         };
 
-        let batch = self.pending.lock().unwrap().remove(&sql).unwrap_or_default();
-        run(db, &sql, batch).await;
+        let batch = self.pending.lock().unwrap().remove(&key).unwrap_or_default();
+        run(shared, sql, batch).await;
 
         let answer = rx.await;
-        self.answer(db, &sql, params, answer).await
+        self.answer(shared, sql, params, answer).await
     }
 
     /// The answer of a batched read, or the read alone when the caller
     /// running the batch went away before answering.
     async fn answer(
         &self,
-        db: &toasty::Db,
+        shared: &Shared,
         sql: &str,
         params: Vec<TypedValue>,
         answer: Result<Result<String, Error>, oneshot::error::RecvError>,
     ) -> Result<String, Error> {
         match answer {
             Ok(result) => result,
-            Err(_) => one(&mut db.clone(), sql, params).await,
+            Err(_) => alone(shared, sql, params).await,
         }
     }
 }
 
 /// Answers everyone in `batch`, with as few statements as possible.
-async fn run(db: &toasty::Db, sql: &str, batch: Vec<Waiting>) {
+async fn run(shared: &Shared, sql: &str, batch: Vec<Waiting>) {
     for sets in by_types(distinct(batch)) {
         let width = sets[0].params.len().max(1);
         let mut sets = sets.into_iter().peekable();
         while sets.peek().is_some() {
             let chunk = sets.by_ref().take((MAX_PARAMS / width).max(1)).collect();
-            run_together(db, sql, chunk).await;
+            run_together(shared, sql, chunk).await;
         }
     }
 }
@@ -199,9 +206,9 @@ fn by_types(sets: Vec<ParamSet>) -> Vec<Vec<ParamSet>> {
 }
 
 /// Runs sets of the same types as one statement.
-async fn run_together(db: &toasty::Db, sql: &str, sets: Vec<ParamSet>) {
+async fn run_together(shared: &Shared, sql: &str, sets: Vec<ParamSet>) {
     if sets.len() > 1 {
-        match many(db, sql, sets.iter().map(|s| s.params.clone()).collect()).await {
+        match many(shared, sql, sets.iter().map(|s| s.params.clone()).collect()).await {
             Ok(texts) => {
                 for (set, text) in sets.into_iter().zip(texts) {
                     set.answer(Ok(text));
@@ -216,19 +223,27 @@ async fn run_together(db: &toasty::Db, sql: &str, sets: Vec<ParamSet>) {
     // alone, or the batch failed: each set on its own, so one caller's failing
     // read does not fail the others
     for set in sets {
-        let result = one(&mut db.clone(), sql, set.params.clone()).await;
+        let result = alone(shared, sql, set.params.clone()).await;
         set.answer(result);
     }
 }
 
+async fn alone(shared: &Shared, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
+    one(&mut *shared.executor().await?, sql, params).await
+}
+
 /// Runs a statement returning one row with one text column.
-pub(crate) async fn one(db: &mut toasty::Db, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
+pub(crate) async fn one(db: &mut dyn toasty::Executor, sql: &str, params: Vec<TypedValue>) -> Result<String, Error> {
     let mut rows = texts(db, sql, params).await?;
     rows.pop().ok_or_else(|| Error::new("unexpected plan result"))
 }
 
 /// Runs a statement whose rows are one text column each.
-pub(crate) async fn texts(db: &mut toasty::Db, sql: &str, params: Vec<TypedValue>) -> Result<Vec<String>, Error> {
+pub(crate) async fn texts(
+    db: &mut dyn toasty::Executor,
+    sql: &str,
+    params: Vec<TypedValue>,
+) -> Result<Vec<String>, Error> {
     let mut query = toasty::sql::query(sql.to_string()).column_types([Type::String]);
     for p in params {
         query = query.bind_typed(p.value, p.ty);
@@ -239,7 +254,7 @@ pub(crate) async fn texts(db: &mut toasty::Db, sql: &str, params: Vec<TypedValue
     rows.collect()
 }
 
-async fn many(db: &toasty::Db, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
+async fn many(shared: &Shared, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
     let n = sets.len();
     let width = sets[0].len();
     let mut values = Vec::with_capacity(n);
@@ -269,7 +284,7 @@ async fn many(db: &toasty::Db, sql: &str, sets: Vec<Vec<TypedValue>>) -> Result<
         }
     }
 
-    let rows = query.exec(&mut db.clone()).await.map_err(Error::from)?;
+    let rows = query.exec(&mut *shared.executor().await?).await.map_err(Error::from)?;
     let texts: Vec<String> = rows.into_iter().filter_map(text).collect();
     if texts.len() != n {
         return Err(Error::new("a batched read returned another number of rows"));
@@ -333,16 +348,17 @@ mod tests {
     #[test]
     fn callers_that_went_away_leave_no_queue() {
         let pending = Pending::default();
+        let key = (None, "a".to_string());
         let (gone, _) = oneshot::channel();
         let (reply, still_waiting) = oneshot::channel();
         let waiting = |reply| Waiting { params: vec![], reply };
-        pending.lock().unwrap().insert("a".into(), vec![waiting(gone), waiting(reply)]);
+        pending.lock().unwrap().insert(key.clone(), vec![waiting(gone), waiting(reply)]);
 
-        drop(ForgetGone { pending: &pending, sql: "a" });
-        assert_eq!(pending.lock().unwrap()["a"].len(), 1);
+        drop(ForgetGone { pending: &pending, key: &key });
+        assert_eq!(pending.lock().unwrap()[&key].len(), 1);
 
         drop(still_waiting);
-        drop(ForgetGone { pending: &pending, sql: "a" });
+        drop(ForgetGone { pending: &pending, key: &key });
         assert!(pending.lock().unwrap().is_empty());
     }
 

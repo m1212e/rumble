@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::SelectionField;
-use toasty::Executor;
 use toasty_core::driver::Rows;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{
@@ -447,7 +446,7 @@ impl Session {
     pub(super) async fn exec(&self, mut statement: Statement) -> Result<Vec<Value>, Error> {
         filter::fit_for_toasty(self.meta(), self.shared.db.schema(), &mut statement);
 
-        let mut db = self.db();
+        let mut db = self.db().await?;
         let response = db.exec_untyped(statement).await?;
 
         Ok(match response.values {

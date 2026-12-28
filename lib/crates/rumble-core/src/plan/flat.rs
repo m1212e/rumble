@@ -48,7 +48,7 @@ impl Session {
     /// Reads rows without their relations.
     pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Selected> {
         let (sql, params, layout) = select_sql(self.compiler(), model, select)?;
-        let texts = batch::texts(&mut self.db(), &sql, params).await?;
+        let texts = batch::texts(&mut *self.db().await?, &sql, params).await?;
         let rows = texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text));
 
         let known = |index: &usize| layout.columns.contains(index);
@@ -64,7 +64,7 @@ impl Session {
         let condition = c.filter(filter, &[scope])?;
         let sql = format!("SELECT count(*)::text FROM {from} WHERE {condition}");
 
-        let count = batch::one(&mut self.db(), &sql, c.params).await?;
+        let count = batch::one(&mut *self.db().await?, &sql, c.params).await?;
         count.parse().map_err(|_| PlanError::Failed(crate::Error::new(format!("unexpected count {count}"))))
     }
 

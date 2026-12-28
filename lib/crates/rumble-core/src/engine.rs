@@ -437,8 +437,8 @@ impl Engine {
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).
     pub async fn raw(&self, sql: &str) -> Result<u64, Error> {
-        let mut db = self.shared.db.clone();
-        Ok(toasty::sql::statement(sql).exec(&mut db).await?)
+        let mut db = self.shared.executor().await?;
+        Ok(toasty::sql::statement(sql).exec(&mut *db).await?)
     }
 }
 

@@ -347,9 +347,9 @@ function effectOf(state: State, me: string, write: Write): Effect {
   );
 
   const one = write.call === "updateOne" || write.call === "deleteOne";
+  const some = write.call !== "update" && write.call !== "delete";
   if (found.length === 0) {
-    const fails = write.call !== "update" && write.call !== "delete";
-    return fails ? refuse("NOT_FOUND") : { state, rows: [] };
+    return some ? refuse("NOT_FOUND") : { state, rows: [] };
   }
 
   if (one && found.length > 1) {
@@ -358,7 +358,7 @@ function effectOf(state: State, me: string, write: Write): Effect {
 
   if (!isUpdate) {
     const rows = readable(me, table, found, state);
-    if (one && rows.length === 0) {
+    if (some && rows.length === 0) {
       return refuse("NOT_FOUND");
     }
 
@@ -389,7 +389,7 @@ function effectOf(state: State, me: string, write: Write): Effect {
   }
 
   const rows = readable(me, table, after, next);
-  if (one && rows.length === 0) {
+  if (some && rows.length === 0) {
     return refuse("NOT_FOUND");
   }
 
@@ -529,13 +529,6 @@ function randomWrite(r: Random, me: string, state: State): Write {
 
   return { table, call: r.pick(UPDATES), condition, set };
 }
-
-/**
- * Whether `updateOrThrow` or `deleteOrThrow` writes rows the caller can't read.
- * What they answer then is the subject of the last tests.
- */
-const throwsUnseen = ({ rows, changed }: Effect, { call }: Write) =>
-  call.endsWith("OrThrow") && changed !== undefined && rows?.length === 0;
 
 // the database
 
@@ -713,10 +706,6 @@ describe("guarded writes", () => {
         const me = r.pick(CALLERS);
         const write = randomWrite(r, me, state);
         const effect = effectOf(state, me, write);
-        if (throwsUnseen(effect, write)) {
-          continue;
-        }
-
         const answer = await as({ me }, ({ guarded }) => make(guarded, write));
         const told = {
           seed: SEED,
@@ -787,10 +776,6 @@ test("transactions keep what they committed, however they nest and fail", async 
         } else {
           const write = randomWrite(r, me, now);
           const effect = effectOf(now, me, write);
-          if (throwsUnseen(effect, write)) {
-            continue;
-          }
-
           log.push(describeWrite(me, write));
           expect({ log, answer: await make(tools.guarded, write) }).toEqual({
             log,

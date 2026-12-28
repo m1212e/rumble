@@ -78,7 +78,7 @@ impl Session {
     #[wasm_bindgen(js_name = findFirstOrThrow)]
     pub fn find_first_or_throw(&self, table: &str, options: &JsValue) -> Promise {
         let name = table.to_owned();
-        self.start(self.find(table, options, Some(1)), move |shared, rows| shared.first(some(rows, &name, "read")?))
+        self.start(self.find(table, options, Some(1)), move |shared, rows| shared.first(some(rows, &name)?))
     }
 
     pub fn count(&self, table: &str, options: &JsValue) -> Promise {
@@ -100,10 +100,7 @@ impl Session {
 
     #[wasm_bindgen(js_name = updateOrThrow)]
     pub fn update_or_throw(&self, table: &str, options: &JsValue) -> Promise {
-        let name = table.to_owned();
-        self.start(self.write_update(table, options, Matches::Any), move |shared, rows| {
-            shared.rows(some(rows, &name, "update")?)
-        })
+        self.start(self.write_update(table, options, Matches::Some), Shared::rows)
     }
 
     /// Inserts a row or a list of rows; resolves to the same as the caller may
@@ -130,10 +127,7 @@ impl Session {
 
     #[wasm_bindgen(js_name = deleteOrThrow)]
     pub fn delete_or_throw(&self, table: &str, options: &JsValue) -> Promise {
-        let name = table.to_owned();
-        self.start(self.write_delete(table, options, Matches::Any), move |shared, rows| {
-            shared.rows(some(rows, &name, "delete")?)
-        })
+        self.start(self.write_delete(table, options, Matches::Some), Shared::rows)
     }
 
     /// The filter of the caller's ability on `model` for `action`.
@@ -384,13 +378,13 @@ impl Session {
     }
 }
 
-/// The rows, or a `NOT_FOUND` error when there are none.
-fn some<R>(rows: Rows<R>, table: &str, what: &str) -> Result<Rows<R>, JsValue> {
+/// The rows read, or a `NOT_FOUND` error when there are none.
+fn some<R>(rows: Rows<R>, table: &str) -> Result<Rows<R>, JsValue> {
     if !rows.rows.is_empty() {
         return Ok(rows);
     }
 
-    let error = Error::new(format!("No matching `{table}` row to {what}."));
+    let error = Error::new(format!("No matching `{table}` row to read."));
     Err(rumble_err(error.with_code(ErrorCode::NotFound)))
 }
 

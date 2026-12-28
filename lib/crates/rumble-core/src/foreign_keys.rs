@@ -54,8 +54,8 @@ impl Session {
         }
 
         let followers = self.shared.followers.get_or_try_init(|| async {
-            let mut db = self.db();
-            let pairs = sql_bridge::text(&mut db, FOLLOWERS, "").await?;
+            let mut db = self.db().await?;
+            let pairs = sql_bridge::text(&mut *db, FOLLOWERS, "").await?;
             let pairs: Vec<(Table, Table)> = serde_json::from_str(&pairs).map_err(|e| Error::new(e.to_string()))?;
 
             let mut followers = Followers::new();

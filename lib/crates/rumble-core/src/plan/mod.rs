@@ -154,9 +154,9 @@ impl Session {
                 let window = (self.transport == Transport::Shared)
                     .then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
 
-                self.shared.batcher.read(&self.shared.db, sql, params, window).await?
+                self.shared.batcher.read(&self.shared, sql, params, window).await?
             }
-            Some(_) => crate::batch::one(&mut self.db(), &sql, params).await?,
+            Some(_) => crate::batch::one(&mut *self.db().await?, &sql, params).await?,
         };
 
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;

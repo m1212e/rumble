@@ -11,6 +11,7 @@
 pub mod abilities;
 mod batch;
 mod builder;
+mod callers;
 pub mod change_feed;
 mod document;
 mod engine;
@@ -50,6 +51,7 @@ pub use serde_json::Value as Json;
 pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
 pub use builder::{AiDetect, Builder};
+pub use callers::{Callers, marked_caller};
 pub use engine::{Engine, SUBSCRIPTION_EXPIRED};
 pub(crate) use engine::{Operation, clone_response};
 pub use error::{Error, ErrorCode, ErrorReport};

@@ -1,9 +1,12 @@
 //! GraphQL over WebSockets, with [crossws](https://crossws.h3.dev) in TypeScript.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use futures_channel::mpsc::{UnboundedSender, unbounded};
-use futures_util::StreamExt;
 use futures_util::future::{AbortHandle, Abortable};
-use js_sys::Function;
+use futures_util::{FutureExt, StreamExt};
+use js_sys::{Function, Promise};
 use rumble_core::WsOutput;
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
@@ -11,7 +14,7 @@ use web_sys::Url;
 
 use super::context_from;
 use crate::engine::Engine;
-use crate::runtime;
+use crate::{js, runtime};
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
@@ -22,12 +25,18 @@ export type WebSocketPeer = {
     request?: Request;
     send(data: string): unknown;
     close(code?: number, reason?: string): void;
+    bufferedAmount?: number;
+    waitForDrain?(options: {
+        threshold: number;
+        pollInterval: number;
+    }): Promise<void>;
 };
 "#;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "WebSocketPeer")]
+    #[derive(Clone)]
     pub type WebSocketPeer;
 
     #[wasm_bindgen(method, getter)]
@@ -38,6 +47,33 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     fn close(this: &WebSocketPeer, code: u16, reason: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, getter, js_name = bufferedAmount)]
+    fn buffered_amount(this: &WebSocketPeer) -> Option<f64>;
+
+    #[wasm_bindgen(method, catch, js_name = waitForDrain)]
+    fn wait_for_drain(this: &WebSocketPeer, options: &JsValue) -> Result<Promise, JsValue>;
+}
+
+/// Bytes that may wait for a client to read them before the next result does.
+/// Bun drops messages beyond 16 MiB, Node keeps them all in memory.
+const MAX_BUFFERED: f64 = 1024.0 * 1024.0;
+
+/// Bytes of messages that may wait for the engine, which reads none while it
+/// waits for the client.
+const MAX_WAITING: usize = 16 * 1024 * 1024;
+
+/// Waits for a client that reads slower than results come. Servers whose
+/// sockets don't tell what they hold back are not waited for.
+async fn drained(peer: &WebSocketPeer) {
+    if peer.buffered_amount().is_none_or(|bytes| bytes <= MAX_BUFFERED) || js::method(peer, "waitForDrain").is_none() {
+        return;
+    }
+
+    let options = js::object(&[("threshold", (MAX_BUFFERED / 4.0).into()), ("pollInterval", 20.into())]);
+    if let Ok(drained) = peer.wait_for_drain(&options) {
+        let _ = runtime::await_js(drained).await;
+    }
 }
 
 #[wasm_bindgen]
@@ -66,6 +102,12 @@ impl Engine {
         }
 
         let (tx, rx) = unbounded::<String>();
+        let waiting = Rc::new(Cell::new(0));
+        let rx = SendWrapper::new(rx.inspect({
+            let waiting = waiting.clone();
+            move |message| waiting.set(waiting.get() - message.len())
+        }));
+
         let context = SendWrapper::new(context);
         let out = self.inner.websocket(rx, move |payload| {
             let payload = js_sys::JSON::parse(&payload.to_string()).unwrap_or(JsValue::NULL);
@@ -73,17 +115,21 @@ impl Engine {
         });
 
         let (abort, registration) = AbortHandle::new_pair();
-        let mut out = Abortable::new(out, registration);
-        runtime::spawn_detached(async move {
+        let mut out = out;
+        let socket = peer.clone();
+        let sending = async move {
             while let Some(message) = out.next().await {
                 let _ = match message {
                     WsOutput::Text(text) => peer.send(&text).map(drop),
                     WsOutput::Close(code, reason) => peer.close(code, &reason),
                 };
-            }
-        });
 
-        Ok(Some(WsConnection { tx, abort }))
+                drained(&peer).await;
+            }
+        };
+
+        runtime::spawn_detached(Abortable::new(sending, registration).map(drop));
+        Ok(Some(WsConnection { tx, abort, waiting, socket }))
     }
 }
 
@@ -92,12 +138,28 @@ impl Engine {
 pub struct WsConnection {
     tx: UnboundedSender<String>,
     abort: AbortHandle,
+
+    /// Bytes of messages the engine has not read yet.
+    waiting: Rc<Cell<usize>>,
+
+    socket: WebSocketPeer,
 }
 
 #[wasm_bindgen]
 impl WsConnection {
     /// A text message from the client.
     pub fn receive(&self, message: String) {
+        if self.abort.is_aborted() {
+            return;
+        }
+
+        let waiting = self.waiting.get() + message.len();
+        if waiting > MAX_WAITING {
+            let _ = self.socket.close(1013, "Too many messages");
+            return self.close();
+        }
+
+        self.waiting.set(waiting);
         let _ = self.tx.unbounded_send(message);
         runtime::pump();
     }

@@ -1,11 +1,12 @@
-// Rules that take the caller from an AsyncLocalStorage of the app, as many
-// server frameworks offer it.
+// Rules, resolvers and drivers that take the caller from an AsyncLocalStorage of
+// the app, as many server frameworks offer it.
 import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
+import { until } from "./until";
 
 const notes = pg.pgTable("notes", {
   id: pg.integer().primaryKey(),
@@ -126,4 +127,145 @@ test("resolvers and the events of subscriptions run in the storage of their requ
 
   await pause();
   expect(ended.sort()).toEqual([...USERS].sort());
+});
+
+/**
+ * An API whose `Driver` asks the database of the tenant in the storage, and
+ * notes the calls that came without one.
+ */
+async function tenants() {
+  const relations = defineRelations({ notes }, () => ({}));
+  const make = (tenant: string) =>
+    makeDBForTest(
+      `create table notes (id integer primary key, owner text not null);
+       insert into notes values (1, '${tenant}');`,
+      relations,
+    );
+
+  const databases = { red: await make("red"), blue: await make("blue") };
+  type Tenant = keyof typeof databases;
+  const storage = new AsyncLocalStorage<Tenant>();
+  const lost: string[] = [];
+
+  const pool = (call: string) => {
+    const tenant = storage.getStore();
+    if (!tenant) {
+      lost.push(call);
+    }
+
+    return databases[tenant ?? "red"].$client as any;
+  };
+
+  const run = async (
+    client: any,
+    text: string,
+    values: unknown[],
+    returning: boolean,
+  ) => {
+    const result = await client.query({ text, values, rowMode: "array" });
+    return returning ? result.rows : result.rowCount;
+  };
+
+  const driver = {
+    query: (sql: string, params: unknown[], returning: boolean) =>
+      run(pool(sql), sql, params, returning),
+    begin: async () => {
+      const client = await pool("begin").connect();
+      return {
+        query: (sql: string, params: unknown[], returning: boolean) => {
+          pool(sql);
+          return run(client, sql, params, returning);
+        },
+        release: (failed: boolean) => client.release(failed),
+      };
+    },
+  };
+
+  const db = Object.assign(Object.create(databases.red), driver);
+  const r: any = await rumble({ db, subscriptionDebounceMs: 0 } as any);
+  r.abilities.notes.allow(["read", "update"]);
+  r.implementObject({ table: "notes" });
+  r.implementQuery({ table: "notes" });
+  r.mutationField("rename", {
+    type: "Int",
+    args: { owner: "String" },
+    resolve: async ({ args, guarded }: any) =>
+      (await guarded.notes.update({ where: { id: 1 }, set: args })).length,
+  });
+
+  // what the setup asks has no request
+  lost.length = 0;
+
+  const as = <T>(tenant: Tenant, f: () => T) => storage.run(tenant, f);
+  return { r, databases, as, lost };
+}
+
+const TENANTS = ["red", "blue"] as const;
+
+test.each([
+  ["equal", () => ""],
+  ["different", (i: number) => `n${i}: `],
+])(
+  "a driver gets each of %s queries in the storage of its request",
+  async (_, alias) => {
+    const { r, as, lost } = await tenants();
+    const answers = await Promise.all(
+      Array.from({ length: 100 }, async (_, i) => {
+        const tenant = TENANTS[i % 2]!;
+        const query = `{ ${alias(i)}notes { owner } }`;
+        const { data } = await as(tenant, () => r.execute({ query }, {}));
+        return [tenant, Object.values<any>(data)[0]];
+      }),
+    );
+
+    expect(answers).toEqual(answers.map(([t]) => [t, [{ owner: t }]]));
+    expect(lost).toEqual([]);
+  },
+);
+
+test("a driver gets guarded writes in the storage of their request", async () => {
+  const { r, databases, as, lost } = await tenants();
+  const query = "mutation ($owner: String!) { rename(owner: $owner) }";
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) => {
+      const owner = `new ${TENANTS[i % 2]}`;
+      return as(TENANTS[i % 2]!, () =>
+        r.execute({ query, variables: { owner } }, {}),
+      );
+    }),
+  );
+
+  const owners = TENANTS.map(async (t) => databases[t].select().from(notes));
+  expect((await Promise.all(owners)).flat()).toEqual([
+    { id: 1, owner: "new red" },
+    { id: 1, owner: "new blue" },
+  ]);
+  expect(lost).toEqual([]);
+});
+
+test("a driver gets the runs of equal subscriptions in the storage of each", async () => {
+  const { r, databases, as, lost } = await tenants();
+  const seen = { red: [] as unknown[], blue: [] as unknown[] };
+  const streams = TENANTS.map((tenant) => {
+    const query = "subscription { notes { owner } }";
+    const events = as(tenant, () => r.subscribe({ query }, {}));
+    void as(tenant, async () => {
+      for await (const { data } of events) {
+        seen[tenant].push(data.notes[0].owner);
+      }
+    });
+
+    return events;
+  });
+
+  await until(() => TENANTS.every((t) => seen[t].length === 1));
+  await Promise.all(
+    TENANTS.map((t) => databases[t].update(notes).set({ owner: `${t} 2` })),
+  );
+  r.updated("notes", [1]);
+  await until(() => TENANTS.every((t) => seen[t].length === 2));
+
+  expect(seen).toEqual({ red: ["red", "red 2"], blue: ["blue", "blue 2"] });
+  expect(lost).toEqual([]);
+  await Promise.all(streams.map((events) => events.return()));
 });

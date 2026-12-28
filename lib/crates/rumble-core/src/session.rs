@@ -190,10 +190,10 @@ impl Session {
     }
 
     /// Where this session's statements run: its transaction, or the pool.
-    pub(crate) fn db(&self) -> toasty::Db {
+    pub(crate) async fn db(&self) -> Result<Box<dyn toasty::Executor>, Error> {
         match &self.tx {
-            Some(tx) => tx.db.clone(),
-            None => self.shared.db.clone(),
+            Some(tx) => Ok(Box::new(tx.db.clone())),
+            None => self.shared.executor().await,
         }
     }
 

@@ -13,8 +13,8 @@ use crate::meta::ModelHints;
 use crate::pubsub::exchange;
 use crate::shared::Shared;
 use crate::{
-    Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig, TelemetryConfig,
-    change_feed, graphql, pubsub, random_id, rest, scalars, ui,
+    Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
+    TelemetryConfig, change_feed, graphql, pubsub, random_id, rest, scalars, ui,
 };
 
 /// Decides from the request context whether the caller is an AI.
@@ -79,6 +79,9 @@ pub struct Builder {
     /// Whether the driver can run a transaction on a connection of its own
     /// (default true). Guarded writes need one, and fail without.
     pub atomic_writes: bool,
+
+    /// Tells the driver who each statement runs for.
+    pub callers: Option<Callers>,
 }
 
 impl Builder {
@@ -117,6 +120,7 @@ impl Builder {
             change_feed: None,
             on_mcp_call: None,
             atomic_writes: true,
+            callers: None,
         })
     }
 
@@ -197,8 +201,12 @@ impl Builder {
             None => self.on_change,
         };
 
+        // members of a group may be callers of different databases
+        let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
+
         let shared = Arc::new(Shared {
             db: self.db,
+            callers: self.callers,
             meta: self.meta,
             abilities: Arc::new(abilities),
             default_limit: self.default_limit,
@@ -240,7 +248,7 @@ impl Builder {
             subscriptions: Arc::new(Subscriptions {
                 max_lifetime: self.max_subscription_lifetime,
                 running: Default::default(),
-                multiplex: self.multiplex_subscriptions,
+                multiplex: self.multiplex_subscriptions && !apart,
                 groups: Default::default(),
                 own_fields: self.schema.subscription_fields.into_iter().map(|field| field.name).collect(),
             }),

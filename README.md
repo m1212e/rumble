@@ -149,7 +149,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Scaling query subscriptions:** equal ones (same query and variables,
   callers whose abilities resolve the same, no custom code reading the
   context) share one run per change (`multiplexSubscriptions`, default on;
-  `r.sharedSubscriptionGroups()` counts the groups). Changes arriving
+  `r.sharedSubscriptionGroups()` counts the groups). With a `Driver` of your
+  own each has its own runs, in its `AsyncLocalStorage` context, as the driver
+  may pick another database for each. Changes arriving
   within `subscriptionDebounceMs` (default 100) cause one run, with one
   Postgres probe for all rows that may enter a list. Changes made while a
   pubsub publish is under way go out together, merged per table. NOTIFY

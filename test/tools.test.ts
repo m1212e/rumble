@@ -7,6 +7,11 @@ import { Filter, RumbleError, rumble } from "../lib/ts";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
+const jobs = pg.pgTable("jobs", {
+  id: pg.integer().primaryKey(),
+  note: pg.text().notNull(),
+});
+
 /**
  * An instance with one query field running whatever the test hands it.
  */
@@ -230,6 +235,43 @@ describe("…OrThrow", () => {
     );
 
     expect(deleted.map((p: any) => p.id)).toEqual([mine[0]!.id]);
+  });
+
+  test("a write to rows the caller can't read changes nothing", async () => {
+    const db = await makeDBForTest(
+      `create table jobs (id integer primary key, note text not null);
+       insert into jobs values (1, 'a');`,
+      defineRelations({ jobs }, () => ({})),
+    );
+
+    const r: any = await rumble({ db });
+    r.abilities.jobs.allow(["update", "delete"]);
+    r.queryField("ok", { type: "Boolean", resolve: () => true });
+    const where = { id: 1 };
+    const writes = {
+      update: (guarded: any) =>
+        guarded.jobs.updateOrThrow({ where, set: { note: "b" } }),
+      delete: (guarded: any) => guarded.jobs.deleteOrThrow({ where }),
+    };
+
+    for (const [name, write] of Object.entries(writes)) {
+      r.mutationField(name, {
+        type: "Boolean",
+        resolve: async ({ guarded }: any) => !!(await write(guarded)),
+      });
+    }
+
+    for (const name of Object.keys(writes)) {
+      const { errors } = await r.execute({ query: `mutation { ${name} }` }, {});
+      expect(errors).toMatchObject([
+        {
+          message: `No matching \`jobs\` row to ${name}.`,
+          extensions: { code: "NOT_FOUND" },
+        },
+      ]);
+    }
+
+    expect(await db.select().from(jobs)).toEqual([{ id: 1, note: "a" }]);
   });
 });
 

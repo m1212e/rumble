@@ -157,12 +157,12 @@ impl Feed {
     async fn ensure_slot(&self, shared: &Shared) -> Result<(), Error> {
         let slot = &self.config.slot;
         let count = "select count(*)::text from pg_replication_slots where slot_name = $1";
-        if sql_bridge::text(&mut shared.db.clone(), count, slot).await? != "0" {
+        if sql_bridge::text(&mut *shared.executor().await?, count, slot).await? != "0" {
             return Ok(());
         }
 
         let create = "select pg_create_logical_replication_slot($1, 'test_decoding')::text";
-        match sql_bridge::text(&mut shared.db.clone(), create, slot).await {
+        match sql_bridge::text(&mut *shared.executor().await?, create, slot).await {
             // another instance was faster
             Err(e) if e.message().contains("already exists") => Ok(()),
             created => created.map(drop),
@@ -173,21 +173,26 @@ impl Feed {
         match &self.config.schema {
             Some(schema) => Ok(schema.clone()),
             None => {
-                sql_bridge::text(&mut shared.db.clone(), "select current_schema()::text where $1::text is not null", "")
-                    .await
+                sql_bridge::text(
+                    &mut *shared.executor().await?,
+                    "select current_schema()::text where $1::text is not null",
+                    "",
+                )
+                .await
             }
         }
     }
 
     async fn read(&self, shared: &Shared) -> Result<Vec<String>, Error> {
-        let json = sql_bridge::text(&mut shared.db.clone(), READ, &self.config.slot).await?;
+        let json = sql_bridge::text(&mut *shared.executor().await?, READ, &self.config.slot).await?;
         serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))
     }
 
     /// Leaves out what could not be read. Postgres may never be able to decode
     /// it ("could not map filenumber"), and the slot holds back WAL until then.
     async fn skip(&self, shared: &Shared) {
-        if let Err(e) = sql_bridge::text(&mut shared.db.clone(), SKIP, &self.config.slot).await {
+        let skip = async { sql_bridge::text(&mut *shared.executor().await?, SKIP, &self.config.slot).await };
+        if let Err(e) = skip.await {
             tracing::debug!(error = %e, "the change feed's slot stays where it is");
         }
     }
