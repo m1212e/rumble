@@ -576,6 +576,10 @@ Name such a field for `columns` with `rumble::column`:
 `.columns(|u| (u.id(), rumble::column(u.address())))`. An update through
 `r.guarded` replaces an embedded struct as a whole.
 
+Clients read and write a `uuid` as its text and bytes (`Vec<u8>`) as base64. With
+Toasty's features, `jiff` times are ISO 8601 text, `rust_decimal` numbers a
+`Float`, and network addresses text.
+
 Rules compare the fields of an embedded type, or ask for a variant:
 
 ```rust
@@ -596,6 +600,13 @@ wrong: ask for `contact().is_none()`.
 `NOT_FOUND` instead of answering nothing. `update_one` and `delete_one` return
 the row itself, and change nothing unless exactly one row matches. TypeScript
 has the same methods (`updateOrThrow`, `updateOne`).
+
+A write that fails changes nothing, also when a row it would return hides a
+column that isn't an `Option`. The caller needs no right to columns the model
+fills in (`#[default]`, `#[update]`), except for a `#[default]` that is another
+value every time, like the current time: grant that column to those who create.
+`r.guarded` refuses `include` and queries or inserts through a relation
+(`user.posts()`): use the foreign key.
 
 Deleting is up to your foreign keys, as in TypeScript: `r.guarded` deletes the
 matching rows of that model, and `ON DELETE` in the database decides about the

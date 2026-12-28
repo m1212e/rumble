@@ -575,3 +575,33 @@ async fn a_query_guarded_cant_run_is_refused_before_it_touches_a_row() {
     assert_eq!(out["table"][0], json!([1, "one", 100, null, false, 1]));
     assert_eq!(ids(&out["table"]), [1, 2, 3, 4, 5, 6]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+// the rule leaves three of the books
+async fn a_count_stays_within_the_page_of_its_query() {
+    let out = run("count_page", |r| async move {
+        let g = &r.guarded;
+        Ok(Raw(json!([
+            g.count(Book::all()).await?,
+            g.count(Book::all().limit(2)).await?,
+            g.count(Book::all().limit(100)).await?,
+            g.count(Book::all().limit(100).offset(2)).await?,
+            g.count(Book::all().limit(1).offset(1)).await?,
+            g.count(Book::all().limit(3).offset(100)).await?,
+        ])))
+    })
+    .await;
+
+    assert_eq!(out, json!([3, 2, 3, 1, 1, 0]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn related_rows_are_not_left_out_silently() {
+    let out = run("include", |r| async move {
+        let found = r.guarded.find_many(Author::all().include(Author::fields().books())).await;
+        Ok(Raw(json!(found.map(|authors| authors.len()).map_err(|e| e.message().to_string()).unwrap_err())))
+    })
+    .await;
+
+    assert_eq!(out, "`guarded` can't run `include`; read the related rows with a call of their own");
+}

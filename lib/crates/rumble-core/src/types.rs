@@ -162,9 +162,11 @@ impl Types {
                     };
                 }
 
-                match self.inputs.get(name) {
-                    Some(input) => self.parse_input(name, input, value),
-                    None => Ok(value),
+                match (self.inputs.get(name), value) {
+                    (Some(input), value) => self.parse_input(name, input, value),
+                    // clients may write an id as a number
+                    (None, Json::Number(id)) if name == "ID" => Ok(Json::String(id.to_string())),
+                    (None, value) => Ok(value),
                 }
             }
         }

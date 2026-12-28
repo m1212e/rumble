@@ -57,11 +57,12 @@ impl ScalarKind {
             Type::U32 | Type::I64 | Type::U64 => ScalarKind::BigInt,
             Type::F32 | Type::F64 => ScalarKind::Float,
             Type::Bool => ScalarKind::Boolean,
-            // behind Toasty features (jiff, rust_decimal, bigdecimal)
+            // most are behind Toasty features (jiff, rust_decimal, bigdecimal, net)
             other => match format!("{other:?}").as_str() {
                 "Timestamp" | "Zoned" | "DateTime" => ScalarKind::DateTime,
                 "Date" => ScalarKind::Date,
-                "Time" => ScalarKind::String,
+                // bytes as base64
+                "Bytes" | "Time" | "Cidr" | "Inet" | "MacAddr" | "MacAddr8" => ScalarKind::String,
                 "Decimal" | "BigDecimal" => ScalarKind::Float,
                 _ => ScalarKind::Json,
             },

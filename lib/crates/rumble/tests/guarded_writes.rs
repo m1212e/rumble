@@ -143,11 +143,7 @@ async fn one_refused_row_keeps_the_others_of_its_insert_out() {
     assert_eq!(database.sql("select id from accounts order by id"), "1\n2\n6\n7");
 }
 
-// Today the write commits before its rows are turned into models, which fails
-// for a hidden column that isn't an `Option`: the caller gets an error for a
-// change that happened.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the insert failed and its row stayed")]
 async fn a_failed_insert_adds_nothing() {
     let (database, r) = connect("failed_insert").await;
     r.abilities::<Account>().allow("read").columns(|a| (a.id(), a.name()));
@@ -164,9 +160,7 @@ async fn a_failed_insert_adds_nothing() {
     assert!(!failed || stored.is_empty(), "the insert failed and its row stayed: {out}");
 }
 
-// The same for updates and deletes.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a write failed and its change stayed")]
 async fn a_failed_update_or_delete_changes_nothing() {
     let (database, r) = connect("failed_update").await;
     r.abilities::<Account>().allow("read").columns(|a| (a.id(), a.name()));
@@ -210,10 +204,7 @@ async fn a_column_the_rule_leaves_out_is_set_by_those_who_may_only() {
     assert_eq!(database.sql("select id, title, state from tasks order by id"), "1|dig|done\n3|rake|done");
 }
 
-// Today what `#[default]` and `#[update]` fill in counts as set by the
-// caller, so rules limited to columns refuse writes that never named it.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the default was taken for the caller's")]
 async fn an_insert_needs_no_right_to_the_defaults_of_the_model() {
     let (database, r) = connect("filled_insert").await;
     r.abilities::<Task>().allow("read");
@@ -229,8 +220,27 @@ async fn an_insert_needs_no_right_to_the_defaults_of_the_model() {
     assert_eq!(database.sql("select title, state from tasks where id = 2"), "weed|open");
 }
 
+// Toasty writes NULL for what an insert leaves out, too
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the update value was taken for the caller's")]
+async fn none_is_stored_as_null_and_not_as_the_default_of_the_database() {
+    let (database, r) = connect("explicit_none").await;
+    r.abilities::<Task>().allow(["read", "create"]);
+
+    run(r, |r| async move {
+        r.guarded.insert(Task::create().id(2).title("weed").place(None::<String>)).await?;
+        r.guarded.insert(Task::create().id(3).title("rake").place("shed")).await?;
+        r.transaction(|mut tx| async move { Ok(Task::create().id(4).title("dig").exec(&mut tx.toasty).await?) })
+            .await?;
+
+        Ok(Raw(Json::Null))
+    })
+    .await;
+
+    let stored = database.sql("select id, coalesce(place, 'null') from tasks where id > 1 order by id");
+    assert_eq!(stored, "2|null\n3|shed\n4|null");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_update_needs_no_right_to_what_the_model_updates() {
     let (database, r) = connect("filled_update").await;
     r.abilities::<Task>().allow("read");
@@ -246,10 +256,7 @@ async fn an_update_needs_no_right_to_what_the_model_updates() {
     assert_eq!(database.sql("select title, changed_by from tasks where id = 1"), "dig|rumble");
 }
 
-// Today the insert forgets the row it goes through and stores a task without
-// an owner. Toasty's own insert sets the key.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the task lost its owner")]
 async fn an_insert_through_a_relation_keeps_the_relation() {
     let (database, r) = connect("through").await;
     r.abilities::<Owner>().allow("read");

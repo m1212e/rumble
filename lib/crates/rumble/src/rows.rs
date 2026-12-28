@@ -48,15 +48,18 @@ pub(crate) fn key_of<M: IntoExpr<M>>(model: &M) -> Result<Vec<Value>, Error> {
     let expr: Expr = model.by_ref().into();
     match expr {
         Expr::Value(Value::Record(r)) => Ok(r.fields.into_iter().collect()),
-        Expr::Value(v) => Ok(vec![v]),
-        Expr::Record(r) => r
-            .fields
-            .into_iter()
-            .map(|f| match f {
-                Expr::Value(v) => Ok(v),
-                other => Err(Error::internal(format!("can't read a primary key from {other:?}"))),
-            })
-            .collect(),
+        Expr::Record(r) => r.fields.into_iter().map(key_value).collect(),
+        single => Ok(vec![key_value(single)?]),
+    }
+}
+
+/// The value of one column of a key; newtypes are records.
+fn key_value(expr: Expr) -> Result<Value, Error> {
+    match expr {
+        Expr::Value(value) => Ok(value),
+        Expr::Record(r) => {
+            Ok(Value::Record(ValueRecord::from_vec(r.fields.into_iter().map(key_value).collect::<Result<_, _>>()?)))
+        }
         other => Err(Error::internal(format!("can't read a primary key from {other:?}"))),
     }
 }

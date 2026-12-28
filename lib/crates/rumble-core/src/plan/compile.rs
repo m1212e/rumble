@@ -11,6 +11,7 @@ use crate::abilities::Mask;
 use crate::filter::constant;
 use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, Meta, RelationMeta, ScalarKind};
 use crate::shared::Trigrams;
+use crate::value::text;
 use crate::{filter, sql_bridge};
 
 /// A table in scope: its model and SQL alias.
@@ -99,6 +100,13 @@ impl<'a> Compiler<'a> {
 
     fn param(&mut self, value: Value, ty: Option<&db::Type>) -> Result<String> {
         let value = scalar(value)?;
+        let known = ty.unwrap_or(&db::Type::Text);
+        if let Some(value) = in_text(&value, known) {
+            let (cast, ty) = cast_from_text(known)?;
+            self.params.push(TypedValue { value, ty });
+            return Ok(format!("${}{cast}", self.params.len()));
+        }
+
         let ty = match ty {
             Some(ty) if !matches!(value, Value::Null) => ty.clone(),
             _ => infer(&value),
@@ -379,7 +387,8 @@ impl<'a> Compiler<'a> {
     /// One parameter with all of `values`, which a column of type `ty`, called
     /// `name` in SQL, is compared with. What needs no cast has one if `cast`.
     fn list_param(&mut self, values: Vec<Value>, ty: &db::Type, name: &str, cast: bool) -> Result<String> {
-        let values = values.into_iter().map(scalar).collect::<Result<Vec<_>>>()?;
+        let one = |value| scalar(value).map(|value| in_text(&value, ty).unwrap_or(value));
+        let values = values.into_iter().map(one).collect::<Result<Vec<_>>>()?;
         let is_text = values.iter().all(|v| matches!(v, Value::String(_) | Value::Null));
         // drivers don't know every type, but all know lists of text
         let sent = if is_text { db::Type::Text } else { ty.clone() };
@@ -392,7 +401,7 @@ impl<'a> Compiler<'a> {
 
     /// LIKE, or a fuzzy search match (`%`) when the pattern is the marker.
     fn like(&mut self, l: &stmt::ExprLike, scopes: &[Scope]) -> Result<String> {
-        if let Some(term) = text(&l.pattern).and_then(sql_bridge::match_term) {
+        if let Some(term) = text_of(&l.pattern).and_then(sql_bridge::match_term) {
             let (lhs, _) = self.operand(&l.expr, scopes, None)?;
             let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
             return Ok(format!("({lhs} {} {p})", self.trigram_operator("%")));
@@ -415,7 +424,7 @@ impl<'a> Compiler<'a> {
 
     /// starts_with, or a search distance (`<->`) when the prefix is the marker.
     fn starts_with(&mut self, s: &stmt::ExprStartsWith, scopes: &[Scope]) -> Result<String> {
-        if let Some(term) = text(&s.prefix).and_then(sql_bridge::distance_term) {
+        if let Some(term) = text_of(&s.prefix).and_then(sql_bridge::distance_term) {
             let (lhs, _) = self.operand(&s.expr, scopes, None)?;
             let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
             return Ok(format!("COALESCE({lhs}::text {} {p}, 1)", self.trigram_operator("<->")));
@@ -610,7 +619,7 @@ fn searches(e: &Expr) -> bool {
     match e {
         Expr::And(e) => e.operands.iter().any(searches),
         Expr::Or(e) => e.operands.iter().any(searches),
-        Expr::Like(l) => text(&l.pattern).and_then(sql_bridge::match_term).is_some(),
+        Expr::Like(l) => text_of(&l.pattern).and_then(sql_bridge::match_term).is_some(),
         _ => false,
     }
 }
@@ -642,6 +651,11 @@ fn type_name(ty: &db::Type) -> Option<String> {
         db::Type::DateTime(_) => "timestamp".into(),
         db::Type::Date => "date".into(),
         db::Type::Time(_) => "time".into(),
+        db::Type::Blob | db::Type::Binary(_) => "bytea".into(),
+        db::Type::Cidr => "cidr".into(),
+        db::Type::Inet => "inet".into(),
+        db::Type::MacAddr => "macaddr".into(),
+        db::Type::MacAddr8 => "macaddr8".into(),
         db::Type::Enum(e) => quote(e.name.as_ref()?),
         // `bit` alone means `bit(1)`
         db::Type::Custom(name) if name != "bit" && !name.contains('(') => name.clone(),
@@ -710,6 +724,36 @@ fn scalar(value: Value) -> Result<Value> {
     }
 }
 
+/// A value JSON has no form for, or a list of them, as text for a column of type
+/// `ty`: drivers don't know every type, but all know text. `None` for any other.
+fn in_text(value: &Value, ty: &db::Type) -> Option<Value> {
+    match (value, ty) {
+        (Value::List(items), db::Type::List(ty)) => {
+            let texts: Vec<_> = items.iter().map(|item| in_text(item, ty)).collect();
+            let is_known = texts.iter().all(Option::is_none);
+            let items = texts.into_iter().zip(items).map(|(text, item)| text.unwrap_or_else(|| item.clone()));
+            (!is_known).then(|| Value::List(items.collect()))
+        }
+        (value, ty) => {
+            let is_time = matches!(ty, db::Type::Timestamp(_) | db::Type::DateTime(_));
+            text::sent(value, is_time).map(Value::String)
+        }
+    }
+}
+
+/// The cast of a parameter with the text of a `ty`, and its own type.
+fn cast_from_text(ty: &db::Type) -> Result<(String, db::Type)> {
+    let (item, list) = match ty {
+        db::Type::List(item) => (item.as_ref(), "[]"),
+        ty => (ty, ""),
+    };
+
+    let Some(name) = type_name(item) else { return unsupported(format!("a value of type {ty:?}")) };
+    let cast = if name == "text" { String::new() } else { format!("::text{list}::{name}{list}") };
+    let text = if list.is_empty() { db::Type::Text } else { db::Type::List(Box::new(db::Type::Text)) };
+    Ok((cast, text))
+}
+
 /// The stored value of an enum variant.
 fn literal(value: &Value) -> Result<String> {
     match value {
@@ -752,6 +796,10 @@ fn as_text(storage: &db::Type, x: &str) -> Result<Option<String>> {
     let name = match storage {
         db::Type::Custom(name) => name.as_str(),
         db::Type::Numeric(_) | db::Type::Json | db::Type::Jsonb | db::Type::Document { .. } => "",
+        // Postgres breaks base64 into lines
+        db::Type::Blob | db::Type::Binary(_) => {
+            return Ok(Some(format!("translate(encode({x}, 'base64'), E'\\n', '')")));
+        }
         _ => return Ok(None),
     };
 
@@ -783,7 +831,7 @@ fn iso(x: &str) -> String {
     )
 }
 
-fn text(e: &Expr) -> Option<&str> {
+fn text_of(e: &Expr) -> Option<&str> {
     match e {
         Expr::Value(Value::String(s)) => Some(s),
         _ => None,
@@ -792,7 +840,7 @@ fn text(e: &Expr) -> Option<&str> {
 
 /// Whether this is a search distance (see `sql_bridge`), a number.
 fn is_distance(e: &Expr) -> bool {
-    matches!(e, Expr::StartsWith(s) if text(&s.prefix).and_then(sql_bridge::distance_term).is_some())
+    matches!(e, Expr::StartsWith(s) if text_of(&s.prefix).and_then(sql_bridge::distance_term).is_some())
 }
 
 fn kind(e: &Expr) -> String {
@@ -831,7 +879,7 @@ fn decodable(ty: &Type) -> bool {
         | Type::U64
         | Type::F32
         | Type::F64 => true,
-        _ => false,
+        ty => text::is_text_only(ty),
     }
 }
 

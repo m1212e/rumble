@@ -211,13 +211,14 @@ impl<D: Driver, S: setup_state::State> Setup<D, S> {
     }
 
     /// Tells AI callers apart by their context, e.g. an agent's token on
-    /// the GraphQL endpoint. Requests over MCP always are AI callers.
+    /// the GraphQL endpoint. Requests over MCP always are AI callers, and so
+    /// is a context of another type than `is_ai` takes.
     ///
     /// ```ignore
     /// .is_ai(|me: &Me| me.is_agent)
     /// ```
     pub fn is_ai<C: Send + Sync + 'static>(mut self, is_ai: impl Fn(&C) -> bool + Send + Sync + 'static) -> Self {
-        self.is_ai = Some(Arc::new(move |ctx: &Ctx| ctx.downcast_ref::<C>().is_some_and(&is_ai)));
+        self.is_ai = Some(Arc::new(move |ctx: &Ctx| ctx.downcast_ref::<C>().is_none_or(&is_ai)));
         self
     }
 }

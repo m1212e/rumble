@@ -2509,6 +2509,8 @@ mod values {
         assert_eq!(to_json_as(&V::List(vec![V::from("1.5"), V::Null]), K::Float), json!([1.5, null]));
     }
 
+    const UUID: &str = "01900000-0000-7000-8000-000000000001";
+
     #[test]
     fn from_json_as_reads_the_kind_into_the_type() {
         assert_eq!(from_json_as(&T::I32, K::Int, &json!(null)).unwrap(), V::Null);
@@ -2527,7 +2529,8 @@ mod values {
         assert_eq!(from_json_as(&T::I32, K::Id, &json!(3)).unwrap(), V::I32(3));
         assert_eq!(from_json_as(&T::I64, K::Id, &json!("4x")).unwrap_err().message(), "`4x` is not a valid id");
         assert_eq!(from_json_as(&T::String, K::Id, &json!("4x")).unwrap(), V::from("4x"));
-        assert_eq!(from_json_as(&T::Uuid, K::Id, &json!("a-b")).unwrap(), V::from("a-b"));
+        assert_eq!(from_json_as(&T::Uuid, K::Id, &json!("a-b")).unwrap_err().message(), "`a-b` is not a valid id");
+        assert_eq!(from_json_as(&T::Uuid, K::Id, &json!(UUID)).unwrap(), V::Uuid(UUID.parse().unwrap()));
     }
 
     #[test]
@@ -2556,8 +2559,8 @@ mod values {
             assert_eq!(to_json(&value), want, "{value:?}");
         }
 
-        // anything else as its debug text rather than nothing
-        assert!(to_json(&V::Bytes(vec![1, 2])).as_str().is_some_and(|s| s.contains("[1, 2]")));
+        assert_eq!(to_json(&V::Bytes(vec![1, 2])), json!("AQI="));
+        assert_eq!(to_json(&V::Uuid(UUID.parse().unwrap())), json!(UUID));
     }
 
     #[test]
@@ -2638,7 +2641,8 @@ mod values {
         assert_eq!(ok(T::String, json!("s")), V::from("s"));
         assert_eq!(ok(T::String, json!(12)), V::from("12"));
         assert_eq!(ok(T::String, json!(true)), V::from("true"));
-        assert_eq!(ok(T::Uuid, json!("u")), V::from("u"));
+        assert_eq!(ok(T::Uuid, json!(UUID)), V::Uuid(UUID.parse().unwrap()));
+        assert_eq!(ok(T::Bytes, json!("AQI=")), V::Bytes(vec![1, 2]));
         assert_eq!(ok(T::Bool, json!(true)), V::Bool(true));
         assert_eq!(ok(T::I8, json!(-3)), V::I8(-3));
         assert_eq!(ok(T::I16, json!("12")), V::I16(12), "numeric text");
@@ -2661,7 +2665,9 @@ mod values {
         assert_eq!(err(T::String, json!({})), "expected a value of type String, got {}");
         assert_eq!(err(T::List(Box::new(T::I32)), json!(1)), "expected a value of type List(I32), got 1");
         assert_eq!(err(T::List(Box::new(T::I32)), json!(["a"])), r#"expected a value of type I32, got "a""#);
-        assert_eq!(err(T::Bytes, json!("x")), "unsupported column type Bytes");
+        assert_eq!(err(T::Bytes, json!("x")), r#""x" is not base64 text"#);
+        assert_eq!(err(T::Uuid, json!("u")), r#""u" is not a uuid"#);
+        assert_eq!(err(T::Unit, json!("x")), "unsupported column type Unit");
     }
 
     #[test]

@@ -7,6 +7,8 @@ use toasty_core::stmt::{Type, Value};
 use crate::Error;
 use crate::meta::ScalarKind;
 
+pub(crate) mod text;
+
 /// A column value as JSON, read as `kind`: JSON documents and numeric text
 /// arrive as strings from the database.
 pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
@@ -27,7 +29,14 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
             .map(Json::Number)
             .unwrap_or_else(|| Json::String(s.clone())),
         (Value::String(s), ScalarKind::DateTime) => Json::String(millis(s)),
-        _ => to_json(value),
+        _ => match text::text(value) {
+            None => to_json(value),
+            Some(at) if kind == ScalarKind::DateTime => {
+                Json::String(text::instant(&at).map_or(at, |at| format!("{at:.3}")))
+            }
+            Some(text) if kind == ScalarKind::Float => to_json_as(&Value::String(text), kind),
+            Some(text) => Json::String(text),
+        },
     }
 }
 
@@ -61,6 +70,7 @@ fn representable(value: &Value, kind: ScalarKind) -> Result<(), Error> {
         Value::F32(n) => f64::from(*n),
         Value::F64(n) => *n,
         Value::String(s) if kind == ScalarKind::Float => s.parse().unwrap_or(0.0),
+        other if kind == ScalarKind::Float => text::text(other).and_then(|text| text.parse().ok()).unwrap_or(0.0),
         _ => return Ok(()),
     };
 
@@ -102,7 +112,7 @@ pub fn from_json_as(ty: &Type, kind: ScalarKind, json: &Json) -> Result<Value, E
             from_json(ty, &s.parse::<f64>().map_err(|_| bad())?.into()).map_err(|_| bad())
         }
         // ids arrive as strings, also for integer keys
-        (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String && *ty != Type::Uuid => {
+        (ty, ScalarKind::Id, Json::String(s)) if *ty != Type::String => {
             from_json(ty, json).map_err(|_| Error::new(format!("`{s}` is not a valid id")))
         }
         _ => from_json(ty, json),
@@ -122,7 +132,7 @@ pub fn to_json(value: &Value) -> Json {
         Value::Record(r) => Json::Array(r.fields.iter().map(to_json).collect()),
         other => match integer(other).and_then(Number::from_i128) {
             Some(n) => Json::Number(n),
-            None => Json::String(format!("{other:?}")),
+            None => Json::String(text::text(other).unwrap_or_else(|| format!("{other:?}"))),
         },
     }
 }
@@ -171,7 +181,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
     }
 
     Ok(match ty {
-        Type::String | Type::Uuid => match json {
+        Type::String => match json {
             Json::String(s) => Value::String(storable(s)?.to_owned()),
             Json::Number(n) => Value::String(n.to_string()),
             Json::Bool(b) => Value::String(b.to_string()),
@@ -192,6 +202,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
             Json::Array(items) => Value::List(items.iter().map(|i| from_json(inner, i)).collect::<Result<_, _>>()?),
             _ => return Err(bad()),
         },
+        ty if text::is_text_only(ty) => text::parse(ty, json)?,
         _ => return Err(Error::new(format!("unsupported column type {ty:?}"))),
     })
 }
@@ -200,7 +211,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
 pub fn from_json_owned(ty: &Type, json: Json) -> Result<Value, Error> {
     match (ty, json) {
         (_, Json::Null) => Ok(Value::Null),
-        (Type::String | Type::Uuid, Json::String(s)) => Ok(Value::String(s)),
+        (Type::String, Json::String(s)) => Ok(Value::String(s)),
         (Type::List(inner), Json::Array(items)) => {
             Ok(Value::List(items.into_iter().map(|i| from_json_owned(inner, i)).collect::<Result<_, _>>()?))
         }

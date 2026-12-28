@@ -1,7 +1,6 @@
 //! Filters in the host's own code (`filter(..).keep`, `by` and `prefetch`):
 //! rows that several parents share, keys of every shape, order, and filters
-//! that keep nothing or fail. A `should_panic` marks a known bug; take it away
-//! with the bug. Against Postgres: DATABASE_URL or the local dev database.
+//! that keep nothing or fail. Against Postgres: DATABASE_URL or the local dev database.
 
 mod support;
 
@@ -144,9 +143,7 @@ async fn a_failed_prefetch_shows_no_rows() {
     assert_eq!(serde_json::to_value(&answer.data).unwrap(), Json::Null);
 }
 
-/// Today only the last of them keeps the owner.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "a post lost the owner it shares")]
 async fn posts_with_one_owner_all_keep_it() {
     let (_database, r) = connect("shared").await;
     r.abilities::<User>().filter("read").keep(|_: &(), _: &User| true);
@@ -156,9 +153,7 @@ async fn posts_with_one_owner_all_keep_it() {
     assert!(answer.errors.is_empty(), "a post lost the owner it shares: {:?}", answer.errors);
 }
 
-/// Today no row with such a key is found again after the filter.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the kept parts are gone")]
 async fn rows_with_a_newtype_as_key_are_kept() {
     let (_database, r) = connect("newtype").await;
     r.abilities::<Part>().filter("read").keep(|_: &(), part: &Part| part.name != "nut");

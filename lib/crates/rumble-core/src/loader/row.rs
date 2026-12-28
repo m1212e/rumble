@@ -80,11 +80,12 @@ pub fn key_text(values: &[Value]) -> String {
 
 /// The key as a hashable string, as Toasty values are not `Hash`. Integers
 /// are equal whatever their width: a relation may join an `integer` with a
-/// `bigint` column.
+/// `bigint` column. A newtype is equal to what is in it.
 pub fn hkey(values: &[Value]) -> String {
-    let texts = values.iter().map(|v| match crate::value::integer(v) {
-        Some(n) => n.to_string(),
-        None => format!("{v:?}"),
+    let texts = values.iter().map(|v| match (crate::value::integer(v), v) {
+        (Some(n), _) => n.to_string(),
+        (None, Value::Record(newtype)) if newtype.fields.len() == 1 => hkey(&newtype.fields),
+        (None, v) => format!("{v:?}"),
     });
 
     texts.collect::<Vec<_>>().join(",")

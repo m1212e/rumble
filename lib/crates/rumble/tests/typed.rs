@@ -1406,3 +1406,41 @@ fn built(r: rumble::Rumble) -> rumble::Rumble {
     r.build().unwrap();
     r
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_sent_as_a_number_arrives_as_text() {
+    #[derive(rumble::Args)]
+    struct Find {
+        id: rumble::Id,
+        more: Option<Vec<rumble::Id>>,
+    }
+
+    let b = connect("number_ids").await;
+    b.query_field("ids").resolve(|r: rumble::Resolve<Me, Find>| async move {
+        Ok([vec![r.args.id], r.args.more.unwrap_or_default()].concat())
+    });
+
+    let rumble = built(b);
+    let res =
+        rumble.execute(rumble.session(Arc::new(Me { id: "u1".into() })), "{ ids(id: 1, more: [2, \"c\"]) }").await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_eq!(res.data.into_json().unwrap(), serde_json::json!({ "ids": ["1", "2", "c"] }));
+}
+
+/// Nobody could tell that such a rule never applied.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_context_is_ai_can_not_judge_counts_as_an_ai() {
+    struct Other;
+    let url = database("is_ai_type");
+    let r = rumble::rumble()
+        .models(toasty::models!(User, Post))
+        .driver(PostgreSQL::new(&url).unwrap())
+        .is_ai(|_: &Other| false)
+        .connect()
+        .await
+        .unwrap();
+
+    r.query_field("isAi").resolve(|r: rumble::Resolve<Me>| async move { Ok(r.is_ai()) });
+    let res = r.execute(r.session(Arc::new(Me { id: "u1".into() })), "{ isAi }").await;
+    assert_eq!(res.data.into_json().unwrap(), serde_json::json!({ "isAi": true }));
+}

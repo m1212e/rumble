@@ -289,9 +289,7 @@ async fn a_column_sorts_both_ways_with_missing_values_last_going_up() {
     }
 }
 
-// Today bytes are sent as the text Rust prints for debugging, `Bytes([0, 255])`.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the bytes are Rust debug text")]
 async fn bytes_are_served_in_a_form_a_client_can_read() {
     let (_database, r) = with_items("bytes").await;
     data(&r, ctx(), "mutation { add }").await;
@@ -318,9 +316,7 @@ async fn with_thing(name: &str, document: &str) -> (Database, rumble::async_grap
     (database, answer)
 }
 
-// Today a uuid is sent as the text Rust prints for debugging, `Uuid(0190...)`.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the id is not the uuid")]
 async fn a_uuid_key_is_served_as_its_text() {
     let (database, answer) = with_thing("uuid_text", "{ things { id name } }").await;
     let things = answer.data.into_json().unwrap()["things"].take();
@@ -328,9 +324,7 @@ async fn a_uuid_key_is_served_as_its_text() {
     assert_eq!(things[0]["id"], database.sql("select id from things"), "the id is not the uuid");
 }
 
-// Today the id is compared as text, which Postgres refuses for a uuid column.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "no thing by its uuid")]
 async fn a_row_is_found_by_its_uuid() {
     let (_database, answer) = with_thing("uuid_key", &format!(r#"{{ thing(id: "{ONE}") {{ name }} }}"#)).await;
     let found = answer.data.into_json().unwrap();

@@ -226,6 +226,11 @@ impl Session {
         &self.shared.meta
     }
 
+    /// [`meta`](Self::meta) for what outlives this session.
+    pub fn shared_meta(&self) -> Arc<Meta> {
+        self.shared.meta.clone()
+    }
+
     /// The caller is an AI (it came over MCP, or `is_ai` said so): what is
     /// hidden from AI is not shown.
     pub fn is_ai(&self) -> bool {

@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
-use rumble_core::loader::{Assignments, Delete, Insert, ListArgs, Matches, Update};
+use rumble_core::loader::{Accept, Assignments, Delete, Insert, ListArgs, Matches, Update};
 use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
-use toasty_core::stmt::Statement;
 
 use crate::rows::{load_row, load_rows};
 use crate::{Action, BoxFuture, Error, Session, statement};
@@ -141,7 +140,8 @@ impl Guarded {
         self.find_first(query).then(|row| row.ok_or_else(|| not_found::<M>("read")))
     }
 
-    /// Counts the rows of a query the caller may read.
+    /// Counts the rows of a query the caller may read, no more than its
+    /// `limit`.
     ///
     /// ```ignore
     /// let n = r.guarded.count(Post::all()).await?;
@@ -155,7 +155,10 @@ impl Guarded {
         let model = M::id();
 
         GuardedRequest::new(&self.session, "read", move |s, action| async move {
-            s.count(model, args?.filter, Some(&action)).await
+            let ListArgs { filter, limit, offset, .. } = args?;
+            let size = |n: i64| u64::try_from(n).unwrap_or(0);
+            let rows = s.count(model, filter, Some(&action)).await?.saturating_sub(offset.map_or(0, size));
+            Ok(limit.map_or(rows, |limit| rows.min(size(limit))))
         })
     }
 
@@ -174,23 +177,32 @@ impl Guarded {
     }
 
     /// Inserts rows the caller may create; returns those the caller may read.
+    ///
+    /// The caller needs no right to the columns the model fills in
+    /// (`#[default]`, `#[update]`, `#[auto]`), unless the value is another one
+    /// every time, like the current time. Fails without a change when a row it
+    /// would return hides a column that is not an `Option`.
     pub fn insert_many<I>(&self, creates: impl IntoIterator<Item = I>) -> GuardedRequest<Vec<I::Model>>
     where
         I: IntoInsert,
         I::Model: Send + 'static,
     {
-        let inserts: Vec<Statement> =
-            creates.into_iter().map(|c| toasty::Statement::from(c.into_insert()).into_untyped()).collect();
+        let inserts: Result<Vec<_>, Error> =
+            creates.into_iter().map(rows_of).collect::<Result<Vec<_>, _>>().map(|rows| rows.concat());
 
         let model = <I::Model as Model>::id();
 
         GuardedRequest::new(&self.session, "create", move |s, action| async move {
-            let mut rows = Vec::new();
-            for insert in inserts {
-                rows.extend(statement::insert_rows(s.meta(), model, insert)?);
+            let untouched = [untouched_row::<I::Model>()?, untouched_row::<I::Model>()?];
+            let m = s.meta().model(model);
+            let mut insert = Insert { accept: Some(loads::<I::Model>(&s)), ..Default::default() };
+            for row in inserts? {
+                let (set, defaults) = statement::split_insert(m, row, &untouched)?;
+                insert.rows.push(set);
+                insert.defaults.push(defaults);
             }
 
-            let inserted = s.insert_rows(model, Insert { rows, ..Default::default() }, &action).await?;
+            let inserted = s.insert_rows(model, insert, &action).await?;
             load_rows(s.meta(), &inserted)
         })
     }
@@ -206,7 +218,7 @@ impl Guarded {
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
-        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
     {
         self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::Any)
     }
@@ -222,7 +234,7 @@ impl Guarded {
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
-        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
     {
         self.update(query, set).then(|rows| non_empty(rows, "update"))
     }
@@ -239,7 +251,7 @@ impl Guarded {
         M: Model + Send + 'static,
         Q: IntoStatement<Returning = List<M>>,
         F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
-        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
     {
         self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::One).then(only_row)
     }
@@ -291,11 +303,13 @@ impl Guarded {
     fn update_matching<M: Model + Send + 'static>(
         &self,
         query: Result<ListArgs, Error>,
-        set: Result<Assignments, Error>,
+        set: Result<NewValues, Error>,
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "update", move |s, action| async move {
-            let update = Update { rows: query?, set: set?, defaults: vec![], action: &action, matches, accept: None };
+            let (set, defaults) = set?;
+            let accept = Some(loads::<M>(&s));
+            let update = Update { rows: query?, set, defaults, action: &action, matches, accept };
             let rows = s.update_rows(M::id(), update).await?;
             load_rows(s.meta(), &rows)
         })
@@ -308,7 +322,8 @@ impl Guarded {
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "delete", move |s, action| async move {
-            let rows = s.delete_rows(M::id(), Delete { rows: query?, action: &action, matches, accept: None }).await?;
+            let accept = Some(loads::<M>(&s));
+            let rows = s.delete_rows(M::id(), Delete { rows: query?, action: &action, matches, accept }).await?;
             load_rows(s.meta(), &rows)
         })
     }
@@ -324,15 +339,37 @@ fn only_row<M: Model>(rows: Vec<M>) -> Result<M, Error> {
     rows.into_iter().next().ok_or_else(|| Error::internal("the written row is missing"))
 }
 
+/// What the caller sets, and what the model sets on every update.
+type NewValues = (Assignments, Assignments);
+
 /// The columns `set` sets on the model's update builder.
-fn assignments_of<M, F>(set: F) -> Result<Assignments, Error>
+fn assignments_of<M, F>(set: F) -> Result<NewValues, Error>
 where
     M: Model,
     F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
-    M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement,
+    M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
 {
-    let builder = set(M::UpdateQuery::from(toasty::stmt::Query::<List<M>>::all()));
-    statement::assignments(builder.into_statement().into_untyped())
+    let assignments = |builder: M::UpdateQuery| statement::assignments(builder.into_statement().into_untyped());
+    let builder = M::UpdateQuery::from(toasty::stmt::Query::<List<M>>::all());
+    let untouched = assignments(builder.clone())?;
+    Ok(statement::split_update(assignments(set(builder))?, &untouched))
+}
+
+/// The rows a create builder makes.
+fn rows_of<I: IntoInsert>(create: I) -> Result<Vec<Assignments>, Error> {
+    statement::insert_rows(toasty::Statement::from(create.into_insert()).into_untyped())
+}
+
+/// A new row as Toasty makes it when nothing is set.
+fn untouched_row<M: Model>() -> Result<Assignments, Error> {
+    Ok(rows_of(M::Create::default())?.concat())
+}
+
+/// Refuses rows that can't become an `M`, while the write can still be taken
+/// back.
+fn loads<M: Model + 'static>(session: &Arc<Session>) -> Accept {
+    let meta = session.shared_meta();
+    Arc::new(move |rows| load_rows::<M>(&meta, rows).map(|_| ()))
 }
 
 /// The `NOT_FOUND` error of the `…_or_throw` calls.

@@ -38,6 +38,8 @@ async fn custom_output(
 ) -> Result<Option<FieldValue<'static>>, GqlError> {
     let (model, list) = match output {
         Output::Type(ty) => return types.output(ty, result).map_err(gql_err),
+        // no list is something else than an empty one
+        Output::Model { nullable: true, .. } if result.is_null() => return Ok(None),
         Output::Model { model, list, .. } => (*model, *list),
     };
 

@@ -355,19 +355,18 @@ where
 
                 let prefetched = prefetch(caller.clone()).await?;
                 let pk = &input.meta.model(M::id()).primary_key;
-                let mut index = HashMap::new();
+                // a row is there once per parent that has it
+                let mut index: HashMap<String, Vec<usize>> = HashMap::new();
                 let mut entities = Vec::with_capacity(input.rows.len());
                 for (i, row) in input.rows.iter().enumerate() {
-                    index.insert(row.hkey(pk), i);
+                    index.entry(row.hkey(pk)).or_default().push(i);
                     entities.push(load_row::<M>(&input.meta, row)?);
                 }
 
                 let kept = by(FilterArgs { context: caller, is_ai, entities, prefetched }).await?;
-                let mut keep = Vec::with_capacity(kept.len());
+                let mut keep = Vec::with_capacity(input.rows.len());
                 for entity in &kept {
-                    if let Some(i) = index.get(&hkey(&key_of(entity)?)) {
-                        keep.push(*i);
-                    }
+                    keep.extend(index.remove(&hkey(&key_of(entity)?)).unwrap_or_default());
                 }
 
                 Ok(keep)

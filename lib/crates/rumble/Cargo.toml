@@ -51,7 +51,12 @@ postgres = ["dep:tokio-postgres", "dep:async-trait"]
 redis = ["dep:redis", "dep:async-trait"]
 
 [dev-dependencies]
-toasty-driver-postgresql.workspace = true
+# the column types behind Toasty's features (`tests/feature_columns.rs`)
+toasty = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+toasty-driver-postgresql = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+cidr = "0.3"
+jiff = "1.1"
+rust_decimal = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 futures-util = { workspace = true, features = ["std"] }
 futures-channel.workspace = true

@@ -311,7 +311,7 @@ describe("a required argument", () => {
     expect(await send(query, { text: null })).toEqual(missing);
     expect(await send(query, { text: "x" })).toEqual({
       refused: false,
-      received: [{ id: 1, subtitle: "x" }],
+      received: [{ id: "1", subtitle: "x" }],
     });
   });
 
