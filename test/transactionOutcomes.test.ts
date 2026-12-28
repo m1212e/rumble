@@ -1,6 +1,6 @@
 // What a transaction leaves behind when a write in it is refused, its callback
 // throws or its commit fails.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
@@ -31,9 +31,9 @@ const DDL = `
 /**
  * Everybody may read all accounts and write their own.
  */
-async function setup() {
+async function setup(pool: { max?: number } = {}) {
   const relations = defineRelations({ accounts, audit }, () => ({}));
-  const db = await makeDBForTest(DDL, relations);
+  const db = await makeDBForTest(DDL, relations, pool);
   const { pubsub, announced } = listener();
   const r: any = await rumble({ db, pubsub });
 
@@ -231,4 +231,105 @@ test("reads in the same transaction never see what a refused write takes back", 
     },
     owners: ["ada"],
   });
+});
+
+describe("a nested transaction", () => {
+  test("undoes writes that still run when its callback throws", async () => {
+    const { ada, stored } = await setup();
+    const late: Promise<unknown>[] = [];
+    await ada(({ transaction }) =>
+      transaction(async ({ guarded, transaction }: any) => {
+        await update(guarded, 1, { balance: 11 });
+        const outcome = await outcomeOf(
+          transaction(async ({ guarded }: any) => {
+            for (const balance of [12, 13, 14]) {
+              late.push(outcomeOf(update(guarded, 2, { balance })));
+            }
+
+            throw new Error("changed my mind");
+          }),
+        );
+
+        expect(outcome).toMatchObject({ message: "changed my mind" });
+      }),
+    );
+
+    // they ran in the nested one, not after it
+    expect(await Promise.all(late)).toMatchObject([
+      { value: { balance: 12 } },
+      { value: { balance: 13 } },
+      { value: { balance: 14 } },
+    ]);
+    expect(await stored()).toEqual([[11, 1], ...START.slice(1)]);
+  });
+
+  test("takes no more writes when it is over, and the outer one does", async () => {
+    const { ada, stored } = await setup();
+    const outcome = await ada(({ transaction }) =>
+      transaction(async (outer: any) => {
+        let kept: any;
+        const answer = await outer.transaction(async ({ guarded }: any) => {
+          kept = guarded;
+          return update(guarded, 1, { balance: 11 });
+        });
+
+        const refused = await outcomeOf(update(kept, 1, { balance: 12 }));
+        await update(outer.guarded, 2, { balance: 21 });
+        return { answer, refused };
+      }),
+    );
+
+    expect(outcome).toMatchObject({
+      answer: { id: 1, balance: 11 },
+      refused: { message: "rumble: the transaction is over" },
+    });
+    expect(await stored()).toEqual([[11, 1], [21, 2], START[2]!]);
+  });
+});
+
+test("writes of a failed transaction stay out of the next one on its connection", async () => {
+  const { ada, db, stored } = await setup({ max: 2 });
+  const late: Promise<unknown>[] = [];
+  const failed = outcomeOf(
+    ada(({ transaction }) =>
+      transaction(async ({ guarded }: any) => {
+        for (const balance of [11, 12, 13, 14]) {
+          late.push(outcomeOf(update(guarded, 1, { balance })));
+        }
+
+        throw new Error("changed my mind");
+      }),
+    ),
+  );
+
+  // as many as there are connections, so one gets that of the failed one
+  const others = [1, 2, 3].map((id) =>
+    db.transaction(async (tx) => {
+      await tx.insert(audit).values({ id, note: "beside it" });
+      await Bun.sleep(30);
+    }),
+  );
+
+  await Promise.all([failed, ...others]);
+  await Promise.all(late);
+  expect(await stored()).toEqual(START);
+  expect(await db.$count(audit)).toBe(3);
+});
+
+test("a transaction hands back its connections, whether it commits or not", async () => {
+  const { ada, stored } = await setup({ max: 2 });
+  for (let balance = 0; balance < 25; balance++) {
+    await outcomeOf(
+      ada(({ transaction }) =>
+        transaction(async ({ guarded }: any) => {
+          await update(guarded, 1, { balance });
+          if (balance % 2) {
+            throw new Error("undo this one");
+          }
+        }),
+      ),
+    );
+  }
+
+  expect(await stored()).toEqual([[24, 1], ...START.slice(1)]);
 });

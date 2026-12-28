@@ -575,3 +575,68 @@ fn never_null(meta: &Meta, model: ModelId, e: &Expr) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A column that may be null.
+    fn column(index: usize) -> Expr {
+        Path::field(ModelId(0), index).into_stmt()
+    }
+
+    /// Every expression made of two more levels of `NOT`, `AND` and `OR`.
+    fn expressions() -> Vec<Expr> {
+        let list = Value::List(vec![Value::Bool(true)]);
+        let mut all = vec![
+            always(),
+            never(),
+            Expr::eq(column(0), Value::Bool(true)),
+            Expr::in_list(column(1), Expr::Value(list)),
+            Expr::is_null(column(0)),
+        ];
+
+        for _ in 0..2 {
+            let pairs: Vec<_> = all.iter().flat_map(|a| all.iter().map(move |b| vec![a.clone(), b.clone()])).collect();
+            all.extend(all.clone().into_iter().map(Expr::not));
+            all.extend(pairs.iter().cloned().map(Expr::and_from_vec));
+            all.extend(pairs.into_iter().map(Expr::or_from_vec));
+        }
+
+        all
+    }
+
+    /// What SQL answers for a row with these columns.
+    fn answer(e: &Expr, row: [Option<bool>; 2]) -> Option<bool> {
+        let any = |operands: &[Expr], found: bool| {
+            let answers: Vec<_> = operands.iter().map(|o| answer(o, row)).collect();
+            let all_known = answers.iter().all(Option::is_some);
+            if answers.contains(&Some(found)) { Some(found) } else { all_known.then_some(!found) }
+        };
+
+        match e {
+            Expr::Value(Value::Bool(b)) => Some(*b),
+            Expr::Not(n) => answer(&n.expr, row).map(|b| !b),
+            Expr::And(e) => any(&e.operands, false),
+            Expr::Or(e) => any(&e.operands, true),
+            Expr::BinaryOp(b) => answer(&b.lhs, row),
+            Expr::InList(i) => answer(&i.expr, row),
+            Expr::IsNull(n) => Some(answer(&n.expr, row).is_none() != n.negated),
+            column => row[steps(column).unwrap().1[0]],
+        }
+    }
+
+    #[test]
+    fn a_rule_that_is_null_holds_neither_way() {
+        let values = [None, Some(false), Some(true)];
+        let rows: Vec<_> = values.iter().flat_map(|a| values.map(|b| [*a, b])).collect();
+        for e in expressions() {
+            for expected in [true, false] {
+                let known = known_to_be(expected, e.clone(), &|e| matches!(e, Expr::IsNull(_)));
+                for row in &rows {
+                    assert_eq!(answer(&known, *row), Some(answer(&e, *row) == Some(expected)), "{e:?} for {row:?}");
+                }
+            }
+        }
+    }
+}

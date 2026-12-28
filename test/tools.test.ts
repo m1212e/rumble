@@ -151,16 +151,26 @@ describe("reads", () => {
   });
 
   test("ability filters narrow a read to what an action allows", async () => {
-    const { run, mine } = await setup();
-    const ids: any = await run(async ({ guarded }) => {
-      const canUpdate = await guarded.posts.filter("update");
+    const { r, run, me, data } = await setup();
+    r.abilities.users
+      .allow("update")
+      .when(({ context: { userId } }) => ({ where: (u) => u.id.eq(userId) }));
 
-      return (await guarded.posts.findMany({ where: canUpdate })).map(
-        (p: any) => p.id,
-      );
+    const ids: any = await run(async ({ guarded }) => {
+      const canUpdate = await guarded.users.filter("update");
+      const idsOf = async (options?: any) =>
+        (await guarded.users.findMany(options)).map((u: any) => u.id).sort();
+
+      return {
+        all: await idsOf(),
+        updatable: await idsOf({ where: canUpdate }),
+      };
     });
 
-    expect(ids.sort()).toEqual(mine.map((p) => p.id));
+    expect(ids).toEqual({
+      all: data.users.map((u) => u.id).sort(),
+      updatable: [me.id],
+    });
   });
 
   test("application filters apply to reads in resolvers too", async () => {
