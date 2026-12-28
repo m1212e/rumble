@@ -400,12 +400,6 @@ pub struct Slot {
     _inner: rumble_core::Slot,
 }
 
-/// See `Transaction.quiet`.
-#[wasm_bindgen]
-pub struct Quiet {
-    _inner: rumble_core::QuietTransaction,
-}
-
 /// A transaction the host opened, joined by the engine.
 #[wasm_bindgen]
 pub struct Transaction {
@@ -419,15 +413,6 @@ impl Transaction {
     pub fn session(&self) -> Result<Session, JsValue> {
         let tx = self.inner.as_ref().ok_or_else(|| err("the transaction is over"))?;
         Ok(Session { inner: tx.session().clone(), shared: self.shared.clone() })
-    }
-
-    /// Resolves once no guarded write runs in the transaction. None starts
-    /// until the answer is freed, so a statement of the host's own in between
-    /// is not taken back with a write that is refused.
-    pub fn quiet(&self) -> Result<Promise, JsValue> {
-        let tx = self.inner.as_ref().ok_or_else(|| err("the transaction is over"))?;
-        let quiet = tx.quiet();
-        Ok(runtime::spawn(async move { Ok(Quiet { _inner: quiet.await }.into()) }))
     }
 
     /// Before the host commits (`keep`) or rolls back: waits for a write that

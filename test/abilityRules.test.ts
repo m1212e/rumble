@@ -302,6 +302,29 @@ describe("abilities", () => {
     expect(calls).toBe(1);
   });
 
+  test("the ability limit does not hold back an update", async () => {
+    const { r, finish, data, me } = await setup();
+    r.abilities.users.allow(["read", "update"]).when({ limit: 3 });
+    finish();
+    r.mutationField("rename", {
+      type: "Int",
+      resolve: async ({ guarded }) =>
+        (
+          await guarded.users.update({
+            where: Filter.always(),
+            set: { firstName: "Ada" },
+          })
+        ).length,
+    });
+
+    const answer = await r.execute(
+      { query: "mutation { rename }" },
+      { userId: me },
+    );
+
+    expect(answer).toEqual({ data: { rename: data.users.length } });
+  });
+
   test("the ability limit applies, capped by the default limit", async () => {
     const limited = await setup();
     limited.r.abilities.users.allow("read").when({ limit: 3 });

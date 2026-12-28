@@ -40,7 +40,9 @@ export type RequestTools<DB, Action extends string> = {
 
   /**
    * Runs `fn` in one transaction. A throw rolls it back. `tx` is Drizzle's
-   * transaction, for your own queries: it checks no abilities.
+   * transaction, for your own queries: it checks no abilities. Await a guarded
+   * write before you start the next statement, else a refused write can take
+   * that one back with it.
    *
    * @example
    * ```ts

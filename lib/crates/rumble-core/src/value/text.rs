@@ -49,6 +49,7 @@ fn name(ty: &Type) -> String {
 pub(crate) fn text(value: &Value) -> Option<String> {
     match value {
         Value::Bytes(bytes) => Some(BASE64_STANDARD.encode(bytes)),
+        value if matches!(name(&value.infer_ty()).as_str(), "Cidr" | "Inet") => exact(value),
         value => exact(value).map(|text| without_empty_digits(&text)),
     }
 }

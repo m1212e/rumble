@@ -276,6 +276,32 @@ describe("query subscriptions", async () => {
     await list.return!();
   });
 
+  test("a second subscriber gets the current row, and no older one after it", async () => {
+    const { r, db, data, statements } = await setup();
+    const { id } = data.comments[0]!;
+    const query = {
+      query: `subscription { comment(id: "${id}") { text } }`,
+    };
+
+    const first = r.subscribe(query, { userId: "u" });
+    await take(first, 1);
+    await settled(statements);
+
+    // rumble doesn't hear of this write
+    await db
+      .update(schema.comments)
+      .set({ text: "new" })
+      .where(eq(schema.comments.id, id));
+
+    const second = r.subscribe(query, { userId: "u" });
+    const [current] = (await take(second, 1)) as any[];
+    expect(current.data.comment.text).toBe("new");
+    expect(await yields(second)).toBe(false);
+
+    await first.return!();
+    await second.return!();
+  });
+
   test("equal query subscriptions share one run per change", async () => {
     const { r, db, data, me, statements } = await setup();
     const other = data.users.find(

@@ -534,8 +534,8 @@ describe("time zones of the process and of the database session", async () => {
       { id: 2, ...row },
     ];
 
-    expect(drizzle.slice(0, 2)).toEqual(rows);
-    expect(guarded.slice(0, 2)).toEqual(rows);
+    expect(drizzle).toEqual(rows);
+    expect(guarded).toEqual(rows);
 
     const answer = { ...row, day: "2024-03-31", days: ["2024-03-31"] };
     expect(api).toEqual({
@@ -546,11 +546,6 @@ describe("time zones of the process and of the database session", async () => {
         ],
       },
     });
-  });
-
-  // JavaScript takes Postgres' text for them for local time, or for no date.
-  test("days far away are the ones Drizzle reads", () => {
-    expect(guarded.slice(2)).toEqual(drizzle.slice(2));
   });
 });
 
@@ -579,7 +574,7 @@ describe("numbers", async () => {
     defineRelations({ numbers }, () => ({})),
   );
 
-  const r = await rumble({ db });
+  const r = await rumble({ db, rest: true });
   r.abilities.numbers.allow("read");
   r.implementObject({ table: "numbers" });
   r.implementQuery({ table: "numbers" });
@@ -700,6 +695,15 @@ describe("numbers", async () => {
     expect(await checked("list", 13)).toEqual([]);
   });
 
+  test("a REST list keeps its other rows when a value has no form", async () => {
+    const response = await r.handle(
+      new Request("http://localhost/api/numbers"),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toHaveLength(13);
+  });
+
   test("a value that GraphQL has no form for says so", async () => {
     const messages = async (column: string, id: number) => {
       const query = `{ numbers(where: { id: { eq: ${id} } }) { ${column} } }`;
@@ -717,4 +721,31 @@ describe("numbers", async () => {
       ["an item of `list` is null"],
     ]);
   });
+});
+
+test("a value that doesn't fit its column is named in the log only", async () => {
+  const people = pg.pgTable("people", {
+    id: pg.integer().primaryKey(),
+    // the table has a `bigint`
+    taxNumber: pg.integer(),
+  });
+
+  const db = await makeDBForTest(
+    `create table people (id integer primary key, "taxNumber" bigint);
+     insert into people values (1, 12345678901);`,
+    defineRelations({ people }, () => ({})),
+  );
+
+  const r: any = await rumble({ db, onError: () => {} });
+  r.abilities.people.allow("read").when({ columns: ["id"] });
+  r.implementObject({ table: "people" });
+  r.implementQuery({ table: "people" });
+  r.queryField("count", {
+    type: "Int",
+    resolve: async ({ guarded }: any) =>
+      (await guarded.people.findMany()).length,
+  });
+
+  const { errors } = await r.execute({ query: "{ count }" }, {});
+  expect(errors).toMatchObject([{ message: "Unexpected error." }]);
 });

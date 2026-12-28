@@ -35,7 +35,7 @@ pub(crate) fn grant(schema: Schema<'_>, table: &str, value: &JsValue, fields: &J
         return Ok(Grant { filter: Some(filter.expr), ..Default::default() });
     }
 
-    if !value.is_object() || Array::is_array(value) {
+    if !value.is_object() || Array::is_array(value) || !js::is_plain(value) {
         return Err(rule_error(format!(
             "an ability of \"{table}\" needs a filter or `{{ where, columns, limit }}`, got {}",
             json_text(value)

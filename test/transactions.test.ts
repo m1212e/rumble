@@ -5,7 +5,45 @@ import { alias } from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
+import { insideResolver } from "./insideResolver";
 import { nanoid } from "./nanoid";
+
+// A lost connection emits `error`, and Node ends the process when nobody listens.
+test("somebody listens for errors of the connection a guarded write holds", async () => {
+  const jobs = pg.pgTable("jobs", {
+    id: pg.integer().primaryKey(),
+    note: pg.text(),
+  });
+
+  const db = await makeDBForTest(
+    "create table jobs (id int primary key, note text); insert into jobs values (1, 'a');",
+    defineRelations({ jobs }, () => ({})),
+  );
+
+  let connection: any;
+  (db.$client as any).on("acquire", (client: any) => {
+    connection = client;
+  });
+
+  const listeners = () => connection.listenerCount("error");
+  let during: number | undefined;
+  const r: any = await rumble({ db });
+  r.abilities.jobs.allow(["read", "update"]);
+  r.abilities.jobs.filter("update").by(({ entities }: any) => {
+    during = listeners();
+    return entities;
+  });
+
+  r.implementObject({ table: "jobs" });
+  r.implementQuery({ table: "jobs" });
+  await insideResolver(r)((guarded) =>
+    guarded.jobs.updateOne({ where: { id: 1 }, set: { note: "b" } }),
+  );
+
+  expect(during).toBe(1);
+  // the pool's own
+  expect(listeners()).toBe(1);
+});
 
 test("ability SQL keeps lists one value and takes an alias", async () => {
   const items = pg.pgTable("items", {
@@ -166,7 +204,7 @@ describe("drizzle in custom resolvers", async () => {
     const ok = await run(false);
     expect(ok.errors).toBeUndefined();
     expect(await state()).toEqual({ title: "inside", name: "Tx" });
-    expect(published.join("\n")).toContain("posts_table;update");
+    expect(published.join("\n")).toContain("posts;update");
   });
 
   test("abilities still hold inside a transaction", async () => {

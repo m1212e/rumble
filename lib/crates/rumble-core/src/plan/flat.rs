@@ -117,7 +117,7 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(S
     sql.push_str(&super::level::page(*limit, *offset));
 
     if select.lock {
-        sql.push_str(&format!(" FOR UPDATE OF {}", scope.alias));
+        sql.push_str(&format!(" FOR NO KEY UPDATE OF {}", scope.alias));
     }
 
     Ok((sql, c.params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))

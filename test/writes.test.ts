@@ -5,35 +5,26 @@ import { rumble } from "../lib/ts";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import { nanoid } from "./nanoid";
 
-// A pool driver opens a transaction per write (`begin`); a driver without
-// `begin` can't hold a connection, so a refused insert is deleted again and
-// a refused update restored. Both must leave the same state behind.
-describe.each([
-  ["a pool (transactions)", false],
-  ["a driver without begin (undo)", true],
-] as const)("writes through abilities, on %s", async (_name, noBegin) => {
+describe("writes through abilities", () => {
   const setup = async () => {
     const { db, data } = await makeSeededDBInstanceForTest();
     const me = data.users[0]!;
     const pool = db.$client as any;
     const begins: number[] = [];
-    // the drizzle instance with another client under it: one that can't take
-    // a connection of its own, or the pool, counting the connections taken
-    const client = noBegin
-      ? { query: (q: unknown) => pool.query(q) }
-      : new Proxy(pool, {
-          get: (target, key) =>
-            key === "connect"
-              ? (...args: unknown[]) => {
-                  // pool.query connects with a callback; a transaction without
-                  if (args.length === 0) {
-                    begins.push(Date.now());
-                  }
+    // the pool, counting the connections taken
+    const client = new Proxy(pool, {
+      get: (target, key) =>
+        key === "connect"
+          ? (...args: unknown[]) => {
+              // pool.query connects with a callback; a transaction without
+              if (args.length === 0) {
+                begins.push(Date.now());
+              }
 
-                  return target.connect(...args);
-                }
-              : Reflect.get(target, key),
-        });
+              return target.connect(...args);
+            }
+          : Reflect.get(target, key),
+    });
 
     const driverDb = new Proxy(db, {
       get: (target, key) =>
@@ -249,11 +240,11 @@ describe.each([
     expect(await db.select().from(posts).orderBy(posts.id)).toEqual(before);
   });
 
-  test("a refused write opens a transaction only where the driver can", async () => {
+  test("a refused write opens one transaction", async () => {
     const { run, data, begins } = await setup();
     const other = data.users[1]!;
     await run(`mutation { createPost(owner: "${other.id}") }`);
-    expect(begins.length).toBe(noBegin ? 0 : 1);
+    expect(begins.length).toBe(1);
   });
 
   test("a refused update leaves the row exactly as it was", async () => {
@@ -262,7 +253,7 @@ describe.each([
     const { eq } = await import("drizzle-orm");
     const post = data.posts.find((p) => p.ownerId === me.id)!;
     const other = data.users.find((u) => u.id !== me.id)!;
-    // title and owner in one write: the title would stay without the undo
+    // title and owner in one write: the title would stay without the rollback
     const res = await run(
       `mutation { updatePost(id: "${post.id}", title: "stolen", owner: "${other.id}") }`,
     );

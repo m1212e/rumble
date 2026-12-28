@@ -6,12 +6,7 @@ import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
-import {
-  callers,
-  listener,
-  outcomeOf,
-  withoutTransactions,
-} from "./guardedWrites";
+import { callers, listener, outcomeOf } from "./guardedWrites";
 import { type Random, random, SEED } from "./random";
 
 const projects = pg.pgTable("projects", {
@@ -544,13 +539,10 @@ const throwsUnseen = ({ rows, changed }: Effect, { call }: Write) =>
 
 // the database
 
-async function setup(transactions = true) {
+async function setup() {
   const db = await makeDBForTest(DDL, relations);
   const { pubsub, announced } = listener();
-  const r: any = await rumble({
-    db: transactions ? db : withoutTransactions(db),
-    pubsub,
-  });
+  const r: any = await rumble({ db, pubsub });
 
   for (const table of Object.keys(TABLES) as Table[]) {
     for (const action of ["read", ...WRITES] as const) {
@@ -707,12 +699,9 @@ function tallied() {
 const describeWrite = (me: string, write: Write) =>
   JSON.stringify({ me, ...write });
 
-describe.each([
-  ["in transactions", true],
-  ["undone by hand, on a driver without transactions", false],
-] as const)("guarded writes %s", (_name, transactions) => {
+describe("guarded writes", () => {
   test("do what the caller's rules say, or nothing", async () => {
-    const { as, db, reset, announced } = await setup(transactions);
+    const { as, db, reset, announced } = await setup();
     const r = random();
     const tally = tallied();
 

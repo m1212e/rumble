@@ -484,7 +484,7 @@ impl Session {
 
         let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.shared.meta.clone() };
         let asked = futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone())));
-        let answers = self.letting_others_in(tracing::Instrument::instrument(asked, span.clone())).await;
+        let answers = tracing::Instrument::instrument(asked, span.clone()).await;
 
         let mut keep = vec![true; rows.len()];
         for answer in answers {

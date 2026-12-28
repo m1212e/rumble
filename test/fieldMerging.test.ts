@@ -56,13 +56,30 @@ describe("queries get what graphql-js answers", async () => {
     expect(data.users).toHaveLength(10);
   });
 
-  // Each selection of the relation is read with its own columns only, and the
-  // last one replaces those before it. The scores are null.
   test("a relation selected in two fragments has the columns of both", async () => {
     await expectSame(`
       { users(orderBy: { rank: asc }) { ...Scores ...Published } }
       fragment Scores on User { posts(orderBy: { rank: asc }) { score } }
       fragment Published on User { posts(orderBy: { rank: asc }) { published } }`);
+  });
+
+  // the two lists of users become one
+  test("fields below equal fields have to ask for the same", async () => {
+    const both = async (one: string, other: string) => {
+      const list = "users(limit: 1)";
+      const answer = await run(`{ ${list} { ${one} } ${list} { ${other} } }`);
+      return answer.errors?.map((error: Row) => error.message.split(".")[0]);
+    };
+
+    expect(
+      await both("posts(limit: 1) { id }", "posts(limit: 2) { id }"),
+    ).toEqual([
+      'Fields "posts" conflict because they have differing arguments',
+    ]);
+
+    expect(await both("x: id", "x: name")).toEqual([
+      'Fields "x" conflict because "id" and "name" are different fields',
+    ]);
   });
 
   const NAMES = `query ($names: Boolean = true) {
@@ -74,12 +91,10 @@ describe("queries get what graphql-js answers", async () => {
     await expectSame(NAMES, { names: false });
   });
 
-  // Directives take a variable that was left out for false and skip the names.
   test("a directive takes the default of a variable that was left out", async () => {
     await expectSame(NAMES);
   });
 
-  // The rows are null today, although the type of the list has no null rows.
   test("a row without a field left is an empty object", async () => {
     await expectSame(
       `query ($names: Boolean!) {

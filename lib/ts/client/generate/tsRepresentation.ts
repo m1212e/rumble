@@ -23,7 +23,7 @@ const SCALARS: Record<string, string> = {
   Boolean: "boolean",
   Int: "number",
   Float: "number",
-  BigInt: "number",
+  BigInt: "number | bigint",
   Date: "Date",
   DateTime: "Date",
   JSON: "any",

@@ -180,9 +180,11 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   the rest. With several filters, a row has to pass all of them.
 - **Guarded writes** lock the rows they change: of two callers who want the same
   row, the second one waits and then finds it as the first one left it. In a
-  transaction, your own statements and reads wait while a guarded write runs, so
-  they never see, or go with, what a refused write takes back. Transactions leave
-  one connection of the pool free for rules and filters that ask the database.
+  transaction, await a guarded write before you start another statement or read:
+  one that runs beside it sees what a refused write takes back, or is taken back
+  with it. Guarded writes need transactions, so pass a `Pool`; over a single
+  `Client` they are refused. Transactions leave one connection of the pool free for
+  rules and filters that ask the database.
   That can't work in a pool of one, so give it two connections or more.
 - **Mistakes grant nothing:** a rule without `where` grants every row. One
   whose `where` is `undefined`, `null` or a promise, or that has keys or columns
@@ -638,8 +640,9 @@ row fails. Offer a mutation to AI agents with `.mcp()`.
 
 The features `axum` and `tower` serve rumble over HTTP, and `postgres` and
 `redis` add `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share
-the TS package's message format, so Rust and TS servers can mix. Messages name
-tables, so the two may call their models differently.
+the TS package's message format. Messages name models, so Rust and TS servers can
+share a broker only if both call a model the same (`post` here and `posts` there
+don't match).
 
 ## Developing
 

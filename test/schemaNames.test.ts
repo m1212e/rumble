@@ -48,6 +48,11 @@ async function refusal(
 
 const users = pg.pgTable("users", { id: id(), name: pg.text() });
 
+test("a table takes the name `Address`, which a type of rumble has otherwise", async () => {
+  const addresses = pg.pgTable("addresses", { id: id(), street: pg.text() });
+  expect(await refusal({ addresses, users })).toBeUndefined();
+});
+
 describe("two types of one name", () => {
   test.each([
     ["queries", "`Query`"],

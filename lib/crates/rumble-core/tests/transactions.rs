@@ -292,16 +292,14 @@ async fn joined_transactions_are_ended_by_the_host() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn writes_without_transactions_are_announced_at_once() {
+async fn writes_without_transactions_are_refused() {
     let url = database("tx_pool");
     let (rumble, announced) = engine(&url, false).await;
     let s = session(&rumble);
-    s.insert(Post::id(), &[post("n1", "u1")], "create").await.unwrap();
-
-    let set = json!({ "title": "changed" }).as_object().unwrap().clone();
-    s.update(Post::id(), Post::fields().id().eq("p1").into(), &set, "update").await.unwrap();
-    assert_eq!(ids_in_db(&url), ["n1", "p1", "p2", "p3"]);
-    assert_eq!(announced.lock().unwrap().as_slice(), [r#"post;insert;["n1"]"#, r#"post;update;["p1"]"#]);
+    let err = s.insert(Post::id(), &[post("n1", "u1")], "create").await.unwrap_err();
+    assert_eq!(err.message(), "guarded writes need transactions, which this driver can't open");
+    assert_eq!(ids_in_db(&url), ["p1", "p2", "p3"]);
+    assert!(announced.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -94,7 +94,7 @@ impl<'a> QuerySubscription<'a> {
         let span = telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = self.event_index);
         self.event_index += 1;
 
-        self.session.as_of.store(self.session.shared.pubsub.known(), Ordering::SeqCst);
+        self.session.as_of.store(self.session.shared.pubsub.next_run(), Ordering::SeqCst);
 
         let ran = (self.run)(self.session.clone(), self.field).instrument(span.clone()).await;
         // what is read from here on, custom fields read

@@ -1,7 +1,5 @@
 //! Postgres' text format, in which node-postgres hands over every value.
 
-use std::borrow::Cow;
-
 use toasty_core::stmt::{Type, Value};
 
 /// The number Postgres gives a column's type; 0 when the client told none.
@@ -176,22 +174,6 @@ pub(crate) fn postgres_time(iso: &str, zone: bool) -> String {
     }
 }
 
-/// Postgres' `10000-01-01` and `0044-03-15 BC` in ISO 8601, which gives years
-/// outside 1 to 9999 a sign and six digits, with year 0 before year 1.
-pub(crate) fn iso_day(text: &str) -> Cow<'_, str> {
-    let (date, bc) = match text.strip_suffix(" BC") {
-        Some(date) => (date, true),
-        None => (text, false),
-    };
-
-    let Some((year, day)) = date.split_once('-') else { return text.into() };
-    match year.parse::<i64>() {
-        Ok(year) if bc => format!("{:+07}-{day}", 1 - year).into(),
-        Ok(year) if year > 9999 => format!("{year:+07}-{day}").into(),
-        _ => text.into(),
-    }
-}
-
 /// The seconds of `hh`, `hh:mm` or `hh:mm:ss`.
 fn seconds(clock: &str) -> Option<i64> {
     let parts = clock.split(':').filter(|p| !p.is_empty()).zip([3600, 60, 1]);
@@ -286,21 +268,6 @@ mod tests {
 
         assert_eq!(plain("infinity".into(), TIMESTAMPTZ), "infinity");
         assert_eq!(plain("-infinity".into(), TIMESTAMP), "-infinity");
-    }
-
-    #[test]
-    fn days_become_iso() {
-        for (postgres, iso) in [
-            ("2024-03-01", "2024-03-01"),
-            ("9999-12-31", "9999-12-31"),
-            ("10000-01-01", "+010000-01-01"),
-            ("0001-12-31 BC", "+000000-12-31"),
-            ("0044-03-15 BC", "-000043-03-15"),
-            ("infinity", "infinity"),
-            ("-infinity", "-infinity"),
-        ] {
-            assert_eq!(iso_day(postgres), iso, "{postgres}");
-        }
     }
 
     #[test]

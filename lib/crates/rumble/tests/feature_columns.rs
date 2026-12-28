@@ -103,6 +103,15 @@ async fn ask(r: &Rumble, document: &str) -> Json {
     data(r, Arc::new(()), document).await
 }
 
+/// Unlike the digits of a second, the zeros of an address count.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_keeps_its_zeros() {
+    let (database, r) = connect("mapped").await;
+    database.sql("update visits set address = '::ffff:192.100.20.30'");
+    let found = ask(&r, "{ visits { address } }").await;
+    assert_eq!(found["visits"][0]["address"], "::ffff:192.100.20.30");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn values_are_served_as_clients_know_them() {
     let (_database, r) = connect("served").await;

@@ -13,7 +13,6 @@
 
 mod change;
 pub(crate) mod exchange;
-mod tables;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +21,6 @@ use tokio::sync::broadcast;
 
 pub(crate) use change::merge;
 pub use change::{Change, ChangeKind, key_text, pack, unpack};
-pub(crate) use tables::Tables;
 
 use crate::Error;
 
@@ -31,16 +29,15 @@ pub type Forward = Arc<dyn Fn(&str) + Send + Sync>;
 pub(crate) struct PubSub {
     local: broadcast::Sender<Arc<Change>>,
     forward: Option<Forward>,
-    tables: Arc<Tables>,
 
     /// How many changes were announced.
     known: AtomicU64,
 }
 
 impl PubSub {
-    pub fn new(forward: Option<Forward>, tables: Arc<Tables>) -> Self {
+    pub fn new(forward: Option<Forward>) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { local, forward, tables, known: AtomicU64::new(0) }
+        Self { local, forward, known: AtomicU64::new(0) }
     }
 
     /// A change made by this instance: delivered here and forwarded.
@@ -59,10 +56,10 @@ impl PubSub {
         let _ = self.local.send(Arc::new(change));
     }
 
-    /// Grows with every change announced here. What is read after this
+    /// Grows with every change announced here and every run. What is read after this
     /// contains the changes counted, as they are announced once written.
-    pub fn known(&self) -> u64 {
-        self.known.load(Ordering::SeqCst)
+    pub fn next_run(&self) -> u64 {
+        self.known.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Whether anyone would hear of a change, here or on another instance.
@@ -87,11 +84,7 @@ impl PubSub {
         )
         .entered();
 
-        for change in changes {
-            for model in self.tables.models(&change.model) {
-                self.notify(Change { model: model.clone(), rows: change.rows.clone() });
-            }
-        }
+        changes.into_iter().for_each(|change| self.notify(change));
     }
 }
 

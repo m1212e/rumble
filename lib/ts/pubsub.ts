@@ -28,6 +28,13 @@ type PgClient = {
 type PgPool = {
   query(text: string, values?: unknown[]): Promise<unknown>;
   connect(): Promise<PgClient>;
+  Client?: new (
+    options: unknown,
+  ) => PgClient & {
+    connect(): Promise<unknown>;
+    end(): Promise<unknown>;
+  };
+  options?: unknown;
 };
 
 /**
@@ -58,7 +65,7 @@ export function postgresPubSub(
       await pool.query("select pg_notify($1, $2)", [channel, message]);
     },
     async subscribe(onMessage, onLost) {
-      const client = await pool.connect();
+      const client = await listener(pool);
       const onNotification = (n: PgNotification) => {
         if (n.channel === channel && n.payload) {
           onMessage(n.payload);
@@ -103,6 +110,20 @@ export function postgresPubSub(
       };
     },
   };
+}
+
+/**
+ * A connection of its own to listen on, as writes count on all of the pool's.
+ */
+async function listener(pool: PgPool): Promise<PgClient> {
+  if (!pool.Client) {
+    return pool.connect();
+  }
+
+  const client = new pool.Client(pool.options);
+  await client.connect();
+  client.release = () => void client.end();
+  return client;
 }
 
 type OnRedisMessage = (channel: string, message: string) => void;

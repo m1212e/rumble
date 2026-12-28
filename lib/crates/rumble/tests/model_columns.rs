@@ -344,6 +344,19 @@ async fn a_deferred_column_is_read_on_both_ways() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_row_with_a_deferred_column_reaches_resolvers() {
+    let (database, r) = connect("deferred_guarded").await;
+    database.sql("insert into articles values (1, 'the summary', null)");
+    r.query_field("unloaded").returns("JSON").resolve(|r: Resolve<(), Raw>| async move {
+        let articles = r.guarded.find_many(Article::all()).await?;
+        Ok(Raw(json!(articles.iter().map(|article| article.summary.is_unloaded()).collect::<Vec<_>>())))
+    });
+
+    // as Toasty's own queries leave it
+    assert_eq!(data(&r, ctx(), "{ unloaded }").await["unloaded"], json!([true]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unsigned_column_has_a_type_that_holds_its_values() {
     let (_database, r) = connect("unsigned").await;
     let sdl = r.sdl();

@@ -55,6 +55,17 @@ describe("a document nested far too deep", () => {
   }, 20_000);
 });
 
+describe("the next request works after a document", () => {
+  test.each([
+    ["with a text that never ends", "text", "a block string is not closed"],
+    ["with a variable of no known type", "type", 'Unknown type "Unknown"'],
+  ])("%s", async (_, kind, message) => {
+    const { answer, next } = await isolated("hostileDocument", [kind]);
+    expect(answer.errors).toMatchObject([{ message }]);
+    expect(next).toEqual({ data: { __typename: "Query" } });
+  });
+});
+
 // Every level would double the time the checks take, so less than 2 KB could
 // keep the process busy for minutes.
 test("fragments that double on every level are refused at once", async () => {
@@ -211,6 +222,35 @@ describe("a number in the query string", () => {
       received: [],
     });
   });
+});
+
+// Such a mutation would otherwise delete by a filter of the caller's own.
+test("an argument has its type when it names a variable that isn't sent", async () => {
+  const db = await makeDBForTest(
+    `create table visit (id text primary key, at timestamptz not null);
+     insert into visit values ('a', now()), ('b', now())`,
+    relations,
+  );
+
+  const r: any = await rumble({ db });
+  r.abilities.visit.allow(["read", "delete"]);
+  r.implementObject({ table: "visit" });
+  r.implementQuery({ table: "visit" });
+  r.mutationField("deleteVisit", {
+    type: "Int",
+    args: { id: "ID" },
+    resolve: async ({ args, guarded }: any) =>
+      (await guarded.visit.delete({ where: { id: args.id } })).length,
+  });
+
+  const { data, errors } = await r.execute(
+    { query: 'mutation ($x: String = "x") { deleteVisit(id: { ne: $x }) }' },
+    {},
+  );
+
+  expect(data).toBeNull();
+  expect(errors).toHaveLength(1);
+  expect(await db.$count(visit)).toBe(2);
 });
 
 test("a filter that is no object is refused instead of left out", async () => {

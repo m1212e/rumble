@@ -56,13 +56,13 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
         };
 
         if row.is_hidden(c.index) {
-            return if c.nullable { FieldFuture::Value(None) } else { failed(unreadable(&denied)) };
+            return if c.nullable { FieldFuture::Value(None) } else { failed(unreadable(Error::forbidden(&*denied))) };
         }
 
         // no value rather than a null one, which lists refuse
         let value = c.unwrap(&row.values[c.index]);
         if has_null_item(value) {
-            return failed(gql_err(Error::new(format!("an item of `{}` is null", c.name))));
+            return failed(unreadable(Error::new(format!("an item of `{}` is null", c.name))));
         }
 
         FieldFuture::Value(match c.kind {
@@ -80,7 +80,7 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
             },
             kind => match to_gql_as(value, kind) {
                 Ok(value) => Some(FieldValue::value(value)),
-                Err(e) => return failed(gql_err(e)),
+                Err(e) => return failed(unreadable(e)),
             },
         })
     })
@@ -110,7 +110,7 @@ fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, type_nam
 
             Ok(match related {
                 Related::Many(rows) => Some(rows_value(rows)),
-                Related::One(None) if !rel.nullable => return Err(unreadable(&denied)),
+                Related::One(None) if !rel.nullable => return Err(unreadable(Error::forbidden(&*denied))),
                 Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
             })
         })
@@ -143,9 +143,10 @@ fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
     }
 }
 
-/// The error of a field the caller may not read and that can't be null.
-pub(super) fn unreadable(message: &str) -> async_graphql::Error {
-    gql_err(Error::forbidden(message)).extend_with(|_, ext| ext.set(UNREADABLE, true))
+/// The error of a field that can't show its value. REST and MCP leave the field
+/// out and answer the rest.
+pub(super) fn unreadable(e: Error) -> async_graphql::Error {
+    gql_err(e).extend_with(|_, ext| ext.set(UNREADABLE, true))
 }
 
 fn failed<'a>(e: async_graphql::Error) -> FieldFuture<'a> {

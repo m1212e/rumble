@@ -9,15 +9,13 @@
 
 use std::collections::HashMap;
 
-use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextValidation};
+use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute};
 use async_graphql::indexmap::IndexMap;
 use async_graphql::parser::types::{
     Directive, DocumentOperations, ExecutableDocument, Field, OperationDefinition, Selection, SelectionSet,
 };
 use async_graphql::registry::{MetaInputValue, MetaType, Registry};
-use async_graphql::{
-    CacheControl, Name, Pos, Positioned, Request, Response, ServerError, ValidationResult, Value, Variables,
-};
+use async_graphql::{Name, Pos, Positioned, Request, Response, ServerError, Value, Variables};
 use async_graphql_value::Value as Written;
 
 use crate::Limits;
@@ -45,9 +43,6 @@ pub(crate) struct Prepared {
     operation_name: Option<String>,
     variables: Variables,
 
-    /// async-graphql checked the document this one was made from.
-    checked: bool,
-
     /// Some selections had no field left.
     has_stand_ins: bool,
 }
@@ -58,7 +53,7 @@ impl Prepared {
         request.operation_name = self.operation_name.clone();
         request.set_parsed_query(self.document.clone());
 
-        if self.checked { request.data(Checked) } else { request }
+        request
     }
 
     /// Takes out of a response what stood in for selections without fields.
@@ -84,10 +79,7 @@ pub(crate) fn read(request: &mut Request, max_bytes: Option<usize>) -> Result<&E
         return Err(refusal(format!("the document is longer than {max} bytes")));
     }
 
-    let gaps = scan(&request.query)?;
-    if !gaps.is_empty() {
-        close_gaps(&mut request.query, &gaps);
-    }
+    check_nesting(&request.query)?;
 
     request.parsed_query()
 }
@@ -96,35 +88,15 @@ fn refusal(message: impl Into<String>) -> ServerError {
     ServerError::new(message, None)
 }
 
-/// White space between a type and its `!`, which async-graphql can't parse:
-/// where the type ends, and where the `!` is.
-type Gap = (usize, usize);
-
 /// Goes through the tokens of a document without using the stack.
-fn scan(text: &str) -> Result<Vec<Gap>> {
+fn check_nesting(text: &str) -> Result<()> {
     let bytes = text.as_bytes();
-    let mut gaps = Vec::new();
     let mut depth = 0usize;
-    let mut token_end = 0;
     let mut at = 0;
     while at < bytes.len() {
-        let end = match bytes[at] {
-            b'#' => {
-                at = line_end(bytes, at);
-                continue;
-            }
-            b' ' | b',' | b'\t' | b'\n' | b'\r' => {
-                at += 1;
-                continue;
-            }
-            b'"' => string_end(bytes, at),
-            _ => at + 1,
-        };
-
         match bytes[at] {
             b'{' | b'[' | b'(' => depth += 1,
             b'}' | b']' | b')' => depth = depth.saturating_sub(1),
-            b'!' if token_end < at => gaps.push((token_end, at)),
             _ => {}
         }
 
@@ -132,11 +104,14 @@ fn scan(text: &str) -> Result<Vec<Gap>> {
             return Err(refusal(format!("the document is nested deeper than {MAX_NESTING} levels")));
         }
 
-        at = end;
-        token_end = end;
+        at = match bytes[at] {
+            b'#' => line_end(bytes, at),
+            b'"' => string_end(bytes, at).ok_or_else(|| refusal("a block string is not closed"))?,
+            _ => at + 1,
+        };
     }
 
-    Ok(gaps)
+    Ok(())
 }
 
 fn line_end(bytes: &[u8], from: usize) -> usize {
@@ -144,35 +119,38 @@ fn line_end(bytes: &[u8], from: usize) -> usize {
 }
 
 /// The end of the string that starts at `from`. One that is not closed ends
-/// with its line, and the parser refuses it.
-fn string_end(bytes: &[u8], from: usize) -> usize {
+/// with its line, and the parser refuses it. `None` for a block that is not
+/// closed: the parser takes its quotes for empty strings and goes on.
+fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
     let block = bytes[from..].starts_with(b"\"\"\"");
     let mut at = from + if block { 3 } else { 1 };
     while at < bytes.len() {
         match bytes[at] {
             b'\\' if !block => at += 2,
             b'\\' if bytes[at..].starts_with(b"\\\"\"\"") => at += 4,
-            b'"' if !block => return at + 1,
-            b'"' if bytes[at..].starts_with(b"\"\"\"") => return at + 3,
-            b'\n' | b'\r' if !block => return at,
+            b'"' if !block => return Some(at + 1),
+            b'"' if bytes[at..].starts_with(b"\"\"\"") => return Some(at + 3),
+            b'\n' | b'\r' if !block => return Some(at),
             _ => at += 1,
         }
     }
 
-    bytes.len()
+    (!block).then_some(bytes.len())
 }
 
-/// Puts each `!` right behind its type. The length stays, and so do the
-/// positions of everything else.
-fn close_gaps(text: &mut String, gaps: &[Gap]) {
-    let mut bytes = std::mem::take(text).into_bytes();
-    for (type_end, mark) in gaps {
-        // a gap is white space and comments, which may hold longer characters
-        bytes[*type_end..=*mark].iter_mut().filter(|b| !matches!(b, b'\n' | b'\r')).for_each(|b| *b = b' ');
-        bytes[*type_end] = b'!';
+/// Refuses variables of types the schema does not have: async-graphql panics
+/// on lists of them.
+pub(crate) fn check_variable_types(document: &ExecutableDocument, registry: &Registry) -> Result<()> {
+    let variables = document.operations.iter().flat_map(|(_, operation)| &operation.node.variable_definitions);
+    for variable in variables {
+        let ty = variable.node.var_type.node.to_string();
+        let name = ty.trim_matches(['[', ']', '!']);
+        if !registry.types.contains_key(name) {
+            return Err(ServerError::new(format!("Unknown type \"{name}\""), Some(variable.pos)));
+        }
     }
 
-    *text = String::from_utf8(bytes).expect("whole characters were replaced");
+    Ok(())
 }
 
 /// Refuses a document that asks for too much. `limits` are those for clients;
@@ -363,7 +341,6 @@ fn rewrite_operation(
             document: document.clone(),
             operation_name: request.operation_name.clone(),
             variables: request.variables.clone(),
-            checked: false,
             has_stand_ins,
         }
     } else {
@@ -382,7 +359,6 @@ fn rewrite_operation(
             },
             operation_name: None,
             variables: Variables::default(),
-            checked: true,
             has_stand_ins,
         }
     };
@@ -575,18 +551,6 @@ impl<'d> Rewriter<'d> {
             arguments.push((name.clone(), Positioned::new(value.into_value(), written.pos)));
         }
 
-        let has = |name: &str| arguments.iter().any(|(sent, _)| sent.node.as_str() == name);
-        let missing = expected.into_iter().flat_map(IndexMap::values).find(|arg| is_required(arg) && !has(&arg.name));
-        // without variables, the checks find that
-        if let Some(missing) = missing.filter(|_| !self.variables.is_empty()) {
-            let message = format!(
-                "Field \"{}\" argument \"{}\" of type \"{}\" is required but not provided",
-                field.node.name.node, missing.name, missing.ty
-            );
-
-            return Err(ServerError::new(message, Some(field.pos)));
-        }
-
         Ok(arguments)
     }
 
@@ -612,45 +576,20 @@ impl<'d> Rewriter<'d> {
         })
     }
 
-    /// Checks what variables can break, as they come without a value or with
-    /// null, and that an `Int` has 32 bits. async-graphql checked the rest.
+    /// Checks that an `Int` has 32 bits, which async-graphql doesn't.
     fn check(&self, ty: &str, value: &Value) -> Result<(), String> {
-        if let Some(ty) = ty.strip_suffix('!') {
-            return match value {
-                Value::Null => Err(format!("expected type \"{ty}!\", got null")),
-                value => self.check(ty, value),
-            };
-        }
-
-        if let Some(item) = ty.strip_prefix('[').and_then(|ty| ty.strip_suffix(']')) {
-            return match value {
-                Value::List(items) => items.iter().try_for_each(|value| self.check(item, value)),
-                Value::Null => Ok(()),
-                // GraphQL takes a single value for a list of one
-                value => self.check(item, value),
-            };
-        }
-
-        match (value, self.registry.types.get(ty)) {
-            (Value::Number(n), _) if ty == "Int" && n.as_i64().is_none_or(|n| i32::try_from(n).is_err()) => {
+        match (value, self.registry.types.get(named(ty))) {
+            (Value::List(items), _) => items.iter().try_for_each(|value| self.check(ty, value)),
+            (Value::Number(n), _) if named(ty) == "Int" && n.as_i64().is_none_or(|n| i32::try_from(n).is_err()) => {
                 Err(format!("expected type \"Int\", got {n}"))
             }
-            (Value::Object(sent), Some(MetaType::InputObject { input_fields, .. })) => {
-                input_fields.values().try_for_each(|field| match sent.get(field.name.as_str()) {
-                    Some(value) => {
-                        self.check(&field.ty, value).map_err(|problem| format!("`{}`: {problem}", field.name))
-                    }
-                    None if is_required(field) => Err(format!("`{}` of \"{ty}\" is missing", field.name)),
-                    None => Ok(()),
-                })
-            }
+            (Value::Object(sent), Some(MetaType::InputObject { input_fields, .. })) => sent
+                .iter()
+                .filter_map(|(name, value)| Some((input_fields.get(name.as_str())?, value)))
+                .try_for_each(|(field, value)| self.check(&field.ty, value)),
             _ => Ok(()),
         }
     }
-}
-
-fn is_required(value: &MetaInputValue) -> bool {
-    value.ty.ends_with('!') && value.default_value.is_none()
 }
 
 /// `T` of `[T!]!`.
@@ -724,9 +663,6 @@ fn remove_stand_ins(data: &mut Value) {
     }
 }
 
-/// Data of a request whose document async-graphql already checked.
-struct Checked;
-
 /// Data of a request that is only to be checked.
 pub(crate) struct ValidateOnly;
 
@@ -748,18 +684,6 @@ impl ExtensionFactory for Phases {
 
 #[async_trait::async_trait]
 impl Extension for Phases {
-    async fn validation(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        next: NextValidation<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        if ctx.data_opt::<Checked>().is_none() {
-            return next.run(ctx).await;
-        }
-
-        Ok(ValidationResult { cache_control: CacheControl::default(), complexity: 0, depth: 0 })
-    }
-
     async fn execute(
         &self,
         ctx: &ExtensionContext<'_>,
@@ -781,23 +705,12 @@ mod tests {
     #[test]
     fn counts_brackets_outside_of_texts() {
         let deep = "[".repeat(MAX_NESTING + 1);
-        assert!(scan(&format!("{{ a(b: {deep}")).is_err());
-        assert!(scan(&format!("{{ a(b: \"{deep}\") }}")).is_ok());
-        assert!(scan(&format!("{{ a(b: \"\\\"{deep}\") }}")).is_ok());
-        assert!(scan(&format!("{{ a(b: \"\"\"\n\" \\\"\"\" {deep}\n\"\"\") }}")).is_ok());
-        assert!(scan(&format!("{{ a # {deep}\n b }}")).is_ok());
-        assert!(scan(&format!("{{ a(b: \"\") c(d: {deep}")).is_err());
-        assert!(scan(&"{ a(b: [1]) } ".repeat(200)).is_ok());
-    }
-
-    #[test]
-    fn moves_the_mark_of_a_type() {
-        let mut text = "query ($a: Int # zwölf\n !, $b: [Int!] !) { c }".to_owned();
-        let gaps = scan(&text).unwrap();
-        let length = text.len();
-        close_gaps(&mut text, &gaps);
-        assert_eq!(text.len(), length);
-        assert!(text.starts_with("query ($a: Int!") && text.contains("[Int!]! "), "{text}");
-        assert!(async_graphql::parser::parse_query(&text).is_ok());
+        assert!(check_nesting(&format!("{{ a(b: {deep}")).is_err());
+        assert!(check_nesting(&format!("{{ a(b: \"{deep}\") }}")).is_ok());
+        assert!(check_nesting(&format!("{{ a(b: \"\\\"{deep}\") }}")).is_ok());
+        assert!(check_nesting(&format!("{{ a(b: \"\"\"\n\" \\\"\"\" {deep}\n\"\"\") }}")).is_ok());
+        assert!(check_nesting(&format!("{{ a # {deep}\n b }}")).is_ok());
+        assert!(check_nesting(&format!("{{ a(b: \"\") c(d: {deep}")).is_err());
+        assert!(check_nesting(&"{ a(b: [1]) } ".repeat(200)).is_ok());
     }
 }

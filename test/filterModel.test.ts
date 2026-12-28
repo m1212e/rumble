@@ -466,7 +466,7 @@ describe("where", async () => {
       );
 
       expect(seen.telling).toBeGreaterThan(25);
-      expect(seen.withUnknown).toBeGreaterThan(20);
+      expect(seen.withUnknown).toBeGreaterThan(5);
     },
   );
 

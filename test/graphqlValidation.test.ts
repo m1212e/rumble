@@ -351,11 +351,6 @@ describe("a variable", () => {
     expect(api.received).toEqual([]);
   });
 
-  // White space means nothing between two tokens, but this is a syntax error.
-  test("may have a space in front of the `!` of its type", async () => {
-    expect(await add("Int !", 1)).toEqual({ data: { add: 0 } });
-  });
-
   // It counts as false instead, so the client misses a part of the data
   // without an error.
   test("that a directive needs can't be left out", async () => {

@@ -150,9 +150,9 @@ test("a cascade reaches the table in the right schema, not one of the same name"
 
     await new Promise((done) => setTimeout(done, 50));
     const text = announced.join("\n");
-    expect(text).toContain(`${shop}.authors`);
-    expect(text).toContain(`${shop}.books`);
-    expect(text).not.toContain(archive);
+    expect(text).toContain("authors;delete");
+    expect(text).toContain("books");
+    expect(text).not.toContain("oldBooks");
   } finally {
     await r.close();
     await pool.query(

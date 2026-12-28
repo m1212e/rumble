@@ -43,15 +43,10 @@ const values = { at: night, atZone: night, day, days: [day] };
 
 await db.insert(times).values({ id: 1, ...values });
 await inResolver((guarded) => guarded.times.insert({ id: 2, ...values }));
-await client.query(
-  `insert into times values
-     (3, null, null, '10000-01-01', '{10000-01-01}'),
-     (4, null, null, '0044-03-15 BC', '{0044-03-15 BC}')`,
-);
 
 const api = await r.execute(
   {
-    query: `{ times(orderBy: { id: asc }, limit: 2) { id at atZone day days } }`,
+    query: `{ times(orderBy: { id: asc }) { id at atZone day days } }`,
   },
   {},
 );

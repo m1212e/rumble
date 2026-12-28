@@ -1245,8 +1245,8 @@ async fn concurrent_writes_in_one_transaction_are_undone_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn refused_writes_are_undone_without_transactions() {
-    let (rumble, posts) = own_posts("no_tx_writes", false).await;
+async fn refused_writes_change_nothing() {
+    let (rumble, posts) = own_posts("refused_writes", true).await;
     let s = rumble.session(Arc::new(()));
     let (id, _) = filter_path::resolve(s.meta(), posts, &["id"]).unwrap();
     let refused = row(&[("id", "n2".into()), ("published", true.into()), ("ownerId", "u2".into())]);

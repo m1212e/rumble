@@ -33,6 +33,11 @@ pub(crate) fn load_row<M: Model>(meta: &Meta, row: &Row) -> Result<M, Error> {
         }
     }
 
+    // Toasty loads these on demand only, and takes no value for them here
+    for field in M::schema().fields().iter().filter(|field| field.deferred) {
+        values[field.id.index] = Value::Null;
+    }
+
     let record = Value::Record(ValueRecord::from_vec(values));
 
     <M as toasty::schema::Load>::load(record)

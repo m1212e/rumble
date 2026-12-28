@@ -143,95 +143,35 @@ test("a write that still runs when the callback throws is undone too", async () 
   });
 });
 
-test("the tools of a finished transaction refuse to write", async () => {
-  const { ada, db } = await setup();
-  let kept: any;
-  await ada(({ transaction }) =>
-    transaction(async ({ guarded }: any) => {
-      kept = guarded;
-      await update(guarded, 1, { balance: 11 });
-    }),
-  );
+test.each(["committed", "rolled back"])(
+  "the tools of a transaction that was %s refuse to write",
+  async (end) => {
+    const { ada, db } = await setup();
+    let kept: any;
+    await outcomeOf(
+      ada(({ transaction }) =>
+        transaction(async ({ guarded }: any) => {
+          kept = guarded;
+          await update(guarded, 1, { balance: 11 });
+          if (end === "rolled back") {
+            throw new Error("undo this one");
+          }
+        }),
+      ),
+    );
 
-  const outcome = await db.transaction(async (tx) => {
-    await tx.select().from(audit);
-    return outcomeOf(update(kept, 1, { balance: 12 }));
-  });
+    // most likely on the connection the finished one had
+    const outcome = await db.transaction(async (tx) => {
+      await tx.select().from(audit);
+      return outcomeOf(update(kept, 1, { balance: 12 }));
+    });
 
-  expect(outcome).toEqual({
-    code: undefined,
-    message: expect.stringContaining("the transaction is over"),
-  });
-});
-
-test("a refused write leaves the caller's own statement beside it alone", async () => {
-  const { ada, db } = await setup();
-  const results = await ada(({ transaction }) =>
-    transaction(({ guarded, tx }: any) =>
-      Promise.allSettled([
-        update(guarded, 3, { balance: 0 }),
-        tx.insert(audit).values({ id: 1, note: "tried" }),
-      ]),
-    ),
-  );
-
-  const statuses = (results as any[]).map((result) => result.status);
-  expect({ statuses, audit: await db.select().from(audit) }).toEqual({
-    statuses: ["rejected", "fulfilled"],
-    audit: [{ id: 1, note: "tried" }],
-  });
-});
-
-/**
- * Reads the first account again and again while `write` runs in the same
- * transaction. Returns how the write ended and what the reads saw.
- */
-async function readDuring(ada: any, write: (guarded: any) => Promise<unknown>) {
-  return ada(({ transaction }: any) =>
-    transaction(async ({ guarded }: any) => {
-      let running = true;
-      const written = outcomeOf(write(guarded)).finally(() => {
-        running = false;
-      });
-
-      const owners = new Set<string>();
-      while (running) {
-        const account = await guarded.accounts.findFirst({ where: { id: 1 } });
-        owners.add(account.owner);
-      }
-
-      return { written: await written, owners: [...owners] };
-    }),
-  );
-}
-
-test("reads go on while the database refuses a write in the same transaction", async () => {
-  const { ada } = await setup();
-  const row = { id: 1, owner: "ada", balance: 1, place: 9 };
-
-  expect(
-    await readDuring(ada, (guarded) => guarded.accounts.insert(row)),
-  ).toEqual({
-    written: {
+    expect(outcome).toEqual({
       code: undefined,
-      message: 'duplicate key value violates unique constraint "accounts_pkey"',
-    },
-    owners: ["ada"],
-  });
-});
-
-test("reads in the same transaction never see what a refused write takes back", async () => {
-  const { ada } = await setup();
-  const give = (guarded: any) => update(guarded, 1, { owner: "bob" });
-
-  expect(await readDuring(ada, give)).toEqual({
-    written: {
-      code: "FORBIDDEN",
-      message: "Not allowed to update this `accounts` like that",
-    },
-    owners: ["ada"],
-  });
-});
+      message: expect.stringContaining("the transaction is over"),
+    });
+  },
+);
 
 describe("a nested transaction", () => {
   test("undoes writes that still run when its callback throws", async () => {

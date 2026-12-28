@@ -32,8 +32,8 @@ export type Driver = {
     ): Promise<unknown[][] | number>;
 
     /**
-     * Checks out one connection for a transaction. Implement it when `query`
-     * runs on a pool. rumble calls `release` when done, with `failed` set if
+     * Checks out one connection for a transaction. Guarded writes and
+     * `transaction` need it. rumble calls `release` when done, with `failed` set if
      * the connection broke.
      */
     begin?(): Promise<Driver & { release(failed: boolean): void }>;
@@ -82,6 +82,12 @@ extern "C" {
     #[wasm_bindgen(method, structural, catch)]
     fn connect(this: &Pg) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, structural, catch)]
+    fn on(this: &Pg, event: &str, listener: &JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, structural, catch)]
+    fn off(this: &Pg, event: &str, listener: &JsValue) -> Result<JsValue, JsValue>;
+
     /// `destroy` closes the connection.
     #[wasm_bindgen(method, structural, catch)]
     fn release(this: &Pg, destroy: bool) -> Result<(), JsValue>;
@@ -117,6 +123,16 @@ fn pg_options() -> JsValue {
     }
 
     OPTIONS.with(Clone::clone)
+}
+
+/// Listens to a connection that breaks: Node ends the process when nobody
+/// does. The statement under way fails with the same error.
+fn ignore() -> JsValue {
+    thread_local! {
+        static IGNORE: JsValue = Closure::<dyn Fn()>::new(|| {}).into_js_value();
+    }
+
+    IGNORE.with(Clone::clone)
 }
 
 /// Logs every statement when the host sets `RUMBLE_LOG_SQL`.
@@ -190,7 +206,11 @@ impl Client {
     pub fn connection(&self, begun: JsValue) -> Self {
         match self {
             Self::Host(_) => Self::Host(begun.unchecked_into()),
-            Self::Pool(_) | Self::Connection(_) => Self::Connection(begun.unchecked_into()),
+            Self::Pool(_) | Self::Connection(_) => {
+                let connection: Pg = begun.unchecked_into();
+                let _ = connection.on("error", &ignore());
+                Self::Connection(connection)
+            }
         }
     }
 
@@ -198,7 +218,11 @@ impl Client {
     pub fn release(&self, failed: bool) {
         let _ = match self {
             Self::Host(driver) => driver.release(failed),
-            Self::Pool(pg) | Self::Connection(pg) => pg.release(failed),
+            Self::Pool(pg) | Self::Connection(pg) => {
+                let released = pg.release(failed);
+                let _ = pg.off("error", &ignore());
+                released
+            }
         };
     }
 

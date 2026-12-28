@@ -16,9 +16,7 @@ use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecRe
 use toasty_core::schema::Schema;
 use toasty_core::schema::db::{AppliedMigration, Migration};
 
-use tokio::sync::{
-    OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, oneshot,
-};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, oneshot};
 
 use crate::pubsub::Change;
 use crate::{Error, Session};
@@ -27,9 +25,6 @@ use crate::{Error, Session};
 pub(crate) struct TxState {
     /// Runs the session's statements.
     pub db: toasty::Db,
-
-    /// Runs the statements of a write, whose turn it is.
-    writing: toasty::Db,
 
     /// Changes to announce once the transaction commits.
     pub pending: Mutex<Vec<Change>>,
@@ -41,18 +36,9 @@ pub(crate) struct TxState {
     /// would take back a concurrent write's statements, too.
     writes: Arc<tokio::sync::Mutex<()>>,
 
-    /// Held by a write while it runs: everybody else's statements wait, so they
-    /// neither see nor share what a refused write takes back.
-    gate: Gate,
-
-    /// For the session of a write: its hold on the gate.
-    held: Mutex<Option<OwnedRwLockWriteGuard<()>>>,
-
     /// A refused write could not be taken back: the transaction must not commit.
     broken: AtomicBool,
 }
-
-type Gate = Arc<RwLock<()>>;
 
 /// The savepoint a write inside a transaction runs in.
 const WRITE_SAVEPOINT: &str = "rumble_write";
@@ -72,7 +58,7 @@ impl TxState {
     /// Fails when a statement of the transaction failed before. Postgres
     /// answers its `COMMIT` with a rollback then, and no error.
     async fn probe(&self) -> Result<(), Error> {
-        toasty::sql::statement("SELECT 1").exec(&mut self.writing.clone()).await?;
+        toasty::sql::statement("SELECT 1").exec(&mut self.db.clone()).await?;
         Ok(())
     }
 
@@ -102,13 +88,10 @@ impl TxState {
 }
 
 /// Where a write runs so that it happens entirely or not at all: a
-/// transaction of its own, a savepoint of the caller's transaction, or
-/// (drivers that can't hold a connection for a transaction) the pool,
-/// where a refused write is undone by the write itself.
-pub(crate) enum WriteScope<'s> {
+/// transaction of its own, or a savepoint of the caller's transaction.
+pub(crate) enum WriteScope {
     Own(Transaction),
     Savepoint(Box<Savepoint>),
-    Pool(&'s Session),
 }
 
 /// A write inside the caller's transaction. Dropped without an end (a request
@@ -131,7 +114,6 @@ impl Savepoint {
         // from here on the write counts, also if the caller stops waiting
         let _turn = self.turn.take();
         let own = self.session.tx.as_ref().expect("a transaction session");
-        let _held = own.held.lock().unwrap().take();
         let changes = std::mem::take(&mut *own.pending.lock().unwrap());
         self.parent.pending.lock().unwrap().extend(changes);
 
@@ -143,16 +125,9 @@ impl Savepoint {
     fn undo(&mut self) -> Option<oneshot::Receiver<Result<(), Error>>> {
         let turn = self.turn.take()?;
         let parent = self.parent.clone();
-        let held = self.session.tx.as_ref().and_then(|own| own.held.lock().unwrap().take());
         let (done, result) = oneshot::channel();
 
         self.session.shared.runtime.spawn(async move {
-            // a write that was cancelled while it asked a filter has let go
-            let held = match held {
-                Some(held) => held,
-                None => parent.gate.clone().write_owned().await,
-            };
-
             let undone = parent.undo_write().await;
             if let Err(e) = &undone
                 && !parent.is_over().await
@@ -161,7 +136,7 @@ impl Savepoint {
                 parent.broken.store(true, Ordering::Release);
             }
 
-            drop((held, turn));
+            drop(turn);
             let _ = done.send(undone);
         });
 
@@ -175,19 +150,12 @@ impl Drop for Savepoint {
     }
 }
 
-impl WriteScope<'_> {
+impl WriteScope {
     pub fn session(&self) -> &Session {
         match self {
             WriteScope::Own(tx) => tx.session(),
             WriteScope::Savepoint(write) => &write.session,
-            WriteScope::Pool(session) => session,
         }
-    }
-
-    /// Whether a failed write is taken back as a whole; otherwise the write
-    /// has to undo what it did.
-    pub fn atomic(&self) -> bool {
-        !matches!(self, WriteScope::Pool(_))
     }
 
     /// Keeps the write (announced once the transaction commits).
@@ -195,7 +163,6 @@ impl WriteScope<'_> {
         match self {
             WriteScope::Own(tx) => tx.commit().await,
             WriteScope::Savepoint(write) => write.keep().await,
-            WriteScope::Pool(_) => Ok(()),
         }
     }
 
@@ -207,7 +174,6 @@ impl WriteScope<'_> {
                 let undone = write.undo().expect("a write is taken back once");
                 undone.await.map_err(|_| Error::new("the runtime stopped while taking back a write"))?
             }
-            WriteScope::Pool(_) => Ok(()),
         }
     }
 }
@@ -230,9 +196,6 @@ pub struct Transaction {
 
     done: bool,
 }
-
-/// No write starts in the transaction until it is dropped.
-pub struct QuietTransaction(#[expect(dead_code, reason = "given back when dropped")] OwnedRwLockReadGuard<()>);
 
 /// Counts as one open transaction until it is dropped.
 pub struct Slot(#[expect(dead_code, reason = "given back when dropped")] OwnedSemaphorePermit);
@@ -315,19 +278,11 @@ impl Session {
 
     async fn transaction_on(&self, conn: Box<dyn Connection>, exposed: bool) -> Result<Transaction, Error> {
         let conn: SharedConnection = Arc::new(tokio::sync::Mutex::new(Some(conn)));
-        let gate = Gate::default();
-        let writing = self.pinned(conn.clone(), None).await?;
-
-        // a transaction of a single write has nobody to keep out
-        let db = if exposed { self.pinned(conn.clone(), Some(gate.clone())).await? } else { writing.clone() };
         let state = Arc::new(TxState {
-            db,
-            writing,
+            db: self.pinned(conn.clone()).await?,
             pending: Mutex::new(vec![]),
             conn,
             writes: Default::default(),
-            gate,
-            held: Default::default(),
             broken: Default::default(),
         });
 
@@ -336,7 +291,7 @@ impl Session {
     }
 
     /// Toasty over the one connection of a transaction.
-    async fn pinned(&self, conn: SharedConnection, gate: Option<Gate>) -> Result<toasty::Db, Error> {
+    async fn pinned(&self, conn: SharedConnection) -> Result<toasty::Db, Error> {
         let mut models = toasty_core::schema::app::ModelSet::new();
         for model in self.shared.db.schema().app.models.values() {
             models.add(model.clone());
@@ -351,45 +306,25 @@ impl Session {
             .max_pool_size(1);
 
         let capability = self.shared.db.driver().capability();
-        Ok(builder.build(Pinned { conn: PinnedConnection { conn, gate }, capability }).await?)
-    }
-
-    /// Awaits host code during a write. The rest of the transaction goes on
-    /// meanwhile, as the host code may wait for a statement there.
-    pub(crate) async fn letting_others_in<T>(&self, host: impl Future<Output = T>) -> T {
-        let Some(tx) = &self.tx else { return host.await };
-        let held = tx.held.lock().unwrap().take();
-        if held.is_none() {
-            return host.await;
-        }
-
-        drop(held);
-        let answer = host.await;
-        let held = tx.gate.clone().write_owned().await;
-        *tx.held.lock().unwrap() = Some(held);
-        answer
+        Ok(builder.build(Pinned { conn: PinnedConnection { conn }, capability }).await?)
     }
 }
 
 impl Session {
     /// A scope for one write: rolled back as a whole when a check after
     /// the write fails.
-    pub(crate) async fn write_scope(&self) -> Result<WriteScope<'_>, Error> {
+    pub(crate) async fn write_scope(&self) -> Result<WriteScope, Error> {
         match &self.tx {
             Some(tx) => {
                 let turn = tx.turn().await;
-                let held = tx.gate.clone().write_owned().await;
                 tx.op(TxOp::Savepoint(WRITE_SAVEPOINT.into())).await?;
 
                 // the same transaction, collecting the write's changes apart
                 let own = Arc::new(TxState {
-                    db: tx.writing.clone(),
-                    writing: tx.writing.clone(),
+                    db: tx.db.clone(),
                     pending: Mutex::new(vec![]),
                     conn: tx.conn.clone(),
                     writes: Default::default(),
-                    gate: tx.gate.clone(),
-                    held: Mutex::new(Some(held)),
                     broken: Default::default(),
                 });
 
@@ -400,7 +335,7 @@ impl Session {
                 })))
             }
             None if self.shared.atomic_writes => Ok(WriteScope::Own(self.open(false).await?)),
-            None => Ok(WriteScope::Pool(self)),
+            None => Err(Error::new("guarded writes need transactions, which this driver can't open")),
         }
     }
 
@@ -408,11 +343,10 @@ impl Session {
     /// back when it fails.
     pub(crate) async fn atomically<T>(
         &self,
-        write: impl for<'a> FnOnce(&'a Session, bool) -> futures_util::future::BoxFuture<'a, Result<T, Error>>,
+        write: impl for<'a> FnOnce(&'a Session) -> futures_util::future::BoxFuture<'a, Result<T, Error>>,
     ) -> Result<T, Error> {
         let scope = self.write_scope().await?;
-        let atomic = scope.atomic();
-        match write(scope.session(), atomic).await {
+        match write(scope.session()).await {
             Ok(value) => {
                 scope.commit().await?;
                 Ok(value)
@@ -437,13 +371,6 @@ impl Transaction {
     /// A Toasty handle inside the transaction, for your own queries.
     pub fn db(&self) -> toasty::Db {
         self.state.db.clone()
-    }
-
-    /// Waits until none of the transaction's writes runs, so that a statement
-    /// of the host's own is not taken back with one that is refused.
-    pub fn quiet(&self) -> impl Future<Output = QuietTransaction> + Send + use<> {
-        let gate = self.state.gate.clone();
-        async move { QuietTransaction(gate.read_owned().await) }
     }
 
     /// Ends the engine's part in a transaction of the host, before the host
@@ -565,9 +492,6 @@ impl Driver for Pinned {
 #[derive(Debug, Clone)]
 struct PinnedConnection {
     conn: SharedConnection,
-
-    /// What a statement waits for while a write runs.
-    gate: Option<Gate>,
 }
 
 /// Toasty's transactions inside ours are savepoints.
@@ -576,11 +500,6 @@ const SAVEPOINT: &str = "rumble";
 #[async_trait]
 impl Connection for PinnedConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
-        let _quiet = match &self.gate {
-            Some(gate) => Some(gate.read().await),
-            None => None,
-        };
-
         let mut guard = self.conn.lock().await;
         let conn = guard.as_mut().ok_or_else(over)?;
         match op {

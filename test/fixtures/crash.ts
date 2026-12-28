@@ -20,7 +20,10 @@ const query = async (_sql: string, _params: unknown[], returning: boolean) =>
   returning ? [["a", "b", "c"]] : 1;
 
 const r = await rumble({
-  db: Object.assign(Object.create(db), { query }) as typeof db,
+  db: Object.assign(Object.create(db), {
+    query,
+    begin: async () => ({ query, release: () => {} }),
+  }) as typeof db,
 });
 
 r.abilities.things.allow(["read", "create"]);

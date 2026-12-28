@@ -72,13 +72,3 @@ export function listener() {
     },
   };
 }
-
-/**
- * `db` with a client that can't hold a connection, so rumble undoes refused
- * writes with writes of its own.
- */
-export function withoutTransactions<DB extends { $client: any }>(db: DB): DB {
-  const { $client } = db;
-  const client = { query: (query: unknown) => $client.query(query) };
-  return Object.create(db, { $client: { value: client } });
-}

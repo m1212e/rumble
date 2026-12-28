@@ -64,7 +64,6 @@ export function createRequestTools<DB, Action extends string>(
 
         const opened: Transaction = await session.join(client);
         joined = opened;
-        tx.session.client = takingTurns(client, opened);
         return finishing(opened, () => fn(requestTools(opened.session(), tx)));
       });
 
@@ -135,32 +134,6 @@ async function finishing<T>(joined: Transaction, fn: () => Promise<T>) {
 
   await joined.close(true);
   return result;
-}
-
-/**
- * The connection for the caller's own statements: they wait while a guarded
- * write runs, as they would be undone with it when it is refused.
- */
-function takingTurns(client: any, joined: Transaction) {
-  const query = async (...args: unknown[]) => {
-    const quiet = await joined.quiet();
-    try {
-      return await client.query(...args);
-    } finally {
-      quiet.free();
-    }
-  };
-
-  return new Proxy(client, {
-    get(target, key) {
-      if (key === "query") {
-        return query;
-      }
-
-      const value = target[key];
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
 }
 
 /**

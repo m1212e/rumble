@@ -8,6 +8,7 @@ import { makeDBForTest } from "./db/db";
 import { callers, listener, outcomeOf } from "./guardedWrites";
 import { isolated } from "./isolated";
 import { random, SEED } from "./random";
+import { until } from "./until";
 
 const jobs = pg.pgTable("jobs", {
   id: pg.integer().primaryKey(),
@@ -21,9 +22,15 @@ const accounts = pg.pgTable("accounts", {
   balance: pg.integer().notNull(),
 });
 
+const tasks = pg.pgTable("tasks", {
+  id: pg.integer().primaryKey(),
+  job: pg.integer().notNull(),
+});
+
 const DDL = `
   create table jobs (id int primary key, owner text not null, worker text, note text);
   create table accounts (id int primary key, balance int not null);
+  create table tasks (id int primary key, job int not null references jobs);
   insert into jobs values (1, 'ada');
   insert into accounts select id, 100 from generate_series(1, 5) as id;
 `;
@@ -32,7 +39,7 @@ const DDL = `
  * Everybody may read all jobs, and change their own.
  */
 async function setup() {
-  const relations = defineRelations({ jobs, accounts }, () => ({}));
+  const relations = defineRelations({ jobs, accounts, tasks }, () => ({}));
   const db = await makeDBForTest(DDL, relations);
   const { pubsub, announced } = listener();
   const r: any = await rumble({ db, pubsub });
@@ -42,8 +49,9 @@ async function setup() {
     .allow(["update", "delete"])
     .when(({ context }: any) => ({ where: { owner: context.me } }));
 
+  r.abilities.tasks.allow(["create", "read"]);
   r.abilities.accounts.allow(["read", "update"]);
-  for (const table of ["jobs", "accounts"]) {
+  for (const table of ["jobs", "accounts", "tasks"]) {
     r.implementObject({ table });
     r.implementQuery({ table });
   }
@@ -293,6 +301,27 @@ test("of two transactions that wait for each other one fails as a whole", async 
   });
 
   expect(await balances()).toEqual([kept, kept, 100, 100, 100]);
+});
+
+test("two callers can both add a row and then update the one it points at", async () => {
+  const { ada, job } = await setup();
+  const added: number[] = [];
+
+  const add = (id: number) =>
+    ada(({ transaction }) =>
+      transaction(async ({ guarded }: any) => {
+        await guarded.tasks.insert({ id, job: 1 });
+        added.push(id);
+        await until(() => added.length === 2);
+        return guarded.jobs.updateOne({
+          where: { id: 1 },
+          set: { note: "busy" },
+        });
+      }),
+    );
+
+  await Promise.all([add(1), add(2)]);
+  expect(await job()).toMatchObject({ note: "busy" });
 });
 
 test("a write finishes on a full pool when a filter or a rule asks the database", async () => {

@@ -194,15 +194,18 @@ describe("node-postgres", () => {
     ).toEqual({ data: { write: { quoted: 2, price: 4 } } });
   });
 
-  test("a single client is enough", async () => {
+  test("a single client reads, but has no transactions for guarded writes", async () => {
     const pool = (await openDB()).$client;
     const client = new Client(pool.options as object);
     await client.connect();
 
     try {
       const run = await instance(drizzle({ client, relations }) as any);
-      expect(await run("{ add(id: 7) }")).toEqual({ add: 7 });
-      expect(await run("{ things { id } }")).toEqual({ things: [{ id: "7" }] });
+      expect(await run("{ add(id: 7) }")).toBe(
+        "guarded writes need transactions, which this driver can't open",
+      );
+
+      expect(await run("{ things { id } }")).toEqual({ things: [] });
     } finally {
       await client.end();
     }
@@ -303,7 +306,10 @@ describe("a driver of the host", () => {
 
       const seen: unknown[] = [];
       const r = await rumble({
-        db: Object.assign(Object.create(db), { query }) as typeof db,
+        db: Object.assign(Object.create(db), {
+          query,
+          begin: async () => ({ query, release: () => {} }),
+        }) as typeof db,
         onError: (message) => seen.push(message),
       });
 

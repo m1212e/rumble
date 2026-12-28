@@ -60,7 +60,10 @@ async fn custom_output(
         Some(row) => Ok(Some(FieldValue::owned_any(RowRef(row)))),
         None if is_nullable => Ok(None),
         // it may be gone as well, which is not the caller's to know
-        None => Err(unreadable(&format!("Not allowed to read this `{}`", session.meta().model(model).name))),
+        None => Err(unreadable(Error::forbidden(format!(
+            "Not allowed to read this `{}`",
+            session.meta().model(model).name
+        )))),
     }
 }
 

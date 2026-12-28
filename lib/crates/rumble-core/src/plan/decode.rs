@@ -32,7 +32,7 @@ pub(super) fn decode_row(meta: &Meta, layout: &Layout, text: &str) -> Result<Row
 
     OneRow { meta, layout }
         .deserialize(&mut serde_json::Deserializer::from_str(text))
-        .map_err(|e| PlanError::Failed(Error::new(format!("decoding a row: {e}"))))
+        .map_err(|e| PlanError::Failed(Error::internal(format!("decoding a row: {e}"))))
 }
 
 struct Rows<'a> {

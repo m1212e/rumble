@@ -77,8 +77,7 @@ pub struct Builder {
     pub on_mcp_call: Option<McpCallHook>,
 
     /// Whether the driver can run a transaction on a connection of its own
-    /// (default true). Writes then happen entirely or not at all; without,
-    /// a refused write is undone by a compensating statement.
+    /// (default true). Guarded writes need one, and fail without.
     pub atomic_writes: bool,
 }
 
@@ -146,6 +145,12 @@ impl Builder {
     /// Builds the schema: the engine is ready to serve.
     pub fn finish(mut self) -> Result<Engine, Error> {
         self.check()?;
+
+        // the type of a table takes the place of the built-in one
+        if self.schema.objects.iter().any(|object| object.type_name == "Address") {
+            self.schema.types.objects.remove("Address");
+        }
+
         for scalar in graphql::enum_scalars(&self.meta) {
             if self.schema.types.has(&scalar.name) {
                 return Err(Error::new(format!(
@@ -181,13 +186,11 @@ impl Builder {
 
         let errors = self.schema.errors;
         let report = errors.report.clone();
-        let tables = Arc::new(pubsub::Tables::new(&self.meta, self.db.schema()));
         let forward = match &self.pubsub {
             Some(backend) => Some(exchange::forward(
                 backend.clone(),
                 self.on_change,
                 self.instance.clone(),
-                tables.clone(),
                 &self.runtime,
                 report.clone(),
             )),
@@ -204,7 +207,7 @@ impl Builder {
             search_threshold: self.schema.search.and_then(|s| s.threshold),
             search_ready: Default::default(),
             custom_fields,
-            pubsub: pubsub::PubSub::new(forward, tables),
+            pubsub: pubsub::PubSub::new(forward),
             followers: Default::default(),
             telemetry: self.telemetry,
             instance: self.instance,

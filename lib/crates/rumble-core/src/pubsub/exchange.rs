@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use super::change::sender;
-use super::{Change, Deliver, Forward, PubSubBackend, Tables, pack};
+use super::{Change, Deliver, Forward, PubSubBackend, pack};
 use crate::retry::Retry;
 use crate::shared::Shared;
 use crate::{ErrorReport, Runtime, telemetry};
@@ -17,7 +17,6 @@ pub(crate) fn forward(
     backend: Arc<dyn PubSubBackend>,
     on_change: Option<Forward>,
     instance: String,
-    tables: Arc<Tables>,
     runtime: &Runtime,
     report: Option<ErrorReport>,
 ) -> Forward {
@@ -42,7 +41,7 @@ pub(crate) fn forward(
             f(change);
         }
 
-        let _ = queue.send(tables.name_table(change));
+        let _ = queue.send(change.to_owned());
     })
 }
 

@@ -176,6 +176,7 @@ impl Engine {
         let max_bytes = limits.and_then(|limits| limits.max_document_bytes);
         let document = document::read(request, max_bytes).map_err(refused)?.clone();
         document::check_size(&document, limits).map_err(refused)?;
+        document::check_variable_types(&document, self.schema.registry()).map_err(refused)?;
 
         let rewritten = document::rewrite(request, &document, self.schema.registry());
         let used = match &rewritten {

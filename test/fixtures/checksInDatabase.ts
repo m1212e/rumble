@@ -1,9 +1,10 @@
 // Reads a row and then updates several at once, on a pool with fewer connections
 // than updates, where the filter or the rule for reads asks the database itself.
+// The changes go out over the same pool.
 // Prints what the calls came to, or "hangs".
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
-import { rumble } from "../../lib/ts";
+import { postgresPubSub, rumble } from "../../lib/ts";
 import { makeDBForTest } from "../db/db";
 import { callers } from "../guardedWrites";
 
@@ -23,7 +24,8 @@ async function run(asking: "filter" | "rule") {
 
   const known = async () => (await db.select().from(jobs)).map(({ id }) => id);
 
-  const r: any = await rumble({ db });
+  const pubsub = postgresPubSub(db.$client as any);
+  const r: any = await rumble({ db, pubsub });
   r.abilities.jobs.allow("update");
   if (asking === "filter") {
     r.abilities.jobs.allow("read");

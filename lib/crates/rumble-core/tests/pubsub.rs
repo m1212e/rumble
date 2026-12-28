@@ -367,8 +367,7 @@ async fn changes_made_during_a_publish_go_out_together() {
 
     assert_eq!(
         memory.published.lock().unwrap().as_slice(),
-        ["inst:posts;update;[\"p1\"]", "inst:posts;update;[\"p2\",\"p3\"]\nusers\nposts;insert;[\"n1\"]"],
-        "by table, whatever a server calls its model"
+        ["inst:post;update;[\"p1\"]", "inst:post;update;[\"p2\",\"p3\"]\nuser\npost;insert;[\"n1\"]"]
     );
 
     // the host's own hook still sees each change
@@ -403,7 +402,7 @@ async fn pubsub_failures_are_reported() {
     failing.fail_publish.store(false, std::sync::atomic::Ordering::SeqCst);
     rumble.changed("users");
     eventually("the next publish went out", || failing.published.lock().unwrap().len() == 2).await;
-    assert!(failing.published.lock().unwrap()[1].ends_with(":users"));
+    assert!(failing.published.lock().unwrap()[1].ends_with(":user"));
 }
 
 /// An engine whose broker is `memory`, and a subscription to post `p1`.
@@ -430,7 +429,7 @@ async fn an_instance_name_may_hold_any_text() {
     }
 
     // announced as another instance's change, without a run of its own
-    let message = pack("app:1%3A\nposts", [r#"posts;update;["p1"]"#.to_string()]).remove(0);
+    let message = pack("app:1%3A\nposts", [r#"post;update;["p1"]"#.to_string()]).remove(0);
     psql(&url, "update posts set title = 'changed' where id = 'p1'");
     let send = |memory: &Memory| (memory.deliver.lock().unwrap().clone().unwrap())(&message);
     send(&ours);

@@ -54,6 +54,8 @@ const DOCUMENTS: Record<string, string> = {
   list: `{ __typename(a: ${nested(4000, "[", "", "]")}) }`,
   filter: `{ books(where: ${nested(1500, "{ NOT: ", "{}", " }")}) { id } }`,
   unclosed: "{ a ".repeat(2500),
+  text: `{ books(where: [""""${"[".repeat(5000)}`,
+  type: "query ($ids: [Unknown] = 1) { __typename }",
   fragments: `{ books { ...F0 } } ${doubling} fragment F30 on Book { id }`,
 };
 

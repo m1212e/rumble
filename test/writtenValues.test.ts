@@ -5,7 +5,7 @@ import { defineRelations, eq, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
-import { callers, outcomeOf, withoutTransactions } from "./guardedWrites";
+import { callers, outcomeOf } from "./guardedWrites";
 import { isolated } from "./isolated";
 
 const mood = pg.pgEnum("mood", ["sad", "ok"]);
@@ -409,34 +409,6 @@ test("arrays with null are written as they were read", async () => {
     ints: [null],
     written: { value: { texts: ["a", null], ints: [null] } },
   });
-});
-
-test("a refused update of a row with null in an array is undone", async () => {
-  const r: any = await rumble({ db: withoutTransactions(db) });
-  r.abilities.samples.allow("read");
-  r.abilities.samples.allow("update").when({ where: { flag: true } });
-  r.implementObject({ table: "samples" });
-  r.implementQuery({ table: "samples" });
-
-  await db.execute(
-    sql`insert into samples (id, flag, texts) values (-3, true, '{a,NULL}')`,
-  );
-
-  // the rule doesn't hold for the new row
-  await outcomeOf(
-    callers(r)({}, ({ guarded }) =>
-      guarded.samples.updateOne({
-        where: { id: -3 },
-        set: { flag: false, texts: ["b"] },
-      }),
-    ),
-  );
-
-  const { rows } = await db.execute(
-    sql`select flag, texts from samples where id = -3`,
-  );
-
-  expect(rows).toEqual([{ flag: true, texts: ["a", null] }]);
 });
 
 test("an update with nothing to set leaves the engine running", async () => {

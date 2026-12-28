@@ -1,12 +1,11 @@
 //! Writing rows through the caller's abilities.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{self, Expr, Path, Query, Returning, Statement, Value};
 
-use super::{ListArgs, Row, key_chunks, key_filter, key_text, resolve_limit};
+use super::{ListArgs, Row, key_chunks, key_filter, key_text};
 use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
@@ -97,25 +96,9 @@ struct Allowed {
     action: String,
     matches: Matches,
     accept: Option<Accept>,
-
-    /// Runs in a transaction: its rows are locked, and it is taken back as a
-    /// whole when it fails.
-    atomic: bool,
 }
 
 impl Allowed {
-    /// The rows with these keys, for a statement that changes them. Without a
-    /// lock they may have changed since, so what allows the write counts again.
-    fn by_key(&self, keys: Vec<Vec<Value>>, granted: &[(String, Expr)]) -> Expr {
-        let by_key = key_filter(self.model.id, &self.model.primary_key, keys);
-        if self.atomic {
-            return by_key;
-        }
-
-        let granted = granted.iter().map(|(_, granted)| granted.clone());
-        self.ability.narrow(Some(filter::and(granted.chain([by_key]).collect())))
-    }
-
     fn accept(&self, rows: &[Arc<Row>]) -> Result<(), Error> {
         self.matches.check(rows.len(), &self.model, &self.action)?;
         self.accept.as_ref().map_or(Ok(()), |accept| accept(rows))
@@ -168,8 +151,8 @@ impl Session {
         }
 
         let action = action.to_string();
-        self.atomically(move |s, atomic| {
-            let write = Allowed { model: m, ability, action, matches: Matches::Any, accept, atomic };
+        self.atomically(move |s| {
+            let write = Allowed { model: m, ability, action, matches: Matches::Any, accept };
             Box::pin(async move { s.run_insert(records, &write).await })
         })
         .await
@@ -179,41 +162,21 @@ impl Session {
         let m = &write.model;
         let mut keys = Vec::new();
         for records in records.chunks(records_at_once(m)) {
-            match self.insert_unchecked(m, records.to_vec()).await {
-                Ok(inserted) => keys.extend(inserted),
-                Err(e) => {
-                    self.undo_insert(write, keys).await?;
-                    return Err(e);
-                }
-            }
+            keys.extend(self.insert_unchecked(m, records.to_vec()).await?);
         }
 
         // the rows as inserted must be rows the caller may create
         if !self.still_allowed(write, &keys).await? {
-            self.undo_insert(write, keys).await?;
             return Err(Error::forbidden(format!("Not allowed to {} this `{}`", write.action, m.name)));
         }
 
         let rows = self.read_by_keys(m.id, keys.clone(), None).await;
-        if let Ok(rows) = &rows
-            && let Err(refused) = write.accept(rows)
-        {
-            self.undo_insert(write, keys).await?;
-            return Err(refused);
+        if let Ok(rows) = &rows {
+            write.accept(rows)?;
         }
 
         self.changed(m.id, ChangeKind::Insert, &keys);
         rows
-    }
-
-    /// Takes back what an insert added, where no transaction does.
-    async fn undo_insert(&self, write: &Allowed, keys: Vec<Vec<Value>>) -> Result<(), Error> {
-        if write.atomic || keys.is_empty() {
-            return Ok(());
-        }
-
-        let m = &write.model;
-        self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys)).await
     }
 
     /// The caller's ability to write rows of `model`, and in passing the one to
@@ -261,8 +224,8 @@ impl Session {
         let along = self.changes_after_delete(model).await;
 
         let deleted = self
-            .atomically(move |s, atomic| {
-                let write = Allowed { model: m, ability, action, matches, accept, atomic };
+            .atomically(move |s| {
+                let write = Allowed { model: m, ability, action, matches, accept };
                 Box::pin(async move { s.run_delete(rows, &write, along).await })
             })
             .await?;
@@ -282,7 +245,7 @@ impl Session {
         let before = self.read_by_keys(m.id, keys.clone(), None).await?;
         write.accept(&before)?;
 
-        self.delete_matching(m.id, write.by_key(keys.clone(), &[])).await?;
+        self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys.clone())).await?;
         self.changed(m.id, ChangeKind::Delete, &keys);
         along.into_iter().for_each(|change| self.announce(change));
         Ok(before)
@@ -345,8 +308,8 @@ impl Session {
         let assignments = if set.is_empty() { set } else { [defaults, set].concat() };
         let action = action.to_string();
 
-        self.atomically(move |s, atomic| {
-            let write = Allowed { model: m, ability, action, matches, accept, atomic };
+        self.atomically(move |s| {
+            let write = Allowed { model: m, ability, action, matches, accept };
             let values = NewValues { partly_granted, assignments };
             Box::pin(async move { s.run_update(rows, &write, &values).await })
         })
@@ -365,24 +328,20 @@ impl Session {
 
         self.check_partly_granted(write, values, &keys).await?;
 
-        let mut updated = Vec::new();
+        let mut updated = 0;
         for keys in key_chunks(keys.clone()) {
-            let rows = write.by_key(keys, &values.partly_granted);
-            updated.extend(self.update_unchecked(m, rows, &values.assignments).await?);
+            let rows = key_filter(m.id, &m.primary_key, keys);
+            updated += self.update_unchecked(m, rows, &values.assignments).await?;
         }
 
         // every row, and as updated they must still be rows the caller may change
-        if updated.len() != keys.len() || !self.still_allowed(write, &keys).await? {
-            self.undo_update(write, values, &before, &updated).await?;
+        if updated != keys.len() || !self.still_allowed(write, &keys).await? {
             return Err(Error::forbidden(format!("Not allowed to {} this `{}` like that", write.action, m.name)));
         }
 
         let rows = self.read_by_keys(m.id, keys.clone(), None).await;
-        if let Ok(rows) = &rows
-            && let Err(refused) = write.accept(rows)
-        {
-            self.undo_update(write, values, &before, &updated).await?;
-            return Err(refused);
+        if let Ok(rows) = &rows {
+            write.accept(rows)?;
         }
 
         // the rows did change, even when reading them again failed
@@ -390,18 +349,17 @@ impl Session {
         rows
     }
 
-    /// The rows a write goes to, as many as it may match. In a transaction they
-    /// stay as they are until it ends: of two callers who want the same row, the
+    /// The rows a write goes to, as many as it may match. They stay as they
+    /// are until the transaction ends: of two callers who want the same row, the
     /// second one waits and then finds it as the first one left it.
     async fn targets(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Row>, Error> {
         let Allowed { model: m, ability, action, .. } = write;
-        let limit = resolve_limit(ability.limit, rows.limit, None);
-        let mut args = ListArgs { filter: Some(ability.narrow(rows.filter.clone())), limit, ..rows };
+        let mut args = ListArgs { filter: Some(ability.narrow(rows.filter.clone())), ..rows };
 
         // two writes that lock the same rows do so in the same order
         args.order.extend(self.key_order(m.id));
 
-        let select = |args| Select { args, mask: None, lock: write.atomic };
+        let select = |args| Select { args, mask: None, lock: true };
         let targets = if self.shared.abilities.has_app_filter(m.id, action) {
             // the page counts the rows the filters keep
             let (limit, offset) = (args.limit.take(), args.offset.take());
@@ -454,13 +412,8 @@ impl Session {
         Ok(())
     }
 
-    /// Updates the rows matching `filter`; their primary keys.
-    async fn update_unchecked(
-        &self,
-        m: &ModelMeta,
-        filter: Expr,
-        set: &[(usize, Expr)],
-    ) -> Result<Vec<Vec<Value>>, Error> {
+    /// Updates the rows matching `filter`; how many there were.
+    async fn update_unchecked(&self, m: &ModelMeta, filter: Expr, set: &[(usize, Expr)]) -> Result<usize, Error> {
         let key = m.primary_key.iter().map(|f| Path::field(m.id, *f).into_stmt()).collect();
         let mut update = Query::new_select(m.id, filter).update();
         update.returning = Some(Returning::Project(Expr::record_from_vec(key)));
@@ -470,40 +423,7 @@ impl Session {
             update.assignments.set(stmt::Projection::single(*index), value);
         }
 
-        let updated = self.exec(Statement::Update(update)).await?;
-
-        updated
-            .into_iter()
-            .map(|key| match key {
-                Value::Record(key) => Ok(key.fields.into_iter().collect()),
-                other => Err(Error::new(format!("expected a key, got {other:?}"))),
-            })
-            .collect()
-    }
-
-    /// Puts back what an update changed, where no transaction does. `before`
-    /// holds the rows as they were.
-    async fn undo_update(
-        &self,
-        write: &Allowed,
-        values: &NewValues,
-        before: &[Row],
-        updated: &[Vec<Value>],
-    ) -> Result<(), Error> {
-        if write.atomic {
-            return Ok(());
-        }
-
-        let m = &write.model;
-        let updated: HashSet<String> = updated.iter().map(|key| super::hkey(key)).collect();
-        for row in before.iter().filter(|r| updated.contains(&r.hkey(&m.primary_key))) {
-            let this = key_filter(m.id, &m.primary_key, vec![row.key(&m.primary_key)]);
-            let old = |(index, _): &(usize, Expr)| (*index, Expr::Value(row.values[*index].clone()));
-            let old: Assignments = values.assignments.iter().map(old).collect();
-            self.update_unchecked(m, this, &old).await?;
-        }
-
-        Ok(())
+        Ok(self.exec(Statement::Update(update)).await?.len())
     }
 
     /// A JSON row as the fields it sets, by field index.
