@@ -1,13 +1,14 @@
 //! A request: the caller's context and the abilities resolved for it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::Error;
-use crate::abilities::{Caller, Ctx, RequestAbilities, Resolved};
+use crate::abilities::{Caller, ColumnAccess, Ctx, RequestAbilities, Resolved};
 use crate::filter;
 use crate::meta::Meta;
 use crate::shared::Shared;
@@ -78,6 +79,14 @@ pub struct Session {
     /// What the results depend on, to share the runs of subscriptions.
     touched: Mutex<Touched>,
 
+    /// The models read since [`take_reads`](Self::take_reads), with those
+    /// that relations and filters led to.
+    reads: Mutex<HashSet<ModelId>>,
+
+    /// The changes this instance knew of when a query subscription last
+    /// began to read (see [`crate::pubsub::PubSub::known`]).
+    pub(crate) as_of: AtomicU64,
+
     /// The transaction this session runs in.
     pub(crate) tx: Option<Arc<crate::tx::TxState>>,
 }
@@ -129,7 +138,17 @@ impl Session {
     pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: Transport, refresh: Option<Refresh>) -> Self {
         let identity = RwLock::new(Identity::new(&shared, ctx, transport));
 
-        Self { shared, identity, refresh, errors: Default::default(), transport, touched: Default::default(), tx: None }
+        Self {
+            shared,
+            identity,
+            refresh,
+            errors: Default::default(),
+            transport,
+            touched: Default::default(),
+            reads: Default::default(),
+            as_of: Default::default(),
+            tx: None,
+        }
     }
 
     /// The same session for a caller who is (or is not) an AI, whatever
@@ -148,6 +167,8 @@ impl Session {
             errors: self.errors.clone(),
             transport: self.transport,
             touched: Default::default(),
+            reads: Default::default(),
+            as_of: Default::default(),
             tx: Some(tx),
         }
     }
@@ -219,12 +240,37 @@ impl Session {
     /// of the host's own. Column masks and application filters are not part
     /// of it.
     pub async fn row_filter(&self, model: ModelId, action: &str) -> Result<Expr, Error> {
+        self.note_reads([model]);
+
         let ability = self.ability(model, action).await?;
         if ability.blocked {
             return Ok(filter::never());
         }
 
         Ok(filter::filter_for_toasty(self.meta(), self.shared.db.schema(), model, ability.filter.clone()))
+    }
+
+    pub(crate) fn note_reads(&self, models: impl IntoIterator<Item = ModelId>) {
+        self.reads.lock().unwrap().extend(models);
+    }
+
+    /// The models read since the last call.
+    pub(crate) fn take_reads(&self) -> HashSet<ModelId> {
+        std::mem::take(&mut self.reads.lock().unwrap())
+    }
+
+    /// Adds the models whose rows decided what the abilities used so far
+    /// granted.
+    pub(crate) async fn models_of_rules(&self, into: &mut HashSet<ModelId>) {
+        for (model, action) in self.touched().abilities.iter() {
+            // the run reported a rule that fails
+            let Ok(ability) = self.ability(model, action).await else { continue };
+            filter::models_read(self.meta(), model, &ability.filter, into);
+
+            if let ColumnAccess::Masked(mask) = &ability.columns {
+                mask.groups.iter().for_each(|(rows, _)| filter::models_read(self.meta(), model, rows, into));
+            }
+        }
     }
 
     /// Marks the results as depending on host code that sees the context.

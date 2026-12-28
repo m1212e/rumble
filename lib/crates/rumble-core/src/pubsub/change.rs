@@ -49,11 +49,16 @@ pub fn pack(instance: &str, changes: impl IntoIterator<Item = String>) -> Vec<St
                 last.push('\n');
                 last.push_str(&change);
             }
-            _ => out.push(format!("{instance}:{change}")),
+            _ => out.push(format!("{}:{change}", sender(instance))),
         }
     }
 
     out
+}
+
+/// An instance's id as messages start with it: up to the first `:`, on one line.
+pub(crate) fn sender(instance: &str) -> String {
+    instance.replace('%', "%25").replace(':', "%3A").replace('\n', "%0A")
 }
 
 /// One change per model and kind, or one per model when its rows are unknown.

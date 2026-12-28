@@ -14,13 +14,12 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value as Json;
-use toasty_core::stmt::{Type, Value};
 use tracing::Instrument;
 
 use crate::pubsub::{Change, ChangeKind, key_text, merge};
 use crate::retry::Retry;
 use crate::shared::Shared;
-use crate::sql_bridge::split_table_name;
+use crate::sql_bridge::{self, split_table_name};
 use crate::{Error, ErrorReport, Runtime, telemetry};
 
 /// Where the feed reads from and how often.
@@ -43,6 +42,19 @@ impl Default for ChangeFeed {
 }
 
 const SHORTEST_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Reads what the slot collected. The slot moves on even when the answer turns
+/// out to be too large, so a long line, and every line of a large write, comes
+/// without its rows (`table public.posts: UPDATE:`): any row may have changed.
+const READ: &str = "
+    with changes as materialized (
+        select left(data, 4001) as line from pg_logical_slot_get_changes(
+            $1, null, null, 'skip-empty-xacts', '1', 'include-xids', '0')
+    ), size as (select count(*) as lines from changes)
+    select coalesce(jsonb_agg(distinct case
+        when length(line) > 4000 or lines > 10000 then substring(line from '^table .+?: [A-Z]+:')
+        else line end), '[]')::text
+    from changes, size where line like 'table %'";
 
 /// A table's model and primary key columns.
 struct Table {
@@ -88,7 +100,11 @@ impl Feed {
             let Some(engine) = shared.upgrade() else { return };
             let wait = match self.follow(&engine, &mut schema).await {
                 Ok(()) => {
-                    retry.succeeded();
+                    // the slot may have moved past changes a failed read lost
+                    if retry.succeeded() {
+                        engine.meta.models().for_each(|m| engine.pubsub.publish(Change::any(&m.name)));
+                    }
+
                     interval
                 }
                 // another instance reads the slot right now
@@ -135,12 +151,12 @@ impl Feed {
     async fn ensure_slot(&self, shared: &Shared) -> Result<(), Error> {
         let slot = &self.config.slot;
         let count = "select count(*)::text from pg_replication_slots where slot_name = $1";
-        if text(shared, count, slot).await? != "0" {
+        if sql_bridge::text(&mut shared.db.clone(), count, slot).await? != "0" {
             return Ok(());
         }
 
         let create = "select pg_create_logical_replication_slot($1, 'test_decoding')::text";
-        match text(shared, create, slot).await {
+        match sql_bridge::text(&mut shared.db.clone(), create, slot).await {
             // another instance was faster
             Err(e) if e.message().contains("already exists") => Ok(()),
             created => created.map(drop),
@@ -150,18 +166,15 @@ impl Feed {
     async fn schema(&self, shared: &Shared) -> Result<String, Error> {
         match &self.config.schema {
             Some(schema) => Ok(schema.clone()),
-            None => text(shared, "select current_schema()::text where $1::text is not null", "").await,
+            None => {
+                sql_bridge::text(&mut shared.db.clone(), "select current_schema()::text where $1::text is not null", "")
+                    .await
+            }
         }
     }
 
     async fn read(&self, shared: &Shared) -> Result<Vec<String>, Error> {
-        let json = text(
-            shared,
-            "select coalesce(jsonb_agg(data), '[]')::text from pg_logical_slot_get_changes($1, null, null, 'skip-empty-xacts', '1', 'include-xids', '0')",
-            &self.config.slot,
-        )
-        .await?;
-
+        let json = sql_bridge::text(&mut shared.db.clone(), READ, &self.config.slot).await?;
         serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))
     }
 
@@ -191,22 +204,6 @@ impl Table {
     fn key(&self, row: &Tuple<'_>) -> Option<String> {
         let value = |key: &String| Some(Json::from(row.iter().find(|(name, _)| name == key)?.1.as_str()));
         Some(key_text(&self.keys.iter().map(value).collect::<Option<Vec<_>>>()?))
-    }
-}
-
-async fn text(shared: &Shared, sql: &str, param: &str) -> Result<String, Error> {
-    let query = toasty::sql::query(sql.to_owned())
-        .column_types([Type::String])
-        .bind_typed(Value::String(param.to_owned()), toasty_core::schema::db::Type::Text);
-
-    let mut db = shared.db.clone();
-    let rows = query.exec(&mut db).await?;
-    match rows.into_iter().next() {
-        Some(Value::Record(r)) => match r.fields.into_iter().next() {
-            Some(Value::String(s)) => Ok(s),
-            other => Err(Error::new(format!("unexpected result {other:?}"))),
-        },
-        other => Err(Error::new(format!("unexpected result {other:?}"))),
     }
 }
 

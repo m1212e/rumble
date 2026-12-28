@@ -585,7 +585,8 @@ row fails. Offer a mutation to AI agents with `.mcp()`.
 
 The features `axum` and `tower` serve rumble over HTTP, and `postgres` and
 `redis` add `pubsub::PostgresPubSub` and `pubsub::RedisPubSub`, which share
-the TS package's message format, so Rust and TS servers can mix.
+the TS package's message format, so Rust and TS servers can mix. Messages name
+tables, so the two may call their models differently.
 
 ## Developing
 

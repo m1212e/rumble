@@ -166,7 +166,7 @@ describe("drizzle in custom resolvers", async () => {
     const ok = await run(false);
     expect(ok.errors).toBeUndefined();
     expect(await state()).toEqual({ title: "inside", name: "Tx" });
-    expect(published.join("\n")).toContain("posts;update");
+    expect(published.join("\n")).toContain("posts_table;update");
   });
 
   test("abilities still hold inside a transaction", async () => {

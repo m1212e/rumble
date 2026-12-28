@@ -165,11 +165,13 @@ impl Builder {
 
         let errors = self.schema.errors;
         let report = errors.report.clone();
+        let tables = Arc::new(pubsub::Tables::new(&self.meta, self.db.schema()));
         let forward = match &self.pubsub {
             Some(backend) => Some(exchange::forward(
                 backend.clone(),
                 self.on_change,
                 self.instance.clone(),
+                tables.clone(),
                 &self.runtime,
                 report.clone(),
             )),
@@ -185,7 +187,8 @@ impl Builder {
             search,
             search_threshold: self.schema.search.and_then(|s| s.threshold),
             search_ready: Default::default(),
-            pubsub: pubsub::PubSub::new(forward),
+            pubsub: pubsub::PubSub::new(forward, tables),
+            followers: Default::default(),
             telemetry: self.telemetry,
             instance: self.instance,
             limits: self.schema.limits,

@@ -113,22 +113,22 @@ describe("async abilities", async () => {
     });
 
     test("multiple async when() callbacks run in parallel", async () => {
-      const started: number[] = [];
+      // each rule answers once all of them were asked
+      let asked = 0;
+      const everyone = Promise.withResolvers<void>();
       for (let i = 0; i < 3; i++) {
         rumble.abilities.users.allow("read").when(async ({ fields: f }) => {
-          started.push(Date.now());
-          await later(null);
+          if (++asked === 3) {
+            everyone.resolve();
+          }
+
+          await everyone.promise;
           return f.id.eq(data.users[i].id);
         });
       }
 
-      const t0 = Date.now();
       const r = await run(`query { users { id } }`);
-
       expect(r.data.users).toHaveLength(3);
-      // all three started before the first one could have finished
-      expect(Math.max(...started) - Math.min(...started)).toBeLessThan(5);
-      expect(Date.now() - t0).toBeLessThan(500);
     });
 
     test("a rejecting async when() surfaces as a graphql error", async () => {

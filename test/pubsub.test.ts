@@ -67,7 +67,7 @@ describe("publishing changes", () => {
     r.changed("posts");
     expect(sent).toEqual([]); // not before the tick is over
     await idle();
-    expect(sent).toEqual(['users;update;["a","b"]\nposts']);
+    expect(sent).toEqual(['users_table;update;["a","b"]\nposts_table']);
   });
 
   test("changes made while a publish is under way go out together next", async () => {
@@ -83,7 +83,7 @@ describe("publishing changes", () => {
 
     r.updated("users", ["a"]);
     await idle();
-    expect(sent).toEqual(['users;update;["a"]']);
+    expect(sent).toEqual(['users_table;update;["a"]']);
 
     // the first publish is still on its way
     r.updated("users", ["b"]);
@@ -93,7 +93,10 @@ describe("publishing changes", () => {
 
     gates[0]!.resolve();
     await idle();
-    expect(sent).toEqual(['users;update;["a"]', 'users;update;["b","c"]']);
+    expect(sent).toEqual([
+      'users_table;update;["a"]',
+      'users_table;update;["b","c"]',
+    ]);
 
     gates[1]!.resolve();
     await idle();
@@ -101,7 +104,7 @@ describe("publishing changes", () => {
     // idle again: the next change goes out on its own
     r.changed("posts");
     await idle();
-    expect(sent.at(-1)).toBe("posts");
+    expect(sent.at(-1)).toBe("posts_table");
   });
 
   test.each([
@@ -133,7 +136,7 @@ describe("publishing changes", () => {
         fail = false;
         r.changed("posts");
         await idle();
-        expect(sent).toEqual(["posts"]);
+        expect(sent).toEqual(["posts_table"]);
         expect(unhandled).toEqual([]);
       } finally {
         process.off("unhandledRejection", onUnhandled);
@@ -162,7 +165,7 @@ describe("publishing changes", () => {
     r.implementQuery({ table: "users" });
     r.changed("users");
     await until(() => pubsub.sent.length > 0);
-    expect(pubsub.sent[0]).toEndWith(":users");
+    expect(pubsub.sent[0]).toEndWith(":users_table");
     await r.close();
     expect(pubsub.sent.at(-1)).toBe("stopped");
   });
@@ -579,9 +582,9 @@ describe("an instance with a pubsub", () => {
     expect(instance).toMatch(/^[6-9B-DGHJ-NP-RTWb-dghjkmnp-rtwz]{30}$/);
 
     expect(message!.slice(instance.length + 1).split("\n")).toEqual([
-      'comments;insert;["c1"]',
-      'comments;update;["c2"]',
-      'comments;delete;["c3"]',
+      'comments_table;insert;["c1"]',
+      'comments_table;update;["c2"]',
+      'comments_table;delete;["c3"]',
     ]);
   });
 

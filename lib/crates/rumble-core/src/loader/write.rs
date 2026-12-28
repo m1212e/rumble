@@ -185,6 +185,7 @@ impl Session {
         let filter = ability.narrow(Some(filter));
         let m = self.meta().model(model).clone();
         let action = action.to_string();
+        let along = self.changes_after_delete(model).await;
 
         self.atomically(move |s, _| {
             Box::pin(async move {
@@ -201,6 +202,7 @@ impl Session {
                 // the ability once more: the rows may have changed since
                 s.delete_matching(model, ability.narrow(Some(key_filter(model, pk, keys.clone())))).await?;
                 s.changed(model, ChangeKind::Delete, &keys);
+                along.into_iter().for_each(|change| s.announce(change));
                 Ok(before)
             })
         })

@@ -45,7 +45,11 @@ async fn open(name: &str) -> Blog {
     let mut direct = toasty::Db::builder();
     direct.models(toasty::models!(host::User, Post));
     let direct = direct.build(PostgreSQL::new(&db.url).unwrap()).await.unwrap();
-    Blog { r: b.finish().unwrap(), script, announced, direct, db }
+    let blog = Blog { r: b.finish().unwrap(), script, announced, direct, db };
+
+    // the first delete asks for the foreign keys: not a statement the tests count
+    host::session(&blog.r).delete(Post::id(), rumble_core::filter::never(), "delete").await.unwrap();
+    blog
 }
 
 fn tokio_runtime() -> rumble_core::Runtime {

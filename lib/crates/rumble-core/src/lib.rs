@@ -17,6 +17,7 @@ mod engine;
 mod error;
 mod errors_ext;
 pub mod filter;
+mod foreign_keys;
 pub mod graphql;
 pub mod http;
 mod id;

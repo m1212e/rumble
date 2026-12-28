@@ -1,8 +1,8 @@
 //! Query subscriptions: run once, then again after each change that concerns
 //! the result.
 
-use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_graphql::SelectionField;
 use async_graphql::dynamic::{FieldValue, ResolverContext, SubscriptionFieldFuture};
@@ -13,115 +13,13 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::Instrument;
 
+use super::watch::{Rows, Verdict, Watch, held};
 use super::{gql_err, is_not_found, session};
-use crate::loader::{Related, Row, key_text};
-use crate::meta::Meta;
+use crate::loader::Row;
 use crate::multiplex::{Parked, Resume};
-use crate::pubsub::{Change, ChangeKind};
+use crate::pubsub::Change;
 use crate::session::Session;
 use crate::telemetry;
-
-/// What a query subscription reads, to tell which changes concern it.
-#[derive(Default)]
-struct Watch {
-    /// Every model the selection reads.
-    models: HashSet<String>,
-
-    /// Models read through a relation whose key is on the related rows
-    /// (has many, has one), or limited to some rows: a new or updated row
-    /// there may join.
-    joinable: HashSet<String>,
-
-    /// The model of a root list: whether a row enters is asked of the
-    /// database (see `queries::may_enter`).
-    list: Option<String>,
-
-    /// The row a single query asks for, even while it does not exist.
-    single: Option<(String, String)>,
-}
-
-impl Watch {
-    fn new(meta: &Meta, model: ModelId, field: SelectionField<'_>) -> Self {
-        let mut watch = Self::default();
-        watch.read(meta, model, field);
-        watch
-    }
-
-    fn read(&mut self, meta: &Meta, model: ModelId, field: SelectionField<'_>) {
-        let m = meta.model(model);
-        self.models.insert(m.name.clone());
-
-        for child in field.selection_set() {
-            if let Some(relation) = m.relation(child.name()) {
-                let key = &meta.model(relation.target).primary_key;
-                let joined = &relation.target_fields;
-                let by_key = joined.len() == key.len() && key.iter().all(|field| joined.contains(field));
-                if !by_key || relation.filter.is_some() {
-                    self.joinable.insert(meta.model(relation.target).name.clone());
-                }
-
-                self.read(meta, relation.target, child);
-            }
-        }
-    }
-}
-
-/// The rows a result holds, as `(model, key)`.
-fn held(meta: &Meta, rows: &[Arc<Row>], into: &mut HashSet<(String, String)>) {
-    for row in rows {
-        let m = meta.model(row.model);
-        into.insert((m.name.clone(), key_text(&row.key(&m.primary_key))));
-
-        for related in row.related.values() {
-            match related {
-                Related::One(Some(r)) => held(meta, std::slice::from_ref(r), into),
-                Related::One(None) => {}
-                Related::Many(rs) => held(meta, rs, into),
-            }
-        }
-    }
-}
-
-/// What to do about a change.
-enum Verdict {
-    Skip,
-
-    /// Run, for this reason.
-    Run(&'static str),
-
-    /// Run if one of these rows now passes the list's filter.
-    Ask(Vec<String>),
-}
-
-fn verdict(watch: &Watch, held: &HashSet<(String, String)>, change: &Change) -> Verdict {
-    if !watch.models.contains(&change.model) {
-        return Verdict::Skip;
-    }
-
-    let Some((kind, keys)) = &change.rows else { return Verdict::Run("rows unknown") };
-    let holds = |k: &String| held.contains(&(change.model.clone(), k.clone()));
-    if keys.iter().any(holds) {
-        return Verdict::Run("holds a changed row");
-    }
-
-    if *kind == ChangeKind::Delete {
-        return Verdict::Skip;
-    }
-
-    if watch.joinable.contains(&change.model) {
-        return Verdict::Run("reaches the model through a relation");
-    }
-
-    if watch.single.as_ref().is_some_and(|(m, k)| *m == change.model && keys.contains(k)) {
-        return Verdict::Run("concerns the row it reads");
-    }
-
-    if watch.list.as_deref() == Some(change.model.as_str()) {
-        return Verdict::Ask(keys.clone());
-    }
-
-    Verdict::Skip
-}
 
 pub(super) type Run<'a> = Arc<
     dyn Fn(
@@ -167,7 +65,7 @@ struct QuerySubscription<'a> {
     event_index: usize,
 
     parked: Parked,
-    held: HashSet<(String, String)>,
+    held: Rows,
     watch: Watch,
     run: Run<'a>,
     ask: Option<Ask<'a>>,
@@ -196,10 +94,16 @@ impl<'a> QuerySubscription<'a> {
         let span = telemetry::span!("graphql.subscribe.event", rumble.subscription.event_index = self.event_index);
         self.event_index += 1;
 
-        match (self.run)(self.session.clone(), self.field).instrument(span.clone()).await {
+        self.session.as_of.store(self.session.shared.pubsub.known(), Ordering::SeqCst);
+
+        let ran = (self.run)(self.session.clone(), self.field).instrument(span.clone()).await;
+        // what is read from here on, custom fields read
+        self.session.take_reads();
+
+        match ran {
             Ok((value, rows)) => {
                 self.held.clear();
-                held(self.session.meta(), &rows, &mut self.held);
+                held(self.session.meta(), &rows, self.field, &mut self.held);
                 Some(Ok(value))
             }
             Err(e) => {
@@ -226,6 +130,9 @@ impl<'a> QuerySubscription<'a> {
     /// after the first one cause one run, and list probes for their rows
     /// go to Postgres as one query.
     async fn next_change(&mut self) -> bool {
+        self.watch.used = self.session.take_reads();
+        self.session.models_of_rules(&mut self.watch.used).await;
+
         let mut probes = Vec::new();
         loop {
             let first = match self.changes.recv().await {
@@ -254,7 +161,9 @@ impl<'a> QuerySubscription<'a> {
     }
 
     fn judge(&self, change: &Change, probes: &mut Vec<String>) -> Judged {
-        match verdict(&self.watch, &self.held, change) {
+        // a table without a model
+        let Ok(model) = self.session.meta().by_name(&change.model) else { return Judged::Skip };
+        match self.watch.verdict(&self.held, change, model.id) {
             Verdict::Skip => Judged::Skip,
             Verdict::Run(reason) => {
                 tracing::debug!(model = %change.model, reason, "query subscription runs again");
@@ -286,7 +195,7 @@ impl<'a> QuerySubscription<'a> {
 }
 
 /// A query subscription: runs once, then again after each change that concerns
-/// its result (see [`verdict`]).
+/// its result (see [`Watch`]).
 pub(super) fn subscription<'a>(
     ctx: ResolverContext<'a>,
     model: ModelId,
@@ -298,10 +207,9 @@ pub(super) fn subscription<'a>(
         let session = session(&ctx)?.clone();
         let field = ctx.ctx.field();
         let mut watch = Watch::new(session.meta(), model, field);
-        let name = session.meta().model(model).name.clone();
         match single {
-            Some(key) => watch.single = Some((name, key)),
-            None => watch.list = Some(name),
+            Some(key) => watch.single = Some((model, key)),
+            None => watch.list = Some(model),
         }
 
         let resume = ctx.ctx.data_opt::<Resume>();
@@ -316,7 +224,7 @@ pub(super) fn subscription<'a>(
             session,
             event_index: resume.map_or(0, |r| r.earlier),
             parked,
-            held: HashSet::new(),
+            held: Rows::new(),
             watch,
             run,
             ask,
@@ -325,59 +233,4 @@ pub(super) fn subscription<'a>(
 
         Ok(stream::unfold(state, |mut state| async move { Some((state.result().await?, state)) }))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn change(model: &str, kind: ChangeKind, keys: &[&str]) -> Change {
-        Change { model: model.into(), rows: Some((kind, keys.iter().map(|k| k.to_string()).collect())) }
-    }
-
-    fn run(v: Verdict) -> &'static str {
-        match v {
-            Verdict::Skip => "skip",
-            Verdict::Run(_) => "run",
-            Verdict::Ask(_) => "ask",
-        }
-    }
-
-    #[test]
-    fn verdicts() {
-        // users(…) { posts { … } author_of_something }: a list of users with their posts
-        let watch = Watch {
-            models: ["users", "posts", "orgs"].map(String::from).into(),
-            joinable: ["posts"].map(String::from).into(),
-            list: Some("users".into()),
-            single: None,
-        };
-
-        let held: HashSet<(String, String)> =
-            [("users", "u1"), ("posts", "p1"), ("orgs", "o1")].map(|(m, k)| (m.into(), k.into())).into();
-
-        let v = |c: Change| run(verdict(&watch, &held, &c));
-        assert_eq!(v(Change::any("users")), "run");
-        assert_eq!(v(Change::any("comments")), "skip");
-        assert_eq!(v(change("users", ChangeKind::Update, &["u1"])), "run");
-        assert_eq!(v(change("users", ChangeKind::Delete, &["u2"])), "skip");
-        assert_eq!(v(change("users", ChangeKind::Update, &["u2"])), "ask");
-        assert_eq!(v(change("users", ChangeKind::Insert, &["u3"])), "ask");
-        // a post can join a held user through its foreign key
-        assert_eq!(v(change("posts", ChangeKind::Insert, &["p9"])), "run");
-        assert_eq!(v(change("posts", ChangeKind::Delete, &["p9"])), "skip");
-        // a belongs-to target only changes through the held row pointing at it
-        assert_eq!(v(change("orgs", ChangeKind::Update, &["o2"])), "skip");
-        assert_eq!(v(change("orgs", ChangeKind::Update, &["o1"])), "run");
-
-        let single = Watch {
-            models: ["users"].map(String::from).into(),
-            single: Some(("users".into(), "u5".into())),
-            ..Default::default()
-        };
-
-        // not found yet, then created
-        assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u5"]))), "run");
-        assert_eq!(run(verdict(&single, &HashSet::new(), &change("users", ChangeKind::Insert, &["u6"]))), "skip");
-    }
 }

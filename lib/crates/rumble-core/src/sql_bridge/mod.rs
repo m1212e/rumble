@@ -13,6 +13,9 @@ use toasty_core::driver::operation::{RawSql, RawSqlRet};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse, Operation};
 use toasty_core::schema::Schema;
 use toasty_core::schema::db::AppliedMigration;
+use toasty_core::stmt::{Type, Value};
+
+use crate::Error;
 
 pub use self::table_name::{split_table_name, table_name};
 use self::trigram::has_marker;
@@ -138,5 +141,21 @@ impl Connection for BridgeConnection {
         migration: &toasty_core::schema::db::Migration,
     ) -> toasty_core::Result<()> {
         self.0.apply_migration(id, name, migration).await
+    }
+}
+
+/// The one text that `sql` answers for the text `$1`.
+pub(crate) async fn text(db: &mut toasty::Db, sql: &str, param: &str) -> Result<String, Error> {
+    let query = toasty::sql::query(sql.to_owned())
+        .column_types([Type::String])
+        .bind_typed(Value::String(param.to_owned()), toasty_core::schema::db::Type::Text);
+
+    let rows = query.exec(db).await?;
+    match rows.into_iter().next() {
+        Some(Value::Record(r)) => match r.fields.into_iter().next() {
+            Some(Value::String(s)) => Ok(s),
+            other => Err(Error::new(format!("unexpected result {other:?}"))),
+        },
+        other => Err(Error::new(format!("unexpected result {other:?}"))),
     }
 }

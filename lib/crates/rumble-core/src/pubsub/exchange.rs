@@ -5,7 +5,8 @@ use std::sync::{Arc, Weak};
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
-use super::{Change, Deliver, Forward, PubSubBackend, pack};
+use super::change::sender;
+use super::{Change, Deliver, Forward, PubSubBackend, Tables, pack};
 use crate::retry::Retry;
 use crate::shared::Shared;
 use crate::{ErrorReport, Runtime, telemetry};
@@ -16,6 +17,7 @@ pub(crate) fn forward(
     backend: Arc<dyn PubSubBackend>,
     on_change: Option<Forward>,
     instance: String,
+    tables: Arc<Tables>,
     runtime: &Runtime,
     report: Option<ErrorReport>,
 ) -> Forward {
@@ -40,7 +42,7 @@ pub(crate) fn forward(
             f(change);
         }
 
-        let _ = queue.send(change.to_owned());
+        let _ = queue.send(tables.name_table(change));
     })
 }
 
@@ -111,7 +113,7 @@ fn deliver(shared: Weak<Shared>) -> Deliver {
         let Some(shared) = shared.upgrade() else { return };
         match message.split_once(':') {
             // this instance's own changes were delivered already
-            Some((from, changes)) if !from.is_empty() && from != shared.instance => {
+            Some((from, changes)) if !from.is_empty() && from != sender(&shared.instance) => {
                 shared.pubsub.receive(&shared.instance, changes)
             }
             _ => {}

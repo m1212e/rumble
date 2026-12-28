@@ -26,12 +26,33 @@ const posts = pg.pgTable("posts", {
   ownerId: pg.text("owner_id"),
 });
 
-const relations = defineRelations({ users, profiles, posts }, (r) => ({
+const comments = pg.pgTable("comments", {
+  id: pg.integer().primaryKey(),
+  text: pg.text().notNull(),
+  postId: pg.integer("post_id"),
+});
+
+// a table without foreign keys, whose rows may name users that don't exist
+const visits = pg.pgTable("visits", {
+  id: pg.integer().primaryKey(),
+  visitorId: pg.text("visitor_id"),
+});
+
+const tables = { users, profiles, posts, comments, visits };
+
+const relations = defineRelations(tables, (r) => ({
   users: {
     posts: r.many.posts({ from: r.users.id, to: r.posts.ownerId }),
     profile: r.one.profiles({ from: r.users.id, to: r.profiles.userId }),
   },
-  posts: { owner: r.one.users({ from: r.posts.ownerId, to: r.users.id }) },
+  posts: {
+    owner: r.one.users({ from: r.posts.ownerId, to: r.users.id }),
+    comments: r.many.comments({ from: r.posts.id, to: r.comments.postId }),
+  },
+  comments: { post: r.one.posts({ from: r.comments.postId, to: r.posts.id }) },
+  visits: {
+    visitor: r.one.users({ from: r.visits.visitorId, to: r.users.id }),
+  },
 }));
 
 const DDL = `
@@ -39,9 +60,14 @@ const DDL = `
   create table profiles (user_id text primary key, bio text not null);
   create table posts (id integer primary key, title text, rank integer not null,
     published boolean not null, owner_id text);
+  create table comments (id integer primary key, text text not null,
+    post_id integer references posts on delete cascade);
+  create table visits (id integer primary key, visitor_id text);
   insert into users values ('ada', 'Ada', true), ('bob', 'Bob', false);
   insert into posts values (1, 'one', 1, true, 'ada'), (2, 'two', 2, true, 'bob'),
     (3, 'three', 3, false, 'ada'), (4, 'four', 4, true, 'ada'), (5, null, 5, true, null);
+  insert into comments values (1, 'c1', 1), (2, 'c2', 2), (3, 'c3', 1), (4, 'c4', 1);
+  insert into visits values (1, 'eve');
 `;
 
 /**
@@ -75,6 +101,8 @@ async function setup() {
   const all = ["read", "create", "update", "delete"];
   r.abilities.users.allow(all);
   r.abilities.profiles.allow(all);
+  r.abilities.comments.allow(all);
+  r.abilities.visits.allow(all);
   r.abilities.posts.allow(["create", "update", "delete"]);
   r.abilities.posts
     .allow("read")
@@ -89,6 +117,8 @@ async function setup() {
     });
 
   r.implementObject({ table: "profiles" });
+  r.implementObject({ table: "comments" });
+  r.implementObject({ table: "visits" });
   const Post = r.implementObject({ table: "posts" });
   r.implementObject({
     table: "users",
@@ -103,6 +133,8 @@ async function setup() {
   });
   r.implementQuery({ table: "users" });
   r.implementQuery({ table: "posts" });
+  r.implementQuery({ table: "comments" });
+  r.implementQuery({ table: "visits" });
 
   let job: (guarded: any) => Promise<unknown>;
   r.mutationField("run", {
@@ -294,8 +326,8 @@ describe(`after random writes (seed ${SEED})`, () => {
   });
 });
 
-// The README promises the result again whenever it may have changed. In these
-// cases no new one is sent, and the subscriber keeps the old one.
+// The README promises the result again whenever it may have changed, so also
+// when the change is not in a row of the result.
 describe("a subscriber hears of", () => {
   type Case = {
     query: string;
@@ -359,6 +391,34 @@ describe("a subscriber hears of", () => {
       before: { user: { profile: null } },
       after: { user: { profile: { bio: "hi" } } },
     },
+    "a deleted row before a page of related rows": {
+      query:
+        "{ post(id: 1) { comments(orderBy: { id: asc }, offset: 1) { id } } }",
+      write: (guarded) => guarded.comments.delete({ where: { id: 1 } }),
+      before: { post: { comments: [{ id: "3" }, { id: "4" }] } },
+      after: { post: { comments: [{ id: "4" }] } },
+    },
+    "rows a foreign key deleted along with another": {
+      query: "{ comments(orderBy: { id: asc }) { id } }",
+      write: (guarded) => guarded.posts.delete({ where: { id: 1 } }),
+      before: { comments: ["1", "2", "3", "4"].map((id) => ({ id })) },
+      after: { comments: [{ id: "2" }] },
+    },
+    "the row it points at, once it exists": {
+      query: "{ visits { visitor { name } } }",
+      write: (guarded) =>
+        guarded.users.insert({ id: "eve", name: "Eve", admin: false }),
+      before: { visits: [{ visitor: null }] },
+      after: { visits: [{ visitor: { name: "Eve" } }] },
+    },
+    "a related row that the filter of a relation reads": {
+      query:
+        '{ user(id: "ada") { posts(where: { comments: { text: { eq: "new" } } }) { id } } }',
+      write: (guarded) =>
+        guarded.comments.update({ where: { id: 3 }, set: { text: "new" } }),
+      before: { user: { posts: [] } },
+      after: { user: { posts: [{ id: "1" }] } },
+    },
     "a changed row of a custom field": {
       query: '{ user(id: "ada") { firstPost { title } } }',
       write: (guarded) =>
@@ -375,7 +435,7 @@ describe("a subscriber hears of", () => {
       expect<unknown>(now).toEqual(expected);
     });
 
-    test.failing(name, async () => {
+    test(name, async () => {
       const { live, expected } = await check(given);
       expect(text(live)).toBe(text(expected));
     });

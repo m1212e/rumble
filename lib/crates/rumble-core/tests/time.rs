@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, stream};
-use host::{Clock, Database, MISSING, blog, execute, next, subscribe};
+use host::{Clock, Database, Fault, MISSING, Scripted, When, blog, execute, next, subscribe};
+use rumble_core::change_feed::ChangeFeed;
 use rumble_core::pubsub::{Deliver, Listening, PubSubBackend};
 use rumble_core::{
     Body, Builder, Ctx, CustomField, Engine, Error, HttpRequest, HttpResponse, Output, ResolveParams, RestConfig,
@@ -214,10 +215,8 @@ async fn changes_within_the_debounce_window_cause_one_run() {
 }
 
 /// The group a subscriber joins may be waiting out its debounce window. Its
-/// last result is then older than the one the subscriber just read, and is
-/// sent after it.
+/// last result is then older than the one the subscriber just read.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "an older result came after a newer one")]
 async fn a_new_subscriber_never_sees_an_older_result_after_a_newer_one() {
     let (db, clock, b) = open("joining").await;
     let r = b.finish().unwrap();
@@ -503,4 +502,53 @@ async fn a_restarted_webhook_gets_a_lifetime_of_its_own() {
 
     clock.advance(seconds(40));
     assert_eq!(delivered(&mut deliveries).await, "Max subscription lifetime reached");
+}
+
+// ---------------------------------------------------------------------------
+// the change feed
+
+/// The slot moves on when Postgres answers, whether or not the answer arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_lost_with_an_answer_of_the_change_feed_are_made_up_for() {
+    let db = Database::new("feed_lost", host::BLOG);
+    let clock = Clock::default();
+    let (driver, script) = Scripted::new(&db.url);
+    let mut b = blog(driver, clock.runtime()).await;
+    let announced = Arc::new(Mutex::new(Vec::new()));
+    let log = announced.clone();
+    b.on_change = Some(Arc::new(move |change: &str| log.lock().unwrap().push(change.to_owned())));
+    let slot = format!("rumble_feed_lost_{}", std::process::id());
+    b.change_feed = Some(ChangeFeed { slot: slot.clone(), interval: seconds(1), schema: None });
+    let r = b.finish().unwrap();
+    clock.sleeping(seconds(1)).await;
+
+    retitle(&db, "p1", "seen");
+    clock.advance(seconds(1));
+    clock.sleeping(seconds(1)).await;
+    assert_eq!(std::mem::take(&mut *announced.lock().unwrap()), [r#"post;update;["p1"]"#]);
+
+    retitle(&db, "p1", "lost");
+    script.start(Some((0, Fault::Break(When::After))));
+    clock.advance(seconds(1));
+    clock.sleeping(seconds(1)).await;
+    assert_eq!(*announced.lock().unwrap(), [""; 0], "the answer did not arrive");
+
+    clock.advance(seconds(1));
+    clock.sleeping(seconds(1)).await;
+    assert_eq!(std::mem::take(&mut *announced.lock().unwrap()), ["user", "post"], "any row may have changed");
+
+    clock.advance(seconds(1));
+    clock.sleeping(seconds(1)).await;
+    assert_eq!(*announced.lock().unwrap(), [""; 0], "once");
+
+    drop(r);
+    clock.advance(seconds(1));
+    let drop_slot = format!(
+        "select pg_drop_replication_slot('{slot}') from pg_replication_slots where slot_name = '{slot}' and not active"
+    );
+    host::eventually("the slot is gone", || {
+        db.sql(&drop_slot);
+        db.sql(&format!("select count(*) from pg_replication_slots where slot_name = '{slot}'")) == "0"
+    })
+    .await;
 }

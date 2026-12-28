@@ -13,6 +13,7 @@
 //! group. The last member to leave stops the group.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::{AbortHandle, Abortable};
@@ -93,6 +94,9 @@ pub(crate) struct Run {
 
     /// The abilities the run resolved.
     abilities: UsedAbilities,
+
+    /// See [`Session::as_of`].
+    as_of: u64,
 }
 
 impl Drop for Group {
@@ -170,8 +174,8 @@ impl Subscriber {
             && !failed
             && let Some(group) = self.engine.join(&self.session, &self.spec).await
         {
-            // unseen: the member gets the group's latest result
-            // (dropped later if it equals its own)
+            // unseen: the member gets the group's latest result, unless its own
+            // is newer (dropped later if they are equal)
             let results = group.results.clone();
             return Some((response, State::Member(Member { _group: group, results })));
         }
@@ -180,9 +184,17 @@ impl Subscriber {
     }
 
     async fn step_member(&self, mut member: Member) -> Option<(Response, State)> {
-        member.results.changed().await.ok()?;
+        let run = loop {
+            member.results.changed().await.ok()?;
 
-        let run = member.results.borrow_and_update().clone()?;
+            // the group may still be about to run for a change that the first
+            // result of its new member contains
+            let run = member.results.borrow_and_update().clone()?;
+            if run.as_of >= self.session.as_of.load(Ordering::SeqCst) || run.failed {
+                break run;
+            }
+        };
+
         if let Err(e) = self.session.renew().await {
             return Some((Response::from_errors(vec![server_error(e)]), State::Done));
         }
@@ -194,6 +206,7 @@ impl Subscriber {
             return Box::pin(self.step(self.alone(self.results, Parked::default()))).await;
         }
 
+        self.session.as_of.store(run.as_of, Ordering::SeqCst);
         Some((clone_response(&run.response), State::Member(member)))
     }
 
@@ -234,13 +247,14 @@ impl GroupRun {
 
             let fingerprint = self.session.fingerprint().await;
             let abilities = self.session.touched().abilities;
+            let as_of = self.session.as_of.load(Ordering::SeqCst);
             if fingerprint.as_ref() != Some(&self.fingerprint) || failed {
                 // its abilities changed, or the error ends it: no new member may join it,
                 // and members leave it with this result
                 self.engine.subscriptions.groups.0.lock().unwrap().remove(&self.key);
             }
 
-            if self.sender.send(Some(Arc::new(Run { response, failed, fingerprint, abilities }))).is_err() {
+            if self.sender.send(Some(Arc::new(Run { response, failed, fingerprint, abilities, as_of }))).is_err() {
                 break;
             }
         }

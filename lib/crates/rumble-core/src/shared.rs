@@ -24,6 +24,10 @@ pub(crate) struct Shared {
     pub search_threshold: Option<f64>,
     pub search_ready: tokio::sync::OnceCell<()>,
     pub pubsub: crate::pubsub::PubSub,
+
+    /// The models whose rows go or change with those of another.
+    pub followers: tokio::sync::OnceCell<crate::foreign_keys::Followers>,
+
     pub telemetry: crate::telemetry::TelemetryConfig,
     pub limits: crate::graphql::Limits,
 

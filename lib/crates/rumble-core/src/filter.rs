@@ -1,6 +1,8 @@
 //! Filters: building Toasty expressions, and fitting them to what Toasty can
 //! run.
 
+use std::collections::HashSet;
+
 use toasty_core::Schema;
 use toasty_core::schema::app::ModelId;
 use toasty_core::schema::mapping;
@@ -128,6 +130,46 @@ impl Visit for WholeEnum<'_> {
     fn visit_expr_in_list(&mut self, e: &stmt::ExprInList) {
         self.check(&e.expr);
         visit::visit_expr_in_list(self, e);
+    }
+}
+
+/// Adds the models whose rows decide what `filter`, a condition on rows of
+/// `model`, matches: those its paths lead through and its subqueries read.
+pub(crate) fn models_read(meta: &Meta, model: ModelId, filter: &Expr, into: &mut HashSet<ModelId>) {
+    ModelsRead { meta, models: vec![Some(model)], found: into }.visit_expr(filter);
+}
+
+struct ModelsRead<'a> {
+    meta: &'a Meta,
+
+    /// The models of the queries around an expression, innermost last.
+    models: Vec<Option<ModelId>>,
+
+    found: &'a mut HashSet<ModelId>,
+}
+
+impl ModelsRead<'_> {
+    fn follow(&mut self, e: &Expr) -> Option<()> {
+        let (nesting, steps) = value_steps(e)?;
+        let model = self.models[self.models.len().checked_sub(nesting + 1)?]?;
+        let (relations, _) = self.meta.split_path(model, &steps);
+        self.found.extend(relations.iter().map(|r| r.target));
+        Some(())
+    }
+}
+
+impl Visit for ModelsRead<'_> {
+    fn visit_stmt_query(&mut self, query: &Query) {
+        let model = query.body.as_select().and_then(|s| s.source.model_id());
+        self.found.extend(model);
+        self.models.push(model);
+        visit::visit_stmt_query(self, query);
+        self.models.pop();
+    }
+
+    fn visit_expr(&mut self, e: &Expr) {
+        self.follow(e);
+        visit::visit_expr(self, e);
     }
 }
 

@@ -13,13 +13,16 @@
 
 mod change;
 pub(crate) mod exchange;
+mod tables;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::broadcast;
 
 pub(crate) use change::merge;
 pub use change::{Change, ChangeKind, key_text, pack, unpack};
+pub(crate) use tables::Tables;
 
 use crate::Error;
 
@@ -28,12 +31,16 @@ pub type Forward = Arc<dyn Fn(&str) + Send + Sync>;
 pub(crate) struct PubSub {
     local: broadcast::Sender<Arc<Change>>,
     forward: Option<Forward>,
+    tables: Arc<Tables>,
+
+    /// How many changes were announced.
+    known: AtomicU64,
 }
 
 impl PubSub {
-    pub fn new(forward: Option<Forward>) -> Self {
+    pub fn new(forward: Option<Forward>, tables: Arc<Tables>) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { local, forward }
+        Self { local, forward, tables, known: AtomicU64::new(0) }
     }
 
     /// A change made by this instance: delivered here and forwarded.
@@ -47,7 +54,20 @@ impl PubSub {
 
     /// A change, wherever it was made: delivered to this instance only.
     pub fn notify(&self, change: Change) {
+        // first: who hears of the change and reads knows of it
+        self.known.fetch_add(1, Ordering::SeqCst);
         let _ = self.local.send(Arc::new(change));
+    }
+
+    /// Grows with every change announced here. What is read after this
+    /// contains the changes counted, as they are announced once written.
+    pub fn known(&self) -> u64 {
+        self.known.load(Ordering::SeqCst)
+    }
+
+    /// Whether anyone would hear of a change, here or on another instance.
+    pub fn has_listeners(&self) -> bool {
+        self.forward.is_some() || self.local.receiver_count() > 0
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Change>> {
@@ -68,7 +88,9 @@ impl PubSub {
         .entered();
 
         for change in changes {
-            self.notify(change);
+            for model in self.tables.models(&change.model) {
+                self.notify(Change { model: model.clone(), rows: change.rows.clone() });
+            }
         }
     }
 }
@@ -77,8 +99,8 @@ impl PubSub {
 pub type Deliver = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Carries change announcements between server instances. rumble publishes
-/// `"<instance>:<change>"` for each of its changes (see [`Change::encode`])
-/// and ignores its own when they come back. Every host speaks the same
+/// `"<instance>:<change>"` for each of its changes (see [`Change::encode`]),
+/// with the model's table for its name, and ignores its own when they come back. Every host speaks the same
 /// format, so Rust and TypeScript servers can share a broker.
 #[async_trait::async_trait]
 pub trait PubSubBackend: Send + Sync + 'static {

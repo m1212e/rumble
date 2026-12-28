@@ -367,7 +367,8 @@ async fn changes_made_during_a_publish_go_out_together() {
 
     assert_eq!(
         memory.published.lock().unwrap().as_slice(),
-        ["inst:post;update;[\"p1\"]", "inst:post;update;[\"p2\",\"p3\"]\nuser\npost;insert;[\"n1\"]"]
+        ["inst:posts;update;[\"p1\"]", "inst:posts;update;[\"p2\",\"p3\"]\nusers\nposts;insert;[\"n1\"]"],
+        "by table, whatever a server calls its model"
     );
 
     // the host's own hook still sees each change
@@ -402,7 +403,67 @@ async fn pubsub_failures_are_reported() {
     failing.fail_publish.store(false, std::sync::atomic::Ordering::SeqCst);
     rumble.changed("users");
     eventually("the next publish went out", || failing.published.lock().unwrap().len() == 2).await;
-    assert!(failing.published.lock().unwrap()[1].ends_with(":user"));
+    assert!(failing.published.lock().unwrap()[1].ends_with(":users"));
+}
+
+/// An engine whose broker is `memory`, and a subscription to post `p1`.
+async fn instance(url: &str, name: &str, memory: &Memory) -> rumble_core::Engine {
+    let mut b = builder(url).await;
+    b.instance = name.into();
+    b.pubsub = Some(Arc::new(memory.clone()));
+    let rumble = b.finish().unwrap();
+    eventually("the backend is subscribed", || memory.deliver.lock().unwrap().is_some()).await;
+    rumble
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_name_may_hold_any_text() {
+    let url = database("instance_names");
+    let (ours, theirs) = (Memory::default(), Memory::default());
+    let writer = instance(&url, "app:1%3A\nposts", &ours).await;
+    let reader = instance(&url, "app:2", &theirs).await;
+    let query = r#"subscription { post(id: "p1") { title } }"#;
+    let mut own = writer.execute_stream(writer.session(Arc::new(())), query);
+    let mut other = reader.execute_stream(reader.session(Arc::new(())), query);
+    for live in [&mut own, &mut other] {
+        assert_eq!(next(live, Duration::from_secs(2)).await.unwrap()["data"]["post"]["title"], "A1");
+    }
+
+    // announced as another instance's change, without a run of its own
+    let message = pack("app:1%3A\nposts", [r#"posts;update;["p1"]"#.to_string()]).remove(0);
+    psql(&url, "update posts set title = 'changed' where id = 'p1'");
+    let send = |memory: &Memory| (memory.deliver.lock().unwrap().clone().unwrap())(&message);
+    send(&ours);
+    assert!(next(&mut own, Duration::from_millis(400)).await.is_none(), "its own message came back");
+    send(&theirs);
+    assert_eq!(next(&mut other, Duration::from_secs(2)).await.unwrap()["data"]["post"]["title"], "changed");
+}
+
+/// A foreign key deletes the posts of a deleted user, and the notes on them.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_a_foreign_key_deletes_along_are_announced() {
+    let url = database("deleted_along");
+    psql(
+        &url,
+        "alter table posts drop constraint posts_owner_id_fkey;
+        alter table posts add foreign key (owner_id) references users(id) on delete cascade;",
+    );
+
+    let mut b = builder(&url).await;
+    let users = b.model("user").unwrap();
+    b.abilities.allow(users, vec!["delete".into()]);
+    let log: Log = Default::default();
+    b.on_change = Some(Arc::new(record(&log)));
+    let rumble = b.finish().unwrap();
+
+    let query = "subscription { posts(orderBy: { id: asc }) { id } }";
+    let mut live = rumble.execute_stream(rumble.session(Arc::new(())), query);
+    assert_eq!(next(&mut live, Duration::from_secs(2)).await.unwrap()["data"]["posts"].as_array().unwrap().len(), 3);
+
+    let ada = User::fields().id().eq("u1").into();
+    rumble.session(Arc::new(())).delete(users, ada, "delete").await.unwrap();
+    assert_eq!(log.lock().unwrap().as_slice(), [r#"user;delete;["u1"]"#, "post"]);
+    assert_eq!(next(&mut live, Duration::from_secs(2)).await.unwrap()["data"]["posts"], json!([{ "id": "p3" }]));
 }
 
 // -------------------------------------------------------- change feed
@@ -495,6 +556,54 @@ async fn the_change_feed_announces_rows_by_kind_and_key() {
     // a delete that names no key (no replica identity): any row
     psql(&url, "alter table users replica identity nothing; delete from users where id = 'u2'");
     eventually("the keyless delete was announced", || log.lock().unwrap().iter().any(|l| l == "user")).await;
+    drop(rumble);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop_slot(&url, slot);
+}
+
+/// Postgres can't answer more than 1 GB, and the slot moves on regardless.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_change_feed_names_no_rows_of_a_large_write() {
+    let url = database("feed_large");
+    let slot = "rumble_rs_test_api_feed_large";
+    drop_slot(&url, slot);
+
+    let mut b = builder(&url).await;
+    let log: Log = Default::default();
+    b.on_change = Some(Arc::new(record(&log)));
+    b.change_feed = Some(rumble_core::change_feed::ChangeFeed {
+        slot: slot.into(),
+        interval: Duration::from_millis(50),
+        schema: None,
+    });
+
+    let rumble = b.finish().unwrap();
+    slot_ready(&url, slot).await;
+
+    // a row with a long text, beside a short one
+    psql(
+        &url,
+        "update posts set title = case id when 'p1' then repeat('x', 5000) else 'short' end where id in ('p1', 'p2')",
+    );
+    eventually("the long row was announced", || !log.lock().unwrap().is_empty()).await;
+    assert_eq!(std::mem::take(&mut *log.lock().unwrap()), ["post"]);
+
+    psql(&url, "insert into users select 'many' || n, 'x' from generate_series(1, 10000) n");
+    eventually("the largest write with rows was announced", || !log.lock().unwrap().is_empty()).await;
+    // too many keys for one message
+    let sent = std::mem::take(&mut *log.lock().unwrap());
+    assert_eq!(sent, ["user"]);
+
+    psql(
+        &url,
+        "begin; insert into users select 'more' || n, 'x' from generate_series(1, 10000) n;
+        update posts set title = 'y' where id = 'p3'; commit",
+    );
+    eventually("the larger write was announced", || log.lock().unwrap().len() == 2).await;
+    let mut sent = std::mem::take(&mut *log.lock().unwrap());
+    sent.sort();
+    assert_eq!(sent, ["post", "user"], "a post changed in the same transaction is not lost");
+
     drop(rumble);
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop_slot(&url, slot);

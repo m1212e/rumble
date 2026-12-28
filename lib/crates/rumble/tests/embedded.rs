@@ -1,8 +1,8 @@
 //! Models with embedded structs and enums, against Postgres: DATABASE_URL or
 //! the local dev database. Toasty creates the tables itself.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::{Arc, Once};
 
 use rumble::Rumble;
 use serde_json::{Value as Json, json};
@@ -195,9 +195,8 @@ async fn refused(b: &Rumble, query: &str) -> String {
     res.errors.first().unwrap_or_else(|| panic!("{query} was answered")).message.clone()
 }
 
-/// Counts the reads the planner gives up on, on this thread.
-#[derive(Clone, Default)]
-struct Fallbacks(Arc<AtomicUsize>);
+/// Counts the reads the planner gives up on.
+struct Fallbacks;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fallbacks {
     fn on_new_span(
@@ -207,9 +206,27 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fallbacks {
         _: tracing_subscriber::layer::Context<'_, S>,
     ) {
         if attrs.metadata().name() == "rumble.plan.fallback" {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            FALLBACKS.set(FALLBACKS.get() + 1);
         }
     }
+}
+
+thread_local! {
+    /// The reads the planner gave up on, on this thread: a test has one of its own.
+    static FALLBACKS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts from here on. One subscriber serves every test: `tracing` caches for
+/// the whole process whether anyone listens to a span, so with one per test,
+/// those that run at the same time lose spans.
+fn count_fallbacks() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Fallbacks)).unwrap();
+    });
+    FALLBACKS.set(0);
 }
 
 const NEVER: &str = "{ home: { isNull: true } }";
@@ -222,24 +239,20 @@ async fn matching(b: &Rumble, filter: &str) -> Vec<String> {
 
 /// [`matching`], where the planner takes the first of the reads or not.
 async fn read(b: &Rumble, filter: &str, is_planned: bool) -> Vec<String> {
-    use tracing_subscriber::layer::SubscriberExt;
-
-    let fallbacks = Fallbacks::default();
-    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(fallbacks.clone()));
+    count_fallbacks();
     let ids = |out: Json| -> Vec<String> {
         out["users"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap().to_string()).collect()
     };
 
     let planned = ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id }} }}")).await);
     let given_up = usize::from(!is_planned);
-    assert_eq!(fallbacks.0.load(Ordering::SeqCst), given_up, "{filter}: planned is not {is_planned}");
+    assert_eq!(FALLBACKS.get(), given_up, "{filter}: planned is not {is_planned}");
 
     let by_level =
         ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id notes {{ text }} }} }}")).await);
 
     // a filter that holds for no row needs no read
-    assert_eq!(fallbacks.0.load(Ordering::SeqCst), given_up + usize::from(filter != NEVER), "{filter} was planned");
-    drop(guard);
+    assert_eq!(FALLBACKS.get(), given_up + usize::from(filter != NEVER), "{filter} was planned");
 
     assert_eq!(planned, by_level, "{filter}");
     planned

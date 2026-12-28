@@ -26,10 +26,12 @@ mod inputs;
 mod objects;
 mod queries;
 mod subscription;
+mod watch;
 
 pub use config::*;
 pub(crate) use inputs::{input_names, search_columns};
 pub(crate) use queries::count_name;
+pub(crate) use watch::models_read;
 
 /// A loaded row as a GraphQL parent value.
 #[derive(Clone)]

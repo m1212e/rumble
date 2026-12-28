@@ -96,6 +96,8 @@ impl Session {
         action: &str,
         table: &str,
     ) -> Result<(String, Vec<TypedValue>), Error> {
+        self.note_reads([model]);
+
         let ability = self.ability(model, action).await?;
         if ability.blocked {
             return Ok(("FALSE".into(), vec![]));

@@ -671,7 +671,16 @@ function announcementOf({ changed }: Effect, { table }: Write): string[] {
     return values.length > 1 ? JSON.stringify(values) : values[0]!;
   });
 
-  return [`${table};${changed.kind};${JSON.stringify(keys.toSorted())}`];
+  // rows a foreign key changes along are not known one by one
+  const along =
+    table === "projects" && changed.kind === "delete"
+      ? ["members", "tasks"]
+      : [];
+
+  return [
+    `${table};${changed.kind};${JSON.stringify(keys.toSorted())}`,
+    ...along,
+  ];
 }
 
 /**
@@ -848,6 +857,10 @@ test("transactions keep what they committed, however they nest and fail", async 
  */
 function sortedKeys(line: string) {
   const [table, kind, ...keys] = line.split(";");
+  if (!kind) {
+    return line;
+  }
+
   const sorted = JSON.parse(keys.join(";")).toSorted();
   return `${table};${kind};${JSON.stringify(sorted)}`;
 }

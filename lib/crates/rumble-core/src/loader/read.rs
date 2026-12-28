@@ -105,6 +105,8 @@ impl Session {
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Row>, Error> {
+        self.note_reads(crate::graphql::models_read(self.meta(), model, args.filter.as_ref(), selection));
+
         if !self.shared.abilities.has_app_filter(model, action) {
             return Ok(self.read_stretch(model, &args, selection, action).await?.rows);
         }
@@ -242,6 +244,8 @@ impl Session {
     /// Counts the rows matching `filter` that the caller may read.
     pub async fn count(&self, model: ModelId, filter: Option<Expr>, action: Option<&str>) -> Result<u64, Error> {
         let action = action.unwrap_or(&self.shared.read_action);
+        self.note_reads(crate::graphql::models_read(self.meta(), model, filter.as_ref(), None));
+
         let filter = self.ability(model, action).await?.narrow(filter);
         if filter::is_never(&filter) {
             return Ok(0);
