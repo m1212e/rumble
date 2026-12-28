@@ -807,6 +807,7 @@ async fn rules_refuse_whole_enums_with_data() {
         "eq" => contact().eq(mail()),
         "ne" => contact().ne(Contact::None),
         "not" => contact().eq(Contact::None).not(),
+        "subquery" => User::fields().posts().any(Post::fields().author().contact().ne(Contact::None)),
         _ => rumble::column(contact()).in_list([mail()]),
     });
 
@@ -815,6 +816,7 @@ async fn rules_refuse_whole_enums_with_data() {
         ("ne", "{ users { id } }"),
         ("not", "{ users { id } }"),
         ("list", "{ users { id } }"),
+        ("subquery", "{ users { id } }"),
         ("related", "{ posts { id } }"),
     ] {
         let res = b.execute(b.session(Arc::new(Me(who))), query).await;
@@ -833,7 +835,15 @@ async fn rules_reach_embedded_values_of_related_rows() {
         ("optional struct", Post::fields().author().work().is_none(), &["p3"]),
         ("in a variant", Post::fields().author().contact().mail().verified().eq(true), &["p1", "p2"]),
         ("variant, not", Post::fields().author().contact().is_phone().not(), &["p1", "p2"]),
+        ("struct, unequal", Post::fields().author().home().ne(address("Nowhere", None, 0.0)), &["p1", "p2", "p3"]),
     ];
+
+    // next to a comparison of a whole struct Toasty reads by every rule
+    let by_toasty = rules.iter().map(|(what, rule, ids)| {
+        let everywhere = Post::fields().author().home().ne(address("Nowhere", None, 0.0));
+        (*what, rule.clone().and(everywhere), *ids)
+    });
+    let rules: Vec<_> = rules.iter().cloned().chain(by_toasty).collect();
 
     for (what, rule, ids) in rules {
         let b = connect("related").await;
