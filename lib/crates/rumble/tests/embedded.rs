@@ -182,6 +182,16 @@ async fn open(name: &str) -> Rumble {
     b
 }
 
+/// [`open`], where Toasty reads the users: they are open to all by a rule that
+/// only it can ask.
+async fn open_to_toasty(name: &str) -> Rumble {
+    let b = connect(name).await;
+    b.abilities::<Post>().allow("read");
+    b.abilities::<User>().allow("read").when(|_: &Me| everyone());
+    exposed(&b);
+    b
+}
+
 async fn ask(b: &Rumble, query: &str) -> Json {
     b.build().unwrap();
     let res = b.execute(b.session(Arc::new(Me("u1"))), query).await;
@@ -245,7 +255,7 @@ async fn read(b: &Rumble, filter: &str, is_planned: bool) -> Vec<String> {
     };
 
     let planned = ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id }} }}")).await);
-    let given_up = usize::from(!is_planned);
+    let given_up = usize::from(!is_planned && filter != NEVER);
     assert_eq!(FALLBACKS.get(), given_up, "{filter}: planned is not {is_planned}");
 
     let by_level =
@@ -337,6 +347,7 @@ async fn newtype_keys_find_rows_and_join() {
 #[tokio::test]
 async fn clients_filter_by_embedded_values() {
     let b = open("filters").await;
+    let by_toasty = open_to_toasty("filters_toasty").await;
 
     for (filter, ids) in [
         (r#"{ email: { like: "%ada%" } }"#, &["u1"][..]),
@@ -367,13 +378,15 @@ async fn clients_filter_by_embedded_values() {
         ("{ contact: { variant: { ne: NONE } } }", &["u1", "u2"]),
     ] {
         assert_eq!(matching(&b, filter).await, ids, "{filter}");
+        assert_eq!(read(&by_toasty, filter, false).await, ids, "{filter}, read by Toasty");
     }
 }
 
 #[tokio::test]
 async fn clients_sort_by_embedded_values() {
     let b = open("order").await;
-    for more in ["", "notes { text }"] {
+    let by_toasty = open_to_toasty("order_toasty").await;
+    for (b, more) in [(&b, ""), (&b, "notes { text }"), (&by_toasty, "")] {
         for (order, ids) in [
             ("{ email: desc }", ["u3", "u2", "u1"]),
             ("{ home: { streetName: asc } }", ["u3", "u1", "u2"]),
@@ -385,7 +398,7 @@ async fn clients_sort_by_embedded_values() {
             ("{ home: { THEN: { streetName: asc } } }", ["u3", "u1", "u2"]),
             ("{ THEN: { id: asc }, home: { geo: { THEN: { lat: desc } } } }", ["u1", "u3", "u2"]),
         ] {
-            let out = ask(&b, &format!("{{ users(orderBy: {order}) {{ id {more} }} }}")).await;
+            let out = ask(b, &format!("{{ users(orderBy: {order}) {{ id {more} }} }}")).await;
             let got: Vec<_> = out["users"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap()).collect();
             assert_eq!(got, ids, "{order} {more}");
         }
