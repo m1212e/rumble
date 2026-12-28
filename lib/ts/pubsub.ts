@@ -73,7 +73,6 @@ export function postgresPubSub(
         }
 
         released = true;
-        client.off("notification", onNotification);
         client.release?.(error);
         client.off("error", onError);
       };

@@ -136,40 +136,7 @@ describe("filter arguments respect column masks", async () => {
     expect(r.data.posts).toEqual([]);
   });
 
-  // Needs `ORDER BY CASE WHEN <readable> THEN email END`; Toasty has no
-  // conditional expression yet (upstream gap). Until then rumble refuses to
-  // sort by a column that is readable on some rows only.
-  test.skip("sorting by an unreadable column does not order foreign rows", async () => {
-    const asc = await run(/* GraphQL */ `
-      query {
-        users(orderBy: { email: asc }) {
-          id
-        }
-      }
-    `);
-
-    const desc = await run(/* GraphQL */ `
-      query {
-        users(orderBy: { email: desc }) {
-          id
-        }
-      }
-    `);
-
-    expect(asc.errors).toBeUndefined();
-    expect(desc.errors).toBeUndefined();
-
-    const self = data.users[0]!.id;
-    // only the own row has a value to sort by, the rest tie
-    const position = (r: any) =>
-      r.data.users.findIndex((u: any) => u.id === self);
-
-    expect([position(asc), position(desc)].sort((a, b) => a - b)).toEqual([
-      0,
-      asc.data.users.length - 1,
-    ]);
-  });
-
+  // Toasty has no conditional expression to sort by what each row shows.
   test("sorting by a column readable on some rows only is refused for now", async () => {
     const r = await run(/* GraphQL */ `
       query {

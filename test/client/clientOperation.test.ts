@@ -438,4 +438,15 @@ describe("a subscription the server ends for its age", () => {
     await tick();
     expect(runs).toHaveLength(1);
   });
+
+  test("stays ended when the last one leaves before its end arrives", async () => {
+    const { runs, stop } = start();
+    runs[0]!.next({ data: { items: [{ id: "1" }] } });
+    await tick();
+    runs[0]!.next(expired);
+    stop();
+    await tick();
+    await tick();
+    expect(runs).toHaveLength(1);
+  });
 });

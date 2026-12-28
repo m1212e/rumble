@@ -83,6 +83,34 @@ describe("column defaults from the app", () => {
     ).rejects.toThrow("Not allowed to set `edits`");
   });
 
+  test("a default of the database wins over `$onUpdate` for inserts", async () => {
+    const things = pg.pgTable("things", {
+      id: pg.integer().primaryKey(),
+      state: pg
+        .text()
+        .default("new")
+        .$onUpdate(() => "edited"),
+    });
+
+    const db = await makeDBForTest(
+      "create table things (id integer primary key, state text default 'new')",
+      defineRelations({ things }, () => ({})),
+    );
+
+    const r = await rumble({ db });
+    r.abilities.things.allow(["read", "create"]);
+    r.implementObject({ table: "things" });
+    r.queryField("add", {
+      type: "JSON",
+      resolve: ({ guarded }) => guarded.things.insert({ id: 2 }) as any,
+    });
+
+    const [drizzle] = await db.insert(things).values({ id: 1 }).returning();
+    const { data } = await r.execute({ query: "{ add }" }, {});
+    expect(drizzle!.state).toBe("new");
+    expect(data.add).toEqual({ id: 2, state: "new" });
+  });
+
   test("SQL as a default is refused", async () => {
     const { run } = await setup(true);
     await expect(run((t) => t.insert({ name: "a" }))).rejects.toThrow();

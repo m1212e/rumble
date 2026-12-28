@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   getIntrospectedSchema,
@@ -177,17 +177,10 @@ export async function generateFromSchema({
   importExtension?: ".js" | ".ts" | "";
 }) {
   if (removeExisting) {
-    try {
-      await access(outputPath);
-      await rm(outputPath, { recursive: true, force: true });
-    } catch (_error) {}
+    await rm(outputPath, { recursive: true, force: true });
   }
 
   await mkdir(outputPath, { recursive: true });
-
-  if (!outputPath.endsWith("/")) {
-    outputPath += "/";
-  }
 
   const roots: unknown[] = [
     schema.getQueryType(),

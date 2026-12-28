@@ -136,6 +136,7 @@ describe("makeTSRepresentation", () => {
       children(limit: Int!, colors: [Color!], where: Filter): [Item]
       search(term: String): [Item]
       count: Int
+      total: BigInt!
     }
     interface Named {
       name: String
@@ -165,7 +166,8 @@ describe("makeTSRepresentation", () => {
   search: (p?: {
     term?: String | null | undefined
   }) => (Item | null)[] | null,
-  count: Int | null
+  count: Int | null,
+  total: BigInt
 }`),
     );
   });
@@ -227,8 +229,13 @@ describe("makeTSRepresentation", () => {
 
 describe("generateFromSchema", () => {
   const schema = buildSchema(/* GraphQL */ `
+    scalar Date
+    "The end of a web address"
+    scalar Slug
     type Item {
       id: ID!
+      slug: Slug
+      day: Date
     }
     type Query {
       items: [Item!]!
@@ -252,6 +259,13 @@ describe("generateFromSchema", () => {
       expect(client).not.toContain("export type Query = {};");
       // scalars are aliases of their TypeScript type
       expect(client).toContain("export type ID = string;");
+      expect(client).toMatch(
+        /The end of a web address\s+\*\/\s+export type Slug =/,
+      );
+      // GraphQL's own scalars need no explanation
+      expect(client).toMatch(/[;}]\s+export type ID =/);
+      // the global one: an alias of itself is an error
+      expect(client).not.toContain("export type Date =");
 
       const schemaFile = await readFile(join(out, "schema.ts"), "utf8");
       // readable: indented, one entry per line

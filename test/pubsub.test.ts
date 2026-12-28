@@ -261,12 +261,16 @@ describe("postgresPubSub", () => {
   test("a stopped subscriber hears nothing once its connection is reused", async () => {
     // one connection, so the second subscriber surely gets the first one's
     const single = new Pool({ connectionString: url, max: 1 });
+    let listening: any;
     const channel = freshChannel();
     // publishing goes through the other pool: the one connection listens
     const pubsub = postgresPubSub(
       {
         query: pool.query.bind(pool) as any,
-        connect: () => single.connect(),
+        connect: async () => {
+          listening = await single.connect();
+          return listening;
+        },
       },
       { channel },
     );
@@ -288,6 +292,8 @@ describe("postgresPubSub", () => {
       await pubsub.publish("after");
       await until(() => second.includes("after"));
       expect(first).toEqual([]);
+      // the pool's connection is as it was before
+      expect(listening.listenerCount("notification")).toBe(1);
     } finally {
       stop2();
       await until(() => single.idleCount === 1);
@@ -405,7 +411,8 @@ describe("redisPubSub", () => {
   // libraries, modelling how each one delivers messages.
 
   /**
-   * node-redis v4+: `isOpen`, and `subscribe` takes the listener.
+   * node-redis v4+: `isOpen`, and `subscribe` takes the listener. It emits
+   * events, too, but none for messages.
    */
   function nodeRedis() {
     const listeners = new Map<
@@ -418,6 +425,8 @@ describe("redisPubSub", () => {
     return {
       calls,
       isOpen: true,
+      on: () => {},
+      off: () => {},
       publish: (channel: string, message: string) => {
         calls.push(["publish", channel, message]);
         listeners.get(channel)?.(message, channel);
@@ -522,6 +531,25 @@ describe("redisPubSub", () => {
     expect(subscriber.calls.at(-1)).toEqual(["unsubscribe", "rumble_changes"]);
     subscriber.deliver("rumble_changes", "too late");
     expect(got).toEqual(["ours"]);
+  });
+
+  test("ioredis: a failed subscribe leaves no listener behind", async () => {
+    const got: string[] = [];
+    const subscriber = {
+      ...ioredis(),
+      subscribe: () => Promise.reject(new Error("no connection")),
+    };
+
+    const pubsub = redisPubSub({ publisher: ioredis(), subscriber });
+    const subscribed = async () =>
+      pubsub.subscribe(
+        (m) => got.push(m),
+        () => {},
+      );
+
+    await expect(subscribed()).rejects.toThrow("no connection");
+    subscriber.deliver("rumble_changes", "nobody waits for it");
+    expect(got).toEqual([]);
   });
 });
 
