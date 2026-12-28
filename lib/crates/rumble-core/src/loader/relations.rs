@@ -15,6 +15,9 @@ use crate::meta::RelationMeta;
 use crate::plan::Select;
 use crate::session::Session;
 
+/// The values of the fields that a relation joins on.
+type Keys = Vec<Value>;
+
 impl Session {
     /// Loads the relations `selection` asks for onto `rows`.
     pub(super) async fn attach(
@@ -51,7 +54,8 @@ impl Session {
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
-        let mut children = self.related_rows(relation, rows, &args, &ability).await?;
+        let related = self.related_keys(relation, rows).await?;
+        let mut children = self.related_rows(relation, &related, &args, &ability).await?;
         Box::pin(self.attach(relation.target, &mut children, child)).await?;
 
         let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();
@@ -62,8 +66,9 @@ impl Session {
         let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let page = Page::new(limit, args.offset);
         for row in rows.iter_mut() {
-            let group = grouped.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));
-            let mut group = group.into_iter().flatten().cloned();
+            let keys = related.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));
+            let keys = keys.into_iter().flatten().map(|key| hkey(key));
+            let mut group = keys.filter_map(|key| grouped.get(&key)).flatten().cloned();
 
             let related =
                 if relation.many { Related::Many(page.of(group).collect()) } else { Related::One(group.next()) };
@@ -74,21 +79,42 @@ impl Session {
         Ok(())
     }
 
-    /// The rows of `relation` for all of `rows`, not paged yet.
+    /// The values of the target fields that the relation leads to, by those of
+    /// the source fields of `rows`.
+    async fn related_keys(&self, relation: &RelationMeta, rows: &[Row]) -> Result<HashMap<String, Vec<Keys>>, Error> {
+        let sources = rows.iter().filter(|r| shows_relation(r, relation)).map(|r| r.key(&relation.source_fields));
+        let sources: HashMap<String, Keys> =
+            sources.filter(|k| !k.iter().any(Value::is_null)).map(|k| (hkey(&k), k)).collect();
+
+        let Some(junction) = &relation.junction else {
+            return Ok(sources.into_iter().map(|(text, key)| (text, vec![key])).collect());
+        };
+
+        let these = key_filter(junction.model, &junction.source_fields, sources.into_values().collect());
+        let args = ListArgs { filter: Some(these), ..Default::default() };
+        let pairs = self.select(junction.model, Select { args, mask: None, lock: false }).await?;
+        let mut related: HashMap<String, Vec<Keys>> = HashMap::new();
+        for pair in pairs {
+            let target = pair.key(&junction.target_fields);
+            let targets = related.entry(pair.hkey(&junction.source_fields)).or_default();
+            if !target.iter().any(Value::is_null) && !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+
+        Ok(related)
+    }
+
+    /// The rows of `relation` with one of the `related` keys, not paged yet.
     async fn related_rows(
         &self,
         relation: &RelationMeta,
-        rows: &[Row],
+        related: &HashMap<String, Vec<Keys>>,
         args: &ListArgs,
         ability: &Resolved,
     ) -> Result<Vec<Row>, Error> {
         let mut seen = HashSet::new();
-        let keys: Vec<Vec<Value>> = rows
-            .iter()
-            .filter(|r| shows_relation(r, relation))
-            .map(|r| r.key(&relation.source_fields))
-            .filter(|k| !k.iter().any(Value::is_null) && seen.insert(hkey(k)))
-            .collect();
+        let keys: Vec<Keys> = related.values().flatten().filter(|k| seen.insert(hkey(k))).cloned().collect();
 
         let filter = filter::and(vec![
             key_filter(relation.target, &relation.target_fields, keys),

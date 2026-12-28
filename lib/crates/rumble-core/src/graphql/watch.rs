@@ -61,6 +61,9 @@ impl Watch {
                     self.joinable.insert(relation.target);
                 }
 
+                // which rows are related is written there
+                self.filtered_by.extend(relation.junction.as_ref().map(|junction| junction.model));
+
                 if let Some(filter) = &relation.filter {
                     filter::models_read(meta, relation.target, filter, &mut self.filtered_by);
                 }
@@ -135,7 +138,9 @@ pub(super) enum Verdict {
 /// Whether the related row is the one whose primary key a row names.
 fn points_at_key(meta: &Meta, relation: &RelationMeta) -> bool {
     let key = &meta.model(relation.target).primary_key;
-    relation.target_fields.len() == key.len() && key.iter().all(|field| relation.target_fields.contains(field))
+    relation.junction.is_none()
+        && relation.target_fields.len() == key.len()
+        && key.iter().all(|field| relation.target_fields.contains(field))
 }
 
 /// Adds the rows a result of `field` holds, and those it names but did not

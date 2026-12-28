@@ -8,11 +8,11 @@ use toasty_core::schema::db;
 
 use std::collections::HashMap;
 
-use toasty_core::schema::app::{Field, FieldPrimitive, FieldTy, ModelId, Schema};
+use toasty_core::schema::app::{Field, FieldId, FieldPrimitive, FieldTy, ModelId, Schema};
 use toasty_core::stmt::{self, Type, Value};
 
 use super::column::item_type;
-use super::{ColumnMeta, EnumMeta, Meta, ModelHints, ScalarKind};
+use super::{ColumnMeta, EnumMeta, Junction, Meta, ModelHints, ScalarKind};
 use crate::Error;
 use crate::graphql::camel_case;
 
@@ -199,6 +199,11 @@ impl<'a> Reader<'a> {
     /// Whether the host says the one row of a relation is always there.
     pub fn is_required(&self, field: &Field) -> bool {
         self.hints.required.contains(&field.id)
+    }
+
+    /// The table a relation leads through.
+    pub fn junction(&self, relation: FieldId) -> Option<Junction> {
+        self.hints.junctions.get(&relation).cloned()
     }
 
     /// A field that holds values; `None` for a relation.

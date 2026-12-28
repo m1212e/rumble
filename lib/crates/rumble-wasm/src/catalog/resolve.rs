@@ -48,6 +48,7 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
             // a key shared by both tables: the other row may not exist
             nullable: relation.optional || is_key(model, &relation.from),
             belongs_to: Some(CatalogBelongsTo { target: relation.target, key: relation.from, references: relation.to }),
+            through: relation.through,
             ..Default::default()
         });
     }
@@ -62,6 +63,7 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
             name: relation.name,
             has_many,
             has_one,
+            through: relation.through,
             ..Default::default()
         });
     }

@@ -10,7 +10,7 @@ use toasty_core::stmt::{Expr, Path, Query, Value};
 
 pub(crate) use self::fitting::{filter_for_toasty, fit_for_toasty};
 pub(crate) use self::null_as_false::null_as_false;
-pub(crate) use self::paths::{FieldPath, constant, models_read, whole_enum};
+pub(crate) use self::paths::{FieldPath, constant, follows_junction, models_read, whole_enum};
 
 pub fn compare(path: Path, op: Op, value: Value) -> Expr {
     Expr::binary_op(path.into_stmt(), op, value)

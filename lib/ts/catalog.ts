@@ -70,29 +70,53 @@ function fieldsOf(table: any): CatalogField[] {
   });
 }
 
-function relation(from: string, name: string, rel: any): CatalogRelation {
-  if (rel.through) {
+/**
+ * The keys of `columns` in their drizzle table.
+ */
+const keysOf = (table: any, columns: any[]): string[] =>
+  columns.map(
+    (c) =>
+      Object.entries(getColumns(table)).find(
+        ([, column]) => column === c._.column,
+      )![0],
+  );
+
+/**
+ * The table of a many-to-many relation that holds which rows are related.
+ */
+function junction(place: string, rel: any, relations: Record<string, any>) {
+  if (!rel.through) {
+    return;
+  }
+
+  const model = tablesOf(relations).find(
+    ([, { table }]) => table === rel.throughTable,
+  )?.[0];
+
+  if (!model) {
     throw new RumbleError(
-      `relation ${from}.${name}: \`through\` is not supported yet, relate both tables to the junction table instead`,
+      `relation ${place} goes \`through\` something that is no table of your schema`,
     );
   }
 
+  return {
+    model,
+    from: keysOf(rel.throughTable, rel.through.source),
+    to: keysOf(rel.throughTable, rel.through.target),
+  };
+}
+
+function relation(
+  from: string,
+  name: string,
+  rel: any,
+  relations: Record<string, any>,
+): CatalogRelation {
   if (rel.isFilterReversed && rel.where !== EmptyFilter) {
     throw new RumbleError(
       `relation ${from}.${name} takes over the \`where\` of its other side, which is not supported: give it its own \`from\` and \`to\``,
     );
   }
-
-  /**
-   * The keys of `columns` in their drizzle table.
-   */
-  const keysOf = (table: any, columns: any[]) =>
-    columns.map(
-      (c) =>
-        Object.entries(getColumns(table)).find(
-          ([, column]) => column === c._.column,
-        )![0],
-    );
 
   return {
     name,
@@ -101,6 +125,7 @@ function relation(from: string, name: string, rel: any): CatalogRelation {
     optional: rel.optional ?? true,
     from: keysOf(rel.sourceTable, rel.sourceColumns),
     to: keysOf(rel.targetTable, rel.targetColumns),
+    through: junction(`${from}.${name}`, rel, relations),
   };
 }
 
@@ -124,7 +149,7 @@ export function catalogFromDrizzle(relations: Record<string, any>): Catalog {
         fields: fieldsOf(table),
         relations: Object.entries<any>(own)
           .filter(([, rel]) => !is(rel.targetTable, View))
-          .map(([name, rel]) => relation(key, name, rel)),
+          .map(([name, rel]) => relation(key, name, rel, relations)),
       }),
     ),
   };

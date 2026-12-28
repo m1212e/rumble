@@ -154,6 +154,8 @@ impl<'a> Compiler<'a> {
 
         let filter = rows_of(query, last.target)?;
 
+        let tables = relations.iter().map(|r| r.tables()).sum();
+
         // the single relations on the way, joined in the same subquery
         let mut from = Vec::new();
         let mut joins = Vec::new();
@@ -168,7 +170,7 @@ impl<'a> Compiler<'a> {
         let mut nested = scopes[..scopes.len() - nesting].to_vec();
         nested.push(current);
 
-        let (exists, before) = self.count.enter_exists(from.len());
+        let (exists, before) = self.count.enter_exists(tables);
         let filter = filter.map_or(Ok("TRUE".into()), |e| self.expr(e, &nested));
         self.count.leave(before);
 

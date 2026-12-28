@@ -132,7 +132,15 @@ impl Visit for WholeEnum<'_> {
 /// Adds the models whose rows decide what `filter`, a condition on rows of
 /// `model`, matches: those its paths lead through and its subqueries read.
 pub(crate) fn models_read(meta: &Meta, model: ModelId, filter: &Expr, into: &mut HashSet<ModelId>) {
-    ModelsRead { meta, queries: Queries::of(model), found: into }.visit_expr(filter);
+    ModelsRead { meta, queries: Queries::of(model), found: into, junction: false }.visit_expr(filter);
+}
+
+/// Whether `filter` follows a relation through a junction, which only the
+/// planner can: to Toasty it is a plain relation, and other rows would match.
+pub(crate) fn follows_junction(meta: &Meta, model: ModelId, filter: &Expr) -> bool {
+    let mut read = ModelsRead { meta, queries: Queries::of(model), found: &mut HashSet::new(), junction: false };
+    read.visit_expr(filter);
+    read.junction
 }
 
 struct ModelsRead<'a> {
@@ -141,6 +149,9 @@ struct ModelsRead<'a> {
     queries: Queries,
 
     found: &'a mut HashSet<ModelId>,
+
+    /// Whether a relation leads through a junction.
+    junction: bool,
 }
 
 impl ModelsRead<'_> {
@@ -149,6 +160,11 @@ impl ModelsRead<'_> {
         let model = self.queries.model(nesting)?;
         let (relations, _) = self.meta.split_path(model, &steps);
         self.found.extend(relations.iter().map(|r| r.target));
+        for junction in relations.iter().filter_map(|r| r.junction.as_ref()) {
+            self.found.insert(junction.model);
+            self.junction = true;
+        }
+
         Some(())
     }
 }

@@ -138,6 +138,10 @@ impl Session {
     async fn select_by_toasty(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
         let ListArgs { filter, order, limit, offset } = args;
         let filter = filter.unwrap_or_else(filter::always);
+        if filter::follows_junction(self.meta(), model, &filter) {
+            return Err(Error::internal("a relation through another table next to a condition only Toasty takes"));
+        }
+
         let mut query = Query::new_select(model, filter);
         query.single = false;
 

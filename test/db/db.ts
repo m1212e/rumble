@@ -122,7 +122,8 @@ export async function makeSeededDBInstanceForTest() {
 export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];
 
 /**
- * An empty Postgres schema with the given DDL, for tests with their own tables.
+ * An empty Postgres schema with the given DDL, for tests with their own tables,
+ * and the statements sent to it.
  */
 export async function makeDBForTest<R extends Record<string, any>>(
   ddl: string,
@@ -145,6 +146,7 @@ export async function makeDBForTest<R extends Record<string, any>>(
   });
 
   pools.push(pool);
+  const { statements } = recordStatements(pool);
   await pool.query(ddl);
-  return drizzle({ client: pool, relations });
+  return Object.assign(drizzle({ client: pool, relations }), { statements });
 }

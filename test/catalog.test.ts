@@ -220,25 +220,34 @@ describe("relations", () => {
     ]);
   });
 
-  test("`through` is refused", () => {
+  test("`through` names the table between", () => {
     const links = pg.pgTable("links", {
       id: pg.text().primaryKey(),
       userId: pg.text(),
       noteId: pg.text(),
     });
 
-    expect(() =>
-      catalogFromDrizzle(
-        defineRelations({ users, notes, links }, (r) => ({
-          users: {
-            linked: r.many.notes({
-              from: r.users.id.through(r.links.userId),
-              to: r.notes.id.through(r.links.noteId),
-            }),
-          },
-        })),
-      ),
-    ).toThrow("relation users.linked: `through` is not supported yet");
+    const relations = defineRelations({ users, notes, links }, (r) => ({
+      users: {
+        linked: r.many.notes({
+          from: r.users.id.through(r.links.userId),
+          to: r.notes.id.through(r.links.noteId),
+        }),
+      },
+    }));
+
+    const linked = catalogFromDrizzle(relations).models.flatMap(
+      (model) => model.relations,
+    );
+
+    expect(linked).toMatchObject([
+      {
+        name: "linked",
+        from: ["id"],
+        to: ["id"],
+        through: { model: "links", from: ["userId"], to: ["noteId"] },
+      },
+    ]);
   });
 
   test("a `where` taken over from the other side is refused", () => {

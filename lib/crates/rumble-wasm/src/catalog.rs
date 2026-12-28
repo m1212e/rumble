@@ -66,6 +66,23 @@ pub struct CatalogRelation {
 
     pub from: Vec<String>,
     pub to: Vec<String>,
+
+    /// The table that holds which rows are related.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub through: Option<CatalogJunction>,
+}
+
+/// The table between the two of a relation.
+#[derive(Debug, Clone, Deserialize, Tsify)]
+pub struct CatalogJunction {
+    pub model: String,
+
+    /// Its fields that hold the values of the relation's `from`.
+    pub from: Vec<String>,
+
+    /// Its fields that hold the values of the relation's `to`.
+    pub to: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Tsify)]
@@ -113,6 +130,11 @@ pub struct CatalogField {
     #[serde(default)]
     #[tsify(optional)]
     pub has_one: Option<CatalogHasMany>,
+
+    /// The table a relation leads through.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub through: Option<CatalogJunction>,
 }
 
 #[derive(Debug, Clone, Deserialize, Tsify)]

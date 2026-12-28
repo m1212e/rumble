@@ -131,15 +131,25 @@ impl<'a> Compiler<'a> {
     }
 
     /// `inner` rows of `relation` belonging to the `outer` row.
-    pub(super) fn join(&self, relation: &RelationMeta, outer: &Scope, inner: &Scope) -> Result<String> {
-        let parts = relation
-            .source_fields
-            .iter()
-            .zip(&relation.target_fields)
-            .map(|(s, t)| Ok(format!("{} = {}", self.col(inner, *t)?, self.col(outer, *s)?)))
-            .collect::<Result<Vec<_>>>()?;
+    pub(super) fn join(&mut self, relation: &RelationMeta, outer: &Scope, inner: &Scope) -> Result<String> {
+        let RelationMeta { source_fields, target_fields, junction, .. } = relation;
+        let Some(junction) = junction else {
+            return self.equal((inner, target_fields), (outer, source_fields));
+        };
 
-        Ok(parts.join(" AND "))
+        let between = self.scope(junction.model);
+        let from_outer = self.equal((&between, &junction.source_fields), (outer, source_fields))?;
+        let to_inner = self.equal((&between, &junction.target_fields), (inner, target_fields))?;
+        self.subquery(|c| Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {from_outer} AND {to_inner})", c.from(&between))))
+    }
+
+    /// The fields of one row equal those of another.
+    fn equal(&self, (one, fields): (&Scope, &[usize]), (other, others): (&Scope, &[usize])) -> Result<String> {
+        let pairs = fields.iter().zip(others);
+        let parts = pairs
+            .map(|(field, other_field)| Ok(format!("{} = {}", self.col(one, *field)?, self.col(other, *other_field)?)));
+
+        Ok(parts.collect::<Result<Vec<_>>>()?.join(" AND "))
     }
 
     /// The condition of a `WHERE`. `scopes` ends with the table of its query.

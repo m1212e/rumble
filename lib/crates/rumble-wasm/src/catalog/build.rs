@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rumble_core::meta::{EnumMeta, ModelHints, ScalarKind};
+use rumble_core::meta::{EnumMeta, Junction, ModelHints, ScalarKind};
 use rumble_core::types::ScalarType;
 use rumble_core::{Error, scalars, sql_bridge};
 use toasty_core::schema::Name;
@@ -15,7 +15,7 @@ use toasty_core::schema::db::{IndexOp, IndexScope};
 use toasty_core::stmt;
 
 use super::column_type::ColumnType;
-use super::{Catalog, CatalogBelongsTo, CatalogEnum, CatalogField, CatalogHasMany, CatalogModel};
+use super::{Catalog, CatalogBelongsTo, CatalogEnum, CatalogField, CatalogHasMany, CatalogJunction, CatalogModel};
 
 /// Name lookups resolved once from the catalog.
 #[derive(Debug, Clone, Default)]
@@ -151,6 +151,10 @@ impl CatalogModel {
             FieldTy::Primitive(self.column(id, field, hints)?)
         };
 
+        if let Some(through) = &field.through {
+            hints.junctions.insert(id, junction(through, names)?);
+        }
+
         Ok(Field {
             id,
             name: FieldName {
@@ -229,6 +233,12 @@ fn belongs_to(model: ModelId, bt: &CatalogBelongsTo, names: &Names) -> Result<Fi
         pair: None,
         foreign_key: ForeignKey { fields },
     }))
+}
+
+fn junction(through: &CatalogJunction, names: &Names) -> Result<Junction, Error> {
+    let model = names.model(&through.model)?;
+    let fields = |of: &[String]| of.iter().map(|name| names.field(model, name)).collect::<Result<_, _>>();
+    Ok(Junction { model, source_fields: fields(&through.from)?, target_fields: fields(&through.to)? })
 }
 
 fn has_relation(has: &CatalogHasMany, many: bool, names: &Names) -> Result<FieldTy, Error> {

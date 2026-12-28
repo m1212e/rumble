@@ -21,6 +21,19 @@ use crate::graphql::camel_case;
 use crate::types::ScalarType;
 use embedded::Reader;
 
+/// The table between the two of a relation, e.g. the likes that lead from a
+/// user to posts.
+#[derive(Debug, Clone)]
+pub struct Junction {
+    pub model: ModelId,
+
+    /// Its fields that hold the values of the relation's `source_fields`.
+    pub source_fields: Vec<usize>,
+
+    /// Its fields that hold the values of the relation's `target_fields`.
+    pub target_fields: Vec<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RelationMeta {
     /// Index of the field in the Toasty model.
@@ -39,11 +52,21 @@ pub struct RelationMeta {
     /// The matching fields on the target model.
     pub target_fields: Vec<usize>,
 
+    /// Where the pairs of source and target fields are; they equal each other
+    /// without. Its rules don't matter: those of the target decide who may
+    /// read the related rows.
+    pub junction: Option<Junction>,
+
     /// Which of those rows count as related, e.g. only published posts.
     pub filter: Option<Expr>,
 }
 
 impl RelationMeta {
+    /// How many tables it adds to a query.
+    pub fn tables(&self) -> usize {
+        1 + usize::from(self.junction.is_some())
+    }
+
     /// A relation whose keys are on `model`.
     fn belongs_to(model: &ModelRoot, field: &Field, relation: &BelongsTo, name: String) -> Self {
         let keys = &relation.foreign_key.fields;
@@ -56,6 +79,7 @@ impl RelationMeta {
             nullable: field.nullable || keys.iter().any(|key| model.fields[key.source.index].nullable),
             source_fields: keys.iter().map(|key| key.source.index).collect(),
             target_fields: keys.iter().map(|key| key.target.index).collect(),
+            junction: None,
             filter: None,
         }
     }
@@ -78,6 +102,7 @@ impl RelationMeta {
             nullable: !relation.is_many() && !reader.is_required(field),
             source_fields: keys.iter().map(|key| key.target.index).collect(),
             target_fields: keys.iter().map(|key| key.source.index).collect(),
+            junction: None,
             filter: None,
         })
     }
@@ -164,6 +189,9 @@ pub struct ModelHints {
     /// Relations of one row that the host says is always there.
     pub required: HashSet<FieldId>,
 
+    /// The tables that relations lead through.
+    pub junctions: HashMap<FieldId, Junction>,
+
     /// Whether fields keep their names, as the host chose them. Otherwise
     /// they are names of Rust fields, and become camel case.
     pub host_names: bool,
@@ -186,6 +214,10 @@ impl ModelMeta {
                 }
                 _ => columns.extend(reader.column(field)?),
             }
+        }
+
+        for relation in &mut relations {
+            relation.junction = reader.junction(root.id.field(relation.index));
         }
 
         mark_keys(&mut columns, &relations);
