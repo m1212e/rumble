@@ -96,9 +96,8 @@ describe("a post the read filter drops", () => {
   });
 });
 
-// Today the filters of writes are accepted and never asked.
 describe("a post the filter of writes drops", () => {
-  test.failing("is not updated", async () => {
+  test("is not updated", async () => {
     const { inResolver, stored } = await setup("update");
     await inResolver((guarded) =>
       guarded.posts.update({ where: { id: 2 }, set: { title: "changed" } }),
@@ -107,7 +106,7 @@ describe("a post the filter of writes drops", () => {
     expect(await stored()).toEqual(["open", "secret"]);
   });
 
-  test.failing("is not deleted", async () => {
+  test("is not deleted", async () => {
     const { inResolver, stored } = await setup("delete");
     await inResolver((guarded) =>
       guarded.posts.delete({ where: { id: 2 } }),

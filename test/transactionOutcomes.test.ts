@@ -122,9 +122,7 @@ test("a write on its own whose commit fails changes nothing and tells nobody", a
   expect(announced()).toEqual(['accounts;update;["1"]']);
 });
 
-// Today the second update waits for its turn, runs once the transaction was
-// rolled back, and stays.
-test.failing("a write that still runs when the callback throws is undone too", async () => {
+test("a write that still runs when the callback throws is undone too", async () => {
   const { ada, stored } = await setup();
   let last: Promise<unknown> | undefined;
 
@@ -145,9 +143,7 @@ test.failing("a write that still runs when the callback throws is undone too", a
   });
 });
 
-// Today a kept `guarded` writes on the connection its transaction had, so here
-// it writes in the transaction that has this connection now.
-test.failing("the tools of a finished transaction refuse to write", async () => {
+test("the tools of a finished transaction refuse to write", async () => {
   const { ada, db } = await setup();
   let kept: any;
   await ada(({ transaction }) =>
@@ -168,9 +164,7 @@ test.failing("the tools of a finished transaction refuse to write", async () => 
   });
 });
 
-// Today undoing the refused update also undoes the statement that ran while the
-// update was checked, although the transaction commits and reports it as done.
-test.failing("a refused write leaves the caller's own statement beside it alone", async () => {
+test("a refused write leaves the caller's own statement beside it alone", async () => {
   const { ada, db } = await setup();
   const results = await ada(({ transaction }) =>
     transaction(({ guarded, tx }: any) =>
@@ -211,9 +205,7 @@ async function readDuring(ada: any, write: (guarded: any) => Promise<unknown>) {
   );
 }
 
-// Today such a read fails with "current transaction is aborted" when it comes
-// between the failed statement and its savepoint.
-test.failing("reads go on while the database refuses a write in the same transaction", async () => {
+test("reads go on while the database refuses a write in the same transaction", async () => {
   const { ada } = await setup();
   const row = { id: 1, owner: "ada", balance: 1, place: 9 };
 
@@ -228,8 +220,7 @@ test.failing("reads go on while the database refuses a write in the same transac
   });
 });
 
-// Today they see the new values until the update is refused.
-test.failing("reads in the same transaction never see what a refused write takes back", async () => {
+test("reads in the same transaction never see what a refused write takes back", async () => {
   const { ada } = await setup();
   const give = (guarded: any) => update(guarded, 1, { owner: "bob" });
 

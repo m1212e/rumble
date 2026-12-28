@@ -504,10 +504,7 @@ fn ids(rows: &Json) -> Vec<i64> {
     rows.as_array().unwrap().iter().map(|row| row[0].as_i64().unwrap()).collect()
 }
 
-// Today a delete drops the order and the limit of its query, so it takes every
-// row the caller may delete. Toasty's own delete stops at the limit.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the delete ignored the limit")]
 async fn a_delete_takes_the_first_rows_of_an_ordered_and_limited_query() {
     let out = run("bounded_delete", |r| async move {
         let longest = || Book::all().order_by(Book::fields().pages().desc()).limit(2);
@@ -527,10 +524,7 @@ async fn a_delete_takes_the_first_rows_of_an_ordered_and_limited_query() {
     assert_eq!(ids(&out["guarded"]["table"]), [1, 3, 5, 6], "the delete ignored the limit");
 }
 
-// Today an update drops the order, the limit and the offset of its query, so
-// it changes every row the caller may update.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the update ignored the page")]
 async fn an_update_changes_the_page_of_its_query() {
     let out = run("bounded_update", |r| async move {
         let second = || Book::all().order_by(Book::fields().pages().desc()).limit(1).offset(1);

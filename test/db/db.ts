@@ -127,6 +127,7 @@ export type DB = Awaited<ReturnType<typeof makeSeededDBInstanceForTest>>["db"];
 export async function makeDBForTest<R extends Record<string, any>>(
   ddl: string,
   relations: R,
+  { max = 4 } = {},
 ) {
   await prepared;
 
@@ -137,7 +138,7 @@ export async function makeDBForTest<R extends Record<string, any>>(
 
   const pool = new Pool({
     connectionString: url,
-    max: 4,
+    max,
     idleTimeoutMillis: 100,
     allowExitOnIdle: true,
     options: `-c search_path=${name},public`,

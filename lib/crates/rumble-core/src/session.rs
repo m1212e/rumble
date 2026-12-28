@@ -1,6 +1,6 @@
 //! A request: the caller's context and the abilities resolved for it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -10,6 +10,7 @@ use toasty_core::stmt::Expr;
 use crate::Error;
 use crate::abilities::{Caller, ColumnAccess, Ctx, RequestAbilities, Resolved};
 use crate::filter;
+use crate::loader::Row;
 use crate::meta::Meta;
 use crate::shared::Shared;
 
@@ -87,6 +88,10 @@ pub struct Session {
     /// began to read (see [`crate::pubsub::PubSub::known`]).
     pub(crate) as_of: AtomicU64,
 
+    /// The rows the request deleted, as the caller could read them: a mutation
+    /// may answer with them. Shared with its transactions.
+    deleted: Deleted,
+
     /// The transaction this session runs in.
     pub(crate) tx: Option<Arc<crate::tx::TxState>>,
 }
@@ -107,6 +112,9 @@ impl Identity {
         Self { ctx, abilities: Arc::new(RequestAbilities::new(shared.abilities.clone(), ai)) }
     }
 }
+
+/// Deleted rows by model and key.
+type Deleted = Arc<Mutex<HashMap<(ModelId, String), Arc<Row>>>>;
 
 /// What a request's results depended on so far.
 #[derive(Default, Clone)]
@@ -147,6 +155,7 @@ impl Session {
             touched: Default::default(),
             reads: Default::default(),
             as_of: Default::default(),
+            deleted: Default::default(),
             tx: None,
         }
     }
@@ -169,6 +178,7 @@ impl Session {
             touched: Default::default(),
             reads: Default::default(),
             as_of: Default::default(),
+            deleted: self.deleted.clone(),
             tx: Some(tx),
         }
     }
@@ -248,6 +258,19 @@ impl Session {
         }
 
         Ok(filter::filter_for_toasty(self.meta(), self.shared.db.schema(), model, ability.filter.clone()))
+    }
+
+    pub(crate) fn remember_deleted(&self, rows: &[Arc<Row>]) {
+        let mut deleted = self.deleted.lock().unwrap();
+        for row in rows {
+            let key = row.hkey(&self.meta().model(row.model).primary_key);
+            deleted.insert((row.model, key), row.clone());
+        }
+    }
+
+    /// A row the request deleted, by its key (see [`crate::loader::hkey`]).
+    pub(crate) fn deleted(&self, model: ModelId, key: &str) -> Option<Row> {
+        self.deleted.lock().unwrap().get(&(model, key.to_owned())).map(|row| (**row).clone())
     }
 
     pub(crate) fn note_reads(&self, models: impl IntoIterator<Item = ModelId>) {

@@ -16,15 +16,20 @@ use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecRe
 use toasty_core::schema::Schema;
 use toasty_core::schema::db::{AppliedMigration, Migration};
 
-use tokio::sync::oneshot;
+use tokio::sync::{
+    OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, oneshot,
+};
 
 use crate::pubsub::Change;
-use crate::shared::Shared;
 use crate::{Error, Session};
 
 /// The state a transaction session shares.
 pub(crate) struct TxState {
+    /// Runs the session's statements.
     pub db: toasty::Db,
+
+    /// Runs the statements of a write, whose turn it is.
+    writing: toasty::Db,
 
     /// Changes to announce once the transaction commits.
     pub pending: Mutex<Vec<Change>>,
@@ -36,9 +41,18 @@ pub(crate) struct TxState {
     /// would take back a concurrent write's statements, too.
     writes: Arc<tokio::sync::Mutex<()>>,
 
+    /// Held by a write while it runs: everybody else's statements wait, so they
+    /// neither see nor share what a refused write takes back.
+    gate: Gate,
+
+    /// For the session of a write: its hold on the gate.
+    held: Mutex<Option<OwnedRwLockWriteGuard<()>>>,
+
     /// A refused write could not be taken back: the transaction must not commit.
     broken: AtomicBool,
 }
+
+type Gate = Arc<RwLock<()>>;
 
 /// The savepoint a write inside a transaction runs in.
 const WRITE_SAVEPOINT: &str = "rumble_write";
@@ -55,11 +69,32 @@ impl TxState {
         self.conn.lock().await.is_none()
     }
 
+    /// Fails when a statement of the transaction failed before. Postgres
+    /// answers its `COMMIT` with a rollback then, and no error.
+    async fn probe(&self) -> Result<(), Error> {
+        toasty::sql::statement("SELECT 1").exec(&mut self.writing.clone()).await?;
+        Ok(())
+    }
+
+    /// Waits for a write that runs. None starts while the turn is held, or
+    /// after the connection is gone.
+    async fn turn(&self) -> OwnedMutexGuard<()> {
+        self.writes.clone().lock_owned().await
+    }
+
+    fn unbroken(&self) -> Result<(), Error> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(Error::new("a refused write could not be taken back: the transaction can't be committed"));
+        }
+
+        Ok(())
+    }
+
     /// Takes back what ran since the write's savepoint.
     async fn undo_write(&self) -> Result<(), Error> {
         // a cancelled write's last statement may still wait for the
         // connection: one more behind it, so it runs before the rollback
-        let _ = toasty::sql::statement("SELECT 1").exec(&mut self.db.clone()).await;
+        let _ = self.probe().await;
 
         self.op(TxOp::RollbackToSavepoint(WRITE_SAVEPOINT.into())).await?;
         self.op(TxOp::ReleaseSavepoint(WRITE_SAVEPOINT.into())).await
@@ -88,7 +123,7 @@ pub(crate) struct Savepoint {
     parent: Arc<TxState>,
 
     /// The write's turn, until it is kept or taken back.
-    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+    turn: Option<OwnedMutexGuard<()>>,
 }
 
 impl Savepoint {
@@ -96,6 +131,7 @@ impl Savepoint {
         // from here on the write counts, also if the caller stops waiting
         let _turn = self.turn.take();
         let own = self.session.tx.as_ref().expect("a transaction session");
+        let _held = own.held.lock().unwrap().take();
         let changes = std::mem::take(&mut *own.pending.lock().unwrap());
         self.parent.pending.lock().unwrap().extend(changes);
 
@@ -107,9 +143,16 @@ impl Savepoint {
     fn undo(&mut self) -> Option<oneshot::Receiver<Result<(), Error>>> {
         let turn = self.turn.take()?;
         let parent = self.parent.clone();
+        let held = self.session.tx.as_ref().and_then(|own| own.held.lock().unwrap().take());
         let (done, result) = oneshot::channel();
 
         self.session.shared.runtime.spawn(async move {
+            // a write that was cancelled while it asked a filter has let go
+            let held = match held {
+                Some(held) => held,
+                None => parent.gate.clone().write_owned().await,
+            };
+
             let undone = parent.undo_write().await;
             if let Err(e) = &undone
                 && !parent.is_over().await
@@ -118,7 +161,7 @@ impl Savepoint {
                 parent.broken.store(true, Ordering::Release);
             }
 
-            drop(turn);
+            drop((held, turn));
             let _ = done.send(undone);
         });
 
@@ -177,13 +220,22 @@ pub struct Transaction {
     state: Arc<TxState>,
 
     /// Counts against the transactions rumble may have open at once.
-    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    _slot: Option<Slot>,
 
-    /// The connection, when rumble opened the transaction (not the host).
-    owned: Option<SharedConnection>,
+    /// Rumble opened the transaction, not the host.
+    owned: bool,
+
+    /// The host has statements of its own in it.
+    exposed: bool,
 
     done: bool,
 }
+
+/// No write starts in the transaction until it is dropped.
+pub struct QuietTransaction(#[expect(dead_code, reason = "given back when dropped")] OwnedRwLockReadGuard<()>);
+
+/// Counts as one open transaction until it is dropped.
+pub struct Slot(#[expect(dead_code, reason = "given back when dropped")] OwnedSemaphorePermit);
 
 /// The transaction's connection; taken out when it ends, so handles that
 /// outlive the transaction fail instead of running outside it.
@@ -225,7 +277,11 @@ impl Idle {
 impl Session {
     /// Opens a transaction on a new connection.
     pub async fn begin(&self) -> Result<Transaction, Error> {
-        let slot = self.shared.tx_slots.clone().acquire_owned().await.map_err(|e| Error::new(e.to_string()))?;
+        self.open(true).await
+    }
+
+    async fn open(&self, exposed: bool) -> Result<Transaction, Error> {
+        let slot = self.slot().await?;
         let mut conn = match self.shared.tx_connections.take() {
             Some(conn) => conn,
             None => self.shared.db.driver().connect(&ConnectContext::default()).await?,
@@ -233,23 +289,54 @@ impl Session {
 
         conn.exec(self.shared.db.schema(), TxOp::start().into()).await?;
 
-        let conn: SharedConnection = Arc::new(tokio::sync::Mutex::new(Some(conn)));
-        let mut tx = self.transaction_on(conn.clone()).await?;
-        tx.owned = Some(conn);
+        let mut tx = self.transaction_on(conn, exposed).await?;
+        tx.owned = true;
         tx._slot = Some(slot);
         Ok(tx)
     }
 
-    /// Joins a transaction the host opened on a connection of `driver`
-    /// (e.g. a Drizzle transaction's client). The host commits or rolls
-    /// back; call [`Transaction::commit`] after it committed, so query
-    /// subscriptions hear of the writes.
-    pub async fn join(&self, driver: impl Driver) -> Result<Transaction, Error> {
-        let conn = crate::sql_bridge::Bridge(driver).connect(&ConnectContext::default()).await?;
-        self.transaction_on(Arc::new(tokio::sync::Mutex::new(Some(conn)))).await
+    /// Room for one more transaction. Take it before opening a transaction of
+    /// your own to [`join`](Self::join), and drop it after the end: rules and
+    /// filters that ask the database need a connection meanwhile.
+    pub async fn slot(&self) -> Result<Slot, Error> {
+        let slot = self.shared.tx_slots.clone().acquire_owned().await;
+        slot.map(Slot).map_err(|e| Error::new(e.to_string()))
     }
 
-    async fn transaction_on(&self, conn: SharedConnection) -> Result<Transaction, Error> {
+    /// Joins a transaction the host opened on a connection of `driver`
+    /// (e.g. a Drizzle transaction's client). The host commits or rolls
+    /// back: call [`Transaction::close`] before that, and
+    /// [`Transaction::commit`] after it committed, so query subscriptions hear
+    /// of the writes.
+    pub async fn join(&self, driver: impl Driver) -> Result<Transaction, Error> {
+        let conn = crate::sql_bridge::Bridge(driver).connect(&ConnectContext::default()).await?;
+        self.transaction_on(conn, true).await
+    }
+
+    async fn transaction_on(&self, conn: Box<dyn Connection>, exposed: bool) -> Result<Transaction, Error> {
+        let conn: SharedConnection = Arc::new(tokio::sync::Mutex::new(Some(conn)));
+        let gate = Gate::default();
+        let writing = self.pinned(conn.clone(), None).await?;
+
+        // a transaction of a single write has nobody to keep out
+        let db = if exposed { self.pinned(conn.clone(), Some(gate.clone())).await? } else { writing.clone() };
+        let state = Arc::new(TxState {
+            db,
+            writing,
+            pending: Mutex::new(vec![]),
+            conn,
+            writes: Default::default(),
+            gate,
+            held: Default::default(),
+            broken: Default::default(),
+        });
+
+        let session = Arc::new(self.in_transaction(state.clone()));
+        Ok(Transaction { session, state, _slot: None, owned: false, exposed, done: false })
+    }
+
+    /// Toasty over the one connection of a transaction.
+    async fn pinned(&self, conn: SharedConnection, gate: Option<Gate>) -> Result<toasty::Db, Error> {
         let mut models = toasty_core::schema::app::ModelSet::new();
         for model in self.shared.db.schema().app.models.values() {
             models.add(model.clone());
@@ -263,18 +350,24 @@ impl Session {
             .pool_create_timeout(None)
             .max_pool_size(1);
 
-        let conn_handle = conn.clone();
-        let db = builder.build(Pinned { conn, capability: self.shared.db.driver().capability() }).await?;
-        let state = Arc::new(TxState {
-            db,
-            pending: Mutex::new(vec![]),
-            conn: conn_handle,
-            writes: Default::default(),
-            broken: Default::default(),
-        });
+        let capability = self.shared.db.driver().capability();
+        Ok(builder.build(Pinned { conn: PinnedConnection { conn, gate }, capability }).await?)
+    }
 
-        let session = Arc::new(self.in_transaction(state.clone()));
-        Ok(Transaction { session, state, _slot: None, owned: None, done: false })
+    /// Awaits host code during a write. The rest of the transaction goes on
+    /// meanwhile, as the host code may wait for a statement there.
+    pub(crate) async fn letting_others_in<T>(&self, host: impl Future<Output = T>) -> T {
+        let Some(tx) = &self.tx else { return host.await };
+        let held = tx.held.lock().unwrap().take();
+        if held.is_none() {
+            return host.await;
+        }
+
+        drop(held);
+        let answer = host.await;
+        let held = tx.gate.clone().write_owned().await;
+        *tx.held.lock().unwrap() = Some(held);
+        answer
     }
 }
 
@@ -284,15 +377,19 @@ impl Session {
     pub(crate) async fn write_scope(&self) -> Result<WriteScope<'_>, Error> {
         match &self.tx {
             Some(tx) => {
-                let turn = tx.writes.clone().lock_owned().await;
+                let turn = tx.turn().await;
+                let held = tx.gate.clone().write_owned().await;
                 tx.op(TxOp::Savepoint(WRITE_SAVEPOINT.into())).await?;
 
                 // the same transaction, collecting the write's changes apart
                 let own = Arc::new(TxState {
-                    db: tx.db.clone(),
+                    db: tx.writing.clone(),
+                    writing: tx.writing.clone(),
                     pending: Mutex::new(vec![]),
                     conn: tx.conn.clone(),
                     writes: Default::default(),
+                    gate: tx.gate.clone(),
+                    held: Mutex::new(Some(held)),
                     broken: Default::default(),
                 });
 
@@ -302,7 +399,7 @@ impl Session {
                     turn: Some(turn),
                 })))
             }
-            None if self.shared.atomic_writes => Ok(WriteScope::Own(self.begin().await?)),
+            None if self.shared.atomic_writes => Ok(WriteScope::Own(self.open(false).await?)),
             None => Ok(WriteScope::Pool(self)),
         }
     }
@@ -342,75 +439,103 @@ impl Transaction {
         self.state.db.clone()
     }
 
+    /// Waits until none of the transaction's writes runs, so that a statement
+    /// of the host's own is not taken back with one that is refused.
+    pub fn quiet(&self) -> impl Future<Output = QuietTransaction> + Send + use<> {
+        let gate = self.state.gate.clone();
+        async move { QuietTransaction(gate.read_owned().await) }
+    }
+
+    /// Ends the engine's part in a transaction of the host, before the host
+    /// commits it (`keep`) or rolls it back: a write that runs is waited for,
+    /// and from then on nothing runs. Fails when the transaction can't be
+    /// committed.
+    pub async fn close(&self, keep: bool) -> Result<(), Error> {
+        let _turn = self.state.turn().await;
+        if keep && !self.state.is_over().await {
+            self.state.unbroken()?;
+            self.state.probe().await?;
+        }
+
+        self.state.conn.lock().await.take();
+        Ok(())
+    }
+
     /// Commits (when rumble opened the transaction), then announces the
     /// writes to query subscriptions.
     pub async fn commit(mut self) -> Result<(), Error> {
         // a cancelled write is taken back first
-        drop(self.state.writes.lock().await);
+        let turn = self.state.turn().await;
+        self.state.unbroken()?;
 
-        if self.state.broken.load(Ordering::Acquire) {
-            return Err(Error::new("a refused write could not be taken back: the transaction can't be committed"));
+        if self.owned && self.exposed {
+            self.state.probe().await?;
         }
 
+        // in a task of its own: whoever hears of the commit announces the
+        // writes, also if the caller stops waiting
         self.done = true;
+        let end = self.end(TxOp::Commit);
+        let (state, shared, slot) = (self.state.clone(), self.session.shared.clone(), self._slot.take());
+        let (done, result) = oneshot::channel();
+        let commit = async move {
+            let ended = end.await;
+            if ended.is_ok() {
+                let changes = std::mem::take(&mut *state.pending.lock().unwrap());
+                changes.into_iter().for_each(|change| shared.pubsub.publish(change));
+            }
 
-        if let Some(conn) = self.owned.take() {
-            self.end(conn, TxOp::Commit).await?;
-        }
+            drop((turn, slot));
+            let _ = done.send(ended);
+        };
 
-        let pending = std::mem::take(&mut *self.state.pending.lock().unwrap());
-        for change in pending {
-            self.session.shared.pubsub.publish(change);
-        }
-
-        Ok(())
+        self.session.shared.runtime.spawn(tracing::Instrument::in_current_span(commit));
+        result.await.map_err(|_| Error::new("the runtime stopped during a commit"))?
     }
 
     /// Rolls back (when rumble opened the transaction) and forgets the writes.
     pub async fn rollback(mut self) -> Result<(), Error> {
+        let _turn = self.state.turn().await;
         self.done = true;
+        self.end(TxOp::Rollback).await
+    }
 
-        if let Some(conn) = self.owned.take() {
-            self.end(conn, TxOp::Rollback).await?;
+    /// Takes the connection out of the transaction, and ends it with `op` when
+    /// it is rumble's to end. The connection is kept for the next one.
+    fn end(&self, op: TxOp) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let (state, shared, owned) = (self.state.clone(), self.session.shared.clone(), self.owned);
+
+        async move {
+            let Some(mut conn) = state.conn.lock().await.take() else { return Ok(()) };
+            if owned {
+                conn.exec(state.db.schema(), op.into()).await?;
+                shared.tx_connections.give_back(conn);
+            }
+
+            Ok(())
         }
-
-        Ok(())
     }
-
-    async fn end(&self, conn: SharedConnection, op: TxOp) -> Result<(), Error> {
-        let schema = self.state.db.schema().clone();
-        let shared = self.session.shared.clone();
-        finish(conn, schema, op, shared).await
-    }
-}
-
-/// Ends an owned transaction and keeps its connection for the next one.
-async fn finish(conn: SharedConnection, schema: Arc<Schema>, op: TxOp, shared: Arc<Shared>) -> Result<(), Error> {
-    let Some(mut conn) = conn.lock().await.take() else { return Ok(()) };
-    conn.exec(&schema, op.into()).await?;
-    shared.tx_connections.give_back(conn);
-    Ok(())
 }
 
 impl Drop for Transaction {
     fn drop(&mut self) {
-        let Some(conn) = self.owned.take().filter(|_| !self.done) else { return };
+        if self.done || !self.owned {
+            return;
+        }
+
         tracing::debug!("transaction dropped without commit: rolling back");
-
-        let schema = self.state.db.schema().clone();
-        let shared = self.session.shared.clone();
-        let rollback = async move {
-            let _ = finish(conn, schema, TxOp::Rollback, shared).await;
-        };
-
-        self.session.shared.runtime.spawn(rollback);
+        let (end, slot) = (self.end(TxOp::Rollback), self._slot.take());
+        self.session.shared.runtime.spawn(async move {
+            let _ = end.await;
+            drop(slot);
+        });
     }
 }
 
 /// A driver over one connection already in a transaction.
 #[derive(Debug)]
 struct Pinned {
-    conn: SharedConnection,
+    conn: PinnedConnection,
     capability: &'static Capability,
 }
 
@@ -425,7 +550,7 @@ impl Driver for Pinned {
     }
 
     async fn connect(&self, _cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {
-        Ok(Box::new(PinnedConnection(self.conn.clone())))
+        Ok(Box::new(self.conn.clone()))
     }
 
     fn max_connections(&self) -> Option<usize> {
@@ -437,8 +562,13 @@ impl Driver for Pinned {
     }
 }
 
-#[derive(Debug)]
-struct PinnedConnection(SharedConnection);
+#[derive(Debug, Clone)]
+struct PinnedConnection {
+    conn: SharedConnection,
+
+    /// What a statement waits for while a write runs.
+    gate: Option<Gate>,
+}
 
 /// Toasty's transactions inside ours are savepoints.
 const SAVEPOINT: &str = "rumble";
@@ -446,7 +576,12 @@ const SAVEPOINT: &str = "rumble";
 #[async_trait]
 impl Connection for PinnedConnection {
     async fn exec(&mut self, schema: &Arc<Schema>, op: Operation) -> toasty_core::Result<ExecResponse> {
-        let mut guard = self.0.lock().await;
+        let _quiet = match &self.gate {
+            Some(gate) => Some(gate.read().await),
+            None => None,
+        };
+
+        let mut guard = self.conn.lock().await;
         let conn = guard.as_mut().ok_or_else(over)?;
         match op {
             Operation::Transaction(TxOp::Start { .. }) => {

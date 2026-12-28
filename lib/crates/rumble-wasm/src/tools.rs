@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise};
-use rumble_core::loader::{Assignments, ListArgs, Matches, Row, Update};
+use rumble_core::loader::{Assignments, Delete, Insert, ListArgs, Matches, Row, Update};
 use rumble_core::{Error, ErrorCode};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
@@ -39,6 +39,20 @@ struct Options {
     limit: Option<i64>,
     offset: Option<i64>,
     action: String,
+}
+
+impl Options {
+    /// The rows a write goes to. `where` is required, so a forgotten one can't
+    /// change every row; `Filter.always()` opts into that.
+    fn written(&self, table: &str, write: &str) -> Result<ListArgs, JsValue> {
+        if self.filter.is_none() {
+            return Err(rumble_err(Error::bad_request(format!(
+                "{write} on `{table}` needs `where` (`where: Filter.always()` for every row the caller may {write})"
+            ))));
+        }
+
+        Ok(ListArgs { filter: self.filter.clone(), limit: self.limit, offset: self.offset, ..Default::default() })
+    }
 }
 
 #[wasm_bindgen]
@@ -159,6 +173,13 @@ impl Session {
         })
     }
 
+    /// Room for one more transaction, to take before opening one to join and
+    /// to free after its end.
+    pub fn slot(&self) -> Promise {
+        let s = self.inner.clone();
+        runtime::spawn(async move { Ok(Slot { _inner: s.slot().await.map_err(rumble_err)? }.into()) })
+    }
+
     /// Joins the transaction open on `client`, a node-postgres connection: the
     /// session's statements run there.
     pub fn join(&self, client: JsValue) -> Promise {
@@ -168,7 +189,7 @@ impl Session {
 
         runtime::spawn(async move {
             let tx = s.join(driver::JsDriver::new(client)).await.map_err(rumble_err)?;
-            Ok(Transaction { inner: Some(tx), shared }.into())
+            Ok(Transaction { inner: Some(Rc::new(tx)), shared }.into())
         })
     }
 }
@@ -280,7 +301,10 @@ impl Session {
         let session = self.inner.clone();
 
         Ok(async move {
-            let rows = session.insert_records(model, rows, defaults, &action).await.map_err(rumble_err)?;
+            let rows = session
+                .insert_rows(model, Insert { rows, defaults, accept: None }, &action)
+                .await
+                .map_err(rumble_err)?;
             Ok(Rows { model, rows })
         })
     }
@@ -300,12 +324,12 @@ impl Session {
             self.shared.tables.columns.assignments(model, table, &set)?
         };
 
-        let filter = write_filter(options.filter, table, "update")?;
+        let rows = options.written(table, "update")?;
         let defaults = self.defaults(model, |c| c.on_update.as_ref(), &set)?;
         let session = self.inner.clone();
 
         Ok(async move {
-            let update = Update { filter, set, defaults, action: &options.action, matches };
+            let update = Update { rows, set, defaults, action: &options.action, matches, accept: None };
             let rows = session.update_rows(model, update).await.map_err(rumble_err)?;
             Ok(Rows { model, rows })
         })
@@ -318,12 +342,12 @@ impl Session {
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
         let options = self.options(table, options, "delete")?;
-        let filter = write_filter(options.filter, table, "delete")?;
+        let rows = options.written(table, "delete")?;
         let session = self.inner.clone();
 
         Ok(async move {
-            let rows =
-                session.delete_rows(options.model, filter, &options.action, matches).await.map_err(rumble_err)?;
+            let delete = Delete { rows, action: &options.action, matches, accept: None };
+            let rows = session.delete_rows(options.model, delete).await.map_err(rumble_err)?;
             Ok(Rows { model: options.model, rows })
         })
     }
@@ -370,20 +394,22 @@ fn some<R>(rows: Rows<R>, table: &str, what: &str) -> Result<Rows<R>, JsValue> {
     Err(rumble_err(error.with_code(ErrorCode::NotFound)))
 }
 
-/// The filter of a write. It is required, so a forgotten one can't change
-/// every row; `Filter.always()` opts into that.
-fn write_filter(filter: Option<Expr>, table: &str, write: &str) -> Result<Expr, JsValue> {
-    filter.ok_or_else(|| {
-        rumble_err(Error::bad_request(format!(
-            "{write} on `{table}` needs `where` (`where: Filter.always()` for every row the caller may {write})"
-        )))
-    })
+/// See `Session.slot`.
+#[wasm_bindgen]
+pub struct Slot {
+    _inner: rumble_core::Slot,
+}
+
+/// See `Transaction.quiet`.
+#[wasm_bindgen]
+pub struct Quiet {
+    _inner: rumble_core::QuietTransaction,
 }
 
 /// A transaction the host opened, joined by the engine.
 #[wasm_bindgen]
 pub struct Transaction {
-    inner: Option<rumble_core::Transaction>,
+    inner: Option<Rc<rumble_core::Transaction>>,
     shared: Rc<Shared>,
 }
 
@@ -395,12 +421,37 @@ impl Transaction {
         Ok(Session { inner: tx.session().clone(), shared: self.shared.clone() })
     }
 
+    /// Resolves once no guarded write runs in the transaction. None starts
+    /// until the answer is freed, so a statement of the host's own in between
+    /// is not taken back with a write that is refused.
+    pub fn quiet(&self) -> Result<Promise, JsValue> {
+        let tx = self.inner.as_ref().ok_or_else(|| err("the transaction is over"))?;
+        let quiet = tx.quiet();
+        Ok(runtime::spawn(async move { Ok(Quiet { _inner: quiet.await }.into()) }))
+    }
+
+    /// Before the host commits (`keep`) or rolls back: waits for a write that
+    /// runs, and refuses further reads and writes. Rejects when the
+    /// transaction can't be committed.
+    pub fn close(&self, keep: bool) -> Promise {
+        let tx = self.inner.clone();
+
+        runtime::spawn(async move {
+            if let Some(tx) = tx {
+                tx.close(keep).await.map_err(rumble_err)?;
+            }
+
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+
     /// The host committed: announce the writes to query subscriptions.
     pub fn committed(&mut self) -> Promise {
         let tx = self.inner.take();
 
         runtime::spawn(async move {
-            if let Some(tx) = tx {
+            // closed before, so nothing else holds it
+            if let Some(tx) = tx.and_then(Rc::into_inner) {
                 tx.commit().await.map_err(rumble_err)?;
             }
 

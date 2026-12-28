@@ -240,10 +240,8 @@ async fn a_transaction_whose_connection_breaks_leaves_nothing_behind() {
 }
 
 /// Postgres answers `COMMIT` with `ROLLBACK` when a statement of the
-/// transaction failed before. The engine doesn't look at the answer, so the
-/// commit succeeds and announces a post that was never stored.
+/// transaction failed before.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "the commit succeeded, but Postgres rolled back")]
 async fn a_commit_that_postgres_turns_into_a_rollback_fails() {
     let blog = open("swallowed").await;
     let tx = session(&blog.r).begin().await.unwrap();
@@ -359,10 +357,8 @@ async fn a_transaction_goes_on_after_the_caller_of_one_write_went_away() {
     blog.all_transactions_ended().await;
 }
 
-/// A caller that goes away while Postgres answers the `COMMIT` takes the
-/// announcement along: the post is stored, and no subscription hears of it.
+/// A caller may go away while Postgres answers the `COMMIT`.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "stored, but never announced")]
 async fn a_write_whose_caller_goes_away_during_the_commit_is_announced() {
     let blog = open("abandon_commit").await;
     let statements = blog.statements(Write::Insert, &session(&blog.r)).await;
@@ -385,15 +381,22 @@ async fn a_write_whose_caller_goes_away_during_the_commit_is_announced() {
 // ---------------------------------------------------------------------------
 // the row changes between two statements
 
-/// The rows of an update are picked with the caller's filter and then written
-/// by their keys, so a row somebody else claimed meanwhile is claimed again.
+/// Resolves once somebody waits for a lock.
+async fn somebody_waits(blog: &Blog) {
+    let waiting = "select count(*) > 0 from pg_stat_activity \
+                   where wait_event_type = 'Lock' and datname = current_database()";
+
+    host::eventually("somebody waits for a lock", || blog.db.sql(waiting) == "t").await;
+}
+
+/// The rows of an update are locked while they are picked: whoever wants the
+/// same row waits, and then finds that it is taken.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "both callers claimed the post")]
 async fn only_one_of_two_callers_claims_a_row() {
     async fn claim(s: Arc<Session>, by: &'static str) -> usize {
         let open = Post::fields().id().eq("p2").and(Post::fields().published().eq(false)).into();
         let set = object(json!({ "published": true, "title": by }));
-        s.update(Post::id(), open, &set, "update").await.map_or(0, |rows| rows.len())
+        s.update(Post::id(), open, &set, "update").await.unwrap().len()
     }
 
     let blog = open("claim").await;
@@ -402,21 +405,19 @@ async fn only_one_of_two_callers_claims_a_row() {
     blog.reset().await;
 
     blog.script.start(Some((update, Fault::Pause(When::Before))));
-    let slow = tokio::spawn(claim(session(&blog.r), "slow"));
+    let first = tokio::spawn(claim(session(&blog.r), "first"));
     blog.script.paused().await;
-    assert_eq!(claim(session(&blog.r), "quick").await, 1);
-    assert_eq!(blog.db.sql("select title from posts where id = 'p2'"), "quick");
-
+    let second = tokio::spawn(claim(session(&blog.r), "second"));
+    somebody_waits(&blog).await;
     blog.script.go_on();
-    let slow = slow.await.unwrap();
-    assert_eq!((slow, blog.stored().await[1].as_str()), (0, "p2 quick"), "both callers claimed the post");
+
+    let claimed = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!((claimed, blog.stored().await[1].as_str()), ((1, 0), "p2 first"));
 }
 
-/// A delete doesn't look at how many rows went. One whose row left the
-/// caller's reach in between answers the row and announces that it is gone.
+/// A row can't leave the caller's reach between the check and the delete.
 #[tokio::test(flavor = "multi_thread")]
-#[should_panic(expected = "announced as deleted, but still there")]
-async fn a_delete_is_announced_only_for_rows_that_are_gone() {
+async fn a_row_to_delete_stays_as_it_was_checked() {
     let blog = open("moved").await;
     let statements = blog.statements(Write::Delete, &session(&blog.r)).await;
     let delete = statements.iter().position(|statement| statement == "delete").unwrap();
@@ -427,12 +428,15 @@ async fn a_delete_is_announced_only_for_rows_that_are_gone() {
     let deleting =
         tokio::spawn(async move { s.delete(Post::id(), Post::fields().id().eq("p1").into(), "delete").await });
     blog.script.paused().await;
-    // somebody gives the post to u2, whose posts nobody may delete
-    blog.run("update posts set owner_id = 'u2' where id = 'p1'").await;
-    blog.script.go_on();
 
-    let answer = deleting.await.unwrap();
-    assert_eq!(blog.stored().await, BEFORE);
-    insert(&session(&blog.r), "next").await.unwrap();
-    assert_eq!(blog.announced(), ["post insert next"], "announced as deleted, but still there: {answer:?}");
+    // somebody gives the post to u2, whose posts nobody may delete
+    let given_away = blog.run("update posts set owner_id = 'u2' where id = 'p1'");
+    let go_on = async {
+        somebody_waits(&blog).await;
+        blog.script.go_on();
+    };
+
+    tokio::join!(given_away, go_on);
+    assert_eq!(deleting.await.unwrap().unwrap().len(), 1);
+    assert_eq!(blog.stored().await, BEFORE[1..]);
 }

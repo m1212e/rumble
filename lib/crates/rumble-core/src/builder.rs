@@ -175,7 +175,9 @@ impl Builder {
 
         // transactions rumble opens hold a connection each: no more at once
         // than the driver allows
-        let tx_slots = self.db.driver().max_connections().unwrap_or(10).max(1);
+        // one connection stays free for the rules and filters that ask the
+        // database while a transaction waits for them
+        let tx_slots = self.db.driver().max_connections().unwrap_or(10).saturating_sub(1).max(1);
 
         let errors = self.schema.errors;
         let report = errors.report.clone();

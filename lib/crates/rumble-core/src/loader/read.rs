@@ -168,7 +168,7 @@ impl Session {
 
     /// Orders by primary key, so that rows equal in the caller's order can't
     /// show up in two stretches of a list, or in none.
-    fn key_order(&self, model: ModelId) -> impl Iterator<Item = (Expr, Direction)> {
+    pub(super) fn key_order(&self, model: ModelId) -> impl Iterator<Item = (Expr, Direction)> {
         let m = self.meta().model(model);
         let key = m.primary_key.iter().filter_map(|field| m.column_by_index(*field));
         key.map(move |column| (column.path(model).into_stmt(), Direction::Asc))
@@ -217,6 +217,29 @@ impl Session {
         Ok(keys.iter().filter_map(|k| by_key.get(&hkey(k)).cloned()).collect())
     }
 
+    /// [`read_by_keys`](Self::read_by_keys) for the rows a host resolver
+    /// answers with. Those the request deleted are shown as they were.
+    pub async fn read_returned(
+        &self,
+        model: ModelId,
+        keys: Vec<Vec<Value>>,
+        selection: &SelectionField<'_>,
+    ) -> Result<Vec<Arc<Row>>, Error> {
+        let rows = self.read_by_keys(model, keys.clone(), Some(selection)).await?;
+        if rows.len() == keys.len() {
+            return Ok(rows);
+        }
+
+        let pk = &self.meta().model(model).primary_key;
+        let mut by_key: HashMap<String, Arc<Row>> = rows.into_iter().map(|r| (r.hkey(pk), r)).collect();
+        let gone = keys.iter().map(|key| hkey(key)).filter(|key| !by_key.contains_key(key));
+        let mut deleted: Vec<Row> = gone.filter_map(|key| self.deleted(model, &key)).collect();
+        self.attach(model, &mut deleted, selection).await?;
+        by_key.extend(deleted.into_iter().map(|row| (row.hkey(pk), Arc::new(row))));
+
+        Ok(keys.iter().filter_map(|key| by_key.get(&hkey(key)).cloned()).collect())
+    }
+
     /// The primary key of `json` (a row returned by a host resolver).
     pub fn key_of_json(&self, model: ModelId, json: &serde_json::Value) -> Result<Vec<Value>, Error> {
         let m = self.meta().model(model);
@@ -253,6 +276,11 @@ impl Session {
             return Ok(self.kept_keys(model, filter, action).await?.len() as u64);
         }
 
+        self.count_matching(model, filter).await
+    }
+
+    /// How many rows match `filter`, without any checks.
+    pub(super) async fn count_matching(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
         match self.count_flat(model, &filter).await {
             Err(PlanError::Unsupported(why)) => {
                 tracing::debug!(why, "Toasty counts what the planner can't");
@@ -327,10 +355,34 @@ impl Session {
             }
             Err(PlanError::Unsupported(why)) => {
                 tracing::debug!(why, "Toasty reads what the planner can't");
-                self.select_by_toasty(model, select.args).await
+                if select.lock {
+                    self.lock_by_key(model, select.args).await
+                } else {
+                    self.select_by_toasty(model, select.args).await
+                }
             }
             Err(PlanError::Failed(e)) => Err(e),
         }
+    }
+
+    /// Reads rows with a condition only Toasty takes, and locks them: found
+    /// once, locked by their keys, and asked again.
+    async fn lock_by_key(&self, model: ModelId, args: ListArgs) -> Result<Vec<Row>, Error> {
+        let pk = &self.meta().model(model).primary_key;
+        let found = self.select_by_toasty(model, args.clone()).await?;
+        let these = key_filter(model, pk, found.iter().map(|row| row.key(pk)).collect());
+
+        let filter = Some(these.clone());
+        let lock = Select { args: ListArgs { filter, ..Default::default() }, mask: None, lock: true };
+        match self.select_flat(model, &lock).await {
+            // a key only Toasty can compare
+            Err(PlanError::Unsupported(_)) => return Ok(found),
+            Err(PlanError::Failed(e)) => return Err(e),
+            Ok(_) => {}
+        }
+
+        let filter = Some(filter::and(args.filter.into_iter().chain([these]).collect()));
+        self.select_by_toasty(model, ListArgs { filter, offset: None, ..args }).await
     }
 
     /// Reads the columns `missing` from `rows`, by their keys.
@@ -431,11 +483,8 @@ impl Session {
         );
 
         let input = crate::abilities::FilterRows { rows: rows.to_vec().into(), meta: self.shared.meta.clone() };
-        let answers = tracing::Instrument::instrument(
-            futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone()))),
-            span.clone(),
-        )
-        .await;
+        let asked = futures_util::future::join_all(filters.iter().map(|f| f(self.caller(), input.clone())));
+        let answers = self.letting_others_in(tracing::Instrument::instrument(asked, span.clone())).await;
 
         let mut keep = vec![true; rows.len()];
         for answer in answers {

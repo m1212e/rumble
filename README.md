@@ -176,6 +176,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   rows first, as only the filter knows which of them it may find. Use `allow`
   conditions where the database can decide, and filters for
   the rest. With several filters, a row has to pass all of them.
+- **Guarded writes** lock the rows they change: of two callers who want the same
+  row, the second one waits and then finds it as the first one left it. In a
+  transaction, your own statements and reads wait while a guarded write runs, so
+  they never see, or go with, what a refused write takes back. Transactions leave
+  one connection of the pool free for rules and filters that ask the database.
+  That can't work in a pool of one, so give it two connections or more.
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.

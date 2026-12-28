@@ -8,7 +8,7 @@ use async_graphql::dynamic::{Enum, FieldValue, Object, ResolverContext, Scalar, 
 use async_graphql::{ServerError, Value as Gql};
 use toasty_core::schema::app::ModelId;
 
-use self::custom::{custom_field, subscription_field};
+use self::custom::{FieldOf, custom_field, subscription_field};
 use self::inputs::{column_filters, order_input, search_types, where_input};
 use self::objects::object_type;
 use crate::Error;
@@ -172,7 +172,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     }
 
     for def in &config.query_fields {
-        query = query.field(custom_field(def, &names, false)?);
+        query = query.field(custom_field(def, &names, FieldOf::Query)?);
     }
 
     if config.queries.is_empty() && config.counts.is_empty() && config.query_fields.is_empty() {
@@ -187,7 +187,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
 
     let mut mutation = Object::new("Mutation");
     for def in &config.mutation_fields {
-        mutation = mutation.field(custom_field(def, &names, false)?);
+        mutation = mutation.field(custom_field(def, &names, FieldOf::Mutation)?);
     }
 
     let others = [has_subscription.then(|| subscription.into()), has_mutation.then(|| mutation.into())];

@@ -6,13 +6,13 @@ use std::sync::Arc;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{self, Expr, Path, Query, Returning, Statement, Value};
 
-use super::{Row, key_filter, key_text};
+use super::{ListArgs, Row, key_chunks, key_filter, key_text, resolve_limit};
 use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
 use crate::meta::ModelMeta;
-use crate::plan::PlanError;
-use crate::pubsub::ChangeKind;
+use crate::plan::{PlanError, Select};
+use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
 use crate::where_input;
 
@@ -43,11 +43,28 @@ impl Matches {
     }
 }
 
+/// Looks at the rows a write is about to answer with. An error takes the write
+/// back.
+pub type Accept = Arc<dyn Fn(&[Arc<Row>]) -> Result<(), Error> + Send + Sync>;
+
+/// New rows of a model, by field index.
+#[derive(Default)]
+pub struct Insert {
+    pub rows: Vec<Assignments>,
+
+    /// What the host fills in per row. The caller needs no right to set these
+    /// columns.
+    pub defaults: Vec<Assignments>,
+
+    pub accept: Option<Accept>,
+}
+
 /// An update of the rows of a model.
 pub struct Update<'a> {
-    pub filter: Expr,
+    /// The rows to change: their condition, order and page.
+    pub rows: ListArgs,
 
-    /// The new values.
+    /// The new values. Without any, nothing is written.
     pub set: Assignments,
 
     /// What the host fills in. The caller needs no right to set these columns.
@@ -57,23 +74,60 @@ pub struct Update<'a> {
     pub action: &'a str,
 
     pub matches: Matches,
+    pub accept: Option<Accept>,
 }
 
-/// An update checked against the caller's ability, ready to run.
-struct AllowedUpdate {
+/// A deletion of the rows of a model.
+pub struct Delete<'a> {
+    /// The rows to delete: their condition, order and page.
+    pub rows: ListArgs,
+
+    /// The action whose ability has to allow the deletion.
+    pub action: &'a str,
+
+    pub matches: Matches,
+    pub accept: Option<Accept>,
+}
+
+/// A write of existing rows, checked against the caller's ability.
+struct Allowed {
     model: ModelMeta,
     ability: Arc<Resolved>,
+    action: String,
+    matches: Matches,
+    accept: Option<Accept>,
 
+    /// Runs in a transaction: its rows are locked, and it is taken back as a
+    /// whole when it fails.
+    atomic: bool,
+}
+
+impl Allowed {
+    /// The rows with these keys, for a statement that changes them. Without a
+    /// lock they may have changed since, so what allows the write counts again.
+    fn by_key(&self, keys: Vec<Vec<Value>>, granted: &[(String, Expr)]) -> Expr {
+        let by_key = key_filter(self.model.id, &self.model.primary_key, keys);
+        if self.atomic {
+            return by_key;
+        }
+
+        let granted = granted.iter().map(|(_, granted)| granted.clone());
+        self.ability.narrow(Some(filter::and(granted.chain([by_key]).collect())))
+    }
+
+    fn accept(&self, rows: &[Arc<Row>]) -> Result<(), Error> {
+        self.matches.check(rows.len(), &self.model, &self.action)?;
+        self.accept.as_ref().map_or(Ok(()), |accept| accept(rows))
+    }
+}
+
+/// The new values of an update.
+struct NewValues {
     /// The columns the caller may set on some rows only, with a filter for
     /// these rows.
     partly_granted: Vec<(String, Expr)>,
 
     assignments: Assignments,
-    action: String,
-    matches: Matches,
-
-    /// Runs in a transaction, which takes the changes back when it fails.
-    atomic: bool,
 }
 
 impl Session {
@@ -88,31 +142,15 @@ impl Session {
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
         let rows = rows.iter().map(|r| self.assignments(model, r)).collect::<Result<_, _>>()?;
-        let rows = self.insert_records(model, rows, vec![], action).await?;
+        let rows = self.insert_rows(model, Insert { rows, ..Default::default() }, action).await?;
         rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
-    /// [`insert`](Self::insert) of rows given as the fields they set (by
-    /// field index), returning the rows as the caller may read them.
-    pub async fn insert_rows(
-        &self,
-        model: ModelId,
-        rows: Vec<Assignments>,
-        action: &str,
-    ) -> Result<Vec<Arc<Row>>, Error> {
-        self.insert_records(model, rows, vec![], action).await
-    }
-
-    /// [`insert_rows`](Self::insert_rows) with what the host fills in per row.
-    /// The caller needs no right to set those columns.
-    pub async fn insert_records(
-        &self,
-        model: ModelId,
-        rows: Vec<Assignments>,
-        defaults: Vec<Assignments>,
-        action: &str,
-    ) -> Result<Vec<Arc<Row>>, Error> {
-        let ability = self.ability(model, action).await?;
+    /// [`insert`](Self::insert) of rows given as the fields they set, returning
+    /// the rows as the caller may read them, in the order they came in.
+    pub async fn insert_rows(&self, model: ModelId, insert: Insert, action: &str) -> Result<Vec<Arc<Row>>, Error> {
+        let Insert { rows, defaults, accept } = insert;
+        let ability = self.write_ability(model, action).await?;
         let m = self.meta().model(model).clone();
         if ability.blocked {
             return Err(Error::forbidden(format!("Not allowed to {action} `{}`", m.name)));
@@ -129,28 +167,60 @@ impl Session {
         }
 
         let action = action.to_string();
-
         self.atomically(move |s, atomic| {
-            Box::pin(async move {
-                let pk = &m.primary_key;
-                let keys = s.insert_unchecked(&m, records).await?;
-
-                // the rows as inserted must be rows the caller may create
-                let inserted = key_filter(model, pk, keys.clone());
-                let allowed = s.select_all(model, ability.narrow(Some(inserted.clone()))).await?;
-                if allowed.len() != keys.len() {
-                    if !atomic {
-                        s.delete_matching(model, inserted).await?;
-                    }
-
-                    return Err(Error::forbidden(format!("Not allowed to {action} this `{}`", m.name)));
-                }
-
-                s.changed(model, ChangeKind::Insert, &keys);
-                s.read_by_keys(model, keys_of(&allowed, pk), None).await
-            })
+            let write = Allowed { model: m, ability, action, matches: Matches::Any, accept, atomic };
+            Box::pin(async move { s.run_insert(records, &write).await })
         })
         .await
+    }
+
+    async fn run_insert(&self, records: Vec<Expr>, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
+        let m = &write.model;
+        let mut keys = Vec::new();
+        for records in records.chunks(records_at_once(m)) {
+            match self.insert_unchecked(m, records.to_vec()).await {
+                Ok(inserted) => keys.extend(inserted),
+                Err(e) => {
+                    self.undo_insert(write, keys).await?;
+                    return Err(e);
+                }
+            }
+        }
+
+        // the rows as inserted must be rows the caller may create
+        if !self.still_allowed(write, &keys).await? {
+            self.undo_insert(write, keys).await?;
+            return Err(Error::forbidden(format!("Not allowed to {} this `{}`", write.action, m.name)));
+        }
+
+        let rows = self.read_by_keys(m.id, keys.clone(), None).await;
+        if let Ok(rows) = &rows
+            && let Err(refused) = write.accept(rows)
+        {
+            self.undo_insert(write, keys).await?;
+            return Err(refused);
+        }
+
+        self.changed(m.id, ChangeKind::Insert, &keys);
+        rows
+    }
+
+    /// Takes back what an insert added, where no transaction does.
+    async fn undo_insert(&self, write: &Allowed, keys: Vec<Vec<Value>>) -> Result<(), Error> {
+        if write.atomic || keys.is_empty() {
+            return Ok(());
+        }
+
+        let m = &write.model;
+        self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys)).await
+    }
+
+    /// The caller's ability to write rows of `model`, and in passing the one to
+    /// read what was written: rules may ask the database, and must not wait for
+    /// a connection while the write's transaction holds one.
+    async fn write_ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
+        self.ability(model, &self.shared.read_action).await?;
+        self.ability(model, action).await
     }
 
     /// Inserts records of `m`; their primary keys.
@@ -169,45 +239,46 @@ impl Session {
     /// Deletes the rows matching `filter` the caller may `action` (usually
     /// `delete`), returning them as they were.
     pub async fn delete(&self, model: ModelId, filter: Expr, action: &str) -> Result<Vec<serde_json::Value>, Error> {
-        let rows = self.delete_rows(model, filter, action, Matches::Any).await?;
+        let rows = ListArgs { filter: Some(filter), ..Default::default() };
+        let rows = self.delete_rows(model, Delete { rows, action, matches: Matches::Any, accept: None }).await?;
         rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
 
     /// [`delete`](Self::delete) of as many rows as `matches` says, returning
     /// them as the caller could read them before.
-    pub async fn delete_rows(
-        &self,
-        model: ModelId,
-        filter: Expr,
-        action: &str,
-        matches: Matches,
-    ) -> Result<Vec<Arc<Row>>, Error> {
-        let ability = self.ability(model, action).await?;
-        let filter = ability.narrow(Some(filter));
+    pub async fn delete_rows(&self, model: ModelId, delete: Delete<'_>) -> Result<Vec<Arc<Row>>, Error> {
+        let Delete { rows, action, matches, accept } = delete;
+        let ability = self.write_ability(model, action).await?;
         let m = self.meta().model(model).clone();
         let action = action.to_string();
         let along = self.changes_after_delete(model).await;
 
-        self.atomically(move |s, _| {
-            Box::pin(async move {
-                let pk = &m.primary_key;
-                let targets = s.targets(&m, filter, &action, matches).await?;
-                if targets.is_empty() {
-                    return Ok(vec![]);
-                }
-
-                let keys = keys_of(&targets, pk);
-                let before = s.read_by_keys(model, keys.clone(), None).await?;
-                matches.check(before.len(), &m, &action)?;
-
-                // the ability once more: the rows may have changed since
-                s.delete_matching(model, ability.narrow(Some(key_filter(model, pk, keys.clone())))).await?;
-                s.changed(model, ChangeKind::Delete, &keys);
-                along.into_iter().for_each(|change| s.announce(change));
-                Ok(before)
+        let deleted = self
+            .atomically(move |s, atomic| {
+                let write = Allowed { model: m, ability, action, matches, accept, atomic };
+                Box::pin(async move { s.run_delete(rows, &write, along).await })
             })
-        })
-        .await
+            .await?;
+
+        self.remember_deleted(&deleted);
+        Ok(deleted)
+    }
+
+    async fn run_delete(&self, rows: ListArgs, write: &Allowed, along: Vec<Change>) -> Result<Vec<Arc<Row>>, Error> {
+        let m = &write.model;
+        let targets = self.targets(rows, write).await?;
+        if targets.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let keys = keys_of(&targets, &m.primary_key);
+        let before = self.read_by_keys(m.id, keys.clone(), None).await?;
+        write.accept(&before)?;
+
+        self.delete_matching(m.id, write.by_key(keys.clone(), &[])).await?;
+        self.changed(m.id, ChangeKind::Delete, &keys);
+        along.into_iter().for_each(|change| self.announce(change));
+        Ok(before)
     }
 
     /// Deletes the rows matching `filter`, without any checks. Toasty's own
@@ -250,8 +321,9 @@ impl Session {
         set: &JsonRow,
         action: &str,
     ) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = ListArgs { filter: Some(filter), ..Default::default() };
         let set = self.assignments(model, set)?;
-        let update = Update { filter, set, defaults: vec![], action, matches: Matches::Any };
+        let update = Update { rows, set, defaults: vec![], action, matches: Matches::Any, accept: None };
         let rows = self.update_rows(model, update).await?;
         rows.iter().map(|r| r.to_json(self.meta())).collect()
     }
@@ -259,49 +331,50 @@ impl Session {
     /// [`update`](Self::update) of as many rows as `matches` says, with the
     /// new values by field index. Returns the rows as the caller may read them.
     pub async fn update_rows(&self, model: ModelId, update: Update<'_>) -> Result<Vec<Arc<Row>>, Error> {
-        let Update { filter, set, defaults, action, matches } = update;
-        let ability = self.ability(model, action).await?;
+        let Update { rows, set, defaults, action, matches, accept } = update;
+        let ability = self.write_ability(model, action).await?;
         let m = self.meta().model(model).clone();
-        let filter = ability.narrow(Some(filter));
         let partly_granted = grants_to_set(&m, &ability, &set)?;
-        let assignments = [defaults, set].concat();
+        let assignments = if set.is_empty() { set } else { [defaults, set].concat() };
         let action = action.to_string();
 
         self.atomically(move |s, atomic| {
-            let update = AllowedUpdate { model: m, ability, partly_granted, assignments, action, matches, atomic };
-            Box::pin(async move { s.run_update(filter, &update).await })
+            let write = Allowed { model: m, ability, action, matches, accept, atomic };
+            let values = NewValues { partly_granted, assignments };
+            Box::pin(async move { s.run_update(rows, &write, &values).await })
         })
         .await
     }
 
-    async fn run_update(&self, filter: Expr, update: &AllowedUpdate) -> Result<Vec<Arc<Row>>, Error> {
-        let AllowedUpdate { model: m, matches, action, .. } = update;
-        let before = self.targets(m, filter, action, *matches).await?;
-        if before.is_empty() {
-            return Ok(vec![]);
+    async fn run_update(&self, rows: ListArgs, write: &Allowed, values: &NewValues) -> Result<Vec<Arc<Row>>, Error> {
+        let m = &write.model;
+        let before = self.targets(rows, write).await?;
+        let keys = keys_of(&before, &m.primary_key);
+        if keys.is_empty() || values.assignments.is_empty() {
+            let rows = self.read_by_keys(m.id, keys, None).await?;
+            write.accept(&rows)?;
+            return Ok(rows);
         }
 
-        let keys = keys_of(&before, &m.primary_key);
-        let by_key = key_filter(m.id, &m.primary_key, keys.clone());
-        self.check_partly_granted(update, &by_key, keys.len()).await?;
+        self.check_partly_granted(write, values, &keys).await?;
 
-        // what allows the write once more: the rows may have changed since
-        let still_allowed = update.ability.narrow(Some(by_key));
-        let granted = update.partly_granted.iter().map(|(_, granted)| granted.clone());
-        let write = granted.chain([still_allowed.clone()]).collect();
-        let updated = self.update_unchecked(m, filter::and(write), &update.assignments).await?;
+        let mut updated = Vec::new();
+        for keys in key_chunks(keys.clone()) {
+            let rows = write.by_key(keys, &values.partly_granted);
+            updated.extend(self.update_unchecked(m, rows, &values.assignments).await?);
+        }
 
         // every row, and as updated they must still be rows the caller may change
-        if updated.len() != keys.len() || self.select_all(m.id, still_allowed).await?.len() != keys.len() {
-            self.undo_update(update, &before, &updated).await?;
-            return Err(Error::forbidden(format!("Not allowed to {action} this `{}` like that", m.name)));
+        if updated.len() != keys.len() || !self.still_allowed(write, &keys).await? {
+            self.undo_update(write, values, &before, &updated).await?;
+            return Err(Error::forbidden(format!("Not allowed to {} this `{}` like that", write.action, m.name)));
         }
 
         let rows = self.read_by_keys(m.id, keys.clone(), None).await;
         if let Ok(rows) = &rows
-            && let Err(refused) = matches.check(rows.len(), m, action)
+            && let Err(refused) = write.accept(rows)
         {
-            self.undo_update(update, &before, &updated).await?;
+            self.undo_update(write, values, &before, &updated).await?;
             return Err(refused);
         }
 
@@ -310,20 +383,63 @@ impl Session {
         rows
     }
 
-    /// The rows a write goes to, as many as `matches` says.
-    async fn targets(&self, m: &ModelMeta, filter: Expr, action: &str, matches: Matches) -> Result<Vec<Row>, Error> {
-        let targets = self.select_all(m.id, filter).await?;
-        matches.check(targets.len(), m, action)?;
+    /// The rows a write goes to, as many as it may match. In a transaction they
+    /// stay as they are until it ends: of two callers who want the same row, the
+    /// second one waits and then finds it as the first one left it.
+    async fn targets(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Row>, Error> {
+        let Allowed { model: m, ability, action, .. } = write;
+        let limit = resolve_limit(ability.limit, rows.limit, None);
+        let mut args = ListArgs { filter: Some(ability.narrow(rows.filter.clone())), limit, ..rows };
+
+        // two writes that lock the same rows do so in the same order
+        args.order.extend(self.key_order(m.id));
+
+        let select = |args| Select { args, mask: None, lock: write.atomic };
+        let targets = if self.shared.abilities.has_app_filter(m.id, action) {
+            // the page counts the rows the filters keep
+            let (limit, offset) = (args.limit.take(), args.offset.take());
+            let size = |n: i64| usize::try_from(n.max(0)).unwrap_or(usize::MAX);
+            let rows = self.select(m.id, select(args)).await?;
+            let kept = self.app_filter_unmasked(m.id, action, rows).await?.into_iter();
+            kept.skip(offset.map_or(0, size)).take(limit.map_or(usize::MAX, size)).collect()
+        } else {
+            self.select(m.id, select(args)).await?
+        };
+
+        write.matches.check(targets.len(), m, action)?;
         Ok(targets)
     }
 
-    /// Refuses to set a column that is not granted on all of the `count` rows
-    /// matching `rows`.
-    async fn check_partly_granted(&self, update: &AllowedUpdate, rows: &Expr, count: usize) -> Result<(), Error> {
-        let m = &update.model;
-        for (column, granted) in &update.partly_granted {
-            let granted = filter::and(vec![rows.clone(), granted.clone()]);
-            if self.select_all(m.id, granted).await?.len() != count {
+    /// Whether the caller may (still) write all rows with these keys, as they
+    /// are now.
+    async fn still_allowed(&self, write: &Allowed, keys: &[Vec<Value>]) -> Result<bool, Error> {
+        let Allowed { model: m, ability, action, .. } = write;
+        let filtered = self.shared.abilities.has_app_filter(m.id, action);
+        if !filtered && filter::is_always(&ability.filter) {
+            return Ok(true);
+        }
+
+        let rows = ability.narrow(Some(key_filter(m.id, &m.primary_key, keys.to_vec())));
+        if !filtered {
+            return Ok(self.count_matching(m.id, rows).await? as usize == keys.len());
+        }
+
+        let rows = self.select_all(m.id, rows).await?;
+        Ok(self.app_filter_unmasked(m.id, action, rows).await?.len() == keys.len())
+    }
+
+    /// Refuses to set a column that is not granted on all rows with these keys.
+    async fn check_partly_granted(
+        &self,
+        write: &Allowed,
+        values: &NewValues,
+        keys: &[Vec<Value>],
+    ) -> Result<(), Error> {
+        let m = &write.model;
+        for (column, granted) in &values.partly_granted {
+            let rows = key_filter(m.id, &m.primary_key, keys.to_vec());
+            let granted = filter::and(vec![rows, granted.clone()]);
+            if self.count_matching(m.id, granted).await? as usize != keys.len() {
                 return Err(not_allowed_to_set(column, m));
             }
         }
@@ -358,17 +474,23 @@ impl Session {
 
     /// Puts back what an update changed, where no transaction does. `before`
     /// holds the rows as they were.
-    async fn undo_update(&self, update: &AllowedUpdate, before: &[Row], updated: &[Vec<Value>]) -> Result<(), Error> {
-        if update.atomic {
+    async fn undo_update(
+        &self,
+        write: &Allowed,
+        values: &NewValues,
+        before: &[Row],
+        updated: &[Vec<Value>],
+    ) -> Result<(), Error> {
+        if write.atomic {
             return Ok(());
         }
 
-        let m = &update.model;
+        let m = &write.model;
         let updated: HashSet<String> = updated.iter().map(|key| super::hkey(key)).collect();
         for row in before.iter().filter(|r| updated.contains(&r.hkey(&m.primary_key))) {
             let this = key_filter(m.id, &m.primary_key, vec![row.key(&m.primary_key)]);
             let old = |(index, _): &(usize, Expr)| (*index, Expr::Value(row.values[*index].clone()));
-            let old: Assignments = update.assignments.iter().map(old).collect();
+            let old: Assignments = values.assignments.iter().map(old).collect();
             self.update_unchecked(m, this, &old).await?;
         }
 
@@ -390,11 +512,14 @@ impl Session {
     /// Announces a write of these rows of `model` to query subscriptions.
     fn changed(&self, model: ModelId, kind: ChangeKind, keys: &[Vec<Value>]) {
         let keys = keys.iter().map(|k| key_text(k)).collect();
-        self.announce(crate::pubsub::Change {
-            model: self.shared.meta.model(model).name.clone(),
-            rows: Some((kind, keys)),
-        });
+        self.announce(Change { model: self.shared.meta.model(model).name.clone(), rows: Some((kind, keys)) });
     }
+}
+
+/// How many new rows of `m` go into one statement, which has at most 65,535
+/// parameters.
+fn records_at_once(m: &ModelMeta) -> usize {
+    (60_000 / m.field_count.max(1)).max(1)
 }
 
 fn keys_of(rows: &[Row], pk: &[usize]) -> Vec<Vec<Value>> {

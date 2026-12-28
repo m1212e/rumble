@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use rumble_core::filter;
-use rumble_core::loader::{Assignments, ListArgs, Matches, Update};
+use rumble_core::loader::{Assignments, Delete, Insert, ListArgs, Matches, Update};
 use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
-use toasty_core::stmt::{Expr, Statement};
+use toasty_core::stmt::Statement;
 
 use crate::rows::{load_row, load_rows};
 use crate::{Action, BoxFuture, Error, Session, statement};
@@ -191,7 +190,7 @@ impl Guarded {
                 rows.extend(statement::insert_rows(s.meta(), model, insert)?);
             }
 
-            let inserted = s.insert_rows(model, rows, &action).await?;
+            let inserted = s.insert_rows(model, Insert { rows, ..Default::default() }, &action).await?;
             load_rows(s.meta(), &inserted)
         })
     }
@@ -296,7 +295,7 @@ impl Guarded {
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "update", move |s, action| async move {
-            let update = Update { filter: rows_of(query?), set: set?, defaults: vec![], action: &action, matches };
+            let update = Update { rows: query?, set: set?, defaults: vec![], action: &action, matches, accept: None };
             let rows = s.update_rows(M::id(), update).await?;
             load_rows(s.meta(), &rows)
         })
@@ -309,7 +308,7 @@ impl Guarded {
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "delete", move |s, action| async move {
-            let rows = s.delete_rows(M::id(), rows_of(query?), &action, matches).await?;
+            let rows = s.delete_rows(M::id(), Delete { rows: query?, action: &action, matches, accept: None }).await?;
             load_rows(s.meta(), &rows)
         })
     }
@@ -318,11 +317,6 @@ impl Guarded {
 /// The filter, order and page of a query on `M`.
 fn page_of<M: Model>(query: impl IntoStatement<Returning = List<M>>) -> Result<ListArgs, Error> {
     statement::list_args(M::id(), query.into_statement().into_untyped())
-}
-
-/// The rows a write concerns, as a filter.
-fn rows_of(query: ListArgs) -> Expr {
-    query.filter.unwrap_or_else(filter::always)
 }
 
 /// The row of a write with [`Matches::One`].

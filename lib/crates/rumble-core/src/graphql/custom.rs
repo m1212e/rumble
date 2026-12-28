@@ -48,7 +48,7 @@ async fn custom_output(
     };
 
     let keys = items.iter().map(|i| session.key_of_json(model, i)).collect::<Result<Vec<_>, _>>().map_err(gql_err)?;
-    let rows = session.read_by_keys(model, keys, Some(&field)).await.map_err(gql_err)?;
+    let rows = session.read_returned(model, keys, &field).await.map_err(gql_err)?;
     if list {
         Ok(Some(rows_value(rows)))
     } else {
@@ -56,8 +56,16 @@ async fn custom_output(
     }
 }
 
+/// The type a custom field is on.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FieldOf {
+    Query,
+    Mutation,
+    Object,
+}
+
 /// Builds a field calling a host resolver.
-pub(super) fn custom_field(def: &CustomField, names: &Names, on_object: bool) -> Result<Field, Error> {
+pub(super) fn custom_field(def: &CustomField, names: &Names, on: FieldOf) -> Result<Field, Error> {
     let ty = output_type(&def.output, names)?;
     let shared = Arc::new((def.clone(), names.host_types.clone()));
     let field = Field::new(&def.name, ty, move |ctx| {
@@ -66,12 +74,16 @@ pub(super) fn custom_field(def: &CustomField, names: &Names, on_object: bool) ->
         FieldFuture::new(async move {
             let (def, types) = &*shared;
             let session = session(&ctx)?.clone();
-            let row = if on_object { Some(row(&ctx)?.0.clone()) } else { None };
+            let row = if on == FieldOf::Object { Some(row(&ctx)?.0.clone()) } else { None };
             let args = custom_args(&ctx.args, &def.args, types)?;
             session.context_dependent();
 
             let params = ResolveParams { session: session.clone(), row, args };
             let result = (def.resolve)(params).await.map_err(gql_err)?;
+            if on == FieldOf::Mutation {
+                // it may have changed what the rules of the next field go by
+                session.refresh_abilities();
+            }
 
             custom_output(&session, &def.output, types, result, ctx.field()).await
         })

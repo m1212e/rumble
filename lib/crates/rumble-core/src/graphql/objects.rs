@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
-use super::custom::custom_field;
+use super::custom::{FieldOf, custom_field};
 use super::inputs::list_inputs;
 use super::{Names, ObjectConfig, RowRef, gql_err, is_generated, row, rows_value, session, singular};
 use crate::Error;
@@ -33,7 +33,7 @@ pub(super) fn object_type(
     }
 
     for def in &config.fields {
-        object = object.field(custom_field(def, names, true)?);
+        object = object.field(custom_field(def, names, FieldOf::Object)?);
     }
 
     Ok(object)

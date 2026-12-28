@@ -103,8 +103,7 @@ async function waiting(db: Setup["db"]) {
 
 const NOT_FOUND = { code: "NOT_FOUND" };
 
-// Today both get it, and the second one takes it from the first.
-test.failing("one of two callers who claim a row at the same time gets it", async () => {
+test("one of two callers who claim a row at the same time gets it", async () => {
   const given = await setup();
   const claim = (worker: string) => () =>
     given.ada(({ guarded }) =>
@@ -124,8 +123,7 @@ test.failing("one of two callers who claim a row at the same time gets it", asyn
   expect(await given.job()).toMatchObject({ worker: winner });
 });
 
-// Today both get the row, and its deletion is announced twice.
-test.failing("one of two callers who delete a row at the same time gets it", async () => {
+test("one of two callers who delete a row at the same time gets it", async () => {
   const given = await setup();
   const remove = () =>
     given.ada(({ guarded }) => guarded.jobs.deleteOne({ where: { id: 1 } }));
@@ -176,8 +174,7 @@ test.each(Object.keys(WRITES))(
   },
 );
 
-// Today it answers with the row and announces its deletion.
-test.failing("deleteOne throws when the row got another owner while it waited", async () => {
+test("deleteOne throws when the row got another owner while it waited", async () => {
   const given = await setup();
   const [outcome] = await whileLocked(given, { owner: "bob" }, [
     () => given.ada(({ guarded }) => WRITES.deleteOne!(guarded)),
@@ -298,12 +295,11 @@ test("of two transactions that wait for each other one fails as a whole", async 
   expect(await balances()).toEqual([kept, kept, 100, 100, 100]);
 });
 
-// Today the write holds the only connection while it waits for the answer. The
-// same happens on larger pools with as many writes at once as connections.
-test.failing("a write finishes on a full pool when a filter or a rule asks the database", async () => {
+test("a write finishes on a full pool when a filter or a rule asks the database", async () => {
   const works = {
     read: { id: 1, note: "old" },
-    written: { id: 1, note: "new" },
+    written: [1, 2, 3, 4].map((id) => ({ id, note: "new" })),
+    inTransaction: { id: 5, note: "new" },
   };
 
   expect(await isolated("checksInDatabase")).toEqual({
@@ -312,7 +308,6 @@ test.failing("a write finishes on a full pool when a filter or a rule asks the d
   });
 });
 
-// Today it runs once for each time it is selected.
 test("a mutation field that two fragments select runs once", async () => {
   const { r, balances } = await setup();
   r.mutationField("deposit", {

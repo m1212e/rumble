@@ -65,6 +65,6 @@ pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
 pub use session::{Session, Transport};
 pub use telemetry::TelemetryConfig;
-pub use tx::Transaction;
+pub use tx::{QuietTransaction, Slot, Transaction};
 pub use webhook::{Termination, WebhookConfig};
 pub use ws::WsOutput;

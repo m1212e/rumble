@@ -1,11 +1,10 @@
-// Reads and then updates a row on a pool with one connection, where the filter
-// or the rule for reads asks the database itself. Prints what the calls came
-// to, or "hangs".
+// Reads a row and then updates several at once, on a pool with fewer connections
+// than updates, where the filter or the rule for reads asks the database itself.
+// Prints what the calls came to, or "hangs".
 import { defineRelations } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
-import { Pool } from "pg";
 import { rumble } from "../../lib/ts";
+import { makeDBForTest } from "../db/db";
 import { callers } from "../guardedWrites";
 
 const jobs = pg.pgTable("checked_jobs", {
@@ -14,20 +13,14 @@ const jobs = pg.pgTable("checked_jobs", {
 });
 
 async function run(asking: "filter" | "rule") {
-  // the table belongs to the connection, which stays open
-  const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: 1,
-    idleTimeoutMillis: 0,
-  });
-
-  await pool.query(`
-    create temp table checked_jobs (id int primary key, note text);
-    insert into checked_jobs values (1, 'old');
-  `);
-
   const relations = defineRelations({ jobs }, () => ({}));
-  const db = drizzle({ client: pool, relations });
+  const db = await makeDBForTest(
+    `create table checked_jobs (id int primary key, note text);
+     insert into checked_jobs select id, 'old' from generate_series(1, 5) id;`,
+    relations,
+    { max: 3 },
+  );
+
   const known = async () => (await db.select().from(jobs)).map(({ id }) => id);
 
   const r: any = await rumble({ db });
@@ -51,14 +44,20 @@ async function run(asking: "filter" | "rule") {
 
   const as = callers(r);
   const where = { id: 1 };
+  const change =
+    (id: number) =>
+    ({ guarded }: any) =>
+      guarded.jobs.updateOne({ where: { id }, set: { note: "new" } });
+
   return {
     read: await finished(
       as({}, ({ guarded }) => guarded.jobs.findFirst({ where })),
     ),
     written: await finished(
-      as({}, ({ guarded }) =>
-        guarded.jobs.updateOne({ where, set: { note: "new" } }),
-      ),
+      Promise.all([1, 2, 3, 4].map((id) => as({}, change(id)))),
+    ),
+    inTransaction: await finished(
+      as({}, ({ transaction }) => transaction(change(5))),
     ),
   };
 }

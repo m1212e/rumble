@@ -321,13 +321,13 @@ async fn open_transactions_are_capped_and_their_connections_reused() {
 
     let s = session(&rumble);
     let mut open = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..9 {
         open.push(s.begin().await.unwrap());
     }
 
-    // the eleventh waits for one of them
+    // one of the driver's 10 connections stays free, so the tenth waits
     let waiting = tokio::time::timeout(Duration::from_millis(300), s.begin()).await;
-    assert!(waiting.is_err(), "no more than the driver's 10 at once");
+    assert!(waiting.is_err(), "no more than 9 at once");
 
     let next = tokio::spawn({
         let s = s.clone();
@@ -427,7 +427,7 @@ async fn an_update_checks_its_columns_on_the_rows_it_changes() {
     let publisher = session(&rumble).begin().await.unwrap();
     publisher.session().update(Post::id(), p2(), &set(json!({ "published": true })), "publish").await.unwrap();
 
-    // the check still sees the unpublished post, then the update waits for the publisher
+    // the update waits for the publisher, and sees the post as published
     let author = session(&rumble);
     let title = set(json!({ "title": "late" }));
     let (renamed, published) = tokio::join!(author.update(Post::id(), p2(), &title, "update"), async {
@@ -436,7 +436,7 @@ async fn an_update_checks_its_columns_on_the_rows_it_changes() {
     });
 
     published.unwrap();
-    assert_eq!(renamed.unwrap_err().message(), "Not allowed to update this `post` like that");
+    assert_eq!(renamed.unwrap_err().message(), "Not allowed to set `title` of `post`");
 
     let rows = author.find(Post::id(), Default::default(), "read").await.unwrap();
     let p2 = rows.iter().find(|r| r["id"] == "p2").unwrap();
