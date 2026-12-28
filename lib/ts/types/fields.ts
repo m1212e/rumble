@@ -1,7 +1,5 @@
-// What resolvers get and return, and the configs of fields and tables.
+// What you write to add a field: its options and its resolver.
 
-import type { SQL } from "drizzle-orm";
-import type { CountOptions, Filter, ObjectOptions, QueryOptions } from "#wasm";
 import type { Caller } from "./abilities";
 import type {
   ArgsOf,
@@ -11,196 +9,14 @@ import type {
   TypeSpec,
   ValueOf,
 } from "./graphql";
-import type {
-  AliasOf,
-  InsertOf,
-  RowOf,
-  TableKeys,
-  UpdateOf,
-  Where,
-} from "./schema";
+import type { RequestTools } from "./guarded";
+import type { RowOf } from "./schema";
 
 /**
  * What a rumble instance was created with: its database, the request context
  * and the names of the ability actions.
  */
 export type App = { db: any; context: any; action: string };
-
-export type RequestTools<DB, Action extends string> = {
-  /**
-   * Your tables, guarded by the caller's abilities. Use it for every read and
-   * write it can express, and your own Drizzle instance for the rest.
-   *
-   * @example
-   * ```ts
-   * await guarded.users.findMany({ where: { id: 1 } });
-   * ```
-   */
-  guarded: { [T in TableKeys<DB>]: GuardedTable<DB, T, Action> };
-
-  /**
-   * Runs `fn` in one transaction. A throw rolls it back. `tx` is Drizzle's
-   * transaction, for your own queries: it checks no abilities. Await a guarded
-   * write before you start the next statement, else a refused write can take
-   * that one back with it.
-   *
-   * @example
-   * ```ts
-   * await transaction(async ({ guarded, tx }) => {
-   *   await guarded.users.update({ where: { id: 1 }, set: { name: "Ada" } });
-   *   await tx.insert(auditLog).values({ userId: 1 });
-   * });
-   * ```
-   */
-  transaction<R>(
-    fn: (
-      tools: RequestTools<DB, Action> & {
-        tx: DB extends { transaction(fn: (tx: infer Tx) => any): any }
-          ? Tx
-          : never;
-      },
-    ) => Promise<R>,
-  ): Promise<R>;
-};
-
-export type GuardedTable<DB, T extends string, Action extends string> = {
-  /**
-   * Reads the matching rows the caller may read.
-   */
-  findMany(
-    options?: Matching<DB, T, Action> & { limit?: number; offset?: number },
-  ): Promise<RowOf<DB, T>[]>;
-
-  /**
-   * Reads the first matching row the caller may read.
-   */
-  findFirst(
-    options?: Matching<DB, T, Action>,
-  ): Promise<RowOf<DB, T> | undefined>;
-
-  /**
-   * Like `findFirst`, but throws a `NOT_FOUND` error when the caller can't read
-   * a matching row.
-   */
-  findFirstOrThrow(options?: Matching<DB, T, Action>): Promise<RowOf<DB, T>>;
-
-  /**
-   * Counts the matching rows the caller may read.
-   */
-  count(options?: { where?: Where<DB, T> }): Promise<number>;
-
-  /**
-   * Inserts a row the caller may create and returns it.
-   *
-   * @example
-   * ```ts
-   * await guarded.users.insert({ name: "Ada" });
-   * ```
-   */
-  insert(
-    row: InsertOf<DB, T>,
-    options?: { action?: Action },
-  ): Promise<RowOf<DB, T> | undefined>;
-
-  /**
-   * Inserts rows the caller may create and returns them.
-   */
-  insert(
-    rows: readonly InsertOf<DB, T>[],
-    options?: { action?: Action },
-  ): Promise<RowOf<DB, T>[]>;
-
-  /**
-   * Updates the matching rows the caller may update and returns them.
-   */
-  update(
-    options: Writing<DB, T, Action> & { set: UpdateOf<DB, T> },
-  ): Promise<RowOf<DB, T>[]>;
-
-  /**
-   * Updates the one matching row and returns it. Changes nothing and throws a
-   * `NOT_FOUND` error when no row the caller may update matches, or a
-   * `BAD_REQUEST` error when several do.
-   *
-   * @example
-   * ```ts
-   * const user = await guarded.users.updateOne({
-   *   where: { id: 1 },
-   *   set: { name: "Ada" },
-   * });
-   * ```
-   */
-  updateOne(
-    options: Writing<DB, T, Action> & { set: UpdateOf<DB, T> },
-  ): Promise<RowOf<DB, T>>;
-
-  /**
-   * Like `update`, but throws a `NOT_FOUND` error when no row the caller may
-   * update matches.
-   *
-   * @example
-   * ```ts
-   * const hidden = await guarded.posts.updateOrThrow({
-   *   where: { authorId: 1 },
-   *   set: { published: false },
-   * });
-   * ```
-   */
-  updateOrThrow(
-    options: Writing<DB, T, Action> & { set: UpdateOf<DB, T> },
-  ): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
-
-  /**
-   * Deletes the matching rows the caller may delete and returns them.
-   */
-  delete(options: Writing<DB, T, Action>): Promise<RowOf<DB, T>[]>;
-
-  /**
-   * Deletes the one matching row and returns it as it was. Deletes nothing and
-   * throws a `NOT_FOUND` error when no row the caller may delete matches, or a
-   * `BAD_REQUEST` error when several do.
-   */
-  deleteOne(options: Writing<DB, T, Action>): Promise<RowOf<DB, T>>;
-
-  /**
-   * Like `delete`, but throws a `NOT_FOUND` error when no row the caller may
-   * delete matches.
-   */
-  deleteOrThrow(
-    options: Writing<DB, T, Action>,
-  ): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
-
-  /**
-   * Returns the caller's ability as a filter for `where`.
-   */
-  filter(action: Action): Promise<Filter>;
-
-  /**
-   * Returns the caller's ability as a condition for your own Drizzle queries.
-   * It limits rows only, not columns.
-   *
-   * @example
-   * ```ts
-   * const canRead = await guarded.users.sql("read");
-   * await db.select().from(users).where(canRead());
-   *
-   * // under another name
-   * const authors = alias(users, "authors");
-   * await db.select().from(authors).where(canRead(authors));
-   * ```
-   */
-  sql(action: Action): Promise<(table?: AliasOf<DB, T>) => SQL>;
-};
-
-/**
- * `action` is the ability to check instead of the usual one.
- */
-type Writing<DB, T extends string, Action> = {
-  where: Where<DB, T>;
-  action?: Action;
-};
-
-type Matching<DB, T extends string, Action> = Partial<Writing<DB, T, Action>>;
 
 /**
  * A table's GraphQL type, from `r.implementObject`. Use it as a `type`.
@@ -254,23 +70,13 @@ export type ResolverResult<DB, S, N> =
 export type ResolverParams<A extends App, Args> = RequestTools<
   A["db"],
   A["action"]
-> & {
-  /**
-   * The field's arguments, typed from `args`.
-   */
-  args: ArgsOf<Args>;
-
-  /**
-   * The request's context, built by the `context` option.
-   */
-  context: A["context"];
-
-  /**
-   * Whether an AI agent is calling: over MCP, or because the `isAI` option
-   * says so.
-   */
-  isAI: boolean;
-};
+> &
+  Caller<A["context"]> & {
+    /**
+     * The field's arguments, typed from `args`.
+     */
+    args: ArgsOf<Args>;
+  };
 
 export type FieldOptions<Args, S, N> = {
   /**
@@ -389,53 +195,3 @@ export type AddSubscriptionField<A extends App> = <
       | Promise<AsyncIterable<ReadonlyDeep<FieldValue<A["db"], S, N>>>>;
   },
 ) => void;
-
-/**
- * The options `O` as Rust reads them, with your own types for the keys of `V`.
- */
-type Typed<O, V> = { [K in keyof O]: K extends keyof V ? V[K] : O[K] };
-
-declare const objectField: unique symbol;
-
-/**
- * A field made with `t.field(...)` for an object type.
- */
-export type ObjectField<Row> = { readonly [objectField]: Row };
-
-export type ObjectConfig<A extends App, T extends string> = Typed<
-  ObjectOptions,
-  {
-    table: T;
-    fields?: (t: {
-      /**
-       * Adds a field to the object.
-       *
-       * @example
-       * ```ts
-       * r.implementObject({
-       *   table: "users",
-       *   fields: (t) => ({
-       *     greeting: t.field({ type: "String", resolve: () => "hi" }),
-       *   }),
-       * });
-       * ```
-       */
-      field: AddField<A, RowOf<A["db"], T>, [], ObjectField<RowOf<A["db"], T>>>;
-    }) => Record<string, ObjectField<RowOf<A["db"], T>>>;
-    search?: false | { columns: readonly (keyof RowOf<A["db"], T> & string)[] };
-  }
->;
-
-export type QueryConfig<A extends App, T extends string> = Typed<
-  QueryOptions,
-  { table: T; listAction?: A["action"]; readAction?: A["action"] }
->;
-
-export type CountConfig<A extends App, T extends string> = Typed<
-  CountOptions,
-  {
-    table: T;
-    listAction?: A["action"];
-    isAllowed?: (params: Caller<A["context"]>) => boolean | Promise<boolean>;
-  }
->;

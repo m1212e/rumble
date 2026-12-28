@@ -1,3 +1,5 @@
+// Writes the files of a typed client.
+
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -7,9 +9,9 @@ import {
 import {
   type GraphQLNamedType,
   type GraphQLSchema,
-  isObjectType,
   isSpecifiedScalarType,
 } from "graphql";
+import { cacheKeys } from "./cacheKeys";
 import { autoGenerationPreamble, generateClient } from "./client";
 import { doc, makeTSRepresentation } from "./tsRepresentation";
 
@@ -38,72 +40,30 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
 }
 
 /**
- * How the cache finds the key of objects it isn't just the `id` of: by the id
- * field of your choice, the primary key, or not at all, which keeps them with
- * the object they belong to.
+ * The TypeScript types of the schema's types, as code.
  */
-function cacheKeys(
-  types: GraphQLNamedType[],
-  primaryKeys: Record<string, string[]>,
-  idField?: string | boolean,
-) {
-  const keys: Record<string, string> = {};
-  for (const type of types.filter(isObjectType)) {
-    const has = (field: string) => field in type.getFields();
-    const candidates = [
-      typeof idField === "string" ? [idField] : [],
-      primaryKeys[type.name] ?? [],
-      ["id"],
-      // urql takes it for an `id`
-      ["_id"],
-    ];
-
-    const key = candidates.find((key) => key.length > 0 && key.every(has));
-    if (!key) {
-      keys[type.name] = "() => null";
-    } else if (!["id", "_id"].includes(key.join())) {
-      keys[type.name] = keyOf(key);
+function typeDeclarations(schema: GraphQLSchema, types: GraphQLNamedType[]) {
+  let code = "";
+  for (const type of types) {
+    const representation = makeTSRepresentation(type);
+    // `Date` is the global one
+    if (representation !== type.name) {
+      const comment = isSpecifiedScalarType(type) ? "" : doc(type);
+      code += `\n${comment}export type ${type.name} = ${representation};\n`;
     }
   }
 
-  return keys;
-}
-
-/**
- * Code that reads a key of these fields; none when one was not selected.
- */
-function keyOf(fields: string[]) {
-  if (fields.length === 1) {
-    return `(data) => data.${fields[0]} as string | null`;
+  // the client names all three root types, also the ones a schema lacks
+  for (const root of ["Query", "Mutation", "Subscription"]) {
+    if (!schema.getType(root)) {
+      code += `\nexport type ${root} = {};\n`;
+    }
   }
 
-  const values = fields.map((field) => `data.${field}`);
-  const missing = values.map((value) => `${value} == null`).join(" || ");
-  return `(data) => ${missing} ? null : JSON.stringify([${values.join(", ")}])`;
+  return code;
 }
 
-/**
- * Writes a typed client for any GraphQL schema. With a rumble instance, use
- * `r.clientCreator` instead.
- *
- * @example
- * ```ts
- * await generateFromSchema({ schema, outputPath: "./src/generated" });
- * ```
- */
-export async function generateFromSchema({
-  outputPath,
-  schema,
-  rumbleImportPath = "@m1212e/rumble/client",
-  apiUrl,
-  useExternalUrqlClient = false,
-  removeExisting = true,
-  forceReactivity,
-  autoIncludeIdField,
-  minifySchema = false,
-  primaryKeys = {},
-  importExtension = ".js",
-}: {
+export type GenerateOptions = {
   /**
    * The schema to generate the client for.
    */
@@ -175,7 +135,30 @@ export async function generateFromSchema({
    * @default ".js"
    */
   importExtension?: ".js" | ".ts" | "";
-}) {
+};
+
+/**
+ * Writes a typed client for any GraphQL schema. With a rumble instance, use
+ * `r.clientCreator` instead.
+ *
+ * @example
+ * ```ts
+ * await generateFromSchema({ schema, outputPath: "./src/generated" });
+ * ```
+ */
+export async function generateFromSchema({
+  outputPath,
+  schema,
+  rumbleImportPath = "@m1212e/rumble/client",
+  apiUrl,
+  useExternalUrqlClient = false,
+  removeExisting = true,
+  forceReactivity,
+  autoIncludeIdField,
+  minifySchema = false,
+  primaryKeys = {},
+  importExtension = ".js",
+}: GenerateOptions) {
   if (removeExisting) {
     await rm(outputPath, { recursive: true, force: true });
   }
@@ -191,23 +174,6 @@ export async function generateFromSchema({
   const types = Object.values(schema.getTypeMap()).filter(
     (type) => !type.name.startsWith("__"),
   );
-
-  let code = "";
-  for (const type of types) {
-    const representation = makeTSRepresentation(type);
-    // `Date` is the global one
-    if (representation !== type.name) {
-      const comment = isSpecifiedScalarType(type) ? "" : doc(type);
-      code += `\n${comment}export type ${type.name} = ${representation};\n`;
-    }
-  }
-
-  // the client names all three root types, also the ones a schema lacks
-  for (const root of ["Query", "Mutation", "Subscription"]) {
-    if (!schema.getType(root)) {
-      code += `\nexport type ${root} = {};\n`;
-    }
-  }
 
   const schemaFileName = "schema";
 
@@ -228,7 +194,7 @@ export async function generateFromSchema({
   await Promise.all([
     writeFileIfChanged(
       join(outputPath, "client.ts"),
-      `${autoGenerationPreamble}\n${client.imports.join("\n")}\n${code}${client.code}`,
+      `${autoGenerationPreamble}\n${client.imports.join("\n")}\n${typeDeclarations(schema, types)}${client.code}`,
     ),
     writeFileIfChanged(
       join(outputPath, `${schemaFileName}.ts`),

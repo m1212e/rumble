@@ -1,12 +1,11 @@
 // The tools resolvers get. Reads and writes happen in Rust (`tools.rs` in
-// rumble-wasm); this file names them per table and adds what needs Drizzle:
-// transactions and conditions for your own queries.
+// rumble-wasm); this file names them per table.
 
 import { sql } from "drizzle-orm";
-import type { Session, Transaction } from "#wasm";
-import { RumbleError } from "./error";
-import { refuseInside, runTransaction } from "./running";
-import type { RequestTools } from "./types/fields";
+import type { Session } from "#wasm";
+import { refuseInside } from "./running";
+import { nestedTransaction, transaction } from "./transaction";
+import type { RequestTools } from "./types/guarded";
 
 /**
  * Builds `requestTools(session)`: `guarded.<table>` and `transaction`.
@@ -63,61 +62,6 @@ export function createRequestTools<DB, Action extends string>(
   });
 
   /**
-   * Runs `fn` in a transaction of Drizzle that the engine joins.
-   */
-  const transaction = async (
-    session: Session,
-    fn: (tools: any) => Promise<unknown>,
-  ) => {
-    refuseInside(session, "transaction");
-
-    // rules and filters that ask the database need a connection as well
-    const slot = await session.slot();
-    let joined: Transaction | undefined;
-
-    try {
-      return await runTransaction(session, async (inside) => {
-        const result = await drizzle.transaction(async (tx: any) => {
-          const client = tx.session?.client;
-          if (!client?.query) {
-            throw new RumbleError(
-              "rumble: transactions need drizzle's node-postgres driver",
-            );
-          }
-
-          const opened: Transaction = await session.join(client);
-          joined = opened;
-          const tools = requestTools(opened.session(), tx);
-          return finishing(opened, () => inside(() => fn(tools)));
-        });
-
-        await joined?.committed();
-        return result;
-      });
-    } finally {
-      slot.free();
-    }
-  };
-
-  /**
-   * Runs `fn` in a savepoint of Drizzle's transaction `tx`. The engine stays on
-   * the same connection.
-   */
-  const nested = (
-    session: Session,
-    tx: any,
-    fn: (tools: any) => Promise<unknown>,
-  ) =>
-    tx.transaction(async (inner: any) => {
-      const calls = new Calls();
-      try {
-        return await fn(requestTools(calls.of(session), inner));
-      } finally {
-        await calls.end();
-      }
-    });
-
-  /**
    * `tx` is Drizzle's transaction when the session is in one.
    */
   const requestTools = (
@@ -130,7 +74,9 @@ export function createRequestTools<DB, Action extends string>(
           typeof table === "string" ? tableTools(session, table) : undefined,
       }),
       transaction: (fn: (tools: any) => Promise<unknown>) =>
-        tx ? nested(session, tx, fn) : transaction(session, fn),
+        tx
+          ? nestedTransaction({ tx, session, requestTools, fn })
+          : transaction({ drizzle, session, requestTools, fn }),
     };
 
     if (tx) {
@@ -141,61 +87,4 @@ export function createRequestTools<DB, Action extends string>(
   };
 
   return requestTools;
-}
-
-/**
- * Runs `fn`, and ends the engine's part in the transaction before Drizzle
- * commits it or rolls it back: a guarded write that still runs is waited for,
- * and none starts any more.
- */
-async function finishing<T>(joined: Transaction, fn: () => Promise<T>) {
-  let result: T;
-  try {
-    result = await fn();
-  } catch (error) {
-    await joined.close(false);
-    throw error;
-  }
-
-  await joined.close(true);
-  return result;
-}
-
-/**
- * The guarded calls made in a nested transaction. Its savepoint ends after the
- * last one, and there are none afterwards.
- */
-class Calls {
-  #running = new Set<Promise<unknown>>();
-  #over = false;
-
-  of(session: Session): Session {
-    return new Proxy(session, {
-      get: (target, key) => {
-        const value = (target as any)[key];
-        return typeof value === "function"
-          ? (...args: unknown[]) => this.#call(() => value.apply(target, args))
-          : value;
-      },
-    });
-  }
-
-  async #call(call: () => Promise<unknown>) {
-    if (this.#over) {
-      throw new RumbleError("rumble: the transaction is over");
-    }
-
-    const running = call();
-    this.#running.add(running);
-    try {
-      return await running;
-    } finally {
-      this.#running.delete(running);
-    }
-  }
-
-  async end() {
-    this.#over = true;
-    await Promise.allSettled(this.#running);
-  }
 }

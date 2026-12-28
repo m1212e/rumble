@@ -8,23 +8,18 @@ import {
   type Session,
 } from "#wasm";
 import { catalogFromDrizzle, columnsFromDrizzle } from "./catalog";
-import type { generateFromSchema } from "./client/generate/generate";
+import { type ClientCreatorOptions, createClient } from "./clientCreator";
 import { RumbleError } from "./error";
 import type { RumbleOptions } from "./options";
 import { announce } from "./running";
+import { openTelemetry } from "./telemetry";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
 import type { Abilities } from "./types/abilities";
-import type {
-  AddField,
-  AddSubscriptionField,
-  CountConfig,
-  ObjectConfig,
-  ObjectRef,
-  QueryConfig,
-} from "./types/fields";
+import type { AddField, AddSubscriptionField, ObjectRef } from "./types/fields";
 import type { CustomTypes } from "./types/graphql";
 import type { FieldsOf, TableKeys } from "./types/schema";
+import type { CountConfig, ObjectConfig, QueryConfig } from "./types/tables";
 
 export type {
   Cors,
@@ -76,29 +71,13 @@ export { WEBSOCKET_PROTOCOL } from "./transport";
 export type * from "./types/abilities";
 export type * from "./types/fields";
 export type * from "./types/graphql";
+export type * from "./types/guarded";
 export type * from "./types/jsonSchema";
 export type * from "./types/schema";
+export type * from "./types/tables";
 
 // the errors the engine throws are the ones apps catch
 provideErrorClass(RumbleError);
-
-/**
- * Loads `@opentelemetry/api`, which only apps that trace have installed. Its
- * name is no literal, which bundlers would look up in every app.
- */
-async function openTelemetry() {
-  const name = "@opentelemetry/api";
-
-  try {
-    return await import(/* @vite-ignore */ /* webpackIgnore: true */ name);
-  } catch (error) {
-    throw new RumbleError(
-      `rumble: \`otel\` needs the package ${name}: install it, or pass the module as \`otel.api\` if you bundle your app (${error})`,
-    );
-  }
-}
-
-type ClientOptions = Parameters<typeof generateFromSchema>[0];
 
 /**
  * Creates a GraphQL API (plus optional REST and MCP) for your Drizzle schema.
@@ -135,6 +114,18 @@ export async function rumble<
   const requestTools = createRequestTools<DB, Action>(options.db, relations);
 
   /**
+   * What a resolver gets: its tools, what the engine `given` it, and the caller.
+   */
+  const resolverParams = <Given extends object>(
+    session: Session,
+    given: Given,
+  ) => ({
+    ...requestTools(session),
+    ...given,
+    isAI: session.isAI,
+  });
+
+  /**
    * `config` as the engine calls it; resolvers get their parameters by name.
    *
    * Runs for every row. It is no `async` function, so the engine only waits
@@ -146,13 +137,7 @@ export async function rumble<
     resolve:
       config.resolve &&
       ((parent: unknown, args: unknown, context: Ctx, session: Session) =>
-        config.resolve({
-          ...requestTools(session),
-          parent,
-          args,
-          context,
-          isAI: session.isAI,
-        })),
+        config.resolve(resolverParams(session, { parent, args, context }))),
   });
 
   let engine: Engine | undefined;
@@ -298,13 +283,9 @@ export async function rumble<
         subscribe:
           config.subscribe &&
           ((args: any, context: Ctx, session: Session, signal: AbortSignal) =>
-            config.subscribe({
-              ...requestTools(session),
-              args,
-              context,
-              isAI: session.isAI,
-              signal,
-            })),
+            config.subscribe(
+              resolverParams(session, { args, context, signal }),
+            )),
       })) as AddSubscriptionField<App>,
 
     ...({
@@ -433,26 +414,8 @@ export async function rumble<
      * await r.clientCreator({ outputPath: "./src/generated", apiUrl });
      * ```
      */
-    clientCreator: async (
-      config: Omit<ClientOptions, "schema" | "primaryKeys">,
-    ) => {
-      if (globalThis.process?.env?.NODE_ENV !== "development") {
-        console.warn(
-          `Running rumble client generation in non development mode. Are you sure this is correct? Called with arguments: ${JSON.stringify(config)}`,
-        );
-      }
-
-      const [{ buildSchema }, { generateFromSchema }] = await Promise.all([
-        import("graphql"),
-        import("./client/generate/generate"),
-      ]);
-
-      await generateFromSchema({
-        ...config,
-        schema: buildSchema(build().sdl()),
-        primaryKeys: JSON.parse(build().primaryKeys()),
-      });
-    },
+    clientCreator: (config: ClientCreatorOptions) =>
+      createClient(build, config),
 
     /**
      * Stops listening to `pubsub`. Call it before closing its connections.

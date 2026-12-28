@@ -1,0 +1,131 @@
+// The promise of a request's first result.
+
+import { CombinedError } from "@urql/core";
+import { onEnd, pipe, type Source, subscribe } from "wonka";
+import type { Result } from "./results";
+
+/**
+ * The first current result of a request, as a promise. It asks at once.
+ */
+export class FirstResult<T> extends Promise<T> {
+  // what `then` returns is a plain promise
+  static get [Symbol.species]() {
+    return Promise;
+  }
+
+  /**
+   * Whether someone waits for it, so it has to go on asking.
+   */
+  #isAwaited = false;
+
+  #ask = () => {};
+
+  #release = () => {};
+
+  static of<T>(
+    source: Source<Result>,
+    read: (data: any) => T | PromiseLike<T>,
+    onSettled: () => void,
+  ): FirstResult<T> {
+    const { promise, resolve, reject } = withResolvers<T>();
+    let settled = false;
+    let asking: { unsubscribe(): void } | undefined;
+    let last: Result | undefined;
+
+    const settle = ({ data, error }: Result) => {
+      settled = true;
+      onSettled();
+
+      // let go of the request a tick later, never from inside its push: a streamed response
+      // torn down while it hands over a result throws its abort into nowhere
+      setTimeout(() => asking?.unsubscribe(), 0);
+
+      if (error) {
+        reject(error);
+      } else {
+        resolve(read(data));
+      }
+    };
+
+    promise.#ask = () => {
+      if (settled || asking) {
+        return;
+      }
+
+      asking = { unsubscribe() {} };
+      const request = pipe(
+        source,
+        onEnd(() => {
+          // not when it was let go
+          if (asking && !settled) {
+            settle(last ?? { error: endedEarly() });
+          }
+        }),
+        subscribe((result) => {
+          last = result;
+          // the cache's answer: the API's is on its way
+          if (!settled && !result.stale) {
+            settle(result);
+          }
+        }),
+      );
+
+      asking = request;
+    };
+
+    promise.#release = () => {
+      const request = settled ? undefined : asking;
+      if (request) {
+        asking = undefined;
+        request.unsubscribe();
+      }
+    };
+
+    promise.#ask();
+    return promise;
+  }
+
+  // biome-ignore lint/suspicious/noThenProperty: a promise has one
+  override then<A = T, B = never>(
+    onResolve?: ((value: T) => A | PromiseLike<A>) | null,
+    onReject?: ((reason: any) => B | PromiseLike<B>) | null,
+  ): Promise<A | B> {
+    this.#isAwaited = true;
+    this.#ask();
+    return super.then(onResolve, onReject);
+  }
+
+  /**
+   * Someone subscribed: a failure reaches `onError`, so nobody has to catch the
+   * promise's.
+   */
+  watch() {
+    super.then(undefined, () => {});
+  }
+
+  /**
+   * The last subscriber left. Without someone waiting for the promise, there is
+   * nobody to ask for.
+   */
+  leave() {
+    if (!this.#isAwaited) {
+      this.#release();
+    }
+  }
+}
+
+function withResolvers<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new FirstResult<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+
+  return { promise, resolve, reject };
+}
+
+const endedEarly = () =>
+  new CombinedError({
+    networkError: new Error("The request ended without a result"),
+  });
