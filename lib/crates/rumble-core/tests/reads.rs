@@ -505,6 +505,22 @@ async fn check_filters(r: &rumble_core::Engine, list: &str, cases: &[(&str, &[&s
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// Postgres refuses such a pattern only when it meets a value that matches up to
+/// there, which would tell of values the caller can't see.
+#[tokio::test(flavor = "multi_thread")]
+async fn patterns_end_in_whole_escapes() {
+    let r = things("patterns").await;
+    for backslashes in 1..=4 {
+        let pattern = json!(format!("a{}", r"\".repeat(backslashes)));
+        for op in ["like", "ilike", "notLike", "notIlike"] {
+            let query = format!("{{ things(where: {{ name: {{ {op}: {pattern} }} }}) {{ id }} }}");
+            let res = r.execute(r.session(Arc::new(())), query.as_str()).await;
+            let refused = res.errors.first().is_some_and(|e| e.message.starts_with("a pattern can't end in"));
+            assert_eq!(refused, backslashes % 2 == 1, "{query}: {:?}", res.errors);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn filters_compare_in_the_column_type() {
     let r = things("types_filters").await;
@@ -3409,6 +3425,19 @@ async fn catalog_types_schemas_and_enums() {
         ],
     )
     .await;
+
+    // up to ten relations in a row, however the conditions are nested
+    let through = |relations: usize| {
+        (0..relations).rev().fold("{ id: { eq: 2 } }".to_string(), |inner, step| {
+            let name = if step % 2 == 0 { "parent" } else { "children" };
+            format!("{{ AND: [{{ {name}: {inner} }}] }}")
+        })
+    };
+
+    check_filters(&r, "items", &[(&through(10), &["2"])]).await;
+    let query = format!("{{ items(where: {}) {{ id }} }}", through(11));
+    let refused = r.execute(r.session(Arc::new(())), query.as_str()).await;
+    assert_eq!(refused.errors[0].message, "a filter follows at most 10 relations in a row");
 }
 
 #[tokio::test(flavor = "multi_thread")]

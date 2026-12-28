@@ -244,3 +244,22 @@ fn quoted(values: &[String]) -> String {
 pub(super) fn is_graphql_enum(e: &EnumMeta) -> bool {
     e.values.iter().all(|value| is_enum_value(value))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_what_graphql_can_write() {
+        for name in ["a", "_", "__typename", "Name2", "true"] {
+            assert!(is_name(name), "{name}");
+        }
+
+        for name in ["", "2a", "a-b", "a b", "ä", "näme", "a\n"] {
+            assert!(!is_name(name), "{name:?}");
+        }
+
+        assert!(is_enum_value("in_progress"));
+        assert!(!["in-progress", "true", "false", "null"].into_iter().any(is_enum_value));
+    }
+}
