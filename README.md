@@ -210,7 +210,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   compiling it (JIT). So rumble asks for the rows of one relation once, and runs what is still
   heavy in a short transaction of its own, without JIT and with
   `limits.queryTimeoutMs` as its `statement_timeout`, so that Postgres stops
-  as well. That takes three more round trips, and your pool needs no settings. In a
+  as well. That takes three more round trips, and your pool needs no settings. An `AND`
+  over many relations has another problem: Postgres looks for the best order of all
+  its joins, for minutes with 100 of them. So it gets ten to join, and the rest as
+  subqueries (`EXISTS (...) IS TRUE`). In a
   transaction, only JIT goes off, until the transaction ends. Over a single `Client`, and
   for your own queries with `guarded.posts.sql(...)`, turn it off yourself:
   `new Pool({ options: "-c jit=off" })`.

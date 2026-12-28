@@ -7,6 +7,7 @@ use toasty_core::stmt::{self, Expr};
 use super::types::is_json;
 use super::{Compiler, Operand, Scope};
 use crate::filter::FieldPath;
+use crate::heavy::Exists;
 use crate::plan::{Result, unsupported};
 
 /// A column at the end of a path.
@@ -167,12 +168,16 @@ impl<'a> Compiler<'a> {
         let mut nested = scopes[..scopes.len() - nesting].to_vec();
         nested.push(current);
 
-        let filter = match filter {
-            Some(e) => self.subquery(|c| c.expr(e, &nested))?,
-            None => self.subquery(|_| Ok("TRUE".into()))?,
-        };
+        let (exists, before) = self.count.enter_exists(from.len());
+        let filter = filter.map_or(Ok("TRUE".into()), |e| self.expr(e, &nested));
+        self.count.leave(before);
 
-        Ok(format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {filter})", from.join(", "), joins.join(" AND ")))
+        let sql = format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {})", from.join(", "), joins.join(" AND "), filter?);
+        Ok(match exists {
+            Exists::AsWritten => sql,
+            // Postgres makes joins of a bare `EXISTS` only
+            Exists::KeptApart => format!("({sql} IS TRUE)"),
+        })
     }
 }
 

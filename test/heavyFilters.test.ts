@@ -290,6 +290,99 @@ describe("branches over the same relation", async () => {
   });
 });
 
+describe("an AND over many relations", async () => {
+  const { find } = await setup();
+  const apart = (sql: string) => sql.split(" IS TRUE)").length - 1;
+
+  /**
+   * Every branch asks for a row of its own, which other rows may meet.
+   */
+  const many = (count: number, branch: (i: number) => Filter): Filter => {
+    const branches = Array.from({ length: count }, (_, i) => branch(i));
+    return {
+      where: { AND: branches.map((b) => b.where) },
+      matches: (row) => branches.every((b) => b.matches(row)),
+    };
+  };
+
+  const hasOther = (i: number): Filter => {
+    const [name, target, belongs] = related.users![i % 2]!;
+    const id = 1 + (i % ROWS);
+    const rows: any[] = (data as any)[target];
+    return {
+      where: { [name]: { id: { ne: id } } },
+      matches: (row) => rows.some((r) => belongs(row, r) && r.id !== id),
+    };
+  };
+
+  const not = ({ where, matches }: Filter): Filter => ({
+    where: { NOT: where },
+    matches: (row) => !matches(row),
+  });
+
+  const hasNone = (i: number) => {
+    const [name, target, belongs] = related.users![i % 2]!;
+    const id = 1 + (i % 5);
+    const rows: any[] = (data as any)[target];
+    return not({
+      where: { [name]: { id } },
+      matches: (row) => rows.some((r) => belongs(row, r) && r.id === id),
+    });
+  };
+
+  test("joins ten of them at most", async () => {
+    for (const branch of [hasOther, hasNone]) {
+      const ten = await find(many(10, branch).where);
+      expect(apart(ten.sent[0]!)).toBe(0);
+
+      const twelve = await find(many(12, branch).where);
+      expect(apart(twelve.sent[0]!)).toBe(2);
+    }
+  });
+
+  test("a NOT around one that is left of an OR counts, too", async () => {
+    const either = { OR: [{ posts: { id: 3 } }, { posts: { id: 4 } }] };
+    const { sent } = await find({
+      AND: Array.from({ length: 12 }, () => ({ NOT: either })),
+    });
+
+    expect(apart(sent[0]!)).toBe(2);
+  });
+
+  // on larger tables, Postgres would look for the best order of the joins for minutes
+  test.each([12, 100, 300])("finds the right rows of %d", async (count) => {
+    for (const branch of [hasOther, hasNone]) {
+      const filter = many(count, branch);
+      const { found, sent } = await find(filter.where);
+      expect(found).toEqual(expected(filter));
+      expect(found.length).toBeGreaterThan(0);
+      expect(subqueries(readsOf(sent)[0]!)).toBe(count);
+    }
+  });
+
+  test("each level has joins of its own", async () => {
+    const nest = (table: string, depth: number): Filter => {
+      if (depth === 0) {
+        return { where: { id: { ne: 3 } }, matches: (row) => row.id !== 3 };
+      }
+
+      return many(3, (i) => {
+        const [name, target, belongs] = related[table]![i % 2]!;
+        const inner = nest(target, depth - 1);
+        const rows: any[] = (data as any)[target];
+        return {
+          where: { [name]: inner.where },
+          matches: (row) =>
+            rows.some((r) => belongs(row, r) && inner.matches(r)),
+        };
+      });
+    };
+
+    const filter = nest("users", 4);
+    expect((await find(filter.where)).found).toEqual(expected(filter));
+  });
+});
+
 describe("heavy filters", async () => {
   const { find, run, pool, inResolver, statements } = await setup();
 

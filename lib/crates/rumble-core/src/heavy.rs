@@ -10,6 +10,10 @@
 //! The compiler counts those plans while it writes a statement. Heavy ones run
 //! without JIT, and Postgres itself ends them after the query timeout, so they
 //! don't keep a connection when nobody waits any more.
+//!
+//! What Postgres can join is a problem of its own: it looks for the best order
+//! of all joins of a query, for minutes with 100 of them. So a query gets only
+//! some, and the subqueries after those stay subqueries.
 
 use toasty_core::driver::operation::TypedValue;
 
@@ -22,11 +26,16 @@ use crate::{Error, text_rows};
 /// settings, which cost round trips. Three levels of two relations each make 84.
 const MANY_PLANS: u64 = 32;
 
+/// So many tables a query joins for its filter. Postgres takes about 10 ms to put
+/// them in order, and twice as long with every two or three more.
+const MOST_JOINS: usize = 10;
+
 /// How deep the count goes on doubling. Filters have at most 10 relations inside
 /// each other.
 const DEEPEST: u32 = 32;
 
-/// Counts the plans Postgres makes for the subqueries it can't join.
+/// Counts the plans Postgres makes for the subqueries it can't join, and the
+/// tables of those it can.
 #[derive(Default)]
 pub(crate) struct PlanCount {
     /// What is compiled now can't become a join.
@@ -36,12 +45,28 @@ pub(crate) struct PlanCount {
     nesting: u32,
 
     plans: u64,
+
+    /// How many tables the query that is compiled now joins.
+    joins: usize,
+}
+
+/// How Postgres runs an `EXISTS`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Exists {
+    /// It decides, and makes it a join if it can.
+    AsWritten,
+
+    /// As a subquery, although it could be a join.
+    KeptApart,
 }
 
 /// Where a count was before a part of the statement.
 pub(crate) struct Before {
     unjoinable: bool,
     nesting: u32,
+
+    /// Unless the part joins the query around it.
+    joins: Option<usize>,
 }
 
 impl PlanCount {
@@ -50,6 +75,30 @@ impl PlanCount {
         let before = self.here();
         self.unjoinable = true;
         before
+    }
+
+    /// Goes into the condition of a query.
+    pub fn enter_query(&mut self) -> Before {
+        let before = Before { joins: Some(self.joins), ..self.here() };
+        self.joins = 0;
+        before
+    }
+
+    /// Goes into an `EXISTS` over so many tables.
+    pub fn enter_exists(&mut self, tables: usize) -> (Exists, Before) {
+        let is_joined = !self.unjoinable && self.joins + tables <= MOST_JOINS;
+        if is_joined {
+            self.joins += tables;
+            return (Exists::AsWritten, self.enter_subquery());
+        }
+
+        let before = Before { joins: Some(self.joins), ..self.here() };
+        let exists = if self.unjoinable { Exists::AsWritten } else { Exists::KeptApart };
+        self.unjoinable = true;
+        self.enter_subquery();
+        // those in it can join its own tables
+        self.joins = tables - 1;
+        (exists, before)
     }
 
     /// Goes into a subquery. Those in it are planned with each of its plans.
@@ -67,10 +116,11 @@ impl PlanCount {
     pub fn leave(&mut self, before: Before) {
         self.unjoinable = before.unjoinable;
         self.nesting = before.nesting;
+        self.joins = before.joins.unwrap_or(self.joins);
     }
 
     fn here(&self) -> Before {
-        Before { unjoinable: self.unjoinable, nesting: self.nesting }
+        Before { unjoinable: self.unjoinable, nesting: self.nesting, joins: None }
     }
 
     pub fn is_heavy(&self) -> bool {
@@ -174,5 +224,30 @@ mod tests {
         }
 
         assert!(!count.is_heavy());
+    }
+
+    #[test]
+    fn a_query_joins_some_and_keeps_the_rest_apart() {
+        let mut count = PlanCount::default();
+        let exists = |count: &mut PlanCount| {
+            let (exists, before) = count.enter_exists(1);
+            count.leave(before);
+            exists
+        };
+
+        let query = count.enter_query();
+        for _ in 0..MOST_JOINS {
+            assert_eq!(exists(&mut count), Exists::AsWritten);
+        }
+
+        let (one_more, before) = count.enter_exists(1);
+        assert_eq!(one_more, Exists::KeptApart);
+        // a query of its own
+        assert_eq!(exists(&mut count), Exists::AsWritten);
+        count.leave(before);
+
+        assert_eq!(exists(&mut count), Exists::KeptApart);
+        count.leave(query);
+        assert_eq!(exists(&mut count), Exists::AsWritten);
     }
 }

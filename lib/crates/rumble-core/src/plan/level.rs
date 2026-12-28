@@ -217,7 +217,7 @@ fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent
         for f in &parent.relation.source_fields {
             let visible = parent.ability.exposing(*f);
             if !filter::is_always(&visible) {
-                conditions.push(c.expr(&visible, parent.scopes)?);
+                conditions.push(c.filter(&visible, parent.scopes)?);
             }
         }
     }

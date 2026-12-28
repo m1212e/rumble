@@ -144,7 +144,10 @@ impl<'a> Compiler<'a> {
 
     /// The condition of a `WHERE`. `scopes` ends with the table of its query.
     pub(super) fn filter(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
-        let condition = self.expr(e, scopes)?;
+        let before = self.count.enter_query();
+        let condition = self.expr(e, scopes);
+        self.count.leave(before);
+        let condition = condition?;
 
         Ok(match self.trigrams.and_then(|t| t.threshold).filter(|_| searches(e)) {
             // for this statement only, and on whatever connection it runs. A
@@ -196,7 +199,7 @@ impl<'a> Compiler<'a> {
             Expr::Value(Value::Bool(false)) => "FALSE".into(),
             Expr::And(and) => self.joined(&and.operands, " AND ", "TRUE", scopes)?,
             Expr::Or(or) => self.or(&or.operands, scopes)?,
-            Expr::Not(not) => format!("(NOT {})", self.unjoinable(|c| c.expr(&not.expr, scopes))?),
+            Expr::Not(not) => format!("(NOT {})", self.negated(&not.expr, scopes)?),
             Expr::IsNull(n) => {
                 let sql = match FieldPath::to_value(&n.expr) {
                     Some(path) => self.field(path.nesting, &path.steps, Part::Presence, scopes)?.sql,
@@ -224,6 +227,15 @@ impl<'a> Compiler<'a> {
             }
             other => return unsupported(format!("expression {}", kind(other))),
         })
+    }
+
+    /// What stands behind a `NOT`. Postgres joins an `EXISTS` there as well, which
+    /// an `OR` may become.
+    fn negated(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
+        match e {
+            Expr::InSubquery(_) | Expr::Or(_) => self.expr(e, scopes),
+            e => self.unjoinable(|c| c.expr(e, scopes)),
+        }
     }
 
     fn or(&mut self, operands: &[Expr], scopes: &[Scope]) -> Result<String> {
