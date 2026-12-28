@@ -409,7 +409,7 @@ impl Transaction {
             let ended = end.await;
             if ended.is_ok() {
                 let changes = std::mem::take(&mut *state.pending.lock().unwrap());
-                changes.into_iter().for_each(|change| shared.pubsub.publish(change));
+                changes.into_iter().for_each(|change| shared.publish(change));
             }
 
             drop((turn, slot));

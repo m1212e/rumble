@@ -11,6 +11,7 @@ import { catalogFromDrizzle, columnsFromDrizzle } from "./catalog";
 import type { generateFromSchema } from "./client/generate/generate";
 import { RumbleError } from "./error";
 import type { RumbleOptions } from "./options";
+import { announce } from "./running";
 import { createRequestTools } from "./tools";
 import { createTransport } from "./transport";
 import type { Abilities } from "./types/abilities";
@@ -377,13 +378,13 @@ export async function rumble<
      * r.changed("posts");
      * ```
      */
-    changed: (table: Tables) => build().changed(table),
+    changed: (table: Tables) => announce(() => build().changed(table)),
 
     /**
      * Tells subscriptions that rows were inserted outside rumble.
      */
     inserted: (table: Tables, ids: readonly unknown[]) =>
-      build().changedRows(table, "insert", ids),
+      announce(() => build().changedRows(table, "insert", ids)),
 
     /**
      * Tells subscriptions that rows were updated outside rumble. Pass their
@@ -395,13 +396,13 @@ export async function rumble<
      * ```
      */
     updated: (table: Tables, ids: readonly unknown[]) =>
-      build().changedRows(table, "update", ids),
+      announce(() => build().changedRows(table, "update", ids)),
 
     /**
      * Tells subscriptions that rows were deleted outside rumble.
      */
     deleted: (table: Tables, ids: readonly unknown[]) =>
-      build().changedRows(table, "delete", ids),
+      announce(() => build().changedRows(table, "delete", ids)),
 
     /**
      * Counts the running subscriptions, e.g. for a metrics gauge.

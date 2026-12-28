@@ -201,7 +201,7 @@ impl Session {
     pub(crate) fn announce(&self, change: crate::pubsub::Change) {
         match &self.tx {
             Some(tx) => tx.pending.lock().unwrap().push(change),
-            None => self.shared.pubsub.publish(change),
+            None => self.shared.publish(change),
         }
     }
 

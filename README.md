@@ -92,7 +92,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Rows are Drizzle's.** `parent`, `guarded` and ability filters give the values
   your schema's types promise: a `Date` for a timestamp, a bigint, the text of a
   numeric, whatever a custom type's `fromDriver` returns. Inserts, updates and
-  filters take the same values, and the API keeps its own scalars.
+  filters take the same values, and the API keeps its own scalars: clients
+  read a `bytea` as base64 text and filter by it.
 - **Deleting is up to your foreign keys.** `guarded.<table>.delete` deletes the
   matching rows of that table; `on delete` in the database decides about the
   rows that refer to them.
@@ -105,7 +106,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   masks and application filters stay with the engine).
   `transaction(async ({ guarded, tx }) => ...)` runs guarded reads and writes
   and your Drizzle queries (on `tx`) in one transaction (node-postgres); a throw
-  rolls back, and subscriptions hear of the writes after commit:
+  rolls back, and subscriptions hear of the writes after commit. In the callback,
+  write with the `guarded` it gets: the resolver's own would wait for a connection,
+  or for a row the transaction locks, so its writes are refused there (its reads
+  see what is committed).
 
   ```ts
   r.mutationField("publish", {
@@ -133,10 +137,13 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   or when the row can join a relation it reads. rumble's own writes announce
   themselves; after raw SQL call `r.updated("posts", [id])`,
   `r.inserted(...)`, `r.deleted(...)`, or `r.changed("posts")` when you
-  don't know the rows. Each instance decides for its own subscriptions, so
+  don't know the rows. Rows that a foreign key deletes along are found by
+  themselves, and what you announce in a `transaction` is announced again after
+  the commit. Each instance decides for its own subscriptions, so
   with several instances pass `pubsub: postgresPubSub(pool)` or
   `redisPubSub({ publisher, subscriber })`. When Postgres drops the
-  connection, rumble listens again and re-runs the subscriptions once.
+  connection, rumble listens again and re-runs the subscriptions once. A publish
+  that fails is made up for once the broker is back.
 - **Subscription fields:** `r.subscriptionField("ticker", { type, args, subscribe: async function* ({ args, context, db, signal }) {...} })`
   streams your own events; object types are read through the caller's
   abilities at every event.
@@ -165,7 +172,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Context that follows the caller:** query subscriptions and subscription
   fields build the context again (and re-resolve abilities) before each run,
   so revoked rights apply at the next change and a context that throws ends
-  the subscription. Webhooks and MCP's `subscriptions/listen` do so from the
+  the subscription. Whether a new row enters a list is still asked with the rights
+  of the last run: after granting some, call `r.changed("posts")`. Webhooks and MCP's `subscriptions/listen` do so from the
   request that started them, so a webhook ends once that request's token
   expires: start webhooks with a long-lived key.
 - **Search:** list queries and relations take `search: { term, fields }` and
@@ -187,7 +195,14 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   with it. Guarded writes need transactions, so pass a `Pool`; over a single
   `Client` they are refused. Transactions leave one connection of the pool free for
   rules and filters that ask the database.
-  That can't work in a pool of one, so give it two connections or more.
+  That can't work in a pool of one, so give it two connections or more. Statements
+  of your own that wait for a locked row can take the free one, too, and then all
+  wait for each other. With a `connectionTimeoutMillis` on the pool, the filter's
+  query fails instead, and the write is rolled back.
+- **Slow filters through relations:** for a filter with an `OR` over several
+  relations, Postgres may spend most of the time compiling the query (JIT). If
+  `explain analyze` shows that, turn it off for the pool:
+  `new Pool({ options: "-c jit=off" })`.
 - **Mistakes grant nothing:** a rule without `where` grants every row. One
   whose `where` is `undefined`, `null` or a promise, or that has keys or columns
   rumble doesn't know, is refused.

@@ -1,15 +1,14 @@
 // The arguments of a list: pages, and the same arguments in another order or
-// another shape. Lists are read with one statement, and once more with a `blob`,
-// which the engine reads level by level.
+// another shape, for lists read with one statement and level by level.
 import { describe, expect, test } from "bun:test";
 import { defineRelations, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
+import { byLevels } from "./byLevels";
 import { makeDBForTest } from "./db/db";
 
 const shelves = pg.pgTable("shelves", {
   id: pg.text().primaryKey(),
-  blob: pg.bytea(),
 });
 
 const books = pg.pgTable("books", {
@@ -18,13 +17,12 @@ const books = pg.pgTable("books", {
   pages: pg.integer(),
   copies: pg.integer().notNull(),
   shelfId: pg.text("shelf_id").notNull(),
-  blob: pg.bytea(),
 });
 
 const db = await makeDBForTest(
-  `create table shelves (id text primary key, blob bytea);
+  `create table shelves (id text primary key);
    create table books (id integer primary key, title text not null, pages integer,
-     copies integer not null, shelf_id text not null, blob bytea);
+     copies integer not null, shelf_id text not null);
    insert into shelves values ('a'), ('b'), ('empty');
 
    -- few numbers of pages and copies, so that books share them
@@ -42,8 +40,8 @@ const db = await makeDBForTest(
   })),
 );
 
-async function makeInstance() {
-  const r = await rumble({ db, rest: true });
+async function makeInstance(on = db) {
+  const r = await rumble({ db: on, rest: true });
   for (const table of ["shelves", "books"] as const) {
     r.abilities[table].allow("read");
     r.implementObject({ table });
@@ -54,6 +52,15 @@ async function makeInstance() {
 }
 
 const r = await makeInstance();
+const leveled = await makeInstance(byLevels(db));
+
+/**
+ * The ways lists are read.
+ */
+const WAYS = [
+  ["with one statement", r],
+  ["level by level", leveled],
+] as const;
 
 // leaves nothing out, but makes the engine cut the pages itself
 const filtered = await makeInstance();
@@ -79,36 +86,37 @@ const bySql = async (rest: string) => {
 };
 
 describe("pages", () => {
-  const SELECTIONS = ["id", "id blob"];
+  test.each(WAYS)("one after another make up the list, %s", async (_, on) => {
+    const all = await bySql("order by pages desc, id");
 
-  test.each(SELECTIONS)(
-    "one after another make up the list, with { %s }",
-    async (fields) => {
-      const all = await bySql("order by pages desc, id");
+    for (const size of [1, 7, 20]) {
+      const pages = [];
+      for (let offset = 0; offset < all.length + size; offset += size) {
+        const { books } = await run(
+          `{ books(orderBy: { pages: desc, id: asc }, limit: ${size}, offset: ${offset}) { id } }`,
+          {},
+          on,
+        );
 
-      for (const size of [1, 7, 20]) {
-        const pages = [];
-        for (let offset = 0; offset < all.length + size; offset += size) {
-          const { books } = await run(
-            `{ books(orderBy: { pages: desc, id: asc }, limit: ${size}, offset: ${offset}) { ${fields} } }`,
-          );
-
-          pages.push(...ids(books));
-        }
-
-        expect(pages).toEqual(all);
+        pages.push(...ids(books));
       }
-    },
-  );
 
-  test.each(SELECTIONS)(
-    "of related rows count for each parent, with { %s }",
-    async (fields) => {
-      const { shelves } = await run(`{
+      expect(pages).toEqual(all);
+    }
+  });
+
+  test.each(WAYS)(
+    "of related rows count for each parent, %s",
+    async (_, on) => {
+      const { shelves } = await run(
+        `{
       shelves(orderBy: { id: asc }) {
-        id books(orderBy: { copies: desc, id: asc }, limit: 5, offset: 3) { ${fields} }
+        id books(orderBy: { copies: desc, id: asc }, limit: 5, offset: 3) { id }
       }
-    }`);
+    }`,
+        {},
+        on,
+      );
 
       const page = (shelf: string) =>
         bySql(
@@ -138,29 +146,28 @@ describe("pages", () => {
     expect(pages.sort((a, b) => a - b)).toEqual(await bySql("order by id"));
   });
 
-  test.each(SELECTIONS)(
-    "may be empty or larger than the list, with { %s }",
-    async (fields) => {
-      const page = async (args: string) => {
-        const { books } = await run(
-          `{ books(orderBy: { id: asc }, ${args}) { ${fields} } }`,
-        );
+  test.each(WAYS)("may be empty or larger than the list, %s", async (_, on) => {
+    const page = async (args: string) => {
+      const { books } = await run(
+        `{ books(orderBy: { id: asc }, ${args}) { id } }`,
+        {},
+        on,
+      );
 
-        return ids(books);
-      };
+      return ids(books);
+    };
 
-      expect(await page("limit: 0")).toEqual([]);
-      expect(await page("limit: 2147483647, offset: 41")).toEqual([42, 43]);
-      expect(await page("offset: 43")).toEqual([]);
-      expect(await page("limit: 5, offset: 2147483647")).toEqual([]);
-    },
-  );
+    expect(await page("limit: 0")).toEqual([]);
+    expect(await page("limit: 2147483647, offset: 41")).toEqual([42, 43]);
+    expect(await page("offset: 43")).toEqual([]);
+    expect(await page("limit: 5, offset: 2147483647")).toEqual([]);
+  });
 
   test("with a negative limit are the same on both ways to read", async () => {
     const { books } = await run("{ books(limit: -1) { id } }");
-    expect((await run("{ books(limit: -1) { id blob } }")).books).toEqual(
-      books,
-    );
+    expect(
+      (await run("{ books(limit: -1) { id } }", {}, leveled)).books,
+    ).toEqual(books);
   });
 });
 
@@ -212,9 +219,9 @@ describe("the keys of an order", async () => {
     expect(ids(books)).toEqual(expected);
   });
 
-  test.each(["id", "id blob"])(
-    "apply as far as THEN says, whatever the order of the text, with { %s }",
-    async (fields) => {
+  test.each(WAYS)(
+    "apply as far as THEN says, whatever the order of the text, %s",
+    async (_, on) => {
       for (const order of [
         "{ pages: asc, THEN: { copies: desc, THEN: { id: asc } } }",
         "{ THEN: { THEN: { id: asc }, copies: desc }, pages: asc }",
@@ -224,7 +231,9 @@ describe("the keys of an order", async () => {
         "{ pages: asc, copies: desc, id: asc, THEN: null }",
       ]) {
         const { books } = await run(
-          `{ books(orderBy: ${order}, limit: 5) { ${fields} } }`,
+          `{ books(orderBy: ${order}, limit: 5) { id } }`,
+          {},
+          on,
         );
 
         expect({ order, ids: ids(books) }).toEqual({ order, ids: expected });

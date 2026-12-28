@@ -1,7 +1,7 @@
 // Query subscriptions against the query they repeat: once the changes are
 // through, the last result a subscriber got is what the query answers now.
 import { afterAll, describe, expect, test } from "bun:test";
-import { defineRelations, sql } from "drizzle-orm";
+import { defineRelations, eq, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
@@ -427,6 +427,16 @@ describe("a subscriber hears of", () => {
       after: { user: { firstPost: { title: "new" } } },
     },
   };
+
+  test("rows deleted along with one the app deleted itself", async () => {
+    const { r, db, follow } = await setup();
+    const { settled } = follow("{ comments(orderBy: { id: asc }) { id } }");
+    await settled();
+    await db.delete(posts).where(eq(posts.id, 1));
+    r.deleted("posts", [1]);
+    const { live } = await settled(700);
+    expect(live).toEqual({ data: { comments: [{ id: "2" }] } });
+  });
 
   for (const [name, given] of Object.entries(cases)) {
     // the query itself answers right, so only the news is missing

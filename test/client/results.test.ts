@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { CombinedError, type OperationResult } from "@urql/core";
 import { GraphQLError } from "graphql";
-import { makeSubject, pipe, subscribe } from "wonka";
+import { make, makeSubject, pipe, subscribe } from "wonka";
 import { eventErrors, shareLatest } from "../../lib/ts/client/results";
 
 describe("eventErrors", () => {
@@ -107,6 +107,41 @@ describe("shareLatest", () => {
     expect([again.seen, joined.seen]).toEqual([[], []]);
     runs[1]!.next(2);
     expect([again.seen, joined.seen]).toEqual([[2], [2]]);
+  });
+
+  // urql cancels a streamed response when its last subscriber leaves. From
+  // inside of a push, that fails where nobody can catch it
+  test("ends the source after the value is handed out, when left while getting it", async () => {
+    let isPushing = false;
+    const endedWhilePushing: boolean[] = [];
+    let push!: (value: number) => void;
+    const source = shareLatest<number>(
+      make((observer) => {
+        push = (value) => {
+          isPushing = true;
+          observer.next(value);
+          isPushing = false;
+        };
+
+        return () => endedWhilePushing.push(isPushing);
+      }),
+    );
+
+    const seen: number[] = [];
+    const listener = pipe(
+      source,
+      subscribe((value) => {
+        seen.push(value);
+        listener.unsubscribe();
+      }),
+    );
+
+    push(1);
+    // its end is still to come
+    push(2);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(seen).toEqual([1]);
+    expect(endedWhilePushing).toEqual([false]);
   });
 
   test("starts anew after the source ended", () => {

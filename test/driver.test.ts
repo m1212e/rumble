@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as pg from "drizzle-orm/pg-core";
 import { Client } from "pg";
 import { type Driver, RumbleError, rumble } from "../lib/ts";
+import { byLevels } from "./byLevels";
 import { makeDBForTest } from "./db/db";
 
 const things = pg.pgTable("things", {
@@ -47,7 +48,7 @@ const oddities = pg.pgTable("oddities", {
 });
 
 const FIELDS =
-  "id at atz day clock span doc docb flag big double spot stamps days docs flags nums";
+  "id at atz day clock span doc docb flag big double spot stamps days docs flags nums bytes";
 
 const openDB = (rows = "") => makeDBForTest(DDL + rows, relations);
 type DB = Awaited<ReturnType<typeof openDB>>;
@@ -81,19 +82,15 @@ async function instance(db: DB) {
 
 /**
  * The rows, which have to be the same from the one planned statement and from
- * the plain reads the engine falls back to (for a bytea column).
+ * the plain reads the engine falls back to.
  */
 async function read(rows: string) {
-  const run = await instance(await openDB(rows));
-  const planned = await run(`{ things(orderBy: { id: asc }) { ${FIELDS} } }`);
-  const plain = await run(
-    `{ things(orderBy: { id: asc }) { ${FIELDS} bytes } }`,
-  );
+  const db = await openDB(rows);
+  const query = `{ things(orderBy: { id: asc }) { ${FIELDS} } }`;
+  const planned = await (await instance(db))(query);
+  const plain = await (await instance(byLevels(db)))(query);
 
-  expect(
-    plain.things.map(({ bytes: _, ...thing }: { bytes: unknown }) => thing),
-  ).toEqual(planned.things);
-
+  expect(plain).toEqual(planned);
   return plain.things;
 }
 
@@ -124,7 +121,7 @@ describe("values", () => {
       docs: [{ a: "b,c" }],
       flags: [true, false],
       nums: [1, 2],
-      bytes: '{"type":"Buffer","data":[1,255]}',
+      bytes: "Af8=",
     });
 
     const { id, ...columns } = empty;
@@ -278,19 +275,18 @@ describe("a driver of the host", () => {
     expect(await run("{ things { id } }")).toEqual({ things: [{ id: "7" }] });
   });
 
-  test("gives timestamps as dates and bytes as arrays for a written row", async () => {
+  test("may give timestamps as dates, and bytes as arrays or text", async () => {
     const at = new Date("2024-03-01T12:30:00.500Z");
     const read = async (bytes: unknown) => {
-      // a row is written with its id only, read again as one text, and what
-      // that text can't hold is read on its own
+      // a row is written with its id only, and read again as one text
       const query = async (sql: string) => {
         if (sql.startsWith("INSERT")) {
           return [[at, bytes]];
         }
 
         return sql.startsWith("SELECT json")
-          ? [[JSON.stringify([1, at])]]
-          : [[1, bytes]];
+          ? [[JSON.stringify([1, at, "Af8="])]]
+          : [];
       };
 
       const stamped = pg.pgTable("stamped", {
@@ -330,9 +326,8 @@ describe("a driver of the host", () => {
       { id: 1, at, bytes: Buffer.from([1, 255]) },
     ]);
 
-    // text of bytes looks like any other
     expect(await read("\\x01ff")).toEqual([
-      "rumble: the driver has to return the bytes of `bytes` as a `Uint8Array`",
+      { id: 1, at, bytes: Buffer.from([1, 255]) },
     ]);
   });
 });

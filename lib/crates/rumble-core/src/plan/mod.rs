@@ -147,22 +147,25 @@ impl Session {
         let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
         let params = c.params;
 
-        // outside transactions, equal statements at the same moment share
-        // one round trip (see `batch`)
-        let text = match &self.tx {
-            None => {
-                let window = (self.transport == Transport::Shared)
-                    .then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
-
-                self.shared.batcher.read(&self.shared, sql, params, window).await?
-            }
-            Some(_) => crate::batch::one(&mut *self.db().await?, &sql, params).await?,
-        };
-
+        let text = self.one(sql, params).await?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;
         let found = rows.len();
         let rows = self.app_filter_unmasked(model, action, rows).await?;
         let rows = Box::pin(self.filter_children(&layout, rows)).await?;
         Ok(Stretch { rows, found })
+    }
+
+    /// Runs a statement returning one row with one text column. Outside
+    /// transactions, equal ones at the same moment share one round trip (see
+    /// [`crate::batch`]).
+    async fn one(&self, sql: String, params: Vec<TypedValue>) -> std::result::Result<String, Error> {
+        if self.tx.is_some() {
+            return crate::batch::one(&mut *self.db().await?, &sql, params).await;
+        }
+
+        let window =
+            (self.transport == Transport::Shared).then_some((&self.shared.runtime, crate::batch::SUBSCRIPTION_WINDOW));
+
+        self.shared.batcher.read(&self.shared, sql, params, window).await
     }
 }

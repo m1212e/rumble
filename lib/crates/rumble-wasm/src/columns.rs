@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::catalog::Catalog;
 use crate::convert::{js_to_json, js_to_text};
-use crate::driver::pg_text::postgres_time;
+use crate::driver::pg_text::{from_hex, postgres_time, to_hex};
 use crate::errors::{err, rumble_err, setup_error};
 use crate::host;
 use crate::js::{self, Js};
@@ -296,7 +296,7 @@ impl Column {
     fn raw(meta: &ColumnMeta, ty: &str) -> (Form, Convert) {
         match ty {
             "json" | "jsonb" | "point" | "circle" => (Form::Document, Convert::None),
-            "bytea" => (Form::Document, Convert::Bytes),
+            "bytea" => (Form::Plain, Convert::Bytes),
             _ if ty.starts_with("timestamp") => {
                 (Form::PostgresTime { zone: ty == "timestamptz" || ty.ends_with("with time zone") }, Convert::None)
             }
@@ -387,7 +387,7 @@ impl Column {
         Ok(match &self.convert {
             Convert::Date => Date::new(&value).into(),
             Convert::BigInt => BigInt::new(&value)?.into(),
-            Convert::Bytes => self.bytes(&value)?,
+            Convert::Bytes => bytes(&value)?,
             Convert::Call(function) => function.call1(&JsValue::UNDEFINED, &value)?,
             // `NaN` of a column of numbers
             Convert::None if self.form == Form::Number || self.is_float() => {
@@ -399,17 +399,6 @@ impl Column {
             }
             Convert::None => value,
         })
-    }
-
-    /// The bytes of a `Buffer` that went through JSON.
-    fn bytes(&self, json: &JsValue) -> Result<JsValue, JsValue> {
-        let data = js::get(json, "data")?;
-        if !Array::is_array(&data) {
-            let name = &self.meta.name;
-            return Err(err(format!("rumble: the driver has to return the bytes of `{name}` as a `Uint8Array`")));
-        }
-
-        buffer(Uint8Array::new(&data))
     }
 
     fn refused(&self, value: &JsValue) -> JsValue {
@@ -450,8 +439,13 @@ impl Column {
         }
 
         if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
-            let hex: String = bytes.to_vec().iter().map(|byte| format!("{byte:02x}")).collect();
-            return Ok(Value::String(format!("\\x{hex}")));
+            let bytes = bytes.to_vec();
+            return Ok(if *ty == Type::Bytes { Value::Bytes(bytes) } else { Value::String(to_hex(&bytes)) });
+        }
+
+        // what a custom type writes: Postgres' own text
+        if let (Type::Bytes, Some(text)) = (ty, value.as_string()) {
+            return from_hex(&text).map(Value::Bytes).ok_or_else(|| self.refused(value));
         }
 
         if let Some(n) = value.as_f64() {
@@ -475,6 +469,14 @@ impl Column {
         // only JSON columns hold JSON, though others are read as such
         let kind = if self.meta.kind == ScalarKind::Json { ScalarKind::String } else { self.meta.kind };
         rumble_core::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
+    }
+}
+
+/// The bytes of a column, from their base64 text.
+fn bytes(text: &JsValue) -> Result<JsValue, JsValue> {
+    match rumble_core::value::from_json(&Type::Bytes, &js_to_json(text)?).map_err(err)? {
+        Value::Bytes(bytes) => buffer(Uint8Array::from(&bytes[..])),
+        _ => Ok(JsValue::NULL),
     }
 }
 

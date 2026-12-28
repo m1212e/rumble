@@ -440,3 +440,74 @@ fn built(r: rumble::Rumble) -> rumble::Rumble {
     r.build().unwrap();
     r
 }
+
+/// Each of the resolver's own writes would wait for a connection, or for a row
+/// the transaction locks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_refuses_the_writes_outside_of_it() {
+    let url = database("live_outer_writes");
+    let rumble = engine_with(&url, true, |b| {
+        b.abilities::<Post>().allow(["read", "create", "update", "delete"]);
+        b.mutation_field("run").returns("JSON").resolve(|r: rumble::Resolve<(), rumble::Raw>| async move {
+            let post = || Post::filter_by_id("p1");
+            let outer = &r;
+            let refusals = r
+                .transaction(|tx| async move {
+                    let update = outer.guarded.update(post(), |p| p.title("outside")).await.map(|_| ());
+                    let delete = outer.guarded.delete(post()).await.map(|_| ());
+                    let nested = outer.transaction(|_| async { Ok(()) }).await;
+                    outer.guarded.find_many(post()).await?;
+                    tx.guarded.update(post(), |p| p.title("inside")).await?;
+
+                    Ok([update, delete, nested].map(|refused| refused.unwrap_err().to_string()))
+                })
+                .await?;
+
+            r.guarded.update(post(), |p| p.published(false)).await?;
+            Ok(rumble::Raw(json!(refusals)))
+        });
+    })
+    .await;
+
+    let run = rumble.execute(rumble.session(Arc::new(())), "mutation { run }");
+    let res = tokio::time::timeout(Duration::from_secs(10), run).await.expect("it waits for itself");
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let refusals = res.data.into_json().unwrap()["run"].clone();
+    for refusal in refusals.as_array().unwrap() {
+        assert!(refusal.as_str().unwrap().contains("can't run inside of its `transaction`"), "{refusal}");
+    }
+
+    let mut post = subscribe(&rumble, r#"subscription { post(id: "p1") { title published } }"#);
+    let found = expect(&mut post, "the post").await;
+    assert_eq!(found["data"]["post"], json!({ "title": "inside", "published": false }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_announced_in_a_transaction_arrives_once_it_is_committed() {
+    let url = database("live_announced");
+    let rumble = engine_with(&url, true, |b| {
+        b.abilities::<Post>().allow("read");
+        let api = b.clone();
+        b.mutation_field("rename").resolve(move |r: rumble::Resolve<()>| {
+            let api = api.clone();
+            async move {
+                r.transaction(|mut tx| async move {
+                    Post::filter_by_id("p1").update().title("new").exec(&mut tx.toasty).await?;
+                    api.updated("posts", ["p1"]);
+                    // subscriptions read before the commit
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok(true)
+                })
+                .await
+            }
+        });
+    })
+    .await;
+
+    let mut post = subscribe(&rumble, r#"subscription { post(id: "p1") { title } }"#);
+    expect(&mut post, "first").await;
+    let res = rumble.execute(rumble.session(Arc::new(())), "mutation { rename }").await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+
+    while expect(&mut post, "the new title").await["data"]["post"]["title"] != "new" {}
+}

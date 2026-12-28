@@ -229,6 +229,7 @@ fn column_type(ty: &str, enum_kind: Option<ScalarKind>) -> Result<(stmt::Type, O
         "date" => custom(ScalarKind::Date),
         "numeric" => custom(ScalarKind::Float),
         "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle" | "geometry" => custom(ScalarKind::Json),
+        "bytea" => (stmt::Type::Bytes, None, ScalarKind::String),
         "" => return Err(Error::new("empty column type")),
         _ => custom(ScalarKind::String),
     })
@@ -242,6 +243,7 @@ fn default_storage(ty: &stmt::Type) -> db::Type {
         stmt::Type::I64 => db::Type::Integer(8),
         stmt::Type::F32 => db::Type::Float(4),
         stmt::Type::F64 => db::Type::Float(8),
+        stmt::Type::Bytes => db::Type::Blob,
         _ => db::Type::Text,
     }
 }

@@ -153,10 +153,17 @@ export function shareLatest<T>(source: Source<T>): Source<T> {
   let running: { unsubscribe(): void } | undefined;
 
   // not on wonka's `share`: started again after its last sink left, that one never pulls
-  const start = () =>
-    pipe(
+  const start = () => {
+    let isStopped = false;
+    let isPushing = false;
+
+    const subscription = pipe(
       source,
       onEnd(() => {
+        if (isStopped) {
+          return;
+        }
+
         const ended = [...observers];
         observers.clear();
 
@@ -165,13 +172,36 @@ export function shareLatest<T>(source: Source<T>): Source<T> {
         }
       }),
       subscribe((value) => {
-        latest = { value };
+        if (isStopped) {
+          return;
+        }
 
-        for (const observer of [...observers]) {
-          observer.next(value);
+        latest = { value };
+        isPushing = true;
+
+        try {
+          for (const observer of [...observers]) {
+            observer.next(value);
+          }
+        } finally {
+          isPushing = false;
         }
       }),
     );
+
+    const unsubscribe = () => {
+      isStopped = true;
+      if (isPushing) {
+        // a streamed response torn down from inside its push throws its abort
+        // into nowhere, which ends a Node process
+        setTimeout(() => subscription.unsubscribe(), 0);
+      } else {
+        subscription.unsubscribe();
+      }
+    };
+
+    return { unsubscribe };
+  };
 
   return make((observer) => {
     if (observers.size > 0 && latest) {

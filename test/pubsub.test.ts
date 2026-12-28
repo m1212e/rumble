@@ -113,7 +113,7 @@ describe("publishing changes", () => {
       },
     ],
   ])(
-    "a %s publish is reported and later changes still go out",
+    "a %s publish is reported, and made up for with the next change or alone",
     async (_, failing) => {
       const sent: string[] = [];
       const unhandled: unknown[] = [];
@@ -132,9 +132,21 @@ describe("publishing changes", () => {
 
         fail = false;
         r.changed("posts");
-        await idle();
-        expect(sent).toEqual(["posts"]);
+        await until(() => sent.length > 0);
+        const models = () => new Set(sent.join("\n").trim().split("\n"));
+        expect(models()).toEqual(new Set(["users", "posts"]));
+
+        // nothing else changes, and nobody knows which rows were missed
+        fail = true;
+        r.updated("comments", ["c1"]);
+        await until(() => errors.length > 1);
+        fail = false;
+        sent.length = 0;
+        await until(() => sent.length > 0);
+        expect(models()).toEqual(new Set(["comments"]));
         expect(unhandled).toEqual([]);
+        // an instance nobody holds is collected, with what it has to send
+        r.close();
       } finally {
         process.off("unhandledRejection", onUnhandled);
       }

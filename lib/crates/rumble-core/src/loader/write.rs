@@ -227,12 +227,15 @@ impl Session {
         let ability = self.write_ability(model, action).await?;
         let m = self.meta().model(model).clone();
         let action = action.to_string();
-        let along = self.changes_after_delete(model).await;
+        // known when the delete is announced
+        if self.shared.pubsub.has_listeners() {
+            self.shared.followers().await;
+        }
 
         let deleted = self
             .atomically(move |s| {
                 let write = Allowed { model: m, ability, action, matches, accept };
-                Box::pin(async move { s.run_delete(rows, &write, along).await })
+                Box::pin(async move { s.run_delete(rows, &write).await })
             })
             .await?;
 
@@ -240,7 +243,7 @@ impl Session {
         Ok(deleted)
     }
 
-    async fn run_delete(&self, rows: ListArgs, write: &Allowed, along: Vec<Change>) -> Result<Vec<Arc<Row>>, Error> {
+    async fn run_delete(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
         let m = &write.model;
         let targets = self.targets(rows, write).await?;
         if targets.is_empty() {
@@ -253,7 +256,6 @@ impl Session {
 
         self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys.clone())).await?;
         self.changed(m.id, ChangeKind::Delete, &keys);
-        along.into_iter().for_each(|change| self.announce(change));
         Ok(before)
     }
 

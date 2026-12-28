@@ -5,7 +5,7 @@ use toasty_core::stmt::{Type, Value};
 use wasm_bindgen::prelude::*;
 
 use super::js_err;
-use super::pg_text::{Oid, bad, buffer_json, read};
+use super::pg_text::{Oid, bad, read};
 use crate::convert::js_to_text;
 
 pub(crate) fn param(value: &Value) -> toasty_core::Result<JsValue> {
@@ -24,6 +24,7 @@ pub(crate) fn param(value: &Value) -> toasty_core::Result<JsValue> {
         Value::F32(n) => JsValue::from(*n),
         Value::F64(n) => JsValue::from(*n),
         Value::String(s) => JsValue::from_str(s),
+        Value::Bytes(bytes) => Uint8Array::from(&bytes[..]).into(),
         Value::List(items) => items.iter().map(param).collect::<toasty_core::Result<Array>>()?.into(),
         other => {
             return Err(toasty_core::Error::unsupported_feature(format!("the parameter {other:?} in the JS driver")));
@@ -41,6 +42,10 @@ pub(crate) fn cell(value: JsValue, ty: Option<&Type>, oid: Oid) -> toasty_core::
 
     if let Some(text) = value.as_string() {
         return read(text, ty, oid);
+    }
+
+    if let (Some(bytes), Some(Type::Bytes)) = (value.dyn_ref::<Uint8Array>(), ty) {
+        return Ok(Value::Bytes(bytes.to_vec()));
     }
 
     if let Some(Type::List(item)) = ty {
@@ -64,7 +69,7 @@ pub(crate) fn cell(value: JsValue, ty: Option<&Type>, oid: Oid) -> toasty_core::
     }
 }
 
-/// A bigint, a date, bytes or parsed JSON as the text the engine reads.
+/// A bigint, a date or parsed JSON as the text the engine reads.
 fn object_text(value: &JsValue) -> toasty_core::Result<String> {
     if let Some(n) = value.dyn_ref::<js_sys::BigInt>() {
         return Ok(n.to_string(10).map_err(|_| bad("integer"))?.into());
@@ -73,10 +78,6 @@ fn object_text(value: &JsValue) -> toasty_core::Result<String> {
     if let Some(date) = value.dyn_ref::<Date>() {
         // `toISOString` throws for an invalid one
         return if date.get_time().is_nan() { Err(bad("timestamp")) } else { Ok(date.to_iso_string().into()) };
-    }
-
-    if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
-        return Ok(buffer_json(&bytes.to_vec()));
     }
 
     js_to_text(value).map_err(js_err)

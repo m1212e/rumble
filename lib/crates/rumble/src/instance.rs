@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::stream::BoxStream;
 use rumble_core::async_graphql::{Request, Response, ServerError};
+use rumble_core::pubsub::ChangeKind;
 use rumble_core::{Builder, Engine};
 
 use crate::context::{ContextFn, unit_context};
-use crate::{Ctx, Error, Json, Session};
+use crate::{Ctx, Error, Json, Session, running};
 
 /// A rumble instance. Configure it (abilities, objects, queries, fields),
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
@@ -121,7 +122,8 @@ impl Rumble {
     /// r.changed("posts");
     /// ```
     pub fn changed(&self, table: &str) {
-        self.engine().changed(table)
+        let (engine, table) = (self.engine().clone(), table.to_owned());
+        running::announce(move || engine.changed(&table));
     }
 
     /// Tells subscriptions that rows were updated outside rumble. Pass their
@@ -131,17 +133,23 @@ impl Rumble {
     /// r.updated("posts", [post_id]);
     /// ```
     pub fn updated<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.engine().updated(table, keys)
+        self.changed_rows(table, ChangeKind::Update, keys);
     }
 
     /// Tells subscriptions that rows were inserted outside rumble.
     pub fn inserted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.engine().inserted(table, keys)
+        self.changed_rows(table, ChangeKind::Insert, keys);
     }
 
     /// Tells subscriptions that rows were deleted outside rumble.
     pub fn deleted<K: Into<Json>>(&self, table: &str, keys: impl IntoIterator<Item = K>) {
-        self.engine().deleted(table, keys)
+        self.changed_rows(table, ChangeKind::Delete, keys);
+    }
+
+    fn changed_rows<K: Into<Json>>(&self, table: &str, kind: ChangeKind, keys: impl IntoIterator<Item = K>) {
+        let (engine, table) = (self.engine().clone(), table.to_owned());
+        let keys: Vec<Json> = keys.into_iter().map(Into::into).collect();
+        running::announce(move || engine.changed_rows(&table, kind, keys.clone()));
     }
 
     /// Counts the running subscriptions, e.g. for a metrics gauge.

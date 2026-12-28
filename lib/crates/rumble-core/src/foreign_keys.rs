@@ -3,13 +3,13 @@
 //! of them, too.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use toasty_core::schema::app::ModelId;
 
 use crate::Error;
-use crate::pubsub::Change;
-use crate::session::Session;
+use crate::pubsub::{Change, ChangeKind};
 use crate::shared::Shared;
 use crate::sql_bridge::{self, split_table_name};
 
@@ -45,39 +45,52 @@ const FOLLOWERS: &str = "
 /// The models whose rows may change with a delete, by the model deleted from.
 pub(crate) type Followers = HashMap<ModelId, Vec<ModelId>>;
 
-impl Session {
-    /// The changes that follow a delete of rows of `model`. Asks the database
-    /// about its foreign keys once, unless nobody would hear of it.
-    pub(crate) async fn changes_after_delete(&self, model: ModelId) -> Vec<Change> {
-        if !self.shared.pubsub.has_listeners() {
-            return vec![];
-        }
+impl Shared {
+    /// Announces a change made by this instance, and after a delete the rows
+    /// that changed along.
+    pub(crate) fn publish(self: &Arc<Self>, change: Change) {
+        let deleted = matches!(change.rows, Some((ChangeKind::Delete, _)));
+        let model = self.meta.by_name(&change.model).ok().map(|m| m.id);
+        self.pubsub.publish(change);
 
-        let followers = self.shared.followers.get_or_try_init(|| async {
-            let mut db = self.db().await?;
-            let pairs = sql_bridge::text(&mut *db, FOLLOWERS, "").await?;
+        let Some(model) = model.filter(|_| deleted && self.pubsub.has_listeners()) else { return };
+        match self.followers.get() {
+            Some(followers) => self.publish_followers(followers, model),
+            None => {
+                let shared = self.clone();
+                self.runtime.spawn(async move {
+                    if let Some(followers) = shared.followers().await {
+                        shared.publish_followers(followers, model);
+                    }
+                });
+            }
+        }
+    }
+
+    fn publish_followers(&self, followers: &Followers, model: ModelId) {
+        for model in followers.get(&model).into_iter().flatten() {
+            self.pubsub.publish(Change::any(&self.meta.model(*model).name));
+        }
+    }
+
+    /// Asks the database about its foreign keys, once.
+    pub(crate) async fn followers(&self) -> Option<&Followers> {
+        let followers = self.followers.get_or_try_init(|| async {
+            let pairs = sql_bridge::text(&mut *self.executor().await?, FOLLOWERS, "").await?;
             let pairs: Vec<(Table, Table)> = serde_json::from_str(&pairs).map_err(|e| Error::new(e.to_string()))?;
 
             let mut followers = Followers::new();
             for (from, changed) in &pairs {
-                for model in from.models(&self.shared) {
-                    followers.entry(model).or_default().extend(changed.models(&self.shared));
+                for model in from.models(self) {
+                    followers.entry(model).or_default().extend(changed.models(self));
                 }
             }
 
             Ok::<_, Error>(followers)
         });
 
-        match followers.await {
-            Ok(followers) => {
-                let changed = followers.get(&model).into_iter().flatten();
-                changed.map(|m| Change::any(&self.meta().model(*m).name)).collect()
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "reading the foreign keys failed: rows deleted along are not announced");
-                vec![]
-            }
-        }
+        let failed = "reading the foreign keys failed: rows deleted along are not announced";
+        followers.await.inspect_err(|e| tracing::warn!(error = %e, "{failed}")).ok()
     }
 }
 

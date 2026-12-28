@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{Error, Guarded, Session};
+use crate::{Error, Guarded, Session, running};
 
 /// What a resolver gets.
 ///
@@ -60,12 +60,15 @@ impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
         F: FnOnce(Tx<C>) -> Fut,
         Fut: Future<Output = Result<T, Error>>,
     {
+        running::refuse_inside(&self.session, "transaction")?;
         let tx = self.session.begin().await?;
         let tools = Tx { context: self.context.clone(), guarded: Guarded::new(tx.session().clone()), toasty: tx.db() };
 
-        match f(tools).await {
+        let (result, announced) = running::inside(&self.session, f(tools)).await;
+        match result {
             Ok(value) => {
                 tx.commit().await?;
+                announced.again();
                 Ok(value)
             }
             Err(e) => {

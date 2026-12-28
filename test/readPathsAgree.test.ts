@@ -28,21 +28,16 @@ const VIEWS: Views = {
   },
 };
 
-const withoutBlob = (data: Row) =>
-  JSON.parse(
-    JSON.stringify(data, (key, value) => (key === "blob" ? undefined : value)),
-  );
-
 describe("each way to read gives the same answer", async () => {
   const { rows, rand, statements, makeInstance } = await makeBlog();
   const defaultLimit = 6;
 
-  const withRules = async () => {
-    const r = await makeInstance({ defaultLimit });
+  const withRules = async (isByLevels: boolean) => {
+    const r = await makeInstance({ defaultLimit, isByLevels });
     const { users, posts, comments } = r.abilities;
 
     users.allow("read").when({
-      columns: { id: true, age: true, active: true, rank: true, blob: true },
+      columns: { id: true, age: true, active: true, rank: true },
     });
 
     users.allow("read").when(({ context }) => ({ where: { id: context.me } }));
@@ -56,58 +51,67 @@ describe("each way to read gives the same answer", async () => {
     return r;
   };
 
-  const plain = await withRules();
-  const filtered = await withRules();
+  type Instance = Awaited<ReturnType<typeof withRules>>;
+
+  const bothWays = async () => ({
+    planned: await withRules(false),
+    "level by level": await withRules(true),
+  });
+
+  const plain = await bothWays();
+  const filtered = await bothWays();
 
   // drops about a tenth of the rows of each table
   const kept = (row: Row) => !row.id.endsWith("3");
   for (const table of ["users", "posts", "comments"] as const) {
-    filtered.abilities[table]
-      .filter("read")
-      .by(({ entities }) => entities.filter(kept) as any);
+    for (const r of Object.values(filtered)) {
+      r.abilities[table]
+        .filter("read")
+        .by(({ entities }) => entities.filter(kept) as any);
+    }
   }
 
-  const run = async (r: typeof plain, query: string, variables?: Row) => {
+  const run = async (r: Instance, query: string, variables?: Row) => {
     const { data, errors } = await r.execute({ query, variables }, ME);
     expect(errors).toBeUndefined();
     return data;
   };
 
-  test("only a query with a blob takes more than one statement", async () => {
-    const count = async (query: string) => {
+  test("only the planned one takes a single statement", async () => {
+    const count = async (r: Instance) => {
       const before = statements.length;
-      await run(plain, query);
+      await run(r, "{ users { id posts { id } } }");
       return statements.length - before;
     };
 
-    expect(await count("{ users { id posts { id } } }")).toBe(1);
-    expect(
-      await count("{ users { id blob posts { id } } }"),
-    ).toBeGreaterThanOrEqual(2);
+    // the unreadable one, and one for each level
+    expect(await count(plain.planned)).toBe(1);
+    expect(await count(plain["level by level"])).toBe(3);
   });
 
   /**
-   * Compares random queries on both ways an instance has.
+   * Compares random queries on both ways to read.
    */
   const compare = async (
-    r: typeof plain,
+    instances: typeof plain,
     views: Views,
     relationFilters: boolean,
   ) => {
-    const reference = makeReference(r.sdl(), rows, views, defaultLimit);
+    const reference = makeReference(
+      instances.planned.sdl(),
+      rows,
+      views,
+      defaultLimit,
+    );
 
     for (let i = 0; i < 60; i++) {
-      const { query, withBlob, variables } = randomQuery(rand, {
+      const { query, variables } = randomQuery(rand, {
         relationFilters,
       });
 
       const expected = await reference.run(query, variables);
-      const answers = {
-        "in one statement": await run(r, query, variables),
-        "level by level": withoutBlob(await run(r, withBlob, variables)),
-      };
-
-      for (const [way, actual] of Object.entries(answers)) {
+      for (const [way, r] of Object.entries(instances)) {
+        const actual = await run(r, query, variables);
         if (!Bun.deepEquals(actual, expected)) {
           throw new Error(
             `seed ${SEED}, query ${i} ${way}: ${query}\nvariables: ${JSON.stringify(variables)}\n` +

@@ -3,7 +3,7 @@
 //! filter means "some related row matches" and `EmptyFilter` is skipped.
 //! `None` stands for no condition.
 
-use js_sys::{Array, Date, Promise, Symbol};
+use js_sys::{Array, Date, Promise, Symbol, Uint8Array};
 use rumble_core::filter;
 use toasty_core::stmt::Expr;
 use wasm_bindgen::prelude::*;
@@ -67,7 +67,8 @@ fn column(path: &FieldPath, name: &str, value: &JsValue) -> Result<Option<Filter
         return Err(filter_error(format!("`null` is no value to filter \"{name}\" by: use `{{ isNull: true }}`")));
     }
 
-    if !is_empty_filter(value) && (!value.is_object() || value.is_instance_of::<Date>()) {
+    let is_value = !value.is_object() || value.is_instance_of::<Date>() || value.is_instance_of::<Uint8Array>();
+    if is_value && !is_empty_filter(value) {
         return path.eq(value.clone()).map(Some);
     }
 

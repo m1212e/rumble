@@ -81,6 +81,7 @@ mod output;
 pub mod pubsub;
 mod resolve;
 mod rows;
+mod running;
 pub mod scalars;
 mod setup;
 mod signature;

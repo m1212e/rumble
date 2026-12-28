@@ -32,6 +32,7 @@ pub(super) fn read(text: String, ty: Option<&Type>, oid: Oid) -> toasty_core::Re
             _ => return Err(bad("bool")),
         }),
         // text, and columns the engine reads as text (dates, JSON, numeric...)
+        Some(Type::Bytes) => Value::Bytes(from_hex(&text).ok_or_else(|| bad("bytea"))?),
         Some(Type::String | Type::Uuid) => Value::String(plain(text, oid)),
         Some(Type::List(item)) => {
             let item_oid = item_of(oid);
@@ -54,7 +55,6 @@ pub(super) fn read(text: String, ty: Option<&Type>, oid: Oid) -> toasty_core::Re
 }
 
 const BOOL: Oid = 16;
-const BYTEA: Oid = 17;
 const INT2: Oid = 21;
 const INT4: Oid = 23;
 const OID: Oid = 26;
@@ -69,7 +69,6 @@ const TIMESTAMPTZ: Oid = 1184;
 fn item_of(array: Oid) -> Oid {
     match array {
         1000 => BOOL,
-        1001 => BYTEA,
         1017 => POINT,
         719 => CIRCLE,
         1115 => TIMESTAMP,
@@ -92,21 +91,22 @@ fn plain(text: String, oid: Oid) -> String {
         POINT => numbers(&text).map(|n| format!(r#"{{"x":{},"y":{}}}"#, n[0], n[1])),
         // <(x,y),r>
         CIRCLE => numbers(&text).map(|n| format!(r#"{{"x":{},"y":{},"radius":{}}}"#, n[0], n[1], n[2])),
-        BYTEA => text.strip_prefix("\\x").map(|hex| {
-            let pairs = (0..hex.len() / 2).filter_map(|i| hex.get(i * 2..i * 2 + 2));
-            let bytes: Vec<u8> = pairs.filter_map(|pair| u8::from_str_radix(pair, 16).ok()).collect();
-            buffer_json(&bytes)
-        }),
         _ => None,
     };
 
     rewritten.unwrap_or(text)
 }
 
-/// Bytes as `JSON.stringify` writes a `Buffer`.
-pub(super) fn buffer_json(bytes: &[u8]) -> String {
-    let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
-    format!(r#"{{"type":"Buffer","data":[{}]}}"#, bytes.join(","))
+/// Bytes as Postgres writes them, like `\x01ff`.
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("\\x{hex}")
+}
+
+/// The bytes of such a text.
+pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let hex = text.strip_prefix("\\x").filter(|hex| hex.len() % 2 == 0 && hex.is_ascii())?;
+    (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect()
 }
 
 /// The numbers of a point or circle as JSON, which has no `NaN` and `Infinity`.
@@ -284,7 +284,9 @@ mod tests {
         assert_eq!(plain("(1.5,-2)".into(), POINT), r#"{"x":1.5,"y":-2}"#);
         assert_eq!(plain("(NaN,Infinity)".into(), POINT), r#"{"x":null,"y":null}"#);
         assert_eq!(plain("<(1,2),3>".into(), CIRCLE), r#"{"x":1,"y":2,"radius":3}"#);
-        assert_eq!(plain("\\x01ff".into(), BYTEA), r#"{"type":"Buffer","data":[1,255]}"#);
+        assert_eq!(from_hex(&to_hex(&[1, 255])), Some(vec![1, 255]));
+        assert_eq!(to_hex(&[1, 255]), "\\x01ff");
+        assert_eq!((from_hex("\\x"), from_hex("\\x1"), from_hex("01")), (Some(vec![]), None, None));
         assert_eq!(plain("2024-03-01".into(), 1082), "2024-03-01");
     }
 

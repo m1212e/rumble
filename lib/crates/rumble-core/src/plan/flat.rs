@@ -64,7 +64,7 @@ impl Session {
         let condition = c.filter(filter, &[scope])?;
         let sql = format!("SELECT count(*)::text FROM {from} WHERE {condition}");
 
-        let count = batch::one(&mut *self.db().await?, &sql, c.params).await?;
+        let count = self.one(sql, c.params).await?;
         count.parse().map_err(|_| PlanError::Failed(crate::Error::new(format!("unexpected count {count}"))))
     }
 

@@ -398,11 +398,17 @@ async fn pubsub_failures_are_reported() {
     eventually("the publish failure is reported", || reports.lock().unwrap().iter().any(|m| m == "the broker refused"))
         .await;
 
-    // later changes are still tried
+    // later changes are still tried, and the failed one again
     failing.fail_publish.store(false, std::sync::atomic::Ordering::SeqCst);
+    let failed = failing.published.lock().unwrap().len();
     rumble.changed("users");
-    eventually("the next publish went out", || failing.published.lock().unwrap().len() == 2).await;
-    assert!(failing.published.lock().unwrap()[1].ends_with(":user"));
+
+    eventually("both changes went out", || {
+        let published = failing.published.lock().unwrap();
+        let sent: Vec<_> = published[failed..].iter().filter_map(|m| m.split_once(':')).collect();
+        ["post", "user"].iter().all(|model| sent.iter().any(|(_, changes)| changes.lines().any(|c| c == *model)))
+    })
+    .await;
 }
 
 /// An engine whose broker is `memory`, and a subscription to post `p1`.

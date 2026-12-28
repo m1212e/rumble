@@ -7,7 +7,7 @@ use toasty::schema::Model;
 use toasty::stmt::{IntoInsert, IntoStatement, List};
 
 use crate::rows::{load_row, load_rows};
-use crate::{Action, BoxFuture, Error, Session, statement};
+use crate::{Action, BoxFuture, Error, Session, running, statement};
 
 /// Typed reads and writes through the caller's abilities. Each call takes
 /// a Toasty query (`Post::all()`, `Post::filter(...)`,
@@ -193,6 +193,7 @@ impl Guarded {
         let model = <I::Model as Model>::id();
 
         GuardedRequest::new(&self.session, "create", move |s, action| async move {
+            running::refuse_inside(&s, "guarded")?;
             let untouched = [untouched_row::<I::Model>()?, untouched_row::<I::Model>()?];
             let m = s.meta().model(model);
             let mut insert = Insert { accept: Some(loads::<I::Model>(&s)), ..Default::default() };
@@ -307,6 +308,7 @@ impl Guarded {
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "update", move |s, action| async move {
+            running::refuse_inside(&s, "guarded")?;
             let (set, defaults) = set?;
             let accept = Some(loads::<M>(&s));
             let update = Update { rows: query?, set, defaults, action: &action, matches, accept };
@@ -322,6 +324,7 @@ impl Guarded {
         matches: Matches,
     ) -> GuardedRequest<Vec<M>> {
         GuardedRequest::new(&self.session, "delete", move |s, action| async move {
+            running::refuse_inside(&s, "guarded")?;
             let accept = Some(loads::<M>(&s));
             let rows = s.delete_rows(M::id(), Delete { rows: query?, action: &action, matches, accept }).await?;
             load_rows(s.meta(), &rows)

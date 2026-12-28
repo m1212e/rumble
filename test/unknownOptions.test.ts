@@ -88,6 +88,20 @@ describe("options rumble doesn't know are refused", () => {
     expect(() => call(r)).toThrow(`${place} has no option`);
   });
 
+  // often a variable missing in the environment, and it would lift the limit
+  test.each<[string, object]>([
+    ["defaultLimit", { defaultLimit: Number.NaN }],
+    ["maxDepth", { limits: { maxDepth: Number.NaN } }],
+  ])("neither is `NaN` taken for `%s`", async (name, options) => {
+    expect(rumble({ db, ...options })).rejects.toThrow(
+      `has \`NaN\` for \`${name}\``,
+    );
+  });
+
+  test("`Infinity` is no limit", async () => {
+    await rumble({ db, limits: { maxDepth: Number.POSITIVE_INFINITY } });
+  });
+
   test("`undefined` leaves one out, whatever its name", async () => {
     const options = { db, pothosConfig: undefined, limits: undefined };
     const r: any = await rumble(options as any);

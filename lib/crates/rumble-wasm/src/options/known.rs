@@ -22,9 +22,14 @@ pub(crate) fn check_names(options: &JsValue, place: &str, known: &[&str]) -> Res
         !value.is_undefined() && !known.contains(&name.as_str())
     });
 
-    match unknown {
+    if let Some((name, _)) = unknown {
+        return Err(setup_error(format!("{place} has no option `{name}`, only `{}`", known.join("`, `"))));
+    }
+
+    // JSON would make it null, which lifts a limit
+    match js::entries(options).into_iter().find(|(_, value)| value.as_f64().is_some_and(f64::is_nan)) {
+        Some((name, _)) => Err(setup_error(format!("{place} has `NaN` for `{name}`"))),
         None => Ok(()),
-        Some((name, _)) => Err(setup_error(format!("{place} has no option `{name}`, only `{}`", known.join("`, `")))),
     }
 }
 

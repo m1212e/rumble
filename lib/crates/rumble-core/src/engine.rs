@@ -410,7 +410,7 @@ impl Engine {
             })
             .collect();
 
-        self.shared.pubsub.publish(Change { model: self.model_name(table), rows: Some((kind, keys)) });
+        self.shared.publish(Change { model: self.model_name(table), rows: Some((kind, keys)) });
     }
 
     /// The model a database table (or model name) belongs to, so changes

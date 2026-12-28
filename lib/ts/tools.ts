@@ -5,6 +5,7 @@
 import { sql } from "drizzle-orm";
 import type { Session, Transaction } from "#wasm";
 import { RumbleError } from "./error";
+import { refuseInside, runTransaction } from "./running";
 import type { RequestTools } from "./types/fields";
 
 /**
@@ -18,17 +19,36 @@ export function createRequestTools<DB, Action extends string>(
    * Functions of their own, so `const { findMany } = guarded.posts` works.
    */
   const tableTools = (session: Session, table: string) => ({
+    ...reads(session, table),
+    ...writes(session, table),
+  });
+
+  const writes = (session: Session, table: string) => {
+    const write =
+      <Args extends unknown[], T>(call: (...args: Args) => Promise<T>) =>
+      async (...args: Args) => {
+        refuseInside(session, "guarded");
+        return call(...args);
+      };
+
+    return {
+      update: write((opts: any) => session.update(table, opts)),
+      updateOne: write((opts: any) => session.updateOne(table, opts)),
+      updateOrThrow: write((opts: any) => session.updateOrThrow(table, opts)),
+      insert: write((values: any, opts?: any) =>
+        session.insert(table, values, opts),
+      ),
+      delete: write((opts: any) => session.delete(table, opts)),
+      deleteOne: write((opts: any) => session.deleteOne(table, opts)),
+      deleteOrThrow: write((opts: any) => session.deleteOrThrow(table, opts)),
+    };
+  };
+
+  const reads = (session: Session, table: string) => ({
     findMany: (opts?: any) => session.findMany(table, opts),
     findFirst: (opts?: any) => session.findFirst(table, opts),
     findFirstOrThrow: (opts?: any) => session.findFirstOrThrow(table, opts),
     count: (opts?: any) => session.count(table, opts),
-    update: (opts: any) => session.update(table, opts),
-    updateOne: (opts: any) => session.updateOne(table, opts),
-    updateOrThrow: (opts: any) => session.updateOrThrow(table, opts),
-    insert: (values: any, opts?: any) => session.insert(table, values, opts),
-    delete: (opts: any) => session.delete(table, opts),
-    deleteOne: (opts: any) => session.deleteOne(table, opts),
-    deleteOrThrow: (opts: any) => session.deleteOrThrow(table, opts),
     filter: (action: string) => session.filter(table, action),
     sql: async (action: string) => {
       const { strings, values } = await session.abilitySql(table, action);
@@ -49,26 +69,31 @@ export function createRequestTools<DB, Action extends string>(
     session: Session,
     fn: (tools: any) => Promise<unknown>,
   ) => {
+    refuseInside(session, "transaction");
+
     // rules and filters that ask the database need a connection as well
     const slot = await session.slot();
     let joined: Transaction | undefined;
 
     try {
-      const result = await drizzle.transaction(async (tx: any) => {
-        const client = tx.session?.client;
-        if (!client?.query) {
-          throw new RumbleError(
-            "rumble: transactions need drizzle's node-postgres driver",
-          );
-        }
+      return await runTransaction(session, async (inside) => {
+        const result = await drizzle.transaction(async (tx: any) => {
+          const client = tx.session?.client;
+          if (!client?.query) {
+            throw new RumbleError(
+              "rumble: transactions need drizzle's node-postgres driver",
+            );
+          }
 
-        const opened: Transaction = await session.join(client);
-        joined = opened;
-        return finishing(opened, () => fn(requestTools(opened.session(), tx)));
+          const opened: Transaction = await session.join(client);
+          joined = opened;
+          const tools = requestTools(opened.session(), tx);
+          return finishing(opened, () => inside(() => fn(tools)));
+        });
+
+        await joined?.committed();
+        return result;
       });
-
-      await joined?.committed();
-      return result;
     } finally {
       slot.free();
     }

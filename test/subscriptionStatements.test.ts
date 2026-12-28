@@ -99,7 +99,7 @@ async function setup() {
   r.implementQuery({ table: "comments" });
   // only what the subscriptions send
   statements.length = 0;
-  return { r, db, statements, mine };
+  return { r, db, data, statements, mine };
 }
 
 /**
@@ -218,4 +218,33 @@ describe("query subscriptions send the same statement on every change", () => {
     await sub.return!();
     expect(sameStatement(runs)).toContain('"posts_table"');
   });
+});
+
+test("a new row costs subscribers of single rows no statement each", async () => {
+  const { r, db, data, statements } = await setup();
+  const post = data.posts[0]!;
+  const subscribers = data.comments.slice(0, 60).map(({ id }) =>
+    r.subscribe(
+      {
+        query: `subscription { comments(where: { id: { eq: "${id}" } }) { id } }`,
+      },
+      { minimum: 1 },
+    ),
+  );
+
+  await Promise.all(subscribers.map((sub) => next(sub)));
+  await settled(statements);
+  statements.length = 0;
+
+  const [added] = await db
+    .insert(schema.comments)
+    .values({ ...data.comments[0]!, id: crypto.randomUUID(), postId: post.id })
+    .returning();
+
+  statements.length = 0;
+  r.inserted("comments", [added!.id]);
+  await settled(statements);
+  expect(statements.length).toBeGreaterThan(0);
+  expect(statements.length).toBeLessThan(10);
+  await Promise.all(subscribers.map((sub) => sub.return!()));
 });

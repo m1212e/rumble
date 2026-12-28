@@ -5,18 +5,17 @@ import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { buildSchema, execute, parse, validate } from "graphql";
 import { rumble } from "../lib/ts";
+import { byLevels } from "./byLevels";
 import { makeDBForTest } from "./db/db";
 import { type Random, random } from "./random";
 
 // `rank` tells the rows of a table apart, for lists with one possible order.
-// Reading a `blob` is what the planner can't do with one statement.
 const users = pg.pgTable("users", {
   id: pg.text().primaryKey(),
   name: pg.text(),
   age: pg.integer(),
   active: pg.boolean(),
   rank: pg.integer().notNull(),
-  blob: pg.bytea(),
 });
 
 const posts = pg.pgTable("posts", {
@@ -27,7 +26,6 @@ const posts = pg.pgTable("posts", {
   rank: pg.integer().notNull(),
   ownerId: pg.text("owner_id"),
   editorId: pg.text("editor_id"),
-  blob: pg.bytea(),
 });
 
 const comments = pg.pgTable("comments", {
@@ -38,7 +36,6 @@ const comments = pg.pgTable("comments", {
   rank: pg.integer().notNull(),
   postId: pg.text("post_id"),
   authorId: pg.text("author_id"),
-  blob: pg.bytea(),
 });
 
 const relations = defineRelations({ users, posts, comments }, (r) => ({
@@ -76,11 +73,11 @@ const relations = defineRelations({ users, posts, comments }, (r) => ({
 
 const DDL = `
   create table users (id text primary key, name text, age integer, active boolean,
-    rank integer not null, blob bytea);
+    rank integer not null);
   create table posts (id text primary key, title text, score integer, published boolean,
-    rank integer not null, owner_id text, editor_id text, blob bytea);
+    rank integer not null, owner_id text, editor_id text);
   create table comments (id text primary key, text text, likes integer, draft boolean not null,
-    rank integer not null, post_id text, author_id text, blob bytea);
+    rank integer not null, post_id text, author_id text);
 `;
 
 export type Row = Record<string, any>;
@@ -402,7 +399,6 @@ export async function makeBlog() {
   };
 
   const user = () => `u${rand.int(1, 10)}`;
-  const blob = Buffer.from([1]);
   const rows = {
     users: shuffled(10).map((rank, i) => ({
       id: `u${i + 1}`,
@@ -431,18 +427,23 @@ export async function makeBlog() {
     })),
   };
 
-  const withBlob = <T>(list: T[]) => list.map((row) => ({ ...row, blob }));
-  await db.insert(users).values(withBlob(rows.users));
-  await db.insert(posts).values(withBlob(rows.posts));
-  await db.insert(comments).values(withBlob(rows.comments));
+  await db.insert(users).values(rows.users);
+  await db.insert(posts).values(rows.posts);
+  await db.insert(comments).values(rows.comments);
 
   /**
    * An instance on the blog that grants nothing yet.
    */
-  const makeInstance = async (options: { defaultLimit?: number } = {}) => {
+  const makeInstance = async ({
+    isByLevels = false,
+    ...options
+  }: {
+    defaultLimit?: number;
+    isByLevels?: boolean;
+  } = {}) => {
     const r = await rumble({
       ...options,
-      db,
+      db: isByLevels ? byLevels(db) : db,
       context: () => ({ me: "" }),
       limits: {
         maxDepth: null,
@@ -498,8 +499,7 @@ type QueryOptions = {
 /**
  * A random query over the blog with aliases, fragments, directives, variables
  * and the arguments of lists. Every list sorts by `rank` in the end, and each
- * object has its `id`. `withBlob` is the same query with the `blob` of the first
- * rows.
+ * object has its `id`.
  */
 export function randomQuery(
   rand: Random,
@@ -680,13 +680,12 @@ export function randomQuery(
   });
 
   const params = declared.length ? `(${declared.join(", ")})` : "";
-  const document = (extra: string) =>
-    [
-      `query Random${params} {`,
-      ...roots.map(({ field, fields }) => `${field} { ${extra} ...${fields} }`),
-      "}",
-      ...definitions,
-    ].join("\n");
+  const query = [
+    `query Random${params} {`,
+    ...roots.map(({ field, fields }) => `${field} { id ...${fields} }`),
+    "}",
+    ...definitions,
+  ].join("\n");
 
-  return { query: document("id"), withBlob: document("blob"), variables };
+  return { query, variables };
 }

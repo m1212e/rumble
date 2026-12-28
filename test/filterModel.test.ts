@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { defineRelations, type SQL, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
+import { byLevels } from "./byLevels";
 import { makeDBForTest } from "./db/db";
 import { type Random, random, SEED } from "./random";
 
@@ -15,7 +16,6 @@ const owners = pg.pgTable("owners", {
   id: pg.text().primaryKey(),
   level: pg.integer(),
   active: pg.boolean(),
-  blob: pg.bytea(),
 });
 
 const things = pg.pgTable("things", {
@@ -33,7 +33,6 @@ const things = pg.pgTable("things", {
   mood: mood(),
   tags: pg.text().array(),
   nums: pg.integer().array(),
-  blob: pg.bytea(),
 });
 
 const relations = defineRelations({ owners, things }, (r) => ({
@@ -47,11 +46,11 @@ const relations = defineRelations({ owners, things }, (r) => ({
 
 const DDL = `
   create type mood as enum ('sad', 'ok', 'happy');
-  create table owners (id text primary key, level integer, active boolean, blob bytea);
+  create table owners (id text primary key, level integer, active boolean);
   create table things (
     id integer primary key, owner_id text, size integer, total bigint, price numeric(8, 2),
     ratio double precision, name text, code varchar(10) not null, done boolean, at timestamp,
-    day date, mood mood, tags text[], nums integer[], blob bytea
+    day date, mood mood, tags text[], nums integer[]
   );
 `;
 
@@ -315,37 +314,43 @@ async function setup() {
     }),
   );
 
-  const r = await rumble({
+  const instance = async (on: typeof db) => {
+    const r = await rumble({
+      db: on,
+      limits: { maxAliases: null, maxComplexity: null, maxDepth: null },
+    });
+
+    for (const table of ["owners", "things"] as const) {
+      r.abilities[table].allow("read");
+      r.implementObject({ table });
+      r.implementQuery({ table });
+      r.implementCount({ table });
+    }
+
+    return r;
+  };
+
+  return {
     db,
-    limits: { maxAliases: null, maxComplexity: null, maxDepth: null },
-  });
-
-  for (const table of ["owners", "things"] as const) {
-    r.abilities[table].allow("read");
-    r.implementObject({ table });
-    r.implementQuery({ table });
-    r.implementCount({ table });
-  }
-
-  return { db, r, rand };
+    r: await instance(db),
+    leveled: await instance(byLevels(db)),
+    rand,
+  };
 }
 
 /**
- * The ways to ask for the rows of a filter. The planner has no statement for a
- * query with a `blob`, so that one is read level by level.
+ * The ways to ask for the rows of a filter.
  */
 const WAYS = {
   list: (table: string, where: string) =>
     `${table}(where: ${where}, orderBy: { id: asc }) { id }`,
-  levels: (table: string, where: string) =>
-    `${table}(where: ${where}, orderBy: { id: asc }) { id blob }`,
   count: (table: string, where: string) => `${table}Count(where: ${where})`,
 };
 
 type Way = keyof typeof WAYS;
 
 describe("where", async () => {
-  const { db, r, rand } = await setup();
+  const { db, r, leveled, rand } = await setup();
 
   /**
    * For each filter: the rows SQL finds it true, false and null for.
@@ -375,6 +380,7 @@ describe("where", async () => {
     type: string,
     filters: Where[],
     ways: Way[],
+    on: typeof r,
   ) => {
     const variables = Object.fromEntries(filters.map((w, i) => [`w${i}`, w]));
     const params = filters.map((_, i) => `$w${i}: ${type}WhereInputArgument`);
@@ -386,7 +392,7 @@ describe("where", async () => {
     );
 
     const query = `query (${params.join(", ")}) { ${fields.join("\n")} }`;
-    const { data, errors } = await r.execute({ query, variables }, {});
+    const { data, errors } = await on.execute({ query, variables }, {});
     if (errors) {
       throw new Error(
         `seed ${SEED}: ${JSON.stringify(errors)} for ${JSON.stringify(filters)}`,
@@ -404,6 +410,7 @@ describe("where", async () => {
     type: string,
     ways: Way[],
     makeWhere: () => Where,
+    on = r,
   ) => {
     // filters with rows inside and outside, and filters that are null for some
     const seen = { telling: 0, withUnknown: 0 };
@@ -411,7 +418,7 @@ describe("where", async () => {
     for (let batch = 0; batch < 6; batch++) {
       const filters = Array.from({ length: 20 }, makeWhere);
       const expected = await bySql(table, filters);
-      const data = await byApi(table, type, filters, ways);
+      const data = await byApi(table, type, filters, ways, on);
 
       for (const [i, where] of filters.entries()) {
         const { yes, no, unknown } = expected[i]!;
@@ -461,8 +468,12 @@ describe("where", async () => {
   ])(
     "counts of %s and reads by level find the same rows",
     async (table, type) => {
-      const seen = await compare(table, type, ["count", "levels"], () =>
-        randomWhere(rand, table, new Set()),
+      const seen = await compare(
+        table,
+        type,
+        ["count", "list"],
+        () => randomWhere(rand, table, new Set()),
+        leveled,
       );
 
       expect(seen.telling).toBeGreaterThan(25);

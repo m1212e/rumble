@@ -5,7 +5,7 @@
 //! Failed fields leave a null and their error here, not in async-graphql's own
 //! list: that one belongs to a whole subscription, whose events never see it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,8 @@ pub(crate) struct ErrorTrace {
     /// Return types of failed fields and of their ancestors.
     types: HashMap<String, String>,
 
-    failed: Vec<Vec<PathSegment>>,
+    /// The paths above failed fields.
+    above: HashSet<String>,
 
     errors: Vec<ServerError>,
 }
@@ -152,7 +153,14 @@ impl Extension for ErrorPathExtension {
 
                 let mut t = trace.lock().unwrap();
                 t.types.insert(key(&path), return_type.to_string());
-                t.failed.push(path);
+                let above = (1..path.len()).rev().map(|len| key(&path[..len]));
+                for path in above {
+                    // so are those above it
+                    if !t.above.insert(path) {
+                        break;
+                    }
+                }
+
                 self.failed.store(true, Ordering::Relaxed);
 
                 if ends_subscription {
@@ -164,10 +172,10 @@ impl Extension for ErrorPathExtension {
             }
             Ok(v) => {
                 let mut t = trace.lock().unwrap();
-                if !t.failed.is_empty() {
-                    let path = path_of(node);
-                    if t.failed.iter().any(|f| f.len() > path.len() && f.starts_with(&path)) {
-                        t.types.insert(key(&path), return_type.to_string());
+                if !t.above.is_empty() {
+                    let path = key(&path_of(node));
+                    if t.above.contains(&path) {
+                        t.types.insert(path, return_type.to_string());
                     }
                 }
 
@@ -227,19 +235,20 @@ fn cmp_path(a: &[PathSegment], b: &[PathSegment]) -> std::cmp::Ordering {
 pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<ServerError>) {
     let t = trace.lock().unwrap();
     // e.g. the result of a group, which went through this already
-    if t.failed.is_empty() {
+    if t.types.is_empty() {
         return;
     }
 
     errors.sort_by(|a, b| cmp_path(&a.path, &b.path));
 
-    let mut nulled: Vec<Vec<PathSegment>> = Vec::new();
+    // the last one: in this order, errors below the same field are neighbors
+    let mut nulled: Option<Vec<PathSegment>> = None;
     errors.retain(|e| {
         if e.path.is_empty() {
             return true;
         }
 
-        if nulled.iter().any(|n| e.path.starts_with(n)) {
+        if nulled.as_ref().is_some_and(|n| e.path.starts_with(n)) {
             return false;
         }
 
@@ -251,7 +260,7 @@ pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mu
             set_null(data, path);
 
             if !non_null {
-                nulled.push(path.to_vec());
+                nulled = Some(path.to_vec());
                 break;
             }
 
@@ -259,7 +268,7 @@ pub(crate) fn propagate(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mu
 
             if len == 0 {
                 *data = Value::Null;
-                nulled.push(vec![]);
+                nulled = Some(vec![]);
                 break;
             }
         }
