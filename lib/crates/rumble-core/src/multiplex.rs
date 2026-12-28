@@ -243,7 +243,7 @@ impl GroupRun {
             errors_ext::collect(&self.session.errors, &mut response);
             self.prepared.clean(&mut response);
             self.span.in_scope(|| self.engine.finish(&self.session.errors, &self.span, &mut response));
-            *self.session.errors.lock().unwrap() = Default::default();
+            self.session.errors.lock().unwrap().reset();
 
             let fingerprint = self.session.fingerprint().await;
             let abilities = self.session.touched().abilities;
@@ -283,7 +283,8 @@ impl Engine {
         }
 
         let fingerprint = session.fingerprint().await?;
-        let key = format!("{}\u{0}{fingerprint}", spec.key());
+        let leaves_out = session.errors.lock().unwrap().leaves_out;
+        let key = format!("{}\u{0}{leaves_out}\u{0}{fingerprint}", spec.key());
         let mut groups = self.subscriptions.groups.0.lock().unwrap();
         if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
             return Some(group);
@@ -302,6 +303,7 @@ impl Engine {
         // refresh, so one member's revoked context can't end the others
         // an AI member (over MCP, say) shares runs with AI callers only
         let session = Session::new(self.shared.clone(), member.ctx(), Transport::Shared, None).with_ai(member.is_ai());
+        session.errors.lock().unwrap().leaves_out = member.errors.lock().unwrap().leaves_out;
         let session = Arc::new(session);
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began

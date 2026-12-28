@@ -115,6 +115,27 @@ fn input_field_schema(view: View<'_>, f: &MetaInputValue, used: &mut Vec<String>
 
 /// The schema of a route's response: the fields its operation selects.
 pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Vec<String>) -> Json {
+    nullable(ty, present_schema(view, ty, at, used))
+}
+
+/// `schema` with null, if the type `ty` has it.
+fn nullable(ty: &str, mut schema: Json) -> Json {
+    // whatever it is
+    if ty.ends_with('!') || schema.as_object().is_some_and(Map::is_empty) {
+        return schema;
+    }
+
+    match schema.get_mut("type") {
+        Some(name @ Json::String(_)) => {
+            *name = json!([name.take(), "null"]);
+            schema
+        }
+        _ => json!({ "anyOf": [schema, { "type": "null" }] }),
+    }
+}
+
+/// [`output_schema`] of a value that is there.
+fn present_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Vec<String>) -> Json {
     if let Some(inner) = list_item(ty) {
         return json!({ "type": "array", "items": output_schema(view, inner, at, used) });
     }
@@ -126,8 +147,8 @@ pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Ve
     let mut props = Map::new();
     for f in fields.values().filter(|f| !view.hides_field(named(ty), &f.name, &f.ty)) {
         let schema = match view.shape(f, at) {
-            Shape::Leaf => type_schema(view, &f.ty, used),
-            Shape::Keys(key) => key_schema(view, &f.ty, key, used),
+            Shape::Leaf => output_schema(view, &f.ty, at, used),
+            Shape::Keys(key) => nullable(&f.ty, key_schema(view, &f.ty, key, used)),
             Shape::Expand(below) => output_schema(view, &f.ty, below, used),
             Shape::Skip => continue,
         };

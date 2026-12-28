@@ -32,7 +32,7 @@ impl Engine {
         context: Refresh,
     ) -> Result<CallToolResult, Fail> {
         let name = &params.name;
-        let Some(route) = self.tool_routes(config).find(|r| r.field == *name) else {
+        let Some(route) = self.tool_routes(config).find(|r| r.name == *name) else {
             return Err(Fail::new(200, ErrorCode::INVALID_PARAMS, format!("unknown tool `{name}`")));
         };
 
@@ -41,7 +41,7 @@ impl Engine {
         let args = params.arguments.unwrap_or_default();
         let (result, error) = self.run_tool(config, route, args, ctx.clone()).await;
         if let Some(hook) = &self.mcp_call_hook {
-            hook(McpCall { tool: route.field.clone(), arguments: sent, error }, &ctx);
+            hook(McpCall { tool: route.name.clone(), arguments: sent, error }, &ctx);
         }
 
         Ok(result)
@@ -88,7 +88,7 @@ fn tool(view: View<'_>, route: &Route) -> Tool {
 
     // clients may ask the user before they run a destructive one
     let annotations = ToolAnnotations::new().read_only(query).idempotent(query).destructive(!query).open_world(false);
-    Tool::new(route.field.clone(), description, input_schema(view, route)).with_annotations(annotations)
+    Tool::new(route.name.clone(), description, input_schema(view, route)).with_annotations(annotations)
 }
 
 /// The arguments of a route as JSON Schema, without what is hidden from AI.

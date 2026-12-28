@@ -19,11 +19,25 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # as in test.yml: service containers take no command
+      - name: Enable logical decoding
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "alter system set wal_level = logical"
+          docker restart ${{ job.services.postgres.id }}
+          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
+      # biome formats the address data
+      - name: Install dependencies
+        run: bun i
       # before the engine build, which compiles the data in
       - name: Download address data
         run: bun run generate:address-data

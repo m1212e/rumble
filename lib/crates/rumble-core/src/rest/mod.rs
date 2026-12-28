@@ -16,7 +16,8 @@
 //! fields and embedded objects; related rows come as their primary key
 //! (`"author": { "id": "a1" }`, `"books": [{ "id": "b1" }]`), as SOFA does.
 //! [`RestConfig::relation_depth`] expands that many levels of relations in
-//! full first. `GET {base}/openapi.json` describes all routes where
+//! full first. What the caller can't read of a row is null, or left out where
+//! the column can't be null. `GET {base}/openapi.json` describes all routes where
 //! introspection is on; elsewhere [`Engine::openapi`](crate::Engine::openapi)
 //! still has the description.
 
@@ -122,9 +123,20 @@ impl Engine {
             return self.webhook(config, webhooks, args, incoming).await;
         }
 
-        match self.api.routes.iter().find(|r| r.kind != OperationType::Subscription && r.serves(name, args)) {
+        let serves = |r: &&Route| r.kind != OperationType::Subscription && r.serves(name, args);
+        let routes: Vec<&Route> = self.api.routes.iter().filter(serves).collect();
+        if routes.is_empty() {
+            return HttpResponse::error(404, format!("no route `{name}`"));
+        }
+
+        // a query and a mutation of one name share a path
+        let methods = || routes.iter().flat_map(|route| route.methods().iter().copied());
+        match routes.iter().find(|route| route.methods().iter().any(|method| request.is(method))) {
             Some(route) => self.run_route(config, route, args, incoming).await.unwrap_or_else(|refused| refused),
-            None => HttpResponse::error(404, format!("no route `{name}`")),
+            None => {
+                let allow = methods().collect::<Vec<_>>().join(", ");
+                HttpResponse::method_not_allowed(format!("use {allow}"), &allow)
+            }
         }
     }
 
@@ -173,12 +185,6 @@ impl Engine {
         incoming: Incoming<'_>,
     ) -> Result<HttpResponse, HttpResponse> {
         let Incoming { request, context } = incoming;
-        let methods = route.methods();
-        if !methods.iter().any(|method| request.is(method)) {
-            let allow = methods.join(", ");
-            return Err(HttpResponse::method_not_allowed(format!("use {allow}"), &allow));
-        }
-
         let view = self.rest_view(config);
         let variables = route_variables(view, route, request, path_args)?;
         let query = route.operation(view, &variables);

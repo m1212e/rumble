@@ -124,9 +124,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `subscribe`, `mutate`, graphcache), importing its runtime from
   `@m1212e/rumble/client`. Your editor shows the descriptions from the
   schema. Run it in development, e.g. on server start.
-- **Query subscriptions.** Every query has a subscription twin of the same
-  name (`subscription { posts { ... } }`) that sends the result right away
-  and again when it may have changed. Writes carry the keys of their
+- **Query subscriptions.** The list and the single query of a table have a
+  subscription twin of the same name (`subscription { posts { ... } }`) that
+  sends the result right away and again when it may have changed. Counts and
+  your own query fields have none. Writes carry the keys of their
   rows: such a subscription runs again when it holds one of them, when a new or
   updated row passes its list filter (asked of Postgres with the row's key),
   or when the row can join a relation it reads. rumble's own writes announce
@@ -209,8 +210,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   the arguments as a JSON body (and `GET` with a query string). Mutations
   answer `POST`, or the verb their name starts with: `deleteBook(id: ID!)`
   is `DELETE /api/deleteBook/{id}`, likewise `put`, `patch`, `post`.
+  A query and a mutation of one name share the path.
   Related rows come as their key (`"author": { "id": "a1" }`) after
-  `relationDepth` levels in full (default 0). `webhooks` delivers
+  `relationDepth` levels in full (default 0). What the caller can't read of a
+  row is `null`, or left out if the column is `NOT NULL`; in GraphQL, where
+  clients choose the fields, the latter is an error. The same goes for MCP
+  and webhooks. `webhooks` delivers
   subscriptions to URLs like SOFA did (`POST /api/webhook`,
   `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
   `terminationMessage`; stopping twice is fine, and the routes exist only
@@ -241,6 +246,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool; mutations one by
   one with `mcp: true` on the mutation field, or all with `mutations: true`
+  (`<name>Mutation` when a query has the name already)
   (marked with `destructiveHint`, so clients can ask the user first). Calls run through the caller's abilities, with the
   context built as for any request (`extra.mcp` is `true`). Single-row
   queries are resources (`rumble://post/{id}`, `resources/read`), and
@@ -252,7 +258,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `/.well-known/oauth-protected-resource/mcp`, 401 with `WWW-Authenticate`
   without a token or when `context` throws an unauthenticated error); the
   context function checks the token. `onMcpCall(call, ctx)` sees every tool
-  call (`tool`, `arguments`, `outcome`: done, preview or failed) for an
+  call (`tool`, `arguments`, and `error` if it failed) for an
   audit log.
 - **Privacy from AI:** `r.abilities.users.hideFromAI(["email", "iban"])`
   hides columns from AI callers on every row, whatever their rules grant;
@@ -391,6 +397,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
 | `implementObject({ adjust })`                    | `implementObject({ fields: (t) => ({ ... }) })`                                          |
 | `implementQuery({ findMany, findFirst })`        | `queryField` with a resolver of your own, or a rule in `abilities`                       |
+| lists end after 100 rows without a `limit`       | they don't: set `defaultLimit`, and `limit` in a rule as the most a caller gets          |
+| messages of thrown `RumbleError`s are masked     | clients read them; those of any other error stay masked                                  |
 | an option rumble doesn't know                    | an error, as it may have restricted something                                            |
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |

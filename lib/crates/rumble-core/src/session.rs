@@ -9,6 +9,7 @@ use toasty_core::stmt::Expr;
 
 use crate::Error;
 use crate::abilities::{Caller, ColumnAccess, Ctx, RequestAbilities, Resolved};
+use crate::errors_ext::ErrorTrace;
 use crate::filter;
 use crate::loader::Row;
 use crate::meta::Meta;
@@ -44,6 +45,11 @@ pub enum Transport {
 }
 
 impl Transport {
+    /// Whether rumble writes the documents of this transport itself.
+    pub(crate) fn selects_itself(self) -> bool {
+        matches!(self, Self::Rest | Self::Mcp | Self::Webhook)
+    }
+
     /// Its name in traces (`rumble.transport`).
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -72,7 +78,7 @@ pub struct Session {
     refresh: Option<Refresh>,
 
     /// The fields that failed, to complete the errors of the response.
-    pub(crate) errors: Arc<Mutex<crate::errors_ext::ErrorTrace>>,
+    pub(crate) errors: Arc<Mutex<ErrorTrace>>,
 
     /// How the request came in.
     pub(crate) transport: Transport,
@@ -150,7 +156,7 @@ impl Session {
             shared,
             identity,
             refresh,
-            errors: Default::default(),
+            errors: Arc::new(Mutex::new(ErrorTrace::new(transport.selects_itself()))),
             transport,
             touched: Default::default(),
             reads: Default::default(),

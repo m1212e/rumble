@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use async_graphql::ErrorExtensions;
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
 use super::custom::{FieldOf, custom_field};
 use super::inputs::list_inputs;
 use super::{Names, ObjectConfig, RowRef, gql_err, is_generated, row, rows_value, session, singular};
 use crate::Error;
+use crate::errors_ext::UNREADABLE;
 use crate::loader::{Related, response_name};
 use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::types::Types;
@@ -28,7 +30,7 @@ pub(super) fn object_type(
 
     for relation in m.relations.iter().filter(|r| generated(&r.name)) {
         if let Some(target) = names.ty(relation.target) {
-            object = object.field(relation_field(m, relation, target, names));
+            object = object.field(relation_field(m, relation, target, &config.type_name, names));
         }
     }
 
@@ -54,7 +56,7 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
         };
 
         if row.is_hidden(c.index) {
-            return if c.nullable { FieldFuture::Value(None) } else { failed(gql_err(Error::forbidden(&*denied))) };
+            return if c.nullable { FieldFuture::Value(None) } else { failed(unreadable(&denied)) };
         }
 
         // no value rather than a null one, which lists refuse
@@ -84,10 +86,11 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
     })
 }
 
-fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, names: &Names) -> Field {
+fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, type_name: &str, names: &Names) -> Field {
     let rel = relation.clone();
+    let denied: Arc<str> = format!("Not allowed to read `{}` of this {type_name}", relation.name).into();
     let mut field = Field::new(relation.name.clone(), relation_type(target, relation), move |ctx| {
-        let rel = rel.clone();
+        let (rel, denied) = (rel.clone(), denied.clone());
 
         FieldFuture::new(async move {
             let parent = &row(&ctx)?.0;
@@ -107,6 +110,7 @@ fn relation_field(m: &ModelMeta, relation: &RelationMeta, target: &str, names: &
 
             Ok(match related {
                 Related::Many(rows) => Some(rows_value(rows)),
+                Related::One(None) if !rel.nullable => return Err(unreadable(&denied)),
                 Related::One(row) => row.map(|r| FieldValue::owned_any(RowRef(r))),
             })
         })
@@ -137,6 +141,11 @@ fn relation_type(target: &str, relation: &RelationMeta) -> TypeRef {
     } else {
         TypeRef::named_nn(target)
     }
+}
+
+/// The error of a field the caller may not read and that can't be null.
+pub(super) fn unreadable(message: &str) -> async_graphql::Error {
+    gql_err(Error::forbidden(message)).extend_with(|_, ext| ext.set(UNREADABLE, true))
 }
 
 fn failed<'a>(e: async_graphql::Error) -> FieldFuture<'a> {

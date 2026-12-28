@@ -9,6 +9,7 @@ use async_graphql::{Error as GqlError, SelectionField, Value as Gql};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value as Json;
 
+use super::objects::unreadable;
 use super::{
     CustomField, Names, Output, ResolveParams, RowRef, SubscriptionDef, gql_err, row, rows_value, session, type_ref,
 };
@@ -36,11 +37,11 @@ async fn custom_output(
     result: Json,
     field: SelectionField<'_>,
 ) -> Result<Option<FieldValue<'static>>, GqlError> {
-    let (model, list) = match output {
+    let (model, list, is_nullable) = match output {
         Output::Type(ty) => return types.output(ty, result).map_err(gql_err),
         // no list is something else than an empty one
         Output::Model { nullable: true, .. } if result.is_null() => return Ok(None),
-        Output::Model { model, list, .. } => (*model, *list),
+        Output::Model { model, list, nullable } => (*model, *list, *nullable),
     };
 
     let items: Vec<Json> = match result {
@@ -52,9 +53,14 @@ async fn custom_output(
     let keys = items.iter().map(|i| session.key_of_json(model, i)).collect::<Result<Vec<_>, _>>().map_err(gql_err)?;
     let rows = session.read_returned(model, keys, &field).await.map_err(gql_err)?;
     if list {
-        Ok(Some(rows_value(rows)))
-    } else {
-        Ok(rows.into_iter().next().map(|r| FieldValue::owned_any(RowRef(r))))
+        return Ok(Some(rows_value(rows)));
+    }
+
+    match rows.into_iter().next() {
+        Some(row) => Ok(Some(FieldValue::owned_any(RowRef(row)))),
+        None if is_nullable => Ok(None),
+        // it may be gone as well, which is not the caller's to know
+        None => Err(unreadable(&format!("Not allowed to read this `{}`", session.meta().model(model).name))),
     }
 }
 

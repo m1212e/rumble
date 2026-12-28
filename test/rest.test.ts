@@ -393,7 +393,7 @@ describe("REST", () => {
       doc.paths["/api/books"].get.responses["200"].content["application/json"]
         .schema.items;
 
-    expect(item.properties.pages).toEqual({ type: "integer" });
+    expect(item.properties.pages).toEqual({ type: ["integer", "null"] });
 
     expect(item.properties.author).toEqual({
       type: "object",

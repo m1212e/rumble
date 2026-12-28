@@ -16,12 +16,70 @@ use crate::session::Session;
 
 #[derive(Default)]
 pub(crate) struct ErrorTrace {
+    /// Whether fields the caller can't read are left out instead of failing:
+    /// where rumble chose the fields, nobody asked for them (see [`leave_out`]).
+    pub(crate) leaves_out: bool,
+
     /// Return types of failed fields and of their ancestors.
     types: HashMap<String, String>,
 
     failed: Vec<Vec<PathSegment>>,
 
     errors: Vec<ServerError>,
+}
+
+impl ErrorTrace {
+    pub(crate) fn new(leaves_out: bool) -> Self {
+        Self { leaves_out, ..Self::default() }
+    }
+
+    /// Forgets the fields that failed, for the next event of a subscription.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new(self.leaves_out);
+    }
+}
+
+/// Marks the error of a field that can't be null and that the caller can't read.
+pub(crate) const UNREADABLE: &str = "rumbleUnreadable";
+
+/// Takes the fields the caller can't read, and their errors, out of the answer
+/// to a selection of rumble's own, as REST, MCP and webhooks have it. One
+/// hidden column would otherwise take all rows along. Elsewhere they stay
+/// errors.
+pub(crate) fn leave_out(trace: &Mutex<ErrorTrace>, data: &mut Value, errors: &mut Vec<ServerError>) {
+    let leaves_out = trace.lock().unwrap().leaves_out;
+    errors.retain_mut(|e| {
+        let Some(extensions) = e.extensions.as_mut().filter(|ext| ext.get(UNREADABLE).is_some()) else { return true };
+        extensions.unset(UNREADABLE);
+
+        // a root field is what was asked for
+        let is_left_out = leaves_out && e.path.len() > 1;
+        if is_left_out {
+            remove(data, &e.path);
+        }
+
+        !is_left_out
+    });
+}
+
+/// Removes the field at `path` from its object.
+fn remove(data: &mut Value, path: &[PathSegment]) {
+    match (data, path) {
+        (Value::Object(object), [PathSegment::Field(field)]) => {
+            object.shift_remove(field.as_str());
+        }
+        (Value::Object(object), [PathSegment::Field(field), below @ ..]) => {
+            if let Some(value) = object.get_mut(field.as_str()) {
+                remove(value, below);
+            }
+        }
+        (Value::List(items), [PathSegment::Index(i), below @ ..]) => {
+            if let Some(item) = items.get_mut(*i) {
+                remove(item, below);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Moves the errors of the fields that failed into the response.

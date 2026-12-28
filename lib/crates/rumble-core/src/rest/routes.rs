@@ -26,6 +26,11 @@ pub(crate) struct Route {
     pub(crate) kind: OperationType,
 
     pub(crate) field: String,
+
+    /// What the route is called where names count for queries and mutations
+    /// together: as an MCP tool, and in the OpenAPI description.
+    pub(crate) name: String,
+
     pub(crate) description: Option<String>,
 
     /// Path segments after the field name, by argument name.
@@ -266,6 +271,7 @@ pub(crate) fn routes(registry: &Registry, mutations: &[CustomField]) -> Vec<Rout
             routes.push(Route {
                 kind,
                 field: f.name.clone(),
+                name: f.name.clone(),
                 description: f.description.clone(),
                 path_args,
                 args: f.args.values().map(|a| (a.name.clone(), a.ty.clone())).collect(),
@@ -276,5 +282,18 @@ pub(crate) fn routes(registry: &Registry, mutations: &[CustomField]) -> Vec<Rout
         }
     }
 
+    name_apart(&mut routes);
     routes
+}
+
+/// A mutation may be called like a query. Its route then is named after both.
+fn name_apart(routes: &mut [Route]) {
+    let of = |kind| routes.iter().filter(move |r| r.kind == kind).map(|r| r.field.clone());
+    let queries: HashSet<_> = of(OperationType::Query).collect();
+    let mut taken: HashSet<_> = of(OperationType::Mutation).chain(queries.iter().cloned()).collect();
+    for route in routes.iter_mut().filter(|r| r.kind == OperationType::Mutation && queries.contains(&r.field)) {
+        while !taken.insert(route.name.clone()) {
+            route.name.push_str("Mutation");
+        }
+    }
 }

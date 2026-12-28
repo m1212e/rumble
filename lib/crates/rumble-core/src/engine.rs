@@ -165,8 +165,7 @@ impl Engine {
     /// The limits on the documents of a transport; `None` where rumble writes
     /// them itself.
     fn document_limits(&self, transport: Transport) -> Option<&Limits> {
-        let own = matches!(transport, Transport::Rest | Transport::Mcp | Transport::Webhook);
-        (!own).then_some(&self.shared.limits)
+        (!transport.selects_itself()).then_some(&self.shared.limits)
     }
 
     /// Checks the document of a request and rewrites its operation (see
@@ -270,7 +269,7 @@ impl Engine {
         telemetry::in_span(span.clone(), results.flatten().boxed())
             .map(move |mut response| {
                 span.in_scope(|| this.finish(&trace, &span, &mut response));
-                *trace.lock().unwrap() = Default::default();
+                trace.lock().unwrap().reset();
                 response
             })
             .boxed()
@@ -329,6 +328,7 @@ impl Engine {
     /// the first error's real message. Runs inside that span, so reports can
     /// name its trace.
     pub(crate) fn finish(&self, trace: &Mutex<errors_ext::ErrorTrace>, span: &tracing::Span, response: &mut Response) {
+        errors_ext::leave_out(trace, &mut response.data, &mut response.errors);
         let Some(first) = response.errors.first() else { return };
         telemetry::fail(span, &first.message);
         errors_ext::propagate(trace, &mut response.data, &mut response.errors);

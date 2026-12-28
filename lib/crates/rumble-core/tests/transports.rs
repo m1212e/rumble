@@ -622,8 +622,12 @@ async fn cors_headers_follow_the_configuration() {
     for origin in ["https://evil.example", "https://app.example.evil", "http://app.example"] {
         let res = send(&r, preflight(origin, Some("x-custom"))).await;
         assert_eq!(res.status, 204);
-        assert!(cors_of(&res).is_empty(), "{origin}");
+        // a cache must not give this answer to a listed origin
+        assert_eq!(cors_of(&res), pairs(&[("vary", "Origin")]), "{origin}");
     }
+
+    let res = send(&r, request("GET", "/api/posts", &[], "")).await;
+    assert_eq!(cors_of(&res), pairs(&[("vary", "Origin")]), "without an origin");
 
     let r = engine(Some(Cors::any())).await;
     let res = send(&r, preflight("https://anyone.example", Some("x-custom"))).await;
@@ -646,7 +650,11 @@ async fn cors_headers_follow_the_configuration() {
 
     let res = send(&r, preflight("https://other.example", None)).await;
     assert_eq!(header(&res, "access-control-allow-origin"), Some("*"));
-    assert!(header(&res, "vary").is_none());
+    assert_eq!(header(&res, "vary"), Some("Origin"));
+
+    let r = engine(Some(Cors::any())).await;
+    let res = send(&r, preflight("https://other.example", None)).await;
+    assert!(header(&res, "vary").is_none(), "everyone gets the same");
 
     let r = engine(None).await;
     let res = send(&r, preflight("https://app.example", Some("x"))).await;
@@ -1159,8 +1167,12 @@ async fn openapi_describes_every_route() {
 
     // relations past the depth are keys
     let post = &paths["/api/post/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"];
-    assert_eq!(post["properties"]["author"], json!({ "type": "object", "properties": { "id": { "type": "string" } } }));
-    assert_eq!(post["properties"]["title"], json!({ "type": "string" }));
+    assert_eq!(
+        post["properties"]["author"],
+        json!({ "type": ["object", "null"], "properties": { "id": { "type": "string" } } })
+    );
+    assert_eq!(post["properties"]["title"], json!({ "type": ["string", "null"] }));
+    assert_eq!(post["properties"]["id"], json!({ "type": "string" }));
 
     let user = &paths["/api/user/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(user["properties"]["posts"]["type"], "array");
@@ -1204,7 +1216,7 @@ async fn openapi_describes_every_route() {
     let author = &doc["paths"]["/api/post/{id}"]["query"]["responses"]["200"]["content"]["application/json"]["schema"]
         ["properties"]["author"];
 
-    assert_eq!(author["properties"]["firstName"], json!({ "type": "string" }), "{author}");
+    assert_eq!(author["properties"]["firstName"], json!({ "type": ["string", "null"] }), "{author}");
 
     assert_eq!(
         author["properties"]["posts"]["items"],

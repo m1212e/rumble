@@ -112,7 +112,8 @@ pub struct McpConfig {
 /// [`crate::Builder::on_mcp_call`]).
 #[derive(Clone, Debug)]
 pub struct McpCall {
-    /// The tool, i.e. the root field.
+    /// The tool: the root field, or `<field>Mutation` for a mutation called
+    /// like a query.
     pub tool: String,
 
     /// The arguments as the agent sent them.

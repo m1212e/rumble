@@ -36,7 +36,11 @@ impl Engine {
         for r in self.api.routes.iter().filter(|r| r.kind != OperationType::Subscription) {
             let tag = entity(registry, &self.api.routes, r);
             let docs = route_docs(view, r, tag, &mut used);
-            paths.insert(format!("{base}{}", r.template()), docs);
+            // a query and a mutation of one name share a path
+            let item = paths.entry(format!("{base}{}", r.template())).or_insert_with(|| json!({}));
+            if let (Json::Object(item), Json::Object(docs)) = (item, docs) {
+                item.extend(docs);
+            }
         }
 
         let mut schemas = named_schemas(view, used);
@@ -116,7 +120,7 @@ fn route_docs(view: View<'_>, r: &Route, tag: String, used: &mut Vec<String>) ->
 
     let mut item = Map::new();
     if r.kind == OperationType::Mutation {
-        item.insert(r.method.to_ascii_lowercase(), op(r.field.clone(), path_params, true));
+        item.insert(r.method.to_ascii_lowercase(), op(r.name.clone(), path_params, true));
     } else {
         item.insert("query".into(), op(r.field.clone(), path_params.clone(), true));
         path_params.extend(query_params);

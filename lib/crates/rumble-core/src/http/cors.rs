@@ -67,7 +67,6 @@ impl Cors {
         let listed = self.origins.iter().any(|o| o == origin);
         if listed {
             set("access-control-allow-origin", origin.to_owned());
-            set("vary", "Origin".to_owned());
         } else if self.origins.iter().any(|o| o == "*") {
             set("access-control-allow-origin", "*".to_owned());
         } else {
@@ -105,7 +104,6 @@ impl crate::Engine {
     /// Adds the CORS headers for the origin of `request`. The MCP endpoint has
     /// origins of its own besides the API's.
     pub(super) fn allow_origin(&self, request: &HttpRequest, response: &mut HttpResponse) {
-        let Some(origin) = request.header("origin") else { return };
         let mcp = self.http.mcp.as_ref().filter(|mcp| mcp.at(&request.url));
         let mut cors = self.http.cors.clone();
         if let Some(mcp) = mcp
@@ -114,7 +112,14 @@ impl crate::Engine {
             cors.get_or_insert_default().origins.extend(mcp.allowed_origins.iter().cloned());
         }
 
-        if let Some(cors) = cors {
+        let Some(cors) = cors else { return };
+        // for every request: a cache must not give the answer of one origin, or
+        // of a request without one, to another
+        if cors.origins.iter().any(|o| o != "*") {
+            response.headers.push(("vary".to_owned(), "Origin".to_owned()));
+        }
+
+        if let Some(origin) = request.header("origin") {
             response.headers.extend(cors.headers(origin, request));
         }
     }
