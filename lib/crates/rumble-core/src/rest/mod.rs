@@ -27,7 +27,7 @@ mod schema;
 use async_graphql::parser::types::OperationType;
 use async_graphql::registry::MetaType;
 use async_graphql::{Request, Variables};
-use serde_json::{Map, Value as Json, json};
+use serde_json::{Map, Number, Value as Json, json};
 
 use crate::error::INTERNAL_SERVER_ERROR;
 use crate::http::url::{path, query_params, segments};
@@ -255,7 +255,9 @@ fn arg_value(view: View<'_>, ty: &str, raw: &str) -> Result<Json, String> {
 
     match (named(ty), view.registry.types.get(named(ty))) {
         ("Int", _) => raw.parse::<i64>().map(Json::from).map_err(|_| "not an integer".into()),
-        ("Float", _) => raw.parse::<f64>().map(Json::from).map_err(|_| "not a number".into()),
+        ("Float", _) => {
+            raw.parse().ok().and_then(Number::from_f64).map(Json::Number).ok_or_else(|| "not a number".into())
+        }
         ("Boolean", _) => raw.parse::<bool>().map(Json::from).map_err(|_| "not true or false".into()),
         ("JSON", _) | (_, Some(MetaType::InputObject { .. })) => parse_json(),
         // the scalar itself refuses a value that is no JSON

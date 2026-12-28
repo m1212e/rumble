@@ -102,7 +102,7 @@ describe("values", () => {
     const [full, empty] = await read(`
       insert into things values (1, '2024-03-01 12:30:00.5', '2024-03-01 12:30:00+02', '2024-03-01', '12:30:00',
         '1 day', '{"a": 1}', '{"a": [1, null]}', true, 9007199254740991, 1.25, '(1.5,-2)',
-        '{"2024-03-01 12:30:00+02",null}', '{2024-03-01,null}', array['{"a": "b,c"}']::jsonb[], '{t,f}', '{1,2}',
+        '{"2024-03-01 12:30:00+02"}', '{2024-03-01}', array['{"a": "b,c"}']::jsonb[], '{t,f}', '{1,2}',
         '\\x01ff');
       insert into things (id) values (2);`);
 
@@ -119,8 +119,8 @@ describe("values", () => {
       big: 9007199254740991,
       double: 1.25,
       spot: { x: 1.5, y: -2 },
-      stamps: ["2024-03-01T10:30:00.000Z", null],
-      days: ["2024-03-01", null],
+      stamps: ["2024-03-01T10:30:00.000Z"],
+      days: ["2024-03-01"],
       docs: [{ a: "b,c" }],
       flags: [true, false],
       nums: [1, 2],

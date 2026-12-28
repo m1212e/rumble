@@ -121,8 +121,8 @@ pub fn built_in() -> impl Iterator<Item = ScalarType> {
         ),
         (
             "BigInt",
-            "A 64 bit integer",
-            json!({ "type": "integer", "format": "int64" }),
+            "A 64 bit integer: a number, or text beyond 2^53 where JavaScript would round it. Arguments take both.",
+            json!({ "type": ["integer", "string"], "format": "int64" }),
             Arc::new(|v| parse_big_int(&v).map(Json::from)),
         ),
     ];

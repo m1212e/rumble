@@ -183,6 +183,16 @@ function eachItem(read: Read): Read {
 const toDate: Read = (value) => new Date(value);
 
 /**
+ * How to read the scalars that JSON has another form for. The API sends a
+ * `BigInt` as text when a number would be rounded.
+ */
+const READERS: Record<string, Read> = {
+  Date: toDate,
+  DateTime: toDate,
+  BigInt: (value) => (typeof value === "string" ? BigInt(value) : value),
+};
+
+/**
  * Reads some fields of a row, or of the rows of a list.
  */
 function readFields(readers: [string, Read][]): Read | undefined {
@@ -224,7 +234,7 @@ function selectedFields(
 
 /**
  * Builds the operation for one root field. `read` turns the field's answer
- * into the result: `Date` and `DateTime` values become `Date`s.
+ * into the result, with a `Date` or a `bigint` for what JSON can't hold.
  */
 export function makeOperation({
   operationVerb,
@@ -273,7 +283,7 @@ export function makeOperation({
   };
 
   /**
-   * The text of a field, and how to read its answer if it holds dates.
+   * The text of a field, and how to read its answer if JSON has another form for it.
    */
   const writeField = (
     field: IntrospectionField,
@@ -281,8 +291,8 @@ export function makeOperation({
   ): { text: string; read?: Read } => {
     const text = field.name + writeArgs(field, selection?.[argsKey]);
     const name = nameOf(field.type);
-    if (name === "Date" || name === "DateTime") {
-      return { text, read: eachItem(toDate) };
+    if (READERS[name]) {
+      return { text, read: eachItem(READERS[name]) };
     }
 
     const type = types.get(name);

@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::catalog::Catalog;
 use crate::convert::{js_to_json, js_to_text};
-use crate::driver::pg_text::postgres_time;
+use crate::driver::pg_text::{iso_day, postgres_time};
 use crate::errors::{err, rumble_err, setup_error};
 use crate::js::{self, Js};
 
@@ -67,6 +67,9 @@ enum Form {
 
     /// The text of a number as a number.
     Number,
+
+    /// A day in ISO 8601, which JavaScript takes for one in UTC.
+    Day,
 
     /// A timestamp as Postgres writes it.
     PostgresTime { zone: bool },
@@ -260,7 +263,8 @@ impl Column {
 
         let codec = drizzle.codec.as_deref().unwrap_or_default();
         let (form, convert) = match codec {
-            "date" | "timestamp" | "timestamptz" => (Form::Plain, Convert::Date),
+            "date" => (Form::Day, Convert::Date),
+            "timestamp" | "timestamptz" => (Form::Plain, Convert::Date),
             "bigint" | "bigserial" | "numeric:bigint" => (Form::Digits, Convert::BigInt),
             "bigint:number" | "bigserial:number" | "numeric:number" => (Form::Number, Convert::None),
             "bigint:string" => (Form::Digits, Convert::None),
@@ -327,6 +331,7 @@ impl Column {
             }
             (Value::String(s), Form::Document) if is_json(s) => out.extend_from_slice(s.as_bytes()),
             (Value::String(s), Form::Number) => return self.write_number(out, s.parse().unwrap_or(f64::NAN), s),
+            (Value::String(s), Form::Day) => string(out, &iso_day(s)),
             (Value::String(s), Form::PostgresTime { zone }) => string(out, &postgres_time(s, zone)),
             (Value::String(s), _) => string(out, s),
             (Value::Bool(b), _) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
@@ -342,7 +347,7 @@ impl Column {
             (Value::I16(n), _) => {
                 let _ = write!(out, "{n}");
             }
-            (Value::F32(n), _) => return self.write_number(out, (*n).into(), n),
+            (Value::F32(n), _) => return self.write_number(out, (*n).into(), rumble_core::value::real(*n)),
             (Value::F64(n), _) => return self.write_number(out, *n, n),
             (other, _) => {
                 let _ = write!(out, "{}", rumble_core::value::to_json(other));

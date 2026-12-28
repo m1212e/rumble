@@ -116,7 +116,7 @@ impl Session {
         };
 
         let term = match input.get("term") {
-            Some(Gql::String(t)) if !t.is_empty() => t,
+            Some(Gql::String(t)) if !t.is_empty() => crate::value::storable(t)?,
             _ => return Ok(()),
         };
 

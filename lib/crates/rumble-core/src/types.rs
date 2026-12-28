@@ -331,6 +331,7 @@ fn built_in(name: &str, value: Json) -> Json {
             day.truncate(day.find('T').unwrap_or(day.len()));
             Json::String(day)
         }
+        ("BigInt", number) => crate::value::big_int(number),
         (_, value) => value,
     }
 }

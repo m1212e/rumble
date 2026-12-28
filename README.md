@@ -314,7 +314,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `normalizePhoneNumber`, `normalizePersonName` and `parseAddressInput`
   run the same checks on values from elsewhere (OIDC claims). In Rust the first
   three are types, `rumble::EmailAddress` and so on. `BigInt`
-  arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
+  values beyond `Number.MAX_SAFE_INTEGER` are sent as text, so that no client
+  rounds them, and arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
   range, TypeScript ones a `number`, so larger values than
   `Number.MAX_SAFE_INTEGER` are refused there. Filters take any size.
 - **Tracing and logs:** the engine reports its work as `tracing` spans with
@@ -423,8 +424,8 @@ way, so what comes next can also go into `THEN`:
 itself.
 
 The client hands out `Date` and `DateTime` values as `Date`s, going by the
-schema, so text that looks like a date stays text. `BigInt` is a `number`, and
-arguments take a `bigint` too.
+schema, so text that looks like a date stays text. `BigInt` is a `number`, or a
+`bigint` beyond `Number.MAX_SAFE_INTEGER`, and arguments take both.
 
 > The client has special support for the svelte reactive state system (runes). If you read a subscription's result inside a svelte effect context, you get reactivity without subscribing to anything yourself. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
 #### Client generation without a rumble instance

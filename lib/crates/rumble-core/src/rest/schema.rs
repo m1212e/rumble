@@ -78,8 +78,8 @@ fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Js
         MetaType::Enum { enum_values, description, .. } => Some(json!({
             "type": "string",
             "enum": enum_values.keys().filter(|value| !view.hides_value(name, value)).collect::<Vec<_>>(),
-            "description": description,
-        })),
+        }))
+        .map(|schema| described(schema, description)),
         MetaType::InputObject { input_fields, description, .. } => {
             let mut props = Map::new();
             let mut required = Vec::new();
@@ -91,7 +91,7 @@ fn named_schema(view: View<'_>, name: &str, used: &mut Vec<String>) -> Option<Js
                 }
             }
 
-            let mut s = json!({ "type": "object", "properties": props, "description": description });
+            let mut s = described(json!({ "type": "object", "properties": props }), description);
             if !required.is_empty() {
                 s["required"] = json!(required);
             }
@@ -135,7 +135,16 @@ pub(crate) fn output_schema(view: View<'_>, ty: &str, at: Nesting, used: &mut Ve
         props.insert(f.name.clone(), schema);
     }
 
-    json!({ "type": "object", "properties": props, "description": description })
+    described(json!({ "type": "object", "properties": props }), description)
+}
+
+/// `schema` with the `description`, which JSON Schema wants to be a text.
+fn described(mut schema: Json, description: &Option<String>) -> Json {
+    if let Some(description) = description {
+        schema["description"] = json!(description);
+    }
+
+    schema
 }
 
 /// The schema of related rows shown as their keys.

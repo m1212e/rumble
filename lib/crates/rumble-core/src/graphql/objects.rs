@@ -11,7 +11,7 @@ use crate::Error;
 use crate::loader::{Related, response_name};
 use crate::meta::{ColumnMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::types::Types;
-use crate::value::json_to_gql;
+use crate::value::{has_null_item, json_to_gql, to_gql_as};
 
 pub(super) fn object_type(
     meta: &Arc<Meta>,
@@ -59,6 +59,10 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
 
         // no value rather than a null one, which lists refuse
         let value = c.unwrap(&row.values[c.index]);
+        if has_null_item(value) {
+            return failed(gql_err(Error::new(format!("an item of `{}` is null", c.name))));
+        }
+
         FieldFuture::Value(match c.kind {
             _ if value.is_null() => None,
             ScalarKind::Embedded(_) | ScalarKind::Enum(_) => {
@@ -72,7 +76,10 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
                 Ok(value) => Some(FieldValue::value(value)),
                 Err(e) => return failed(gql_err(e)),
             },
-            kind => Some(FieldValue::value(crate::value::to_gql_as(value, kind))),
+            kind => match to_gql_as(value, kind) {
+                Ok(value) => Some(FieldValue::value(value)),
+                Err(e) => return failed(gql_err(e)),
+            },
         })
     })
 }

@@ -19,6 +19,7 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
             json => Json::String(json.to_string()),
         },
         (Value::String(s), ScalarKind::Json) => serde_json::from_str(s).unwrap_or_else(|_| Json::String(s.clone())),
+        (Value::I64(_) | Value::U64(_), ScalarKind::BigInt) => big_int(to_json(value)),
         (Value::String(s), ScalarKind::Float | ScalarKind::Int | ScalarKind::BigInt) => s
             .parse::<f64>()
             .ok()
@@ -28,6 +29,55 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
         (Value::String(s), ScalarKind::DateTime) => Json::String(millis(s)),
         _ => to_json(value),
     }
+}
+
+/// The largest integer whose neighbors all have a number of their own in
+/// JavaScript.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// What the API shows for a 64 bit integer: a number, or text where the numbers
+/// of JavaScript would round it. Arguments take both.
+pub(crate) fn big_int(json: Json) -> Json {
+    let size = json.as_u64().or_else(|| json.as_i64().map(i64::unsigned_abs));
+    if size.is_some_and(|size| size > MAX_SAFE_INTEGER) { Json::String(json.to_string()) } else { json }
+}
+
+/// Text that Postgres can hold, or why it can't.
+pub(crate) fn storable(text: &str) -> Result<&str, Error> {
+    if text.contains('\0') { Err(Error::bad_request("text can't contain a NUL character")) } else { Ok(text) }
+}
+
+/// Whether an item of a list is null, which the API's lists can't have. Postgres
+/// has no way to forbid it.
+pub(crate) fn has_null_item(value: &Value) -> bool {
+    matches!(value, Value::List(items) if items.iter().any(Value::is_null))
+}
+
+/// Refuses numbers that GraphQL has no form for: a client gets the value or an
+/// error, never something else.
+fn representable(value: &Value, kind: ScalarKind) -> Result<(), Error> {
+    let number = match value {
+        Value::List(items) => return items.iter().try_for_each(|item| representable(item, kind)),
+        Value::F32(n) => f64::from(*n),
+        Value::F64(n) => *n,
+        Value::String(s) if kind == ScalarKind::Float => s.parse().unwrap_or(0.0),
+        _ => return Ok(()),
+    };
+
+    if number.is_finite() { Ok(()) } else { Err(Error::new(format!("GraphQL has no number for {number}"))) }
+}
+
+/// A `real` as the shortest number that is nearer to it than to every other
+/// `real`, which is how Postgres writes it. The shortest that reads back as the
+/// same may be right between two: 36777450 for 36777448.
+pub fn real(n: f32) -> f64 {
+    let exact = f64::from(n);
+    let reach = |other: f32| (f64::from(other) - exact).abs() / 2.0;
+    let (below, above) = (reach(n.next_down()), reach(n.next_up()));
+    let is_nearest = |x: &f64| *x as f32 == n && if *x < exact { exact - x < below } else { x - exact < above };
+
+    let shortened = (0..9).filter_map(|digits| format!("{n:.digits$e}").parse().ok());
+    shortened.into_iter().find(is_nearest).unwrap_or(exact)
 }
 
 /// An ISO timestamp in milliseconds, the precision of the API; the engine
@@ -64,8 +114,8 @@ pub fn to_json(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
-        // the shortest text that means this `f32`: 0.1 and not 0.10000000149011612
-        Value::F32(n) => n.to_string().parse().ok().and_then(Number::from_f64).map(Json::Number).unwrap_or(Json::Null),
+        // 0.1 and not 0.10000000149011612
+        Value::F32(n) => Number::from_f64(real(*n)).map(Json::Number).unwrap_or(Json::Null),
         Value::F64(n) => Number::from_f64(*n).map(Json::Number).unwrap_or(Json::Null),
         Value::String(s) => Json::String(s.clone()),
         Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
@@ -86,15 +136,24 @@ pub fn key_to_json(value: &Value) -> Json {
 }
 
 /// A Toasty value read as `kind` as a GraphQL output value, without a
-/// JSON detour for the common column types.
-pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Gql {
+/// JSON detour for the common column types. An error when GraphQL can't show it.
+pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Result<Gql, Error> {
+    if value.is_null() {
+        return Ok(Gql::Null);
+    }
+
+    representable(value, kind)?;
+    Ok(shown(value, kind))
+}
+
+fn shown(value: &Value, kind: ScalarKind) -> Gql {
     match (value, kind) {
         (Value::Null, _) => Gql::Null,
         (Value::String(s), ScalarKind::Id | ScalarKind::String) => Gql::String(s.clone()),
         (Value::Bool(b), _) => Gql::Boolean(*b),
         (Value::I32(n), ScalarKind::Int) => Gql::Number((*n).into()),
         (Value::I64(n), ScalarKind::Int) => Gql::Number((*n).into()),
-        (Value::List(items), _) => Gql::List(items.iter().map(|v| to_gql_as(v, kind)).collect()),
+        (Value::List(items), _) => Gql::List(items.iter().map(|v| shown(v, kind)).collect()),
         _ => Gql::from_json(to_json_as(value, kind)).unwrap_or(Gql::Null),
     }
 }
@@ -113,7 +172,7 @@ pub fn from_json(ty: &Type, json: &Json) -> Result<Value, Error> {
 
     Ok(match ty {
         Type::String | Type::Uuid => match json {
-            Json::String(s) => Value::String(s.clone()),
+            Json::String(s) => Value::String(storable(s)?.to_owned()),
             Json::Number(n) => Value::String(n.to_string()),
             Json::Bool(b) => Value::String(b.to_string()),
             _ => return Err(bad()),

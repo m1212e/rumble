@@ -1144,7 +1144,8 @@ async fn openapi_describes_every_route() {
     assert_eq!(param("big")["schema"], json!({ "$ref": "#/components/schemas/BigInt" }));
     assert_eq!(param("mail")["schema"], json!({ "$ref": "#/components/schemas/EmailAddress" }));
     let scalars = &doc["components"]["schemas"];
-    assert_eq!(scalars["BigInt"], json!({ "type": "integer", "format": "int64", "description": "A 64 bit integer" }));
+    assert_eq!(scalars["BigInt"]["type"], json!(["integer", "string"]));
+    assert_eq!(scalars["BigInt"]["format"], "int64");
     assert_eq!(scalars["EmailAddress"]["type"], "string");
 
     // lists and input objects travel as JSON

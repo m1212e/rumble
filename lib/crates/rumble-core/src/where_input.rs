@@ -14,6 +14,7 @@ use crate::filter::{self, Op};
 use crate::loader::key_filter;
 use crate::meta::{ColumnMeta, EmbeddedMeta, Meta, ModelMeta, RelationMeta, ScalarKind};
 use crate::session::Session;
+use crate::value;
 
 /// Restricts client filters to what the caller may read: masking hides
 /// values after a query ran, but a filter or sort runs on the real values.
@@ -265,9 +266,14 @@ fn list_operand(meta: &Meta, c: &ColumnMeta, value: &Gql) -> Result<Vec<Value>, 
     items(value).iter().map(|v| operand(meta, c, v)).collect()
 }
 
-fn string(value: &Gql) -> Result<String, Error> {
+/// The pattern of a `like`. What Postgres refuses is refused here: it only does
+/// so when it compares a row, which would tell that a hidden one exists.
+fn pattern(value: &Gql) -> Result<String, Error> {
     match value {
-        Gql::String(s) => Ok(s.clone()),
+        Gql::String(s) if s.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1 => {
+            Err(Error::bad_request("a pattern can't end in a single backslash, write two to match one"))
+        }
+        Gql::String(s) => value::storable(s).map(str::to_owned),
         other => Err(Error::new(format!("expected a string pattern, got {other}"))),
     }
 }
@@ -332,10 +338,10 @@ fn field_filter(
             "arrayContains" => Expr::array_is_superset(p().into_stmt(), one(arg)?),
             "arrayContained" => Expr::array_is_superset(one(arg)?, p().into_stmt()),
             "arrayOverlaps" => Expr::array_intersects(p().into_stmt(), one(arg)?),
-            "like" => filter::like(p(), string(arg)?),
-            "ilike" => filter::ilike(p(), string(arg)?),
-            "notLike" => filter::not(filter::like(p(), string(arg)?)),
-            "notIlike" => filter::not(filter::ilike(p(), string(arg)?)),
+            "like" => filter::like(p(), pattern(arg)?),
+            "ilike" => filter::ilike(p(), pattern(arg)?),
+            "notLike" => filter::not(filter::like(p(), pattern(arg)?)),
+            "notIlike" => filter::not(filter::ilike(p(), pattern(arg)?)),
             "isNull" => match arg {
                 Gql::Boolean(false) => filter::is_not_null(p()),
                 _ => filter::is_null(p()),

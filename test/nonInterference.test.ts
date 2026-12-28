@@ -477,13 +477,13 @@ describe("hidden data changes no answer", () => {
   // Postgres refuses a pattern that ends in a backslash as soon as a value
   // matches it up to there, and it compares values Ada can't see as well. So
   // "Unexpected error." in place of an empty list tells her how they start.
-  test.failing("a pattern that ends in a backslash, on hidden rows", async () => {
+  test("a pattern that ends in a backslash, on hidden rows", async () => {
     const query = '{ notes(where: { title: { like: "alpha s\\\\" } }) { id } }';
     const [one, other] = [a, b].map((world) => graphql(world, "ada", query));
     expect(await one).toEqual(await other);
   });
 
-  test.failing("a pattern that ends in a backslash, on a hidden column", async () => {
+  test("a pattern that ends in a backslash, on a hidden column", async () => {
     const pattern = "body secret a\\\\";
     const query = `{ notes(where: { body: { like: "${pattern}" } }) { id } }`;
     const [one, other] = [a, b].map((world) => graphql(world, "ada", query));

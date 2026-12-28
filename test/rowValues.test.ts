@@ -264,8 +264,8 @@ describe("the API", () => {
 
     expect(data.thing).toEqual({
       id: "1",
-      // JSON numbers are doubles once parsed
-      big: 9007199254740992,
+      // as a number, it would be 9007199254740992 once parsed
+      big: "9007199254740993",
       price: 1.5,
       real: 0.1,
       at: "2024-05-01T10:00:00.123Z",

@@ -18,7 +18,7 @@ toasty-sql = "0.12.0"
 toasty-driver-postgresql = "0.12.0"
 serde = { version = "1", features = ["derive"] }
 # the order of keys counts, e.g. in `orderBy`
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 tokio = { version = "1.50", default-features = false, features = ["rt", "sync", "macros"] }
 async-trait = "0.1"
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }

@@ -4,8 +4,8 @@ use serde::Deserialize;
 use tsify::Tsify;
 use wasm_bindgen::prelude::*;
 
-use super::otel::Tracer;
 use super::otel::OtelApi;
+use super::otel::Tracer;
 use crate::js::Js;
 
 #[wasm_bindgen(typescript_custom_section)]

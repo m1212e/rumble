@@ -398,7 +398,12 @@ impl<'a> Compiler<'a> {
             return Ok(format!("({lhs} {} {p})", self.trigram_operator("%")));
         }
 
-        let (lhs, ty) = self.operand(&l.expr, scopes, None)?;
+        let (mut lhs, mut ty) = self.operand(&l.expr, scopes, None)?;
+        if ty.as_ref().is_some_and(|ty| !has_patterns(ty)) {
+            lhs.push_str("::text");
+            ty = Some(db::Type::Text);
+        }
+
         let (pattern, _) = self.operand(&l.pattern, scopes, ty.as_ref())?;
         let op = if l.case_insensitive { "ILIKE" } else { "LIKE" };
 
@@ -606,6 +611,16 @@ fn searches(e: &Expr) -> bool {
         Expr::And(e) => e.operands.iter().any(searches),
         Expr::Or(e) => e.operands.iter().any(searches),
         Expr::Like(l) => text(&l.pattern).and_then(sql_bridge::match_term).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether Postgres compares values of this type with patterns itself. It has no
+/// `LIKE` for a `uuid`, a `time` or an `inet`, while `citext` has one of its own.
+fn has_patterns(ty: &db::Type) -> bool {
+    match ty {
+        db::Type::Text | db::Type::VarChar(_) => true,
+        db::Type::Custom(name) => name == "citext",
         _ => false,
     }
 }

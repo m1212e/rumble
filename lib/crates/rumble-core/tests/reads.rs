@@ -2456,7 +2456,7 @@ async fn rust_models_read_every_integer_width() {
         json!([
             { "id": "1", "tiny": -8, "small": -16, "int": -32, "big": -64, "ubyte": 8, "ushort": 16, "uint": 32,
               "single": 0.5, "double": 0.25, "on": true, "label": "one", "tags": ["a", "b"], "counts": [1, 2] },
-            { "id": "2", "tiny": 127, "small": 32767, "int": 2147483647, "big": 9007199254740993i64, "ubyte": 255,
+            { "id": "2", "tiny": 127, "small": 32767, "int": 2147483647, "big": "9007199254740993", "ubyte": 255,
               "ushort": 65535, "uint": 4294967295u32, "single": -1.5, "double": 1e300, "on": false, "label": null,
               "tags": [], "counts": [] },
         ])
@@ -2562,23 +2562,73 @@ mod values {
 
     #[test]
     fn graphql_values_out() {
-        assert_eq!(to_gql_as(&V::Null, K::String), Gql::Null);
-        assert_eq!(to_gql_as(&V::from("x"), K::Id), Gql::from("x"));
-        assert_eq!(to_gql_as(&V::from("x"), K::String), Gql::from("x"));
-        assert_eq!(to_gql_as(&V::Bool(true), K::Boolean), Gql::Boolean(true));
-        assert_eq!(to_gql_as(&V::I32(3), K::Int), Gql::from(3));
-        assert_eq!(to_gql_as(&V::I64(3), K::Int), Gql::from(3));
-        assert_eq!(to_gql_as(&V::I64(1 << 40), K::BigInt), Gql::from(1i64 << 40));
-        assert_eq!(to_gql_as(&V::I64(5), K::Id), Gql::from("5"));
-        assert_eq!(to_gql_as(&V::from(r#"{"a":1}"#), K::Json), Gql::from_json(json!({ "a": 1 })).unwrap());
-        assert_eq!(to_gql_as(&V::from("1.5"), K::Float), Gql::from(1.5));
+        let list = V::List(vec![V::from("a"), V::from("b")]);
+        for (value, kind, shown) in [
+            (V::Null, K::String, Gql::Null),
+            (V::from("x"), K::Id, Gql::from("x")),
+            (V::from("x"), K::String, Gql::from("x")),
+            (V::Bool(true), K::Boolean, Gql::Boolean(true)),
+            (V::I32(3), K::Int, Gql::from(3)),
+            (V::I64(3), K::Int, Gql::from(3)),
+            (V::I64(1 << 40), K::BigInt, Gql::from(1i64 << 40)),
+            (V::I64(5), K::Id, Gql::from("5")),
+            (V::from(r#"{"a":1}"#), K::Json, Gql::from_json(json!({ "a": 1 })).unwrap()),
+            (V::from("1.5"), K::Float, Gql::from(1.5)),
+            (V::F32(0.1), K::Float, Gql::from(0.1)),
+            (list, K::String, Gql::List(vec![Gql::from("a"), Gql::from("b")])),
+        ] {
+            assert_eq!(to_gql_as(&value, kind).unwrap(), shown, "{value:?}");
+        }
+    }
 
-        assert_eq!(
-            to_gql_as(&V::List(vec![V::from("a"), V::Null]), K::String),
-            Gql::List(vec![Gql::from("a"), Gql::Null])
-        );
+    /// The numbers of JavaScript are exact up to 2^53 - 1, so that is where a
+    /// `BigInt` becomes text.
+    #[test]
+    fn integers_are_numbers_as_long_as_javascript_keeps_them() {
+        const MAX: i64 = 9_007_199_254_740_991;
+        for exact in [0, -5, MAX, -MAX] {
+            assert_eq!(to_gql_as(&V::I64(exact), K::BigInt).unwrap(), Gql::from(exact));
+        }
 
-        assert_eq!(to_gql_as(&V::F64(f64::NAN), K::Float), Gql::Null);
+        for rounded in [MAX + 1, -MAX - 1, i64::MAX, i64::MIN] {
+            assert_eq!(to_gql_as(&V::I64(rounded), K::BigInt).unwrap(), Gql::from(rounded.to_string()));
+        }
+
+        assert_eq!(to_gql_as(&V::U64(u64::MAX), K::BigInt).unwrap(), Gql::from(u64::MAX.to_string()));
+    }
+
+    #[test]
+    fn numbers_without_a_form_in_graphql_are_errors() {
+        for value in [
+            V::F64(f64::NAN),
+            V::F64(f64::NEG_INFINITY),
+            V::F32(f32::INFINITY),
+            V::from("NaN"),
+            V::from("Infinity"),
+            V::List(vec![V::F64(1.0), V::F64(f64::NAN)]),
+        ] {
+            let error = to_gql_as(&value, K::Float).unwrap_err();
+            assert!(error.message().starts_with("GraphQL has no number for "), "{value:?}: {}", error.message());
+        }
+
+        assert_eq!(to_gql_as(&V::from("NaN"), K::String).unwrap(), Gql::from("NaN"));
+    }
+
+    /// The expected numbers are what Postgres 16 writes for each `real`.
+    #[test]
+    fn reals_read_like_postgres_writes_them() {
+        for (value, written) in [
+            (0.1f32, 0.1),
+            (0.25, 0.25),
+            (36777448.0, 36777448.0),
+            (16777216.0, 16777216.0),
+            (1e30, 1e30),
+            (f32::MAX, 3.4028235e38),
+            (f32::from_bits(1), 1e-45),
+            (-1.1754944e-38, -1.1754944e-38),
+        ] {
+            assert_eq!(rumble_core::value::real(value), written);
+        }
     }
 
     #[test]
@@ -3333,7 +3383,7 @@ async fn catalog_types_schemas_and_enums() {
     assert_eq!(
         data["items"],
         json!([
-            { "id": "1", "flags": [true, false], "shorts": [1], "longs": [9007199254740993i64], "reals": [0.5],
+            { "id": "1", "flags": [true, false], "shorts": [1], "longs": ["9007199254740993"], "reals": [0.5],
               "doubles": [0.25], "level": "high", "levels": ["low", "high"], "net": "10.0.0.0/8", "parent": null,
               "children": [{ "id": "2" }] },
             { "id": "2", "flags": [], "shorts": [], "longs": [], "reals": [], "doubles": [], "level": "low",

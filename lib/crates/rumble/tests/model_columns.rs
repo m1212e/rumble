@@ -195,17 +195,17 @@ async fn values_come_back_as_they_were_written() {
     let expected = json!([
         {
             "id": "1", "text": "", "maybeText": null, "flag": false, "maybeFlag": null, "tiny": -128,
-            "small": -32768, "int": -2147483648, "big": i64::MIN, "maybeBig": null, "unsignedTiny": 0,
+            "small": -32768, "int": -2147483648, "big": i64::MIN.to_string(), "maybeBig": null, "unsignedTiny": 0,
             "unsignedSmall": 0, "unsignedInt": 0, "unsignedBig": 0, "single": -0.1, "double": -1.5e300,
             "maybeDouble": null, "texts": [], "numbers": [], "code": "a", "maybeCode": null, "level": "LOW",
             "maybeLevel": null, "size": { "width": 1, "unit": null },
         },
         {
             "id": "2", "text": "O'Neil \"q\" \\ \n {x} \u{1f600}", "maybeText": "null", "flag": true,
-            "maybeFlag": true, "tiny": 127, "small": 32767, "int": 2147483647, "big": i64::MAX,
-            "maybeBig": 9007199254740993i64, "unsignedTiny": 255, "unsignedSmall": 65535, "unsignedInt": 4294967295u32,
-            "unsignedBig": i64::MAX, "single": 0.1, "double": 0.1, "maybeDouble": 1e-300,
-            "texts": ["a,b", "{}", "\"", "NULL", ""], "numbers": [3, i64::MAX, -1], "code": "b", "maybeCode": "c d",
+            "maybeFlag": true, "tiny": 127, "small": 32767, "int": 2147483647, "big": i64::MAX.to_string(),
+            "maybeBig": "9007199254740993", "unsignedTiny": 255, "unsignedSmall": 65535, "unsignedInt": 4294967295u32,
+            "unsignedBig": i64::MAX.to_string(), "single": 0.1, "double": 0.1, "maybeDouble": 1e-300,
+            "texts": ["a,b", "{}", "\"", "NULL", ""], "numbers": [3, i64::MAX.to_string(), -1], "code": "b", "maybeCode": "c d",
             "level": "HIGH", "maybeLevel": "LOW", "size": { "width": 2, "unit": "cm" },
         },
     ]);

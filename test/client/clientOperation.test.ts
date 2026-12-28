@@ -29,7 +29,7 @@ const schema = introspectionFromSchema(
       items(limit: Int): [Item]
       count(limit: Int): Int
       now: DateTime
-      big(value: BigInt): Boolean
+      big(value: BigInt): BigInt
       since(day: Date, at: DateTime, days: [Date!], limit: Int): Int
     }
 
@@ -196,6 +196,23 @@ describe("results", () => {
     subject.next({ data: { count: 4 } });
     await tick();
     expect(seen).toEqual([3, 4]);
+  });
+
+  // the API sends an integer as text when a number would be rounded
+  test.each([
+    [12, 12],
+    ["9007199254740993", 9007199254740993n],
+    [null, null],
+  ])("a BigInt sent as %p reads as %p", async (sent, read) => {
+    const { client } = recordingClient(() =>
+      fromValue({ data: { big: sent } }),
+    );
+    const request = makeGraphQLQueryRequest({
+      queryName: "big",
+      client,
+      schema,
+    });
+    expect(await request).toBe(read as any);
   });
 
   test("a null result resolves to null", async () => {

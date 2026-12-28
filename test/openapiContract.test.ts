@@ -146,7 +146,7 @@ const FORMATS: Record<string, (value: any) => boolean> = {
   date: (value) => /^\d{4}-\d\d-\d\d$/.test(value),
   "date-time": (value) => new Date(value).toISOString() === value,
   email: (value) => /^\S+@\S+$/.test(value),
-  int64: Number.isInteger,
+  int64: (value) => /^-?\d+$/.test(value),
 };
 
 /**
@@ -168,7 +168,7 @@ function mismatches(
     properties,
   } = resolved(schema, root);
 
-  if (type && !TYPES[type]!(value)) {
+  if (type && ![type].flat().some((name) => TYPES[name]!(value))) {
     return [`${at} is ${JSON.stringify(value)} and no ${type}`];
   }
 
@@ -252,11 +252,6 @@ function filters(schema: any, root: any): Record<string, any>[] {
     });
   });
 }
-
-/**
- * Postgres has no pattern matching for these, see the failing test.
- */
-const NO_PATTERNS = ["isbn", "opens"];
 
 describe("the OpenAPI document", () => {
   test("describes the answer of every read, down to its related rows", async () => {
@@ -354,11 +349,7 @@ describe("the OpenAPI document", () => {
     }
   });
 
-  /**
-   * The status of the list for every filter the document has for the columns
-   * that `picked` keeps.
-   */
-  async function filtered(picked: (filter: string) => boolean) {
+  test("has only filters that work, for every type of column", async () => {
     const { r, document } = await setup();
     const { schema } =
       document.paths["/api/books"].query.requestBody.content[
@@ -368,39 +359,17 @@ describe("the OpenAPI document", () => {
     const { where } = schema.properties;
     const got: Record<string, number> = {};
     for (const filter of filters(where, document)) {
-      if (picked(JSON.stringify(filter))) {
-        const { status } = await restBody(r, "QUERY", "books", {
-          where: filter,
-        });
-        got[JSON.stringify(filter)] = status;
-      }
+      const { status } = await restBody(r, "QUERY", "books", { where: filter });
+      got[JSON.stringify(filter)] = status;
     }
 
-    return {
-      count: Object.keys(got).length,
-      failed: Object.keys(got).filter((filter) => got[filter] !== 200),
-    };
-  }
-
-  const pattern = (filter: string) =>
-    NO_PATTERNS.some((column) => filter.startsWith(`{"${column}"`)) &&
-    /like/i.test(filter);
-
-  test("has only filters that work, for every type of column", async () => {
-    const { count, failed } = await filtered((filter) => !pattern(filter));
-    expect(failed).toEqual([]);
-    expect(count).toBeGreaterThan(200);
+    const tried = Object.keys(got);
+    expect(tried.filter((filter) => got[filter] !== 200)).toEqual([]);
+    expect(tried.length).toBeGreaterThan(200);
   });
 
-  // They count as text, so the filter has `like` and its kin. Postgres has none
-  // for these types and every use ends as an internal error.
-  test.failing("has only filters that work, for uuid and time columns", async () => {
-    const { failed } = await filtered(pattern);
-    expect(failed).toEqual([]);
-  });
-
-  // JSON Schema wants a string here, and strict readers refuse the document.
-  test.failing("has text or nothing as a description", async () => {
+  // JSON Schema wants a string, and strict readers refuse the document else.
+  test("has text or nothing as a description", async () => {
     const { r, document } = await setup();
     const { tools } = await mcp(r, "tools/list");
     const text = JSON.stringify([document, tools]);
@@ -473,11 +442,8 @@ test("every tool takes the arguments its schema describes, and no call without a
 
     if (name === "books") {
       for (const where of filters(properties.where, inputSchema)) {
-        const [column] = Object.keys(where);
-        if (!NO_PATTERNS.includes(column!)) {
-          const { isError } = await call(name, { where });
-          expect({ where, isError }).toEqual({ where, isError: false });
-        }
+        const { isError } = await call(name, { where });
+        expect({ where, isError }).toEqual({ where, isError: false });
       }
     }
   }

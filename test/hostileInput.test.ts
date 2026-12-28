@@ -114,13 +114,12 @@ describe("an id that no row has", () => {
     expect((await restGet(r, "visit", { id: "a" }, ["id"])).status).toBe(200);
   });
 
-  // Postgres takes no NUL character in text, so the request ends as an
-  // internal error, in onError as well.
-  test.failing("is not found with a NUL character in it either", async () => {
+  // Postgres takes no NUL character in text.
+  test("is refused when it has a NUL character", async () => {
     const { r, internalErrors } = await setup();
     const { status } = await restGet(r, "visit", { id: "a\0" }, ["id"]);
     expect({ status, internalErrors }).toEqual({
-      status: 404,
+      status: 400,
       internalErrors: [],
     });
   });
@@ -166,9 +165,8 @@ describe("a number in the query string", () => {
     expect(received).toHaveLength(3);
   });
 
-  // These pass as numbers, but JSON has none of them, so the resolver gets null
-  // as if the caller had left the argument out.
-  test.failing("that JSON has no form for is refused", async () => {
+  // As null, the argument would look as if the caller had left it out.
+  test("that JSON has no form for is refused", async () => {
     const { r, received } = await setup();
     const statuses: number[] = [];
     for (const factor of ["NaN", "inf", "1e999"]) {

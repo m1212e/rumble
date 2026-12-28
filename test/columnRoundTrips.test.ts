@@ -548,9 +548,8 @@ describe("time zones of the process and of the database session", async () => {
     });
   });
 
-  // Days after the year 9999 are read as local time, days before Christ are an
-  // invalid Date.
-  test.failing("days far away are the ones Drizzle reads", () => {
+  // JavaScript takes Postgres' text for them for local time, or for no date.
+  test("days far away are the ones Drizzle reads", () => {
     expect(guarded.slice(2)).toEqual(drizzle.slice(2));
   });
 });
@@ -637,30 +636,31 @@ describe("numbers", async () => {
     expect((await run("{ echo(x: 0.25) }")).data).toEqual({ echo: 0.25 });
   });
 
-  // The engine's JSON parser may miss the last digit: 123456789.1234568 here,
-  // about every eighth random number, and then the filter finds nothing.
-  test.failing("a double keeps its last digit", async () => {
+  // A JSON parser that takes shortcuts misses it for every eighth number.
+  test("a double keeps its last digit", async () => {
     expect(await lookup("double", 1)).toEqual({
       value: 123456789.12345679,
       finds: [{ id: "1" }],
     });
   });
 
-  // The same for arguments and results of custom fields: 994822946.4552712.
-  test.failing("a Float argument keeps its last digit", async () => {
+  test("a Float argument keeps its last digit", async () => {
     const query = "query ($x: Float!) { echo(x: $x) }";
     expect(await run(query, { x: 994822946.4552711 })).toEqual({
       data: { echo: 994822946.4552711 },
     });
   });
 
-  // The API sends 9007199254740993 as a JSON number, which JavaScript rounds.
-  test.failing("a bigint of the API finds its row", async () => {
-    expect((await lookup("big", 6)).finds).toEqual([{ id: "6" }]);
+  // As a JSON number, JavaScript would round it.
+  test("a bigint of the API finds its row", async () => {
+    expect(await lookup("big", 6)).toEqual({
+      value: "9007199254740993",
+      finds: [{ id: "6" }],
+    });
   });
 
-  // Rows have 36777450, which is the same `real` but another number.
-  test.failing("a large real is the number Drizzle reads", async () => {
+  // 36777450 is shorter and the same `real`, but not what Postgres writes.
+  test("a large real is the number Drizzle reads", async () => {
     const reals = (rows: any[]) => rows.map((row) => row.real);
     const where = { real: { isNotNull: true } } as const;
     const orderBy = { id: "asc" } as const;
@@ -680,21 +680,41 @@ describe("numbers", async () => {
     expect(await checked("list", 12)).toEqual([]);
   });
 
-  // They come as the texts "NaN" and "Infinity" in a `Float`.
-  test.failing("numerics that are no finite numbers fit the schema", async () => {
+  test("numerics that are no finite numbers fit the schema", async () => {
     expect([
       ...(await checked("numeric", 8)),
       ...(await checked("numeric", 9)),
     ]).toEqual([]);
   });
 
-  // `required` is a `Float!`, and Infinity makes it null without an error.
-  test.failing("a required column is never null without an error", async () => {
+  test("a required column is never null without an error", async () => {
     expect(await checked("required", 11)).toEqual([]);
   });
 
-  // `list` is a `[Int!]`, and the answer is `[1, null]`.
-  test.failing("a list with a null item fits the schema", async () => {
+  test("a list with a null item reaches resolvers, and fits the schema", async () => {
+    const rows: any = await inResolver((guarded) =>
+      guarded.numbers.findMany({ where: { id: 13 } }),
+    );
+
+    expect(rows[0].list).toEqual([1, null]);
     expect(await checked("list", 13)).toEqual([]);
+  });
+
+  test("a value that GraphQL has no form for says so", async () => {
+    const messages = async (column: string, id: number) => {
+      const query = `{ numbers(where: { id: { eq: ${id} } }) { ${column} } }`;
+      const { data, errors } = await run(query);
+      return [data?.numbers, errors.map((error: any) => error.message)];
+    };
+
+    expect(await messages("numeric", 8)).toEqual([
+      [{ numeric: null }],
+      ["GraphQL has no number for NaN"],
+    ]);
+
+    expect(await messages("list", 13)).toEqual([
+      [{ list: null }],
+      ["an item of `list` is null"],
+    ]);
   });
 });
