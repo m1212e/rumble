@@ -546,6 +546,30 @@ a connection does, the client also asks once with a query, and awaiting the
 subscription gives what the cache has until the current result is there. Without
 the exchange, subscriptions work, but none of this.
 
+#### Rendering on a server, and changing users
+
+A client keeps what the API answered and joins equal requests, so it must belong
+to one user. The exported `client` does on a page. Elsewhere (no `document`, as on
+a server or in a worker) each of its requests stands alone. To render pages, make
+a client for each of them, with the cookies of its visitor:
+
+```ts
+import { createClient } from "./generated-client/client";
+
+const client = createClient({
+  fetchOptions: { headers: { cookie: request.headers.get("cookie") ?? "" } },
+});
+```
+
+After a login or logout without a page load, call `client.reset()`. It empties the
+cache, open queries and subscriptions ask again with the new cookies, and answers
+still on their way to the old user are dropped. Results your app stored itself are
+up to you, and so is a WebSocket you opened, which has to connect again.
+
+With `useExternalUrqlClient` the urql client is yours, cache included: make one per
+request on a server and pass it to `createClient(urqlClient)`, and use a new one
+after a login or logout.
+
 `orderBy` sorts by its keys in their order. JSON objects may lose that on the
 way, so what comes next can also go into `THEN`:
 `orderBy: { title: asc, THEN: { id: asc } }`. The generated client does so by

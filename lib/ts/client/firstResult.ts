@@ -7,9 +7,9 @@ import type { Result } from "./results";
 
 type FirstResultOptions<T> = {
   /**
-   * What the promise resolves to for the first data.
+   * What the promise resolves to for the first result without an error.
    */
-  read: (data: any) => T | PromiseLike<T>;
+  read: (result: Result) => T | PromiseLike<T>;
 
   onSettled: () => void;
 
@@ -47,7 +47,7 @@ export class FirstResult<T> extends Promise<T> {
     let last: Result | undefined;
     let impatience: ReturnType<typeof setTimeout> | undefined;
 
-    const settle = ({ data, error }: Result) => {
+    const settle = (result: Result) => {
       settled = true;
       clearTimeout(impatience);
       onSettled();
@@ -56,10 +56,10 @@ export class FirstResult<T> extends Promise<T> {
       // torn down while it hands over a result throws its abort into nowhere
       setTimeout(() => asking?.unsubscribe(), 0);
 
-      if (error) {
-        reject(error);
+      if (result.error) {
+        reject(result.error);
       } else {
-        resolve(read(data));
+        resolve(read(result));
       }
     };
 

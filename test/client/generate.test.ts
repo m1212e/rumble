@@ -42,13 +42,11 @@ describe("generateClient", () => {
       `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
       `import { cacheExchange } from '@urql/exchange-graphcache';`,
       `import { schema } from './schema.js';`,
-      `import { makeMutation, makeSubscription, makeQuery, rumbleExchange } from 'rumble/client';`,
+      `import { makeMutation, makeSubscription, makeQuery, ResettableClient, rumbleExchange } from 'rumble/client';`,
     ]);
 
     expect(code).toContain(`url: "http://api/graphql"`);
-    expect(code).toContain(
-      "const urqlClient = new UrqlClient(defaultOptions);",
-    );
+    expect(code).toContain("new ResettableClient(defaultOptions, {");
     expect(code).toContain("makeMutation<Mutation>(");
     expect(code).toContain("makeSubscription<Subscription, false>(");
     expect(code).toContain("makeQuery<Query, false>(");
@@ -69,12 +67,12 @@ describe("generateClient", () => {
     });
 
     expect(imports[0]).toBe(`import { urqlClient } from "./myClient";`);
-    expect(code).not.toContain("new UrqlClient(defaultOptions)");
+    expect(code).not.toContain("new ResettableClient(");
 
     // `true`: the code that uses it provides urqlClient itself
     const own = generateClient({ ...base, useExternalUrqlClient: true });
     expect(own.imports.some((i) => i.includes("urqlClient"))).toBe(false);
-    expect(own.code).not.toContain("new UrqlClient(defaultOptions)");
+    expect(own.code).not.toContain("new ResettableClient(");
   });
 
   test("autoIncludeId adds the id field to every request and to the result types", () => {

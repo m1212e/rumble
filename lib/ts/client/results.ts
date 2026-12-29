@@ -30,6 +30,12 @@ export type Result = {
    * From the cache, while the API is asked for the current one.
    */
   stale?: boolean;
+
+  /**
+   * The client that got it. After a reset, what an earlier one got is another
+   * user's.
+   */
+  from?: Client;
 };
 
 /**
@@ -146,8 +152,12 @@ export function dedupeResults(source: Source<Result>): Source<Result> {
  * `share`, except that a subscriber joining while the source runs gets the latest value first.
  * Plain `share` gives it nothing until the next push, so a second subscriber of a result (or
  * one that subscribes after Svelte's subscriber started the source) saw no data until it changed.
+ * `isCurrent` tells whether the latest value may still be shown.
  */
-export function shareLatest<T>(source: Source<T>): Source<T> {
+export function shareLatest<T>(
+  source: Source<T>,
+  isCurrent: (value: T) => boolean = () => true,
+): Source<T> {
   const observers = new Set<Parameters<Parameters<typeof make<T>>[0]>[0]>();
   let latest: { value: T } | undefined;
   let running: { unsubscribe(): void } | undefined;
@@ -204,7 +214,7 @@ export function shareLatest<T>(source: Source<T>): Source<T> {
   };
 
   return make((observer) => {
-    if (observers.size > 0 && latest) {
+    if (observers.size > 0 && latest && isCurrent(latest.value)) {
       observer.next(latest.value);
     }
 

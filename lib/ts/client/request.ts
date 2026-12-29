@@ -20,6 +20,11 @@ import { LiveData } from "./liveData";
 import { makeOperation } from "./operation";
 import { isOffline } from "./patience";
 import {
+  type ClientSource,
+  type ResettableClient,
+  sourceFor,
+} from "./resettable";
+import {
   dedupeResults,
   isPartial,
   joinSubscription,
@@ -99,6 +104,7 @@ function restartable({
 function observe(
   results: Source<Result>,
   live: LiveData,
+  isCurrent: (result: Result) => boolean,
   onError?: (error: CombinedError) => void,
 ): Observable {
   return toObservable(
@@ -115,13 +121,14 @@ function observe(
 
         return !error;
       }),
-      shareLatest,
-      map(({ data }) => {
+      (current) => shareLatest(current, isCurrent),
+      map(({ data, from }) => {
         if (!isObject(data)) {
           return data;
         }
 
         live.current = data;
+        live.from = from;
         return live.proxy();
       }),
     ),
@@ -132,7 +139,7 @@ type FieldRequest = {
   queryName: string;
   schema: IntrospectionQuery;
   input?: Record<string, any>;
-  client: Client;
+  client: Client | ResettableClient;
   operationVerb?: "query" | "subscription";
   autoIncludeIdField?: string;
 };
@@ -146,10 +153,12 @@ function requestOf({
   queryName,
   schema,
   input,
-  client,
+  clients,
   autoIncludeIdField,
   isTwin,
-}: FieldRequest & {
+}: Omit<FieldRequest, "client"> & {
+  clients: ClientSource;
+
   /**
    * Whether it is the subscription twin of a query.
    */
@@ -163,7 +172,7 @@ function requestOf({
     autoIncludeIdField,
   });
 
-  const listen = (): Source<OperationResult> =>
+  const listen = (client: Client): Source<OperationResult> =>
     isTwin && runsLiveQueries(client)
       ? client.query(
           operationString.replace(/^subscription/, "query"),
@@ -172,18 +181,23 @@ function requestOf({
         )
       : resuming(() => client.subscription(operationString, variables), isTwin);
 
-  return () =>
+  const ask = (client: Client): Source<Result> =>
     pipe(
       operationVerb === "query"
         ? client.query(operationString, variables)
-        : joinSubscription(client, operationString, variables, listen),
+        : joinSubscription(client, operationString, variables, () =>
+            listen(client),
+          ),
       filter((result) => !isPartial(result)),
       map(({ data, error, stale }) => ({
         data: read(data?.[queryName]),
         error,
         stale,
+        from: client,
       })),
     );
+
+  return () => clients.follow(ask);
 }
 
 /**
@@ -193,6 +207,7 @@ function requestOf({
 export function makeGraphQLQueryRequest({
   forceReactivity,
   onError,
+  client,
   ...request
 }: FieldRequest & {
   forceReactivity?: boolean;
@@ -206,12 +221,14 @@ export function makeGraphQLQueryRequest({
   const isTwin =
     request.operationVerb === "subscription" &&
     isTwinOfQuery(request.schema, request.queryName);
-  const run = requestOf({ ...request, isTwin });
+  const clients = sourceFor(client);
+  const run = requestOf({ ...request, clients, isTwin });
+  const isCurrent = ({ from }: Result) => from === clients.current;
 
   // The promise's request. Shared, so an observable started while it is still on its way joins it
   // rather than asking a second time: without a cache exchange, the observable's own query would
   // go to the network too.
-  const firstRequest = shareLatest(run());
+  const firstRequest = shareLatest(run(), isCurrent);
 
   const live = new LiveData();
   let settled = false;
@@ -221,12 +238,15 @@ export function makeGraphQLQueryRequest({
   // refresh. A subscription joins the one that still runs, or gets the current result and what
   // follows from a new one.
   const results = restartable({
-    current: () => (replaysCurrent ? { data: live.current } : undefined),
+    current: () => {
+      const { current: data, from } = live;
+      return replaysCurrent && isCurrent({ from }) ? { data, from } : undefined;
+    },
     source: () => (settled ? run() : firstRequest),
     onLeave: () => promise.leave(),
   });
 
-  const observable = observe(results, live, onError);
+  const observable = observe(results, live, isCurrent, onError);
   const subscribeable = asSubscribeable(observable, () => promise.watch());
 
   const subscriberReady = createSubscriberReady.then((createSubscriber) => {
@@ -234,10 +254,11 @@ export function makeGraphQLQueryRequest({
   });
 
   /**
-   * What awaiting gives for the first data.
+   * What awaiting gives for the first result.
    */
-  const awaited = async (data: any) => {
+  const awaited = async ({ data, from }: Result) => {
     live.current = data;
+    live.from = from;
     replaysCurrent = true;
     if (!isObject(data)) {
       return data;
@@ -273,7 +294,7 @@ export function makeGraphQLMutationRequest({
 }: {
   mutationName: string;
   input: Record<string, any>;
-  client: Client;
+  client: Client | ResettableClient;
   schema: IntrospectionQuery;
   autoIncludeIdField?: string;
 }) {
@@ -287,7 +308,7 @@ export function makeGraphQLMutationRequest({
 
   const promise = new Promise<any>((resolve, reject) => {
     pipe(
-      client.mutation(operationString, variables) as any,
+      sourceFor(client).current.mutation(operationString, variables) as any,
       take(1),
       subscribe((v: any) => {
         if (v.error) {

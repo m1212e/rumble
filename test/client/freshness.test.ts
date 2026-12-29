@@ -43,7 +43,7 @@ async function freshClient(options = {}) {
     ...options,
   });
 
-  return (await import(join(outputPath, "client.ts"))).client;
+  return (await import(join(outputPath, "client.ts"))).createClient();
 }
 
 /**

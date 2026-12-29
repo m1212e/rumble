@@ -1,5 +1,6 @@
 // The data of a request that stays current while the app holds on to it.
 
+import type { Client } from "@urql/core";
 import { once } from "es-toolkit";
 
 /**
@@ -7,6 +8,11 @@ import { once } from "es-toolkit";
  */
 export class LiveData {
   current: any;
+
+  /**
+   * The client that got it.
+   */
+  from?: Client;
 
   /**
    * `subscribe` and the observable symbol, which the proxy serves itself:

@@ -37,7 +37,7 @@ export function generateClient({
     `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
     `import { cacheExchange } from '@urql/exchange-graphcache';`,
     `import { schema } from '${schemaPath}';`,
-    `import { makeMutation, makeSubscription, makeQuery, rumbleExchange } from '${rumbleImportPath}';`,
+    `import { makeMutation, makeSubscription, makeQuery, ResettableClient, rumbleExchange } from '${rumbleImportPath}';`,
   ];
 
   if (typeof useExternalUrqlClient === "string") {
@@ -81,8 +81,8 @@ ${cacheKeys}      },
   },
   requestPolicy: "cache-and-network",
 };
-${useExternalUrqlClient ? "" : "\nconst urqlClient = new UrqlClient(defaultOptions);\n"}
-export const client = {
+
+const clientOn = (urqlClient: UrqlClient | ResettableClient) => ({
   /**
    * Runs a mutation. Pass its arguments under \`__args\` and pick the fields
    * to return.
@@ -122,8 +122,60 @@ ${options(forceReactivity)}
   query: makeQuery<Query${queryTypes}>({
 ${options(forceReactivity)}
   }),
-};
-`;
+});
+${useExternalUrqlClient ? EXTERNAL_CLIENT : OWN_CLIENT}`;
 
   return { imports, code };
 }
+
+/**
+ * The exported clients, when the app brings the urql client.
+ */
+const EXTERNAL_CLIENT = `
+/**
+ * Makes a client on an urql client of yours. A server needs one per request,
+ * as an urql client shares its cache and its running requests with everyone who
+ * uses it.
+ */
+export const createClient = (urqlClient: UrqlClient) => clientOn(urqlClient);
+
+export const client = createClient(urqlClient);
+`;
+
+/**
+ * The exported clients, with urql clients of their own.
+ */
+const OWN_CLIENT = `
+const resettable = (urqlClient: ResettableClient) => ({
+  ...clientOn(urqlClient),
+
+  /**
+   * Forgets everything the API answered so far. Call it when the user changes,
+   * after a login or logout: open queries and subscriptions ask again with the
+   * new cookies, and answers still on their way to the old user are dropped.
+   */
+  reset: () => urqlClient.reset(),
+});
+
+/**
+ * Makes a client with a cache of its own. A server that renders pages makes one
+ * per request. The options go over \`defaultOptions\`.
+ *
+ * @example
+ * \`\`\`ts
+ * const client = createClient({
+ *   fetchOptions: { headers: { cookie: request.headers.get("cookie") ?? "" } },
+ * });
+ * \`\`\`
+ */
+export const createClient = (options: Partial<typeof defaultOptions> = {}) =>
+  resettable(new ResettableClient({ ...defaultOptions, ...options }));
+
+/**
+ * The client of the page. Where there is none, as on a server, its requests
+ * share nothing, not even a cache: use \`createClient\` there.
+ */
+export const client = resettable(
+  new ResettableClient(defaultOptions, { isForBrowser: true }),
+);
+`;
