@@ -185,6 +185,12 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
  * `action` is the ability to check instead of the usual one.
  */
 type Writing<DB, T extends string, Action> = {
+  /**
+   * The rows to change. A part that says nothing (`{}`, `and(undefined)`,
+   * `isNull: false`) is an error, as it would match more rows than meant.
+   * `Filter.always()` stands for every row the caller may change, `EmptyFilter`
+   * leaves a part out.
+   */
   where: Where<DB, T>;
   action?: Action;
 };

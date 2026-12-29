@@ -95,7 +95,7 @@ fn condition(schema: Schema<'_>, table: &str, value: &JsValue, fields: &JsValue)
 
 fn rule_filter(schema: Schema<'_>, table: &str, condition: &JsValue) -> Result<Filter, JsValue> {
     let of = format!("the condition of an ability of \"{table}\": ");
-    where_object::read_rule(schema, table, condition).map_err(|e| hidden_mistake(&of, e))
+    where_object::read_strictly(schema, table, condition).map_err(|e| hidden_mistake(&of, e))
 }
 
 /// The granted columns of `["id", "email"]` or `{ id: true, email: false }`;

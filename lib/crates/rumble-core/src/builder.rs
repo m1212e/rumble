@@ -215,6 +215,7 @@ impl Builder {
             runtime: self.runtime,
             debounce: self.subscription_debounce,
             batcher: Batcher::new(self.shared_reads),
+            warn: self.warn,
         });
 
         if let Some(backend) = self.pubsub {
@@ -222,7 +223,7 @@ impl Builder {
         }
 
         if self.missing_index_warnings {
-            indexes::check(&shared, &self.schema.objects, self.warn);
+            indexes::check(&shared, &self.schema.objects);
         }
 
         if let Some(feed) = self.change_feed {

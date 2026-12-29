@@ -18,7 +18,7 @@
 use toasty_core::driver::operation::TypedValue;
 
 use crate::graphql::Limits;
-use crate::overdue::as_timeout;
+use crate::overdue::{as_timeout, at_most};
 use crate::session::Session;
 use crate::shared::Shared;
 use crate::{Error, text_rows};
@@ -179,11 +179,7 @@ impl Shared {
     /// timeout of the host stays.
     fn settings(&self) -> String {
         let Some(timeout) = self.limits.query_timeout else { return NO_JIT.into() };
-        // 0 is no timeout
-        let timeout = timeout.as_millis().clamp(1, i32::MAX as u128);
-        let current = "extract(epoch FROM current_setting('statement_timeout')::interval) * 1000";
-        let shorter = format!("least(nullif({current}, 0), {timeout})::int::text");
-        format!("{NO_JIT} || set_config('statement_timeout', {shorter}, true)")
+        format!("{NO_JIT} || {}", at_most("statement_timeout", timeout))
     }
 }
 

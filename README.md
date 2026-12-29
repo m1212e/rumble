@@ -212,7 +212,13 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   one that runs beside it sees what a refused write takes back, or is taken back
   with it. Guarded writes need transactions, so pass a `Pool`; over a single
   `Client` they are refused. Transactions leave one connection of the pool free for
-  rules and filters that ask the database.
+  rules and filters that ask the database. The `where` of an update or delete has to say
+  something: an empty or `undefined` part is an error, `Filter.always()` stands for every row.
+- **Waiting writes:** a guarded write or a `transaction` waits at most 10 s for a free transaction,
+  and as long for each row somebody else has locked (`limits.writeWaitMs`, `null` for no limit).
+  Then it fails with `TIMEOUT` and nothing of it is written. In a `transaction` that also holds
+  for your own statements, which fail with the error of Postgres. Writes that run are not cut, but
+  a transaction that stays open for longer is a warning in the log.
   That can't work in a pool of one, so give it two connections or more. Statements
   of your own that wait for a locked row can take the free one, too, and then all
   wait for each other. With a `connectionTimeoutMillis` on the pool, the filter's
@@ -240,7 +246,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   grants every row; one that answers `undefined` or `null` grants none. A rule that may have
   lost its restriction is refused: an empty one (`{}`, `{ where: {} }`, as in
   `userId ? { where: { userId } } : {}`), one with an `undefined` part or value, `isNull: false`,
-  `Filter.and(undefined)`, a promise, and keys or columns rumble doesn't know. `EmptyFilter` leaves
+  `and(undefined)`, a promise, and keys or columns rumble doesn't know. `EmptyFilter` leaves
   out one condition of several. The types report most of this while you write; rumble checks fixed
   rules when you write them and functions on each request, where the error goes to your log and
   the client reads nothing about it.

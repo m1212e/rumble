@@ -10,6 +10,7 @@ use wasm_bindgen::prelude::*;
 use super::{Session, model_id};
 use crate::columns::Column;
 use crate::errors::{rumble_err, setup_error};
+use crate::filters::Filter;
 use crate::js::{self, Js};
 
 /// The options of a read or write: `{ where, limit, offset, action }`.
@@ -42,6 +43,21 @@ impl Options {
 
 impl Session {
     pub(super) fn read_options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
+        self.options(table, options, action, self.shared.read_filter(table, js::get(options, "where")?)?)
+    }
+
+    /// The options of an update or a delete.
+    pub(super) fn write_options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
+        self.options(table, options, action, self.shared.read_written(table, js::get(options, "where")?)?)
+    }
+
+    fn options(
+        &self,
+        table: &str,
+        options: &JsValue,
+        action: &str,
+        filter: Option<Filter>,
+    ) -> Result<Options, JsValue> {
         let number = |name| {
             let value = js::get(options, name)?;
             if value.is_null_or_undefined() {
@@ -56,7 +72,7 @@ impl Session {
 
         Ok(Options {
             model: model_id(&self.session, table)?,
-            filter: self.shared.read_filter(table, js::get(options, "where")?)?.map(|f| f.expr),
+            filter: filter.map(|f| f.expr),
             limit: number("limit")?,
             offset: number("offset")?,
             action: js::text(options, "action")?.unwrap_or_else(|| action.into()),

@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use toasty_core::driver::operation::Transaction as TxOp;
 use tokio::sync::{OwnedMutexGuard, oneshot};
 
+use super::waits::as_timeout;
 use super::{Transaction, TxState};
 use crate::{Error, Session};
 
@@ -15,7 +16,7 @@ const WRITE_SAVEPOINT: &str = "rumble_write";
 
 impl Session {
     /// Runs one write in a [`WriteScope`]: kept when it succeeds, rolled
-    /// back when it fails.
+    /// back when it fails. It waits for others at most [`crate::Limits::write_wait`].
     pub(crate) async fn atomically<T>(
         &self,
         write: impl for<'a> FnOnce(&'a Session) -> BoxFuture<'a, Result<T, Error>>,
@@ -31,7 +32,7 @@ impl Session {
                     tracing::error!(error = %rollback, "rolling back a refused write failed");
                 }
 
-                Err(e)
+                Err(as_timeout(e))
             }
         }
     }

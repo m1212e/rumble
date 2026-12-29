@@ -10,7 +10,6 @@ use std::sync::Arc;
 use serde::Deserialize;
 use toasty_core::schema::app::ModelId;
 
-use crate::builder::Warn;
 use crate::foreign_keys::Table;
 use crate::graphql::{ObjectConfig, exposed_relations};
 use crate::meta::Meta;
@@ -53,7 +52,7 @@ type Lookups = HashMap<Lookup, Vec<String>>;
 
 /// Warns, in the background, of the relations between `objects` without an
 /// index.
-pub(crate) fn check(shared: &Arc<Shared>, objects: &[ObjectConfig], warn: Warn) {
+pub(crate) fn check(shared: &Arc<Shared>, objects: &[ObjectConfig]) {
     let lookups = lookups(&shared.meta, objects);
     if lookups.is_empty() {
         return;
@@ -62,7 +61,7 @@ pub(crate) fn check(shared: &Arc<Shared>, objects: &[ObjectConfig], warn: Warn) 
     let checked = shared.clone();
     shared.runtime.spawn(async move {
         match checked.unindexed(lookups).await {
-            Ok(warnings) => warnings.iter().for_each(|warning| warn(warning)),
+            Ok(warnings) => warnings.iter().for_each(|warning| (checked.warn)(warning)),
             // reads tell when the database can't be reached
             Err(e) => tracing::debug!(error = %e, "the indexes can't be read, so no missing one is reported"),
         }

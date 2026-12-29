@@ -1,9 +1,9 @@
 // The tools resolvers get: reads through the caller's abilities, `where`
 // handling, ability filters, and nested transactions.
 import { describe, expect, test } from "bun:test";
-import { defineRelations, eq } from "drizzle-orm";
+import { defineRelations, EmptyFilter, eq } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
-import { Filter, RumbleError, rumble } from "../lib/ts";
+import { and, Filter, not, or, RumbleError, rumble } from "../lib/ts";
 import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
@@ -326,6 +326,27 @@ describe("updateOne and deleteOne", () => {
       // a forgotten filter is refused like in `update` and `delete`
       [(g) => g.posts.updateOne({ set }), "BAD_REQUEST", "needs `where`"],
       [(g) => g.posts.deleteOne({}), "BAD_REQUEST", "needs `where`"],
+      ...[
+        {},
+        { AND: [{}] },
+        { ownerId: {} },
+        { ownerId: undefined },
+        { title: { isNull: false } },
+        EmptyFilter,
+        { ownerId: EmptyFilter },
+        and(),
+        and(undefined),
+        not(or(undefined)),
+        (p: any) => and(p.ownerId.eq(me.id), undefined),
+      ].flatMap((where) =>
+        ["update", "updateOne", "updateOrThrow", "delete", "deleteOne"].map(
+          (write): (typeof refused)[number] => [
+            (g) => g.posts[write]({ where, set }),
+            "BAD_REQUEST",
+            "rumble: ",
+          ],
+        ),
+      ),
     ];
 
     const stored = () => db.query.posts.findMany({ orderBy: { id: "asc" } });

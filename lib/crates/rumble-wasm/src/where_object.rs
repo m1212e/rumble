@@ -19,19 +19,19 @@ enum Empty {
     /// Skipped, as in Drizzle.
     Skipped,
 
-    /// Refused: in a rule, they may have lost their condition.
+    /// Refused: in a rule or a write, they may have lost their condition.
     Refused,
 }
 
-/// The `where` of a rule. It has to say something in all of its parts, but for
-/// those that are `EmptyFilter`.
-pub fn read_rule(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Filter, JsValue> {
+/// The `where` of a rule or a write. It has to say something in all of its
+/// parts, but for those that are `EmptyFilter`.
+pub fn read_strictly(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Filter, JsValue> {
     let filter = match Filter::read(value)? {
         Some(filter) => Some(filter),
         None => conditions(schema, Empty::Refused, table, value)?,
     };
 
-    let filter = filter.ok_or_else(|| filter_error("it has no condition"))?;
+    let filter = filter.ok_or_else(|| filter_error("the filter has no condition"))?;
     if filter.has_gap {
         return Err(filter_error("`and` or `or` got `undefined`: use `Filter.always()` for no condition"));
     }

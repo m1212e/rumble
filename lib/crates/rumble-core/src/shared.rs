@@ -67,6 +67,9 @@ pub(crate) struct Shared {
 
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
+
+    /// Tells the developer of what is probably a mistake.
+    pub warn: crate::Warn,
 }
 
 impl Shared {

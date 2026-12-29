@@ -266,6 +266,18 @@ pub struct Limits {
     )]
     pub query_timeout: Option<Duration>,
 
+    /// How long a guarded write or a `transaction` waits for others: for one of
+    /// the transactions that may be open at once, which is one less than the
+    /// connections of the pool, and for each row another transaction has
+    /// locked. After that it fails with the code `TIMEOUT` and nothing of it is
+    /// written. Writes that run are not cut. Default 10 s.
+    #[cfg_attr(
+        feature = "typescript",
+        serde(rename = "writeWaitMs", with = "crate::millis::optional"),
+        tsify(optional, type = "number | null")
+    )]
+    pub write_wait: Option<Duration>,
+
     /// How many tables of filters and rules Postgres may join in one query. It
     /// tries the joins in many orders to find the fastest, which takes about
     /// 10 ms for ten tables, twice as long with every two or three more, and
@@ -310,6 +322,7 @@ impl Default for Limits {
             max_document_bytes: Some(16 * 1024),
             max_body_bytes: Some(1024 * 1024),
             query_timeout: Some(Duration::from_secs(30)),
+            write_wait: Some(Duration::from_secs(10)),
             max_filter_joins: Some(10),
             max_jit_subqueries: Some(32),
             connection_init_timeout: Some(Duration::from_secs(3)),

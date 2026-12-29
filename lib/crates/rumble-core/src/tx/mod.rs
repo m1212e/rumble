@@ -7,6 +7,7 @@
 //! subscriptions once the transaction commits.
 
 mod pinned;
+mod waits;
 mod write_scope;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,9 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use toasty_core::driver::operation::Transaction as TxOp;
 use toasty_core::driver::{ConnectContext, Connection, Driver};
-use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedMutexGuard, Semaphore};
 
 use self::pinned::over;
+pub use self::waits::Slot;
 use crate::pubsub::Change;
 use crate::{Error, Session};
 
@@ -105,9 +107,6 @@ pub struct Transaction {
     host_db: tokio::sync::OnceCell<toasty::Db>,
 }
 
-/// Counts as one open transaction until it is dropped.
-pub struct Slot(#[expect(dead_code, reason = "given back when dropped")] OwnedSemaphorePermit);
-
 /// The transaction's connection; taken out when it ends, so handles that
 /// outlive the transaction fail instead of running outside it.
 type SharedConnection = Arc<tokio::sync::Mutex<Option<Box<dyn Connection>>>>;
@@ -175,22 +174,16 @@ impl Session {
         let mut tx = self.transaction_on(conn, exposed).await?;
         tx.owned = true;
         tx.slot = Some(slot);
+        tx.limit_waits().await?;
         Ok(tx)
-    }
-
-    /// Room for one more transaction. Take it before opening a transaction of
-    /// your own to [`join`](Self::join), and drop it after the end: rules and
-    /// filters that ask the database need a connection meanwhile.
-    pub async fn slot(&self) -> Result<Slot, Error> {
-        let slot = self.shared.transactions.slots.clone().acquire_owned().await;
-        slot.map(Slot).map_err(|e| Error::new(e.to_string()))
     }
 
     /// Joins a transaction the host opened on a connection of `driver`
     /// (e.g. a Drizzle transaction's client). The host commits or rolls
     /// back: call [`Transaction::close`] before that, and
     /// [`Transaction::commit`] after it committed, so query subscriptions hear
-    /// of the writes.
+    /// of the writes. Its writes wait for the locks of others as long as the
+    /// host lets them, see [`Transaction::limit_waits`].
     pub async fn join(&self, driver: impl Driver) -> Result<Transaction, Error> {
         let conn = crate::sql_bridge::Bridge(driver).connect(&ConnectContext::default()).await?;
         self.transaction_on(conn, true).await

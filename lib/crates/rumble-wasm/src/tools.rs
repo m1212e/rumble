@@ -162,6 +162,7 @@ impl Session {
 
         runtime::spawn(async move {
             let tx = s.join(driver::JsDriver::new(client)).await.map_err(rumble_err)?;
+            tx.limit_waits().await.map_err(rumble_err)?;
             Ok(Transaction::new(tx, shared).into())
         })
     }
@@ -261,7 +262,7 @@ impl Session {
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
         let set = js::get(options, "set")?;
-        let options = self.read_options(table, options, "update")?;
+        let options = self.write_options(table, options, "update")?;
         let model = options.model;
         let set = if set.is_null_or_undefined() {
             vec![]
@@ -286,7 +287,7 @@ impl Session {
         options: &JsValue,
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let options = self.read_options(table, options, "delete")?;
+        let options = self.write_options(table, options, "delete")?;
         let rows = options.written(table, "delete")?;
         let session = self.session.clone();
 

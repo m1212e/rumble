@@ -116,6 +116,15 @@ fn cancel_overdue(timeout: Duration) -> String {
     )
 }
 
+/// SQL that sets one of Postgres' timeouts until the transaction ends. A shorter
+/// one of the host stays.
+pub(crate) fn at_most(setting: &str, timeout: Duration) -> String {
+    // 0 is no timeout
+    let timeout = timeout.as_millis().clamp(1, i32::MAX as u128);
+    let current = format!("extract(epoch FROM current_setting('{setting}')::interval) * 1000");
+    format!("set_config('{setting}', least(nullif({current}, 0), {timeout})::int::text, true)")
+}
+
 /// The error of a read that was cancelled is a timeout.
 pub(crate) fn as_timeout(e: Error) -> Error {
     // SQLSTATE 57014 has no field in the drivers' errors

@@ -33,12 +33,27 @@ impl Shared {
     /// Reads a `where`: a filter, one of Drizzle's filter objects, or a function
     /// of the fields returning either; nothing when it has no condition.
     pub(crate) fn read_filter(&self, table: &str, value: JsValue) -> Result<Option<Filter>, JsValue> {
-        let value = match value.dyn_into::<Function>() {
-            Ok(function) => function.call1(&JsValue::UNDEFINED, &self.fields_of(table))?,
-            Err(value) => value,
-        };
-
+        let value = self.called(table, value)?;
         where_object::read(self.tables.schema(&*self.tables.meta()?), table, &value)
+    }
+
+    /// Like [`Self::read_filter`], for a write: a part without a condition is
+    /// an error, as it would change more rows than meant.
+    pub(crate) fn read_written(&self, table: &str, value: JsValue) -> Result<Option<Filter>, JsValue> {
+        let value = self.called(table, value)?;
+        if value.is_null_or_undefined() {
+            return Ok(None);
+        }
+
+        where_object::read_strictly(self.tables.schema(&*self.tables.meta()?), table, &value).map(Some)
+    }
+
+    /// What a `where` that is a function returns for the fields of the table.
+    fn called(&self, table: &str, value: JsValue) -> Result<JsValue, JsValue> {
+        match value.dyn_into::<Function>() {
+            Ok(function) => function.call1(&JsValue::UNDEFINED, &self.fields_of(table)),
+            Err(value) => Ok(value),
+        }
     }
 
     /// The fields of a table to write filters with.
