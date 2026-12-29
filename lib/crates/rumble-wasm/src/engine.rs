@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::*;
 use crate::convert::js_to_json;
 use crate::errors::err;
 use crate::setup::Shared;
-use crate::{pubsub, runtime, tracing_js};
+use crate::{crash, pubsub, runtime, tracing_js};
 
 #[wasm_bindgen]
 pub struct Engine {
@@ -25,6 +25,7 @@ pub struct Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         tracing_js::unregister(self.engine.instance());
+        crash::unregister(self.engine.instance());
     }
 }
 

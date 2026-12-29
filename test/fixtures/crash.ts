@@ -1,4 +1,5 @@
-// Crashes the engine with a driver that answers with too many columns, and
+// Crashes the engine with a driver that answers with too many columns, which
+// ends the process. With the argument `stays`, where a process can't be ended:
 // prints what the requests before, during and after that got.
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -19,7 +20,15 @@ const db = drizzle({
 const query = async (_sql: string, _params: unknown[], returning: boolean) =>
   returning ? [["a", "b", "c"]] : 1;
 
+const exit = process.exit;
+if (process.argv[2] === "stays") {
+  process.exit = undefined as any;
+}
+
+process.on("uncaughtException", () => console.log("uncaught"));
+
 const r = await rumble({
+  onError: (message) => console.log(message.split("\n")[0]),
   db: Object.assign(Object.create(db), {
     query,
     begin: async () => ({ query, release: () => {} }),
@@ -49,4 +58,4 @@ const run = (query: string) =>
 const answers = await Promise.all([run("{ wait }"), run("{ crash }")]);
 answers.push(await run("{ __typename }"));
 console.log(JSON.stringify(answers));
-process.exit(0);
+exit(0);

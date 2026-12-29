@@ -29,7 +29,7 @@ use crate::engine::Engine;
 use crate::errors::{err, js_error, rumble_err, setup_error};
 use crate::js::{self, Js};
 use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOptions, known};
-use crate::{abilities, config, runtime, scope, tracing_js};
+use crate::{abilities, config, crash, runtime, scope, tracing_js};
 use results::Results;
 pub(crate) use scalars::Scalars;
 pub(crate) use tables::{Schema, Shared, Tables};
@@ -65,7 +65,7 @@ pub fn create_setup(
     db: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Options & JsOptions")] options: JsValue,
 ) -> Promise {
-    console_error_panic_hook::set_once();
+    crash::watch_panics();
 
     runtime::spawn(async move {
         let mut catalog = Catalog::from_json(&js::json_text(&catalog)).map_err(rumble_err)?;
@@ -256,6 +256,10 @@ impl Setup {
         let engine = runtime::enter(|| builder.finish()).map_err(err)?;
         if let Some(sink) = &self.options.sink {
             tracing_js::register(engine.instance(), sink.clone());
+        }
+
+        if let Some(on_error) = &self.options.on_error {
+            crash::register(engine.instance(), on_error.clone());
         }
 
         Ok(Engine { engine, pubsub: self.options.pubsub.clone(), shared: self.shared.clone() })

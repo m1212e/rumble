@@ -38,7 +38,8 @@ pub use webhook::WebhookOptions;
 #[serde(rename_all = "camelCase")]
 pub struct JsOptions {
     /// Receives unexpected errors (anything but a `RumbleError`), e.g. to send
-    /// them to your error tracker.
+    /// them to your error tracker. Also hears of a crash of the engine, after
+    /// which the process ends: what it does asynchronously is lost then.
     ///
     /// @default logs with `console.error`
     #[tsify(optional, type = "(message: string, info: ErrorInfo) => void")]
@@ -212,6 +213,9 @@ pub struct Kept {
     /// To close it with the engine.
     pub pubsub: Option<Arc<pubsub::JsPubSub>>,
 
+    /// Hears of a crash.
+    pub on_error: Option<Js<Function>>,
+
     /// Where the spans of the engine go once it is built.
     pub sink: Option<Arc<Sink>>,
 }
@@ -233,7 +237,7 @@ impl JsOptions {
         b.ai_detect = self.is_ai.map(|f| is_ai(f, report));
         b.ui_assets = UI_ASSETS.with_borrow(Clone::clone).filter(|_| api_docs).map(read_ui_asset);
 
-        let sink = Sink::new(self.otel_api, self.otel, self.logger, self.on_error).map(Arc::new);
+        let sink = Sink::new(self.otel_api, self.otel, self.logger, self.on_error.clone()).map(Arc::new);
         if let Some(sink) = &sink {
             b.telemetry = sink.config();
         }
@@ -242,7 +246,7 @@ impl JsOptions {
 
         let pubsub = self.pubsub.map(|p| Arc::new(pubsub::JsPubSub::new(p)));
         b.pubsub = pubsub.clone().map(|p| p as Arc<dyn rumble_core::pubsub::PubSubBackend>);
-        Kept { pubsub, sink }
+        Kept { pubsub, on_error: self.on_error, sink }
     }
 }
 

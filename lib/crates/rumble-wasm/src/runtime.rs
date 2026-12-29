@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use js_sys::{Function, Promise};
 use send_wrapper::SendWrapper;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
-use crate::errors::{err, error_text};
+use crate::crash::{crash, crashed, has_crashed};
+use crate::errors::err;
 use crate::host;
 use crate::scope::Scope;
 
@@ -30,9 +31,6 @@ thread_local! {
 
     static PUMPING: Cell<bool> = const { Cell::new(false) };
 
-    /// What went wrong when the runtime broke, see [`pump`].
-    static CRASH: watch::Sender<Option<String>> = watch::Sender::new(None);
-
     static RUN_READY: Closure<dyn Fn()> = Closure::new(run_ready);
 
     static ON_SETTLE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| pump());
@@ -43,8 +41,7 @@ thread_local! {
 /// Wasm doesn't unwind, so a panic of a task leaves the runtime in the middle of
 /// it, as does an exception of a JS function that shouldn't throw. The runtime
 /// is of no use after that. The tasks therefore run in a function that JS
-/// calls: JS catches both, and all operations fail with what happened. They
-/// would never settle otherwise.
+/// calls: JS catches both, see [`crash`](crate::crash).
 pub fn pump() {
     if has_crashed() || PUMPING.replace(true) {
         return;
@@ -54,7 +51,7 @@ pub fn pump() {
     PUMPING.set(false);
 
     if let Err(e) = run {
-        CRASH.with(|crash| crash.send_replace(Some(error_text(&e))));
+        crash(&e);
     }
 }
 
@@ -75,17 +72,6 @@ fn run_ready() {
             }
         })
     });
-}
-
-fn has_crashed() -> bool {
-    CRASH.with(|crash| crash.borrow().is_some())
-}
-
-/// Resolves once the runtime has crashed, to the error of every operation.
-async fn crashed() -> JsValue {
-    let mut crash = CRASH.with(watch::Sender::subscribe);
-    let reason = crash.wait_for(Option::is_some).await.ok().and_then(|reason| reason.clone());
-    err(format!("rumble: the engine crashed, restart the process: {}", reason.unwrap_or_default()))
 }
 
 /// Calls `f` where tokio can spawn, then runs what it spawned.

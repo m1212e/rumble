@@ -332,19 +332,41 @@ describe("a driver of the host", () => {
   });
 });
 
-test("a crash of the engine fails all requests instead of leaving them open", async () => {
+describe("a crash of the engine", () => {
   // the engine is of no use afterwards: in a process of its own
-  const process = Bun.spawn(["bun", `${import.meta.dir}/fixtures/crash.ts`], {
-    stdout: "pipe",
-    stderr: "ignore",
+  const crash = async (...args: string[]) => {
+    const fixture = `${import.meta.dir}/fixtures/crash.ts`;
+    const process = Bun.spawn(["bun", fixture, ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const [out, log] = await Promise.all([
+      new Response(process.stdout).text(),
+      new Response(process.stderr).text(),
+    ]);
+    return { lines: out.trim().split("\n"), log, code: await process.exited };
+  };
+
+  const report = expect.stringContaining("the engine crashed: panicked at");
+
+  test("ends the process, once it is reported", async () => {
+    const { lines, log, code } = await crash();
+    expect(code).toBe(1);
+    expect(lines).toEqual([report]);
+    expect(log).toContain("the engine crashed");
   });
 
-  const answers = JSON.parse(await new Response(process.stdout).text());
-  expect(answers).toEqual(
-    Array(3).fill(
-      expect.stringContaining("the engine crashed, restart the process"),
-    ),
-  );
+  test("fails all requests where the process can't be ended", async () => {
+    const { lines, code } = await crash("stays");
+    expect(code).toBe(0);
+    expect(lines).toEqual([report, expect.any(String)]);
+    expect(JSON.parse(lines[1]!)).toEqual(
+      Array(3).fill(
+        expect.stringContaining("the engine crashed, restart the process"),
+      ),
+    );
+  });
 });
 
 test("anything else is refused", async () => {

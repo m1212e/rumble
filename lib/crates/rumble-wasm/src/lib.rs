@@ -30,6 +30,7 @@ pub mod catalog;
 mod columns;
 mod config;
 mod convert;
+mod crash;
 mod driver;
 mod engine;
 mod errors;

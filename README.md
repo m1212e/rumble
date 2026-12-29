@@ -497,6 +497,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   the types of the catalog, addresses and MCP calls. TypeScript only holds
   the options that depend on your own types (`db`, `context`, `isAI`,
   `actions`, `onMcpCall`).
+- **A crash of the engine** (TypeScript): a panic in the wasm engine is a bug of
+  rumble, and nothing can be answered after it. It is logged, `onError` hears of
+  it, and the process ends with code 1. What `onError` does asynchronously is lost.
+  Run the server under something that starts it again, like a restart policy
+  of Docker, systemd or Kubernetes. On Cloudflare Workers, where a process can't be
+  ended, every further request fails.
 - **Production defaults:** three things are open with
   `NODE_ENV === "development"` and closed otherwise, each with an option of its
   own. `apiDocs` shows how the API is built: GraphiQL, OpenAPI and its explorer,
