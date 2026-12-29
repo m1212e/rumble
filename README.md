@@ -166,8 +166,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   iterator from `r.subscribe` that nobody reads any more is collected and
   stopped, and `maxSubscriptionLifetimeSeconds` ends every subscription
   after that long with the error code `SUBSCRIPTION_EXPIRED`, so clients
-  resubscribe. `r.activeSubscriptions()` counts what runs. `r.close()` stops
-  listening to the pubsub: call it before you close its connections.
+  resubscribe. `r.activeSubscriptions()` counts what runs. `r.close()` ends the
+  webhooks and stops listening to the pubsub: call it before you close its connections.
 - **Scaling query subscriptions:** equal ones (same query and variables,
   callers whose abilities resolve the same, no custom code reading the
   context) share one run per change (`multiplexSubscriptions`, default on;
@@ -323,21 +323,45 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `relationDepth` levels in full (default 0). What the caller can't read of a
   row is `null`, or left out if the column is `NOT NULL`; in GraphQL, where
   clients choose the fields, the latter is an error. The same goes for MCP
-  and webhooks. `webhooks` delivers
-  subscriptions to URLs like SOFA did (`POST /api/webhook`,
-  `POST`/`DELETE /api/webhook/{id}`, `maxSubscriptionWebhookLifetimeSeconds`,
-  `terminationMessage`; stopping twice is fine, and the routes exist only
-  with subscriptions). At most `maxActive` (default 1000) run at once on an
-  instance, more are refused with 429. A target has 30 seconds to answer, and
-  redirects count as failures. **The target's URL comes from the caller**, who
-  can make your server `POST` to any address it reaches: if clients you don't
-  trust may subscribe, pass a `send` that refuses `localhost` and private
-  networks. OpenAPI 3.2 comes from `r.openapi()`
+  and webhooks. OpenAPI 3.2 comes from `r.openapi()`
   and, with `apiDocs`, from `/api/openapi.json`. It is grouped by
   entity (one tag per object type, described by its docs; counts and other
   scalar fields join the query their name starts with). With `apiDocs`
   (development by default, like GraphiQL) `GET /api` in a browser serves a
   [Scalar](https://scalar.com) explorer.
+- **Webhooks** (`rest: { webhooks: true }` or options): subscriptions delivered
+  to a URL. `POST /api/webhook` with `{ subscription, variables, url }` answers
+  `{ id, secret }`; whoever has the id stops it with
+  `DELETE /api/webhook/{id}`, twice is fine. To change one, start another.
+  - _Messages_ have the shape of
+    [Apollo's callback protocol](https://www.apollographql.com/docs/graphos/routing/operations/subscriptions/callback-protocol):
+    `{ kind: "subscription", action: "next", id, payload }` with each result,
+    then `{ kind, action: "complete", id, errors? }`. `errors` say what went
+    wrong, if anything, with a code: `SUBSCRIPTION_FAILED`,
+    `MAX_LIFETIME_REACHED`, `DELIVERY_FAILED`, `TOO_MANY_EVENTS` or
+    `SERVER_SHUTDOWN`. A `verifier` given at the start comes back with each.
+  - _Signed_ as [Standard Webhooks](https://www.standardwebhooks.com) says, with
+    the `secret` of the answer or one you give at the start. Targets verify
+    them with that project's libraries and should refuse what doesn't pass.
+  - _Tries:_ a target has 30 seconds to answer with a 2xx. Otherwise the message
+    comes again after 1, 5, 15, 30 and 60 seconds (`retryWaitsSeconds`), then the
+    subscription ends. One message can arrive twice, with the same
+    `webhook-id`. Meanwhile only the newest result of a query waits, or up to
+    100 events of your own subscription fields. `404` and `410` end the
+    subscription at once.
+  - _Targets:_ the URL comes from the caller, so only `https` URLs that lead to
+    public addresses are taken, checked at the start and before each message.
+    `allowAnyTarget` lifts that (on in development), and `verifyTargets` asks a
+    target first whether it knows the secret. A name can lead elsewhere between
+    the check and the message (DNS rebinding): where that matters, send
+    through a proxy that refuses private addresses with `send(url, body, headers)`.
+    Runtimes without `node:dns` can't look names up and refuse them.
+  - _Instances:_ a subscription lives in the memory of the instance that
+    started it and ends with it. Call `await r.close()` when the server shuts down
+    (Rust, too), so that targets hear of it and callers can start again.
+    Stopping one that runs on another instance needs a shared `pubsub`.
+    Each instance runs at most `maxActive` (default 1000), more get a 429;
+    `maxSubscriptionWebhookLifetimeSeconds` ends each after a while.
 - **Docs UIs without CDNs:** GraphiQL and the API reference come with
   rumble (their npm packages, pinned in `package.json`) and load their files
   from `<page>/_assets/`, with Scalar's telemetry, proxy and web fonts off.
@@ -543,7 +567,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `limit` in a rule, at most `defaultLimit`        | it takes the place of `defaultLimit`, also when it is larger                             |
 | messages of thrown `RumbleError`s are masked     | clients read them; those of any other error stay masked                                  |
 | an option rumble doesn't know                    | an error, as it may have restricted something                                            |
-| SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
+| SOFA webhooks                                    | `rest: { webhooks: true }`: `POST /webhook/{id}` and `terminationMessage` are gone       |
 | REST: `GET` queries, `POST` mutations            | `QUERY` (or `GET`) queries; mutations use the verb in their name                         |
 | `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |
 | `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                                 |
@@ -555,6 +579,8 @@ queries written by hand:
 | Before                                   | Now                                                                                  |
 | ---------------------------------------- | ------------------------------------------------------------------------------------ |
 | `where: { status: DRAFT }` on an enum    | `where: { status: { eq: DRAFT } }`                                                   |
+| webhook bodies are the GraphQL result    | it is in `payload` of `{ kind, action: "next", id, payload }`; `complete` ends them  |
+| webhooks to any URL, unsigned            | `https` and public addresses only; verify them with the `secret` from the start      |
 | `Float` for a `numeric`                  | `Decimal`: text with every digit, `"19.90"`; `mode: "number"` keeps the `Float`      |
 | `ID` for texts whose name ends with "id" | `ID` for primary keys, `String` for other texts                                      |
 | one client per module, also on servers   | `createClient` for each request on servers, `client.reset()` after a login or logout |
@@ -881,7 +907,7 @@ Where things live (every Rust module starts with a comment saying what it does):
 | Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
 | Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `heavy.rs`, `tx/`                 | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
-| Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook.rs`, `ui.rs`                      | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
+| Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook/`, `ui.rs`                        | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
 | Query subscriptions   | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 
 Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules

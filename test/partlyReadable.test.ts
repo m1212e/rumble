@@ -54,8 +54,9 @@ async function makeInstance() {
     mcp: { mutations: true },
     rest: {
       webhooks: {
-        send: async (_url: string, body: unknown) => {
-          deliveries.push(body as Delivery);
+        allowAnyTarget: true,
+        send: async (_url, body) => {
+          deliveries.push(JSON.parse(body).payload);
         },
       },
     },

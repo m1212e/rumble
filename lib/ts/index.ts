@@ -428,7 +428,9 @@ export async function rumble<
       createClient(build, config),
 
     /**
-     * Stops listening to `pubsub`. Call it before closing its connections.
+     * Ends the webhook subscriptions, waiting a few seconds at most until their
+     * targets know, and stops listening to `pubsub`. Call it when the server
+     * shuts down, before closing the connections of `pubsub`.
      */
     close: async () => {
       await engine?.close();

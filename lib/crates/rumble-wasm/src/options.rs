@@ -4,6 +4,7 @@
 
 mod data;
 pub(crate) mod known;
+mod webhook;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,8 +13,8 @@ use std::sync::Arc;
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
-    AiDetect, Builder, Cors, Error, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads,
-    Termination, Warn, WebhookConfig, ui, webhook,
+    AiDetect, Builder, Cors, Error, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads, Warn,
+    ui,
 };
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
@@ -22,13 +23,13 @@ use wasm_bindgen::prelude::*;
 use crate::call::{boxed, call_js, ctx_js, notify};
 use crate::columns::DrizzleColumn;
 use crate::convert::{js_to_json, to_js};
-use crate::errors::{err, error_text, js_error, setup_error, thrown};
+use crate::errors::{err, js_error, setup_error, thrown};
 use crate::js::{self, Js};
+use crate::pubsub;
 use crate::tracing_js::{self, LoggerOptions, OtelApi, OtelOptions, Sink};
-use crate::{host, pubsub};
 
-use data::duration;
 pub use data::*;
+pub use webhook::WebhookOptions;
 
 /// What the engine reads from the options of `rumble()` besides the data: the
 /// callbacks, and what the TS package adds. The latter is required (if need be
@@ -124,42 +125,6 @@ pub struct ErrorInfo {
 #[derive(Default, Deserialize)]
 pub struct RestCallbacks {
     webhooks: Option<Toggle<WebhookOptions>>,
-}
-
-/// Configures webhook subscriptions (`rest: { webhooks: { ... } }`).
-#[derive(Default, Deserialize, Tsify)]
-#[serde(rename_all = "camelCase")]
-pub struct WebhookOptions {
-    /// Ends each webhook subscription after this many seconds.
-    #[tsify(optional, type = "number")]
-    pub max_subscription_webhook_lifetime_seconds: Option<f64>,
-
-    /// How many webhook subscriptions may run at once, for all callers
-    /// together. More are refused with status 429.
-    ///
-    /// @default 1000
-    #[tsify(optional, type = "number")]
-    pub max_active: Option<f64>,
-
-    /// Sends a last message to the webhook when its subscription ends.
-    ///
-    /// @example
-    /// ```ts
-    /// terminationMessage: (reason) => ({ reason, at: Date.now() }),
-    /// ```
-    #[tsify(optional, type = "boolean | string | ((reason: string) => unknown)")]
-    pub termination_message: Option<Js<JsValue>>,
-
-    /// Delivers a message to the webhook URL. Throw to end the subscription.
-    ///
-    /// The URL comes from the caller: whoever may subscribe can make the server
-    /// `POST` to any http(s) address. Refuse the ones that only this server
-    /// should reach (`localhost`, private networks) here.
-    ///
-    /// @default a JSON `POST` with `fetch`, which follows no redirects and ends
-    /// after 30 seconds
-    #[tsify(optional, type = "(url: string, body: unknown) => Promise<void>")]
-    pub send: Option<Js<Function>>,
 }
 
 /// How `implementObject` exposes a table.
@@ -342,53 +307,6 @@ fn check_options(options: &JsValue) -> Result<(), JsValue> {
     known::check::<ChangeFeed>(&of("changeFeed")?, "`changeFeed`", &[])?;
     known::check::<OtelOptions>(&of("otel")?, "`otel`", &[])?;
     known::check::<LoggerOptions>(&of("logger")?, "`logger`", &[])
-}
-
-impl WebhookOptions {
-    fn config(self) -> WebhookConfig {
-        WebhookConfig {
-            deliver: match self.send {
-                Some(send) => custom_send(send),
-                None => Arc::new(|url, body| boxed(host::post_json(url, body))),
-            },
-            max_active: Some(self.max_active.map_or(webhook::DEFAULT_MAX_ACTIVE, |count| count as usize)),
-            max_lifetime: self.max_subscription_webhook_lifetime_seconds.and_then(duration),
-            termination: self.termination_message.and_then(termination_message),
-        }
-    }
-}
-
-fn termination_message(value: Js<JsValue>) -> Option<Termination> {
-    if let Some(f) = value.dyn_ref::<Function>() {
-        let f = Js::new(f.clone());
-
-        return Some(Termination::Custom(Arc::new(move |reason: &str| {
-            let message = f.call1(&JsValue::NULL, &reason.into()).and_then(|message| js_to_json(&message));
-
-            // the webhook still has to hear that its subscription ended
-            message.unwrap_or_else(|e| {
-                log(&Error::internal(format!("`terminationMessage` failed: {}", error_text(&e))), None);
-                serde_json::json!({ "reason": reason })
-            })
-        })));
-    }
-
-    if let Some(text) = value.as_string() {
-        return Some(Termination::Text(text));
-    }
-
-    value.is_truthy().then_some(Termination::Reason)
-}
-
-fn custom_send(f: Js<Function>) -> webhook::Deliver {
-    Arc::new(move |url, body| {
-        let f = f.clone();
-
-        boxed(async move {
-            let body = to_js(&body).map_err(js_error)?;
-            call_js(&f, &Array::of2(&url.into(), &body)).await.map(drop).map_err(js_error)
-        })
-    })
 }
 
 /// Reports errors to `on_error`, or logs them.

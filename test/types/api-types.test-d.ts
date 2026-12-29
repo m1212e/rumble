@@ -728,7 +728,16 @@ const logger = { info: () => {}, warn: () => {}, error: () => {} };
     expectTypeOf(ctx).toEqualTypeOf<{ userId: string }>();
   },
   isAI: (ctx) => ctx.userId === "agent",
-  rest: { webhooks: { maxSubscriptionWebhookLifetimeSeconds: 60 } },
+  rest: {
+    webhooks: {
+      maxSubscriptionWebhookLifetimeSeconds: 60,
+      retryWaitsSeconds: [1, 10],
+      send: (url, body, headers) => {
+        expectTypeOf(body).toEqualTypeOf<string>();
+        return fetch(url, { method: "POST", body, headers });
+      },
+    },
+  },
 }) satisfies Options;
 
 // @ts-expect-error a logger needs info and error

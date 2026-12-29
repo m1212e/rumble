@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use js_sys::{Array, Function, Reflect};
 use wasm_bindgen::prelude::*;
 
-use crate::js;
+use crate::{host, js};
 
 #[wasm_bindgen]
 extern "C" {
@@ -53,8 +53,7 @@ fn storage_class() -> Option<JsValue> {
     let class = js::get(&global, "AsyncLocalStorage").ok().filter(JsValue::is_function);
 
     class.or_else(|| {
-        let process = js::get(&global, "process").ok()?;
-        let hooks = js::method(&process, "getBuiltinModule")?.call1(&process, &"node:async_hooks".into()).ok()?;
+        let hooks = host::node_module("node:async_hooks")?;
         js::get(&hooks, "AsyncLocalStorage").ok().filter(JsValue::is_function)
     })
 }

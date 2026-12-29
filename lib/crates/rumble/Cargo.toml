@@ -21,7 +21,7 @@ toasty.workspace = true
 toasty-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net", "time"] }
 futures-util.workspace = true
 tracing.workspace = true
 bon = "3.10"

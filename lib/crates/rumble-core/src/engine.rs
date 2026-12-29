@@ -17,7 +17,7 @@ use crate::subscriptions::Subscriptions;
 use crate::telemetry::Parent;
 use crate::{
     Ctx, Error, ErrorCode, HttpConfig, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex, rest,
-    telemetry, ui, webhook,
+    telemetry, ui,
 };
 
 /// A built engine, ready to serve requests. Cloning is cheap.
@@ -37,9 +37,6 @@ pub struct Engine {
     /// The routes, keys and scalars of the schema, worked out once at startup
     /// for REST, MCP and webhooks.
     pub(crate) api: Arc<rest::Api>,
-
-    /// The webhook subscriptions running now, by their id.
-    pub(crate) webhooks: webhook::Hooks,
 
     /// The settings of CORS, GraphiQL, REST, MCP and compression.
     pub(crate) http: Arc<HttpConfig>,

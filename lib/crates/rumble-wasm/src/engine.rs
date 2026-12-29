@@ -88,9 +88,16 @@ impl Engine {
         self.engine.shared_subscription_groups()
     }
 
-    /// Stops listening to the pubsub.
+    /// Ends the webhook subscriptions and stops listening to the pubsub.
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn close(&self) -> Promise {
-        self.pubsub.as_ref().map_or_else(|| Promise::resolve(&JsValue::UNDEFINED), |p| p.close())
+        let (engine, pubsub) = (self.engine.clone(), self.pubsub.clone());
+        runtime::spawn(async move {
+            engine.close().await;
+            match pubsub {
+                Some(pubsub) => runtime::await_js(pubsub.close()).await,
+                None => Ok(JsValue::UNDEFINED),
+            }
+        })
     }
 }

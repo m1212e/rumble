@@ -235,7 +235,6 @@ impl Builder {
             schema,
             shared,
             errors,
-            webhooks: Default::default(),
             http: Arc::new(self.http),
             mcp_call_hook: self.on_mcp_call,
             subscriptions: Arc::new(Subscriptions {

@@ -72,10 +72,14 @@ pub(crate) fn forward(
     })
 }
 
-/// Announcements of any row of the models `message` is about.
+/// What to announce in place of a `message` that was lost: any row of its models
+/// changed. Stopped webhooks stay as they are.
 fn models_of(message: &str) -> impl Iterator<Item = String> + '_ {
     let changes = message.split_once(':').map_or("", |(_, changes)| changes);
-    unpack(changes).map(|change| Change::any(change.model).encode())
+    unpack(changes).map(|change| match change.stopped_webhooks() {
+        Some(_) => change.encode(),
+        None => Change::any(change.model).encode(),
+    })
 }
 
 async fn publish(backend: &dyn PubSubBackend, instance: &str, message: &str) -> Result<(), Error> {

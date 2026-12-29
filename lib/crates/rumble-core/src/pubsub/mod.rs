@@ -23,6 +23,7 @@ pub(crate) use change::merge;
 pub use change::{Change, ChangeKind, key_text, pack, unpack};
 
 use crate::Error;
+use crate::webhook::Hooks;
 
 pub type Forward = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -35,12 +36,15 @@ pub(crate) struct PubSub {
 
     /// How many changes were announced.
     known: AtomicU64,
+
+    /// The webhook subscriptions of this instance, which others may stop.
+    pub webhooks: Hooks,
 }
 
 impl PubSub {
     pub fn new(forward: Option<Forward>) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { local, forward, known: AtomicU64::new(0) }
+        Self { local, forward, known: AtomicU64::new(0), webhooks: Hooks::default() }
     }
 
     /// A change made by this instance: delivered here and forwarded.
@@ -54,6 +58,14 @@ impl PubSub {
 
     /// A change, wherever it was made: delivered to this instance only.
     pub fn notify(&self, change: Change) {
+        if let Some(stopped) = change.stopped_webhooks() {
+            for id in stopped {
+                self.webhooks.stop(id);
+            }
+
+            return;
+        }
+
         // first: who hears of the change and reads knows of it
         self.known.fetch_add(1, Ordering::SeqCst);
         let _ = self.local.send(Arc::new(change));

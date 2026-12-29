@@ -50,7 +50,7 @@ const mutatedBy: string[] = [];
 const r = await rumble({
   db,
   apiDocs: false,
-  rest: { webhooks: { send: async () => {} } },
+  rest: { webhooks: { allowAnyTarget: true, send: async () => {} } },
   mcp: true,
   search: true,
   cors: { origins: ["https://app.example"], credentials: true },

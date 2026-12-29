@@ -1,7 +1,6 @@
 //! What happens as time passes, on a clock the test moves by hand: the query
 //! timeout, the debounce and lifetime of subscriptions, the wait for
-//! `connection_init`, the retries of a lost broker and the lifetime of
-//! webhooks. Against Postgres: DATABASE_URL or the local dev database.
+//! `connection_init` and the retries of a lost broker. Against Postgres: DATABASE_URL or the local dev database.
 
 #[path = "common/host.rs"]
 mod host;
@@ -14,10 +13,7 @@ use futures_util::{StreamExt, stream};
 use host::{Clock, Database, Fault, MISSING, Scripted, When, blog, execute, next, subscribe};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::pubsub::{ChangeKind, Deliver, Listening, PubSubBackend};
-use rumble_core::{
-    Body, Builder, Ctx, CustomField, Engine, Error, HttpRequest, HttpResponse, Output, ResolveParams, RestConfig,
-    SubscriptionDef, Termination, WebhookConfig, WsOutput,
-};
+use rumble_core::{Builder, Ctx, CustomField, Engine, Error, Output, ResolveParams, SubscriptionDef, WsOutput};
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
 use tokio::sync::{Semaphore, mpsc};
@@ -429,79 +425,6 @@ async fn a_lost_broker_is_tried_again_after_growing_waits() {
     clock.sleeping(millis(250)).await;
     clock.advance(millis(250));
     broker.attempted(attempts + 2).await;
-}
-
-// ---------------------------------------------------------------------------
-// webhooks
-
-type Deliveries = mpsc::UnboundedReceiver<Json>;
-
-fn webhooks(lifetime: Duration) -> (WebhookConfig, Deliveries) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let config = WebhookConfig::new(move |_, body| {
-        let sent = tx.send(body);
-        async move { sent.map_err(|_| Error::new("nobody listens")) }
-    });
-
-    (config.max_lifetime(lifetime).termination(Termination::Reason), rx)
-}
-
-async fn post(r: &Engine, url: &str, body: Json) -> (u16, Json) {
-    let request = HttpRequest {
-        method: "POST".into(),
-        url: url.into(),
-        headers: vec![("content-type".into(), "application/json".into())],
-        body: body.to_string().into_bytes(),
-    };
-
-    let HttpResponse { status, body, .. } =
-        r.handle(request, |_: &HttpRequest| std::future::ready(Ok(Arc::new(()) as Ctx))).await;
-    match body {
-        Body::Bytes(bytes) => (status, serde_json::from_slice(&bytes).unwrap()),
-        Body::Stream(_) => panic!("expected an answer in one piece"),
-    }
-}
-
-/// The titles of the next delivery, or why the webhook ended.
-async fn delivered(deliveries: &mut Deliveries) -> Json {
-    let body = next(deliveries).await.unwrap();
-    match body.pointer("/extensions/webhook/termination/reason") {
-        Some(reason) => reason.clone(),
-        None => body["data"]["posts"].as_array().unwrap().iter().map(|post| post["title"].clone()).collect(),
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restarted_webhook_gets_a_lifetime_of_its_own() {
-    let (db, clock, mut b) = open("webhook_restart").await;
-    b.multiplex_subscriptions = false;
-    let (hooks, mut deliveries) = webhooks(seconds(60));
-    b.http.rest = Some(RestConfig::default().webhooks(hooks));
-    let r = b.finish().unwrap();
-
-    let variables = json!({ "orderBy": { "id": "asc" } });
-    let start = json!({ "subscription": "posts", "variables": variables, "url": "http://h/1" });
-    let (status, started) = post(&r, "/api/webhook", start).await;
-    assert_eq!(status, 200, "{started}");
-    assert_eq!(delivered(&mut deliveries).await, json!(["A1", "A2", "B1"]));
-
-    clock.advance(seconds(40));
-    let hook = format!("/api/webhook/{}", started["id"].as_str().unwrap());
-    let (status, _) = post(&r, &hook, json!({ "variables": variables })).await;
-    assert_eq!(status, 200);
-    let mut said = vec![delivered(&mut deliveries).await];
-
-    // the end of the first lifetime leaves it alone
-    clock.advance(seconds(20));
-    retitle(&db, "p1", "still here");
-    r.changed_rows("posts", ChangeKind::Update, ["p1"]);
-    clock.sleeping(millis(100)).await;
-    clock.advance(millis(100));
-    said.push(delivered(&mut deliveries).await);
-    assert_eq!(said, [json!(["A1", "A2", "B1"]), json!(["still here", "A2", "B1"])]);
-
-    clock.advance(seconds(40));
-    assert_eq!(delivered(&mut deliveries).await, "Max subscription lifetime reached");
 }
 
 // ---------------------------------------------------------------------------

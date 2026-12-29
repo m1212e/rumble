@@ -100,7 +100,7 @@ pub use toasty_core::stmt::{Expr, Value};
 pub use rumble_core::{
     BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, ListLimit, McpCall, McpCallHook, McpConfig,
     McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SUBSCRIPTION_EXPIRED, Search, Session, SharedReads,
-    TelemetryConfig, Termination, WebhookConfig,
+    TelemetryConfig, WebhookConfig,
 };
 
 pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};

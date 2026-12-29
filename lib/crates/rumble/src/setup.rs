@@ -142,7 +142,7 @@ pub async fn rumble<D: Driver>(
     b.schema.api_docs = api_docs;
     b.http.cors = cors;
     b.http.compression = compression;
-    b.http.rest = rest.0;
+    b.http.rest = rest.0.map(with_lookup);
     b.http.mcp = mcp.0;
     b.on_mcp_call = on_mcp_call;
     b.pubsub = pubsub;
@@ -159,6 +159,19 @@ pub async fn rumble<D: Driver>(
     b.read_database_error = read_database_error;
 
     Ok(Rumble::new(b, context))
+}
+
+/// Has webhooks look up where their targets are, unless they bring a way to.
+fn with_lookup(mut rest: RestConfig) -> RestConfig {
+    if let Some(webhooks) = rest.webhooks.take_if(|webhooks| webhooks.resolve.is_none()) {
+        rest.webhooks = Some(webhooks.resolve(|host| async move {
+            // any port will do, it needs one
+            let found = tokio::net::lookup_host((host, 443)).await;
+            found.map(|all| all.map(|at| at.ip()).collect()).map_err(|_| Error::new("the host of `url` was not found"))
+        }));
+    }
+
+    rest
 }
 
 /// See [`Builder::read_database_error`].

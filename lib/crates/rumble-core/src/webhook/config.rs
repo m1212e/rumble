@@ -1,41 +1,49 @@
 //! How webhooks are delivered, and how long they run.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{Value as Json, json};
+use http::{HeaderMap, Response};
 
+use super::Resolve;
 use crate::{BoxFuture, Error};
 
 /// See [`WebhookConfig::max_active`].
 pub const DEFAULT_MAX_ACTIVE: usize = 1000;
 
-/// POSTs a JSON body to a URL.
-pub type Deliver = Arc<dyn Fn(String, Json) -> BoxFuture<Result<(), Error>> + Send + Sync>;
+/// See [`WebhookConfig::retry_waits`].
+const DEFAULT_RETRY_WAITS: [u64; 5] = [1, 5, 15, 30, 60];
 
-/// What the last message says when a subscription stops.
-#[derive(Clone)]
-pub enum Termination {
-    /// `{ reason }` with the reason it stopped.
-    Reason,
-
-    /// `{ reason }` with this text.
-    Text(String),
-
-    /// Built from the reason.
-    Custom(Arc<dyn Fn(&str) -> Json + Send + Sync>),
-}
+/// POSTs a body with these headers to a URL.
+pub type Deliver = Arc<dyn Fn(String, String, HeaderMap) -> BoxFuture<Result<Response<()>, Error>> + Send + Sync>;
 
 /// Webhook delivery for subscriptions (see the module docs).
 #[derive(Clone)]
 pub struct WebhookConfig {
-    /// Delivers an event. Fails on an answer other than 2xx.
-    ///
-    /// The URL comes from the caller: whoever may subscribe can make the
-    /// server POST to any http(s) address. Refuse the ones that only this
-    /// server should reach (`localhost`, private networks) here.
+    /// POSTs a message: the URL, the body as it was signed, and the headers. The
+    /// answer needs the status and the headers of the target's. Follow no
+    /// redirects.
     pub deliver: Deliver,
+
+    /// Looks up the addresses of a target. Without it, and without `any_target`,
+    /// only targets given by their address work.
+    pub resolve: Option<Resolve>,
+
+    /// Also takes targets over plain http, and on private addresses that
+    /// only this server can reach. The URL comes from the caller.
+    pub any_target: bool,
+
+    /// Asks a target first whether it wants the messages, by the endpoint
+    /// verification of Standard Webhooks. The caller has to bring a secret then
+    /// that the target knows.
+    pub verify_targets: bool,
+
+    /// How long to wait before each further try of a message that failed
+    /// (default 1, 5, 15, 30 and 60 seconds). The subscription ends when the last one
+    /// fails.
+    pub retry_waits: Vec<Duration>,
 
     /// Stops a subscription after this long.
     pub max_lifetime: Option<Duration>,
@@ -43,42 +51,66 @@ pub struct WebhookConfig {
     /// How many subscriptions may run at once, on this instance and for all
     /// callers together (default 1000). More are refused with 429.
     pub max_active: Option<usize>,
-
-    /// What a last message says when a subscription stops; none is sent without.
-    pub termination: Option<Termination>,
 }
 
 impl fmt::Debug for WebhookConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebhookConfig")
+            .field("any_target", &self.any_target)
+            .field("verify_targets", &self.verify_targets)
+            .field("retry_waits", &self.retry_waits)
             .field("max_lifetime", &self.max_lifetime)
             .field("max_active", &self.max_active)
-            .field(
-                "termination",
-                &self.termination.as_ref().map(|t| match t {
-                    Termination::Reason => "reason".to_string(),
-                    Termination::Text(t) => t.clone(),
-                    Termination::Custom(_) => "custom".to_string(),
-                }),
-            )
             .finish_non_exhaustive()
     }
 }
 
 impl WebhookConfig {
-    /// Webhooks that deliver with `deliver`, which POSTs a JSON body to a URL
-    /// and fails on an answer other than 2xx.
+    /// Webhooks that deliver with `deliver`, which POSTs a body with headers to
+    /// a URL and returns the target's answer.
     pub fn new<F, Fut>(deliver: F) -> Self
     where
-        F: Fn(String, Json) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+        F: Fn(String, String, HeaderMap) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response<()>, Error>> + Send + 'static,
     {
         Self {
-            deliver: Arc::new(move |url, body| Box::pin(deliver(url, body))),
+            deliver: Arc::new(move |url, body, headers| Box::pin(deliver(url, body, headers))),
+            resolve: None,
+            any_target: false,
+            verify_targets: false,
+            retry_waits: DEFAULT_RETRY_WAITS.map(Duration::from_secs).into(),
             max_lifetime: None,
             max_active: Some(DEFAULT_MAX_ACTIVE),
-            termination: None,
         }
+    }
+
+    /// Looks up the addresses of a host with `resolve`.
+    pub fn resolve<F, Fut>(mut self, resolve: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<IpAddr>, Error>> + Send + 'static,
+    {
+        self.resolve = Some(Arc::new(move |host| Box::pin(resolve(host))));
+        self
+    }
+
+    /// Also takes targets over plain http and on private addresses, e.g. in
+    /// development.
+    pub fn any_target(mut self) -> Self {
+        self.any_target = true;
+        self
+    }
+
+    /// Asks a target first whether it wants the messages.
+    pub fn verify_targets(mut self) -> Self {
+        self.verify_targets = true;
+        self
+    }
+
+    /// Waits this long before each further try of a message.
+    pub fn retry_waits(mut self, waits: impl IntoIterator<Item = Duration>) -> Self {
+        self.retry_waits = waits.into_iter().collect();
+        self
     }
 
     pub fn max_lifetime(mut self, lifetime: Duration) -> Self {
@@ -90,28 +122,5 @@ impl WebhookConfig {
     pub fn max_active(mut self, count: usize) -> Self {
         self.max_active = Some(count);
         self
-    }
-
-    pub fn termination(mut self, termination: Termination) -> Self {
-        self.termination = Some(termination);
-        self
-    }
-
-    fn termination_message(&self, reason: &str) -> Option<Json> {
-        let termination = match self.termination.as_ref()? {
-            Termination::Reason => json!({ "reason": reason }),
-            Termination::Text(t) => json!({ "reason": t }),
-            Termination::Custom(f) => f(reason),
-        };
-
-        Some(json!({ "extensions": { "webhook": { "termination": termination } } }))
-    }
-
-    /// Sends the last message, if one is configured. A failure changes
-    /// nothing: the subscription is gone either way.
-    pub(super) async fn announce_end(&self, url: String, reason: &str) {
-        if let Some(message) = self.termination_message(reason) {
-            let _ = (self.deliver)(url, message).await;
-        }
     }
 }

@@ -9,6 +9,11 @@ const ALPHABET: [char; 34] = [
     'h', 'j', 'k', 'm', 'n', 'p', 'q', 'r', 't', 'w', 'z',
 ];
 
+/// Whether `text` could be one of [`random_id`].
+pub(crate) fn is_id(text: &str) -> bool {
+    text.len() == LENGTH && text.chars().all(|c| ALPHABET.contains(&c))
+}
+
 /// A new random id.
 pub fn random_id() -> String {
     nanoid::nanoid!(LENGTH, &ALPHABET)

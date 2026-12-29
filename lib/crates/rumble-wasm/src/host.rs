@@ -2,15 +2,13 @@
 
 use std::time::Duration;
 
-use js_sys::{Function, Promise};
-use rumble_core::{BoxFuture, Error};
+use js_sys::Function;
+use rumble_core::BoxFuture;
 use tokio::sync::oneshot;
 use wasm_bindgen::prelude::*;
-use web_sys::{AbortSignal, Headers, RequestInit, RequestRedirect, Response};
 
 use crate::call::boxed;
-use crate::errors::js_error;
-use crate::runtime;
+use crate::{js, runtime};
 
 #[wasm_bindgen]
 extern "C" {
@@ -33,9 +31,6 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     fn unref(this: &Timer) -> Result<(), JsValue>;
-
-    #[wasm_bindgen(catch)]
-    fn fetch(url: &str, init: &RequestInit) -> Result<Promise, JsValue>;
 }
 
 /// A timer under way. Stopped and freed when nobody waits for it any more, as for
@@ -80,36 +75,8 @@ pub fn sleep(d: Duration) -> BoxFuture<()> {
     })
 }
 
-/// How long the target of a webhook may take to answer, in milliseconds.
-const DELIVERY_TIMEOUT: u32 = 30_000;
-
-/// POSTs `body` as JSON; fails unless the answer is a 2xx. A redirect is none:
-/// whoever gave the address could send the server elsewhere with it.
-pub async fn post_json(url: String, body: serde_json::Value) -> Result<(), Error> {
-    let response = post(&url, &body.to_string()).await.map_err(js_error)?;
-    if !response.ok() {
-        let (status, text) = (response.status(), response.status_text());
-        return Err(Error::new(format!("Failed to send data to {url}: {status} {text}")));
-    }
-
-    Ok(())
-}
-
-async fn post(url: &str, body: &str) -> Result<Response, JsValue> {
-    let headers = Headers::new()?;
-    headers.set("content-type", "application/json")?;
-
-    let init = RequestInit::new();
-    init.set_method("POST");
-    init.set_headers(&headers);
-    init.set_body(&JsValue::from_str(body));
-    init.set_redirect(RequestRedirect::Manual);
-    init.set_signal(Some(&AbortSignal::timeout_with_u32(DELIVERY_TIMEOUT)));
-
-    let response: Response = runtime::await_js(fetch(url, &init)?).await?.dyn_into()?;
-    if let Some(body) = response.body() {
-        runtime::await_js(body.cancel()).await?;
-    }
-
-    Ok(response)
+/// A module of Node, where the runtime has them.
+pub(crate) fn node_module(name: &str) -> Option<JsValue> {
+    let process = js::get(&js_sys::global(), "process").ok()?;
+    js::method(&process, "getBuiltinModule")?.call1(&process, &name.into()).ok()
 }

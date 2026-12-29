@@ -1,5 +1,7 @@
 //! The OpenAPI 3 description of the REST routes.
 
+mod webhooks;
+
 use async_graphql::parser::types::OperationType;
 use async_graphql::registry::{MetaType, MetaTypeName, Registry};
 use serde_json::{Map, Value as Json, json};
@@ -10,9 +12,6 @@ use super::schema::{named_schemas, output_schema, type_schema};
 use super::view::{Keys, View};
 use crate::Engine;
 use crate::types::TypedName;
-
-/// The tag of the webhook routes.
-const WEBHOOKS: &str = "Webhooks";
 
 /// The tag of the routes that serve no single entity.
 const OTHER: &str = "Other";
@@ -42,16 +41,16 @@ impl Engine {
         }
 
         let mut schemas = named_schemas(view, used);
-        let webhooks = config.webhooks.is_some() && self.has_subscriptions();
-        if webhooks {
-            webhook_paths(base, &mut paths);
-            webhook_schemas(&self.api.routes, &mut schemas);
+        let with_webhooks = config.webhooks.is_some() && self.has_subscriptions();
+        if with_webhooks {
+            webhooks::add_paths(base, &mut paths);
+            webhooks::add_schemas(&self.api.routes, &mut schemas);
         }
 
         json!({
             "openapi": "3.2.0",
             "info": { "title": "rumble API", "version": "1.0.0" },
-            "tags": tags(registry, &self.api.routes, webhooks),
+            "tags": tags(registry, &self.api.routes, with_webhooks),
             "paths": paths,
             "components": { "schemas": schemas },
         })
@@ -164,69 +163,6 @@ fn route_docs(view: View<'_>, r: &Route, tag: String, used: &mut Vec<String>) ->
     })
 }
 
-/// The routes that start, restart and stop a webhook.
-fn webhook_paths(base: &str, paths: &mut Map<String, Json>) {
-    let id = json!({ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } });
-    let schema =
-        |name: &str| json!({ "application/json": { "schema": { "$ref": format!("#/components/schemas/{name}") } } });
-
-    let answer = json!({ "200": { "description": "The subscription", "content": schema("WebhookDetailResponse") } });
-    let create = json!({ "post": {
-        "operationId": "webhook_create",
-        "tags": [WEBHOOKS],
-        "description": "Starts a subscription; every event is POSTed to `url` as a GraphQL result.",
-        "requestBody": { "required": true, "content": schema("WebhookCreateBody") },
-        "responses": answer,
-    } });
-
-    let change = json!({
-        "post": {
-            "operationId": "webhook_update",
-            "tags": [WEBHOOKS],
-            "description": "Restarts a subscription with new variables.",
-            "parameters": [id],
-            "requestBody": { "required": true, "content": schema("WebhookUpdateBody") },
-            "responses": answer,
-        },
-        "delete": {
-            "operationId": "webhook_delete",
-            "tags": [WEBHOOKS],
-            "description": "Stops a subscription.",
-            "parameters": [id],
-            "responses": answer,
-        },
-    });
-
-    add_path(paths, format!("{base}/webhook"), create);
-    add_path(paths, format!("{base}/webhook/{{id}}"), change);
-}
-
-/// The bodies of these routes.
-fn webhook_schemas(routes: &[Route], schemas: &mut Map<String, Json>) {
-    let subscriptions: Vec<&str> =
-        routes.iter().filter(|r| r.kind == OperationType::Subscription).map(|r| r.field.as_str()).collect();
-
-    let variables = json!({ "type": "object", "description": "The subscription's arguments." });
-    let create = json!({
-        "type": "object",
-        "required": ["subscription", "url"],
-        "properties": {
-            "subscription": { "type": "string", "enum": subscriptions, "description": "The subscription field." },
-            "variables": variables,
-            "url": { "type": "string", "format": "uri", "description": "Where events are POSTed." },
-        },
-    });
-
-    let detail = json!({
-        "type": "object",
-        "properties": { "id": { "type": "string", "description": "Use it to update or stop the subscription." } },
-    });
-
-    schemas.insert("WebhookCreateBody".into(), create);
-    schemas.insert("WebhookUpdateBody".into(), json!({ "type": "object", "properties": { "variables": variables } }));
-    schemas.insert("WebhookDetailResponse".into(), detail);
-}
-
 /// The entity a route serves, to group the docs by: the object type it
 /// returns, or for scalar results (counts, custom fields) the type of a
 /// query its name starts with (`postsCount` -> `Post`).
@@ -249,7 +185,7 @@ fn entity(registry: &Registry, routes: &[Route], route: &Route) -> String {
 }
 
 /// One tag per entity, described by its type's description.
-fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
+fn tags(registry: &Registry, routes: &[Route], with_webhooks: bool) -> Vec<Json> {
     let mut names: Vec<String> =
         routes.iter().filter(|r| r.kind != OperationType::Subscription).map(|r| entity(registry, routes, r)).collect();
 
@@ -276,8 +212,8 @@ fn tags(registry: &Registry, routes: &[Route], webhooks: bool) -> Vec<Json> {
         })
         .collect();
 
-    if webhooks {
-        out.push(json!({ "name": WEBHOOKS, "description": "Subscriptions delivered to your URL: every event is POSTed there as a GraphQL result." }));
+    if with_webhooks {
+        out.push(json!({ "name": webhooks::TAG, "description": webhooks::DESCRIPTION }));
     }
 
     out

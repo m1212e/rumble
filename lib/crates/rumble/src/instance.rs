@@ -114,6 +114,19 @@ impl Rumble {
         self.engine().sdl()
     }
 
+    /// Ends the webhook subscriptions, waiting a few seconds at most until
+    /// their targets know. Call it when the server shuts down.
+    ///
+    /// ```ignore
+    /// axum::serve(listener, app).with_graceful_shutdown(signal).await?;
+    /// r.close().await;
+    /// ```
+    pub async fn close(&self) {
+        if let Some(Ok(engine)) = self.0.engine.get() {
+            engine.close().await;
+        }
+    }
+
     /// Tells subscriptions that a table changed outside rumble, e.g. after
     /// raw SQL. Prefer [`updated`](Self::updated), [`inserted`](Self::inserted)
     /// or [`deleted`](Self::deleted) when you know the rows.

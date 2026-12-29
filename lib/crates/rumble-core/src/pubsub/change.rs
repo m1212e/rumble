@@ -69,6 +69,12 @@ pub(crate) fn merge(changes: impl IntoIterator<Item = Change>) -> Vec<Change> {
 }
 
 fn merge_into(merged: &mut Vec<Change>, change: Change) {
+    // too long a list would lose its ids
+    if change.stopped_webhooks().is_some() {
+        merged.push(change);
+        return;
+    }
+
     let same_model = |c: &Change| c.model == change.model;
     if merged.iter().any(|c| same_model(c) && c.rows.is_none()) {
         return;
@@ -97,6 +103,10 @@ pub fn unpack(message: &str) -> impl Iterator<Item = Change> + '_ {
     message.split('\n').filter(|c| !c.is_empty()).map(Change::decode)
 }
 
+/// Stands for a table in the message that stops webhook subscriptions. No table
+/// is called so, as names have no `:` here.
+const WEBHOOKS: &str = "rumble:webhooks";
+
 /// Longest message the backends carry (Postgres `NOTIFY` allows 8000
 /// bytes); a change with more keys goes out without them.
 const MAX_MESSAGE: usize = 7000;
@@ -105,6 +115,17 @@ impl Change {
     /// Any row of `model`.
     pub fn any(model: impl Into<String>) -> Self {
         Self { model: model.into(), rows: None }
+    }
+
+    /// Not a change of rows: tells every instance to stop a webhook
+    /// subscription.
+    pub(crate) fn stopped_webhook(id: &str) -> Self {
+        Self { model: WEBHOOKS.into(), rows: Some((ChangeKind::Delete, vec![id.to_owned()])) }
+    }
+
+    /// The ids of a [`stopped_webhook`](Self::stopped_webhook).
+    pub(crate) fn stopped_webhooks(&self) -> Option<&[String]> {
+        (self.model == WEBHOOKS).then(|| self.rows.as_ref().map_or(&[][..], |(_, ids)| ids))
     }
 
     /// The message carried between instances: `post`, or

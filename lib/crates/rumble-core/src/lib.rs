@@ -83,5 +83,5 @@ pub use session::{Session, Transport};
 pub use subscriptions::SUBSCRIPTION_EXPIRED;
 pub use telemetry::TelemetryConfig;
 pub use tx::{Slot, Transaction};
-pub use webhook::{Termination, WebhookConfig};
+pub use webhook::WebhookConfig;
 pub use ws::WsOutput;
