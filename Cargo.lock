@@ -3320,6 +3320,7 @@ dependencies = [
  "axum",
  "futures-util",
  "rumble-rs",
+ "serde",
  "toasty",
  "toasty-driver-postgresql",
  "tokio",

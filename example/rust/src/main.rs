@@ -3,6 +3,7 @@
 //! - [`models`]: the tables, as Toasty models
 //! - [`context`]: who is calling
 //! - [`abilities`]: who may do what
+//! - [`scalars`]: a type of our own that checks its values
 //! - [`objects`], [`queries`], [`mutations`], [`subscriptions`]: the API
 //! - [`database`]: migrates the database and adds example data
 
@@ -13,6 +14,7 @@ mod models;
 mod mutations;
 mod objects;
 mod queries;
+mod scalars;
 mod subscriptions;
 
 use rumble::Rumble;
@@ -50,6 +52,8 @@ async fn api(url: &str) -> Result<Rumble, AnyError> {
         .context(context::caller)
         .rest(true)
         .mcp(true)
+        // adds a fuzzy search to the lists: `users(search: { term: "ada" })`
+        .search(true)
         // GraphiQL, the REST explorer and introspection
         .api_docs(true)
         .connect()

@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
   "entry": [
+    "example/typescript/src/*.ts",
     "example/typescript/src/db/seed.ts",
     "bench/run.ts",
     "test/workerd/worker.ts",

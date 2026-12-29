@@ -9,5 +9,6 @@
     }
   },
   "include": ["src", "drizzle.config.ts"],
-  "exclude": []
+  // needs the client that `bun run dev` generates
+  "exclude": ["src/client.ts", "src/generated-client"]
 }

@@ -18,6 +18,9 @@ pub fn define(r: &Rumble) {
         .allow(["read", "update"])
         .when(|caller: &Caller| caller.user_id.map(|id| User::fields().id().eq(id)));
 
+    // AI agents (everyone who calls over MCP) never get to see the addresses
+    r.abilities::<User>().hide_columns_from_ai(|user| user.email());
+
     // several rules for an action add up: published posts, and one's own
     r.abilities::<Post>().allow("read").when(Post::fields().published().eq(true));
     r.abilities::<Post>()

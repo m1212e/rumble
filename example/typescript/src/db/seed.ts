@@ -1,90 +1,39 @@
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { reset } from "drizzle-seed";
 import * as schema from "./schema";
 import { databaseUrl } from "./url";
-
-console.info("Seeding...");
 
 const db = drizzle(databaseUrl);
 
 console.info("Resetting database...");
-await reset(db, schema);
+await db.execute(
+  sql`truncate ${schema.users}, ${schema.posts}, ${schema.comments} restart identity cascade`,
+);
 
-console.info("Seeding users...");
+console.info("Seeding...");
 
-// users
-await db.insert(schema.users).values({
-  name: "Johny Doe",
-  id: 1,
-});
+const [john, jane] = await db
+  .insert(schema.users)
+  .values([
+    { name: "John Doe", email: "john@example.com" },
+    { name: "Jane Doe", email: "jane@example.com" },
+  ])
+  .returning();
 
-await db.insert(schema.users).values({
-  name: "Jane Doe",
-  id: 2,
-});
+const posts = await db
+  .insert(schema.posts)
+  .values([
+    { title: "Hello world", slug: "hello-world", authorId: john!.id },
+    { title: "Hello again", slug: "hello-again", authorId: jane!.id },
+    { title: "Draft of John", published: false, authorId: john!.id },
+    { title: "Draft of Jane", published: false, authorId: jane!.id },
+  ])
+  .returning();
 
-console.info("Seeding posts...");
-
-// posts
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world",
-  authorId: 1,
-});
-
-await db.insert(schema.posts).values({
-  content: "Hello world 2",
-  authorId: 2,
-});
+await db.insert(schema.comments).values([
+  { text: "Nice post!", postId: posts[0]!.id, ownerId: jane!.id },
+  { text: "Welcome back", postId: posts[1]!.id, ownerId: john!.id },
+]);
 
 console.info("Done seeding!");
 process.exit(0);

@@ -28,6 +28,13 @@ pub fn expose(r: &Rumble) {
         r.guarded.update_one(Post::filter_by_id(r.args.post_id), |post| post.published(true)).await
     });
 
+    // for many rows: only returns how many there were, without loading them
+    r.mutation_field("publishAllMyPosts").resolve(|r: Resolve<Caller>| async move {
+        let mine = Post::filter_by_author_id(r.context.signed_in()?);
+        let published = r.guarded.update_count(mine, |post| post.published(true)).await?;
+        Ok::<_, Error>(published as i32)
+    });
+
     // several writes that succeed or fail together: `tx.guarded` and your own
     // Toasty queries on `tx.toasty` share the transaction, an `Err` rolls back
     r.mutation_field("deleteMyDrafts").resolve(|r: Resolve<Caller>| async move {
