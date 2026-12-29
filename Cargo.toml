@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["lib/crates/*", "example/rust"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+version = "0.0.0"
+repository = "https://github.com/m1212e/rumble"
+publish = false
+
+[workspace.dependencies]
+rumble-core = { path = "lib/crates/rumble-core", version = "0.0.0" }
+rumble-derive = { path = "lib/crates/rumble-derive", version = "0.0.0" }
+toasty = { version = "0.12.0", default-features = false }
+toasty-core = "0.12.0"
+toasty-sql = "0.12.0"
+toasty-driver-postgresql = "0.12.0"
+serde = { version = "1", features = ["derive"] }
+# the order of keys counts, e.g. in `orderBy`
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tokio = { version = "1.50", default-features = false, features = ["rt", "sync", "macros"] }
+async-trait = "0.1"
+async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
+async-graphql-value = "7.2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tsify = { version = "0.5", default-features = false, features = ["js"] }
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

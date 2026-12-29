@@ -8,11 +8,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - name: Install dependencies
-        run: bun i
-      - name: Download address data
-        run: bun run generate:address-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the TS package imports the types of the wasm build
+      - uses: ./.github/actions/build-wasm
       - name: Run typecheck
-        run: bun typecheck
+        run: bun run typecheck

@@ -1,0 +1,76 @@
+[package]
+name = "rumble-rs"
+description = "GraphQL API with row and column level abilities, generated from your Toasty models"
+keywords = ["graphql", "authorization", "api", "toasty", "abac"]
+categories = ["web-programming::http-server", "database"]
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# ui-assets/ is not in git: `bun run ui-assets:rust` fills it
+include = ["src/", "build.rs", "ui-assets.json", "ui-assets/", "README.md"]
+
+[lib]
+name = "rumble"
+
+[dependencies]
+rumble-core.workspace = true
+rumble-derive.workspace = true
+toasty.workspace = true
+toasty-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+futures-util.workspace = true
+tracing.workspace = true
+bon = "3.10"
+http = "1"
+async-trait = { workspace = true, optional = true }
+axum = { version = "0.8", optional = true, default-features = false, features = ["ws", "tokio", "http1"] }
+bytes = { version = "1", optional = true }
+futures-channel = { workspace = true, optional = true }
+http-body = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
+tokio-postgres = { version = "0.7", default-features = false }
+tower-service = { version = "0.3", optional = true }
+
+[build-dependencies]
+flate2.workspace = true
+serde_json.workspace = true
+
+[features]
+default = ["ui"]
+# GraphiQL and the API reference compiled in (about 2 MB), served with the API docs
+ui = []
+# a tower::Service over plain http types
+tower = ["dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]
+axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
+postgres = ["tokio-postgres/runtime", "dep:async-trait"]
+redis = ["dep:redis", "dep:async-trait"]
+
+[dev-dependencies]
+# the column types behind Toasty's features (`tests/feature_columns.rs`)
+toasty = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+toasty-driver-postgresql = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+cidr = "0.3"
+jiff = "1.1"
+rust_decimal = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "time"] }
+futures-util = { workspace = true, features = ["std"] }
+futures-channel.workspace = true
+tokio-postgres = "0.7"
+tower = { version = "0.5", features = ["util"] }
+# the version axum uses
+tokio-tungstenite = "0.29"
+tracing-subscriber.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+
+[[test]]
+name = "api"
+required-features = ["tower"]
+
+[[test]]
+name = "adapters"
+required-features = ["axum"]

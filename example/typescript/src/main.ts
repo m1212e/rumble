@@ -1,0 +1,207 @@
+import { rumble } from "@m1212e/rumble";
+import { serve } from "crossws/server";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { relations } from "./db/relations";
+import { posts } from "./db/schema";
+import { databaseUrl } from "./db/url";
+
+/*
+
+  To use rumble, you first need a drizzle database schema and an instance created with
+  its relations. If you are unfamiliar with this, please follow the getting started guide
+  in the drizzle docs: https://orm.drizzle.team/docs/get-started
+
+  For this example there is a simple data seed at ./db/seed.ts (`bun run setup` creates the tables and runs it).
+
+*/
+
+export const db = drizzle(databaseUrl, { relations });
+
+/*
+
+  Next, we create a rumble instance.
+  It offers everything to describe abilities, objects, queries and mutations.
+
+*/
+
+const r = await rumble({
+  db,
+  // the context callback gets the request and returns what your abilities and
+  // resolvers need to know about the caller
+  context(_request) {
+    // for this example we mock a signed in user
+    return { userId: 2 };
+  },
+  // GraphiQL, introspection and the REST explorer; on by default when NODE_ENV is "development"
+  apiDocs: true,
+  // ...other global options go here
+});
+
+/*
+
+  Abilities are things callers are allowed to do: an action and, optionally, a condition.
+  Conditions are filters built from the table's columns and relations. They apply to every
+  read and write rumble does for a caller, nested relations included.
+
+*/
+
+// users can see and edit themselves
+r.abilities.users
+  .allow(["read", "update", "delete"])
+  .when(({ context }) => ({ where: { id: context.userId } }));
+
+// everyone can read posts
+r.abilities.posts.allow("read");
+
+// only the author can update or delete a post
+r.abilities.posts
+  .allow(["update", "delete"])
+  .when(({ context }) => ({ where: { authorId: context.userId } }));
+
+// a condition can decide more elaborately: a filter, "allow" for everything, or nothing
+r.abilities.comments.allow("read").when(({ context: { userId } }) => {
+  if (userId === 1) {
+    return "allow"; // everything is allowed
+  }
+
+  if (userId === 2) {
+    return { where: { post: { authorId: userId } } }; // something allowed under a certain condition
+  }
+
+  return undefined; // nothing is allowed
+});
+
+// you can also grant only some columns, for every row or per condition
+// r.abilities.users.allow("read").when({ columns: ["id", "name"] });
+
+// application level filters run after the database query, for checks SQL can't do
+// (an external permission service, for example); `prefetch` starts that work in parallel
+r.abilities.posts
+  .filter("read")
+  .prefetch(async ({ context: _context }) => ({ somePrefetch: "data" }))
+  .by(({ entities, prefetched: _prefetched }) => {
+    // we could do some filtering based on what _prefetched contains
+    return entities;
+  });
+
+/*
+
+  Next we implement the GraphQL types. `implementObject` exposes the table's columns and
+  relations, each read through the caller's abilities. Custom fields go next to them.
+
+*/
+
+const User = r.implementObject({
+  table: "users",
+  fields: (t) => ({
+    // some custom field, next to the default ones
+    greeting: t.field({
+      type: "String",
+
+      args: { amount: { type: "Int", nullable: true, description: "abc" } },
+      resolve: ({ parent: user, args: { amount } }) => {
+        // return {text: `Hello ${user.name}, you have provided the number: ${amount}`};
+        return `Hello ${user.name}, you have provided the number: ${amount}`;
+      },
+    }),
+  }),
+});
+
+const Post = r.implementObject({ table: "posts" });
+r.implementObject({ table: "comments" });
+
+/*
+
+  Queries: `implementQuery` adds a list query with where, orderBy, limit and offset arguments,
+  and a single row query, and a subscription twin of both.
+
+*/
+
+r.implementQuery({ table: "users" });
+r.implementQuery({ table: "posts" });
+r.implementQuery({ table: "comments" });
+
+// counts include the rows an application level filter drops, so say who may count
+r.implementCount({ table: "posts", isAllowed: () => true });
+
+// `guarded` reads and writes with the caller's abilities: use it wherever it can express
+// what you need, and your own drizzle instance for the rest
+r.queryField("postsOfAuthor", {
+  type: [Post],
+  args: { authorId: "Int" },
+  resolve: ({ args: { authorId }, guarded }) =>
+    guarded.posts.findMany({ where: { authorId } }),
+});
+
+/*
+
+  Mutations: writes through `guarded` check the caller's abilities too, and subscriptions hear
+  of them without you announcing anything.
+
+*/
+
+r.mutationField("updateUsername", {
+  type: User,
+  args: { userId: "Int", newName: "PersonName" },
+  // throws a NOT_FOUND error when the caller can't update that user
+  resolve: ({ args: { userId, newName }, guarded }) =>
+    guarded.users.updateOne({
+      where: { id: userId },
+      set: { name: newName },
+    }),
+});
+
+// your own drizzle queries and guarded writes can share
+// one transaction
+r.mutationField("deleteOwnPosts", {
+  type: "Int",
+  resolve: ({ context: { userId }, transaction }) =>
+    transaction(async ({ guarded, tx }) => {
+      // the caller's ability as a drizzle condition
+      const canDelete = await guarded.posts.sql("delete");
+      const own = await tx.query.posts.findMany({
+        where: { authorId: userId, RAW: canDelete },
+        columns: { id: true },
+      });
+
+      const deleted = await guarded.posts.delete({
+        where: { id: { in: own.map((p) => p.id) } },
+      });
+
+      return deleted.length;
+    }),
+});
+
+// after raw SQL that bypasses rumble, announce the change so subscriptions run again
+export async function importPost(content: string) {
+  const [post] = await db
+    .insert(posts)
+    .values({ content })
+    .returning({ id: posts.id });
+
+  // manually notify subscribers about changes to this entity
+  r.inserted("posts", [post!.id]);
+}
+
+// crossws serves HTTP and WebSockets on Node, Deno and other runtimes
+serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
+console.info("Visit http://localhost:3000/graphql");
+
+/*
+
+  In development, rumble writes a typed client for the API: queries,
+  mutations and subscriptions on urql, with types from the schema.
+
+*/
+
+await r.clientCreator({
+  outputPath: "./src/generated-client",
+  apiUrl: "http://localhost:3000/graphql",
+});
+
+// it can then be used like this:
+//
+// import { client } from "./generated-client/client";
+//
+// const users = await client.subscribe.users({ id: true, name: true });
+// users.subscribe((s) => console.info(s));

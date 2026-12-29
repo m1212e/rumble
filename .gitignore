@@ -176,8 +176,14 @@ dist
 
 test/test_database.sqlite
 
-example/src/generated-client
+example/typescript/src/generated-client
 .fallow/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Rust build output and the wasm engine built from it (scripts/build-wasm.sh)
+target/
+lib/wasm/
+lib/crates/rumble/ui-assets/
+test/client/.generated-*

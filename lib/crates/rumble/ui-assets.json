@@ -1,0 +1,7 @@
+{
+  "graphiql.js": "graphiql/graphiql.min.js",
+  "graphiql.css": "graphiql/graphiql.min.css",
+  "react.js": "react/umd/react.production.min.js",
+  "react-dom.js": "react-dom/umd/react-dom.production.min.js",
+  "scalar.js": "@scalar/api-reference/dist/browser/standalone.js"
+}

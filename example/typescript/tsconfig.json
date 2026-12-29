@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    // rumble's source in this repository, for the types and for Bun; an app of
+    // your own needs no `paths`
+    "paths": {
+      "@m1212e/rumble": ["../../lib/ts/index.ts"],
+      "@m1212e/rumble/client": ["../../lib/ts/client/index.ts"]
+    }
+  },
+  "include": ["src", "drizzle.config.ts"],
+  "exclude": []
+}

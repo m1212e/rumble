@@ -9,6 +9,10 @@ pre-commit:
     fallow:
       glob: "*.{js,ts,cjs,mjs,jsx,tsx,svelte}"
       run: bunx fallow audit
+    rustfmt:
+      glob: "**/*.rs"
+      run: cargo fmt --all
+      stage_fixed: true
 
 pre-push:
   parallel: true
@@ -18,7 +22,10 @@ pre-push:
       run: bunx biome ci . --colors=off
     typecheck:
       run: bun run typecheck
+    rust:
+      run: bun run lint:rust
     test:
+      # needs the wasm engine (bun run build:wasm) and Postgres
       run: bun test
     fallow:
       run: bunx fallow audit

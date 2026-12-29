@@ -1,0 +1,16 @@
+[package]
+name = "rumble-derive"
+description = "Derive macros for rumble's typed custom fields"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = "3"
+quote = "1"
+proc-macro2 = "1"

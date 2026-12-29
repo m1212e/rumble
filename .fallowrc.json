@@ -1,28 +1,25 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
   "entry": [
-    "lib/index.ts",
-    "lib/client/index.ts",
-    "lib/client/client.ts",
-    "lib/client/generate/index.ts",
-    "example/src/main.ts",
-    "example/src/db/seed.ts",
+    "example/typescript/src/db/seed.ts",
     "bench/run.ts",
-    "bench/compare.ts",
-    "bench/suites/*.bench.ts",
-    "engine/ts/src/index.ts",
-    "engine/ts/src/client/index.ts",
-    "engine/ts/src/wasm.*.ts",
-    "engine/ts/test/workerd/worker.ts",
-    "engine/ts/test/pack/app.*",
-    "engine/scripts/*.ts"
+    "test/workerd/worker.ts",
+    "test/pack/app.*",
+    "test/fixtures/*.ts",
+    "lib/crates/rumble-wasm/src/types.d.ts",
+    "scripts/*.ts",
+    "test/**/*.test-d.ts"
   ],
   "ignoreDependencies": [
     "@urql/exchange-graphcache",
-    "rolldown-plugin-dts",
     "pg",
-    "drizzle-seed",
-    "mitata"
+    "@m1212e/rumble",
+    "graphql",
+    "mitata",
+    "@scalar/api-reference",
+    "graphiql",
+    "react",
+    "react-dom"
   ],
   "duplicates": {
     "minOccurrences": 3

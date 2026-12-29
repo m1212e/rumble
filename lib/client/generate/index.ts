@@ -1,1 +1,0 @@
-export { generateFromSchema } from "./generate";

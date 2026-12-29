@@ -1,0 +1,19 @@
+name: Build the wasm engine
+description: Installs the Rust toolchain and bun dependencies (wasm-pack among them), then builds lib/wasm
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: stable
+        components: clippy, rustfmt
+        targets: wasm32-unknown-unknown
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+    - name: Install dependencies
+      shell: bash
+      run: bun i
+    # wasm-pack fetches the wasm-bindgen of Cargo.lock and wasm-opt itself
+    - name: Build the engine
+      shell: bash
+      run: bun run build:wasm
