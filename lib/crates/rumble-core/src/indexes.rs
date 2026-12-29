@@ -61,7 +61,7 @@ pub(crate) fn check(shared: &Arc<Shared>, objects: &[ObjectConfig]) {
     let checked = shared.clone();
     shared.runtime.spawn(async move {
         match checked.unindexed(lookups).await {
-            Ok(warnings) => warnings.iter().for_each(|warning| (checked.warn)(warning)),
+            Ok(warnings) => warnings.iter().for_each(|warning| checked.warnings.say(warning)),
             // reads tell when the database can't be reached
             Err(e) => tracing::debug!(error = %e, "the indexes can't be read, so no missing one is reported"),
         }

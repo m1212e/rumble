@@ -69,7 +69,7 @@ pub(crate) struct Shared {
     pub batcher: crate::batch::Batcher,
 
     /// Tells the developer of what is probably a mistake.
-    pub warn: crate::Warn,
+    pub warnings: crate::warnings::Warnings,
 }
 
 impl Shared {

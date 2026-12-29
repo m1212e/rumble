@@ -15,4 +15,5 @@ pub(crate) use registry::{AiHidden, Compiled};
 pub use registry::{Registry, RuleId};
 pub(crate) use resolve::RequestAbilities;
 pub use resolve::{ColumnAccess, Mask, MaskGroup, Resolved};
+pub(crate) use rule::Placed;
 pub use rule::{AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, ListLimit, Outcome, Rule};

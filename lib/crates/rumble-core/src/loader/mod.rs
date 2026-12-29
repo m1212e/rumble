@@ -6,6 +6,8 @@
 
 mod app_filters;
 mod list_args;
+mod lost_rows;
+mod mass_writes;
 mod read;
 mod relations;
 mod row;

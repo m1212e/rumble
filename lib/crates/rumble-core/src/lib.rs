@@ -52,6 +52,7 @@ mod tx;
 pub mod types;
 pub mod ui;
 pub mod value;
+mod warnings;
 pub mod webhook;
 pub mod where_input;
 pub mod ws;

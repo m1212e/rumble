@@ -161,6 +161,30 @@ async fn a_failed_insert_adds_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_counted_write_changes_what_the_caller_may() {
+    let (database, r) = connect("counted").await;
+    r.abilities::<Stock>().allow(["update", "delete"]).when(Stock::fields().amount().lt(8));
+
+    let out = run(r, |r| async move {
+        let south = || Stock::filter(Stock::fields().shop().eq("south"));
+        let north = || Stock::filter(Stock::fields().shop().eq("north"));
+        let updated = r.guarded.update_count(south(), |s| s.amount(3)).await?;
+        // these rows would leave the rule
+        let refused = r.guarded.update_count(north(), |s| s.amount(9)).await;
+        // a page has to know its rows
+        let paged = r.guarded.update_count(north().order_by(Stock::fields().item().desc()).limit(1), |s| s.amount(4));
+        let paged = paged.await?;
+        let deleted = r.guarded.delete_count(south()).await?;
+        Ok(Raw(json!([updated, answer(refused, |n| json!(n)), paged, deleted])))
+    })
+    .await;
+
+    let refused = "Not allowed to update this `stock` like that";
+    assert_eq!(out, json!([1, { "failed": refused }, 1, 1]));
+    assert_eq!(database.sql("select * from stock order by 1, 2"), "north|1|5\nnorth|2|4\nsouth|2|8");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_update_or_delete_changes_nothing() {
     let (database, r) = connect("failed_update").await;
     r.abilities::<Account>().allow("read").columns(|a| (a.id(), a.name()));

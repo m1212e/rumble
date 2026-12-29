@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use toasty_core::schema::app::ModelId;
 
-use super::rule::{AppFilter, Rule};
+use super::rule::{AppFilter, Placed, Rule};
 use crate::Error;
 use crate::meta::{Meta, ModelMeta};
 
@@ -33,7 +33,7 @@ pub struct RuleId(usize);
 /// The rules and filters as hosts register them.
 #[derive(Clone, Default)]
 pub struct Registry {
-    rules: Vec<Registered<Rule>>,
+    rules: Vec<Registered<Placed<Rule>>>,
     app_filters: Vec<Registered<AppFilter>>,
 
     /// Columns by their names in the API.
@@ -42,12 +42,18 @@ pub struct Registry {
 
 impl Registry {
     pub fn allow(&mut self, model: ModelId, actions: Vec<String>) -> RuleId {
-        self.rules.push(Registered { model, actions, entry: Rule::Bare });
+        let place = format!("ability number {}", self.rules.len() + 1).into();
+        self.rules.push(Registered { model, actions, entry: Placed { place, of: Rule::Bare } });
         RuleId(self.rules.len() - 1)
     }
 
     pub fn set(&mut self, id: RuleId, rule: Rule) {
-        self.rules[id.0].entry = rule;
+        self.rules[id.0].entry.of = rule;
+    }
+
+    /// Tells where in the host's code a rule is, e.g. `src/rules.ts:12:5`.
+    pub fn place(&mut self, id: RuleId, place: &str) {
+        self.rules[id.0].entry.place = place.into();
     }
 
     /// Registers an application level filter for reads of `actions`.
@@ -129,12 +135,12 @@ impl Registry {
         let mut out = HashMap::new();
         for Registered { model, actions, entry: rule } in &self.rules {
             for action in actions {
-                let access = out.entry((*model, action.clone())).or_insert_with(|| match rule {
+                let access = out.entry((*model, action.clone())).or_insert_with(|| match rule.of {
                     Rule::Bare => AccessRules::Unrestricted,
                     _ => AccessRules::Conditional(vec![]),
                 });
 
-                match (access, rule) {
+                match (access, &rule.of) {
                     (AccessRules::Unrestricted, Rule::Bare) => {}
                     (AccessRules::Conditional(rules), Rule::Static(_) | Rule::Dynamic(_)) => rules.push(rule.clone()),
                     _ => return Err(conflicting_rules(&meta.model(*model).name, action)),
@@ -185,5 +191,5 @@ pub(crate) struct Compiled {
 #[derive(Clone)]
 pub(crate) enum AccessRules {
     Unrestricted,
-    Conditional(Vec<Rule>),
+    Conditional(Vec<Placed<Rule>>),
 }

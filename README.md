@@ -214,6 +214,15 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `Client` they are refused. Transactions leave one connection of the pool free for
   rules and filters that ask the database. The `where` of an update or delete has to say
   something: an empty or `undefined` part is an error, `Filter.always()` stands for every row.
+  An update that changes a row so that no ability allows it any more is rolled back as well
+  (`FORBIDDEN`), as when only drafts may be changed and it publishes one. A warning in the
+  log says which ability it was, and which of its conditions.
+- **Writes of many rows:** `update` and `delete` load the rows to answer with them. With
+  `returning: false` (Rust: `update_count`, `delete_count`) they answer with the number of rows,
+  and Postgres checks them in one statement. The rows are still loaded for app level filters,
+  for columns the caller may set on some rows only, and for rules that read the updated table
+  again. Subscriptions then hear of any row of the table. A write that loads more than 10,000
+  rows is a warning in the log.
 - **Waiting writes:** a guarded write or a `transaction` waits at most 10 s for a free transaction,
   and as long for each row somebody else has locked (`limits.writeWaitMs`, `null` for no limit).
   Then it fails with `TIMEOUT` and nothing of it is written. In a `transaction` that also holds
@@ -438,10 +447,11 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   504 over REST), POSTs only as JSON (a cross-site form can't run a
   mutation), GET and QUERY never run mutations, WebSockets only from this
   server's origin or the CORS origins and closed when `connection_init`
-  doesn't come within 3 s, `nosniff` on every response and a strict
+  doesn't come within 3 s, at most 100 operations at once on one of them, `nosniff` on every response and a strict
   Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
   every 5 s on event streams so proxies and servers keep quiet subscriptions open. The
-  numbers are in `limits` and `defaultLimit`. Responses over 1 KiB are gzipped for clients that accept
+  numbers are in `limits` and `defaultLimit`. How many connections a client may open is up to the
+  proxy in front: rumble doesn't limit it. Responses over 1 KiB are gzipped for clients that accept
   it (`compression: false` when a proxy in front compresses).
 - **Edge:** on Cloudflare Workers the `workerd` import condition picks an
   engine loader without file access (`bun run test:workerd` checks it against

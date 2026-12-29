@@ -300,6 +300,22 @@ const WRITERS: Record<string, { guarded: Writer; drizzle: Writer }> = {
       ),
     ),
   },
+  "update without the rows": {
+    guarded: writer(
+      "samples",
+      updating("samples", (id, set) =>
+        guard((guarded) =>
+          guarded.samples.update({ where: { id }, set, returning: false }),
+        ),
+      ),
+    ),
+    drizzle: writer(
+      "control_samples",
+      updating("control_samples", (id, set) =>
+        db.update(controls.samples).set(set).where(eq(controls.samples.id, id)),
+      ),
+    ),
+  },
 };
 
 /**

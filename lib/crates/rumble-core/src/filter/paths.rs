@@ -1,6 +1,6 @@
 //! Where the paths in an expression lead, and what they read there.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::visit::{self, Visit};
@@ -133,6 +133,42 @@ impl Visit for WholeEnum<'_> {
 /// `model`, matches: those its paths lead through and its subqueries read.
 pub(crate) fn models_read(meta: &Meta, model: ModelId, filter: &Expr, into: &mut HashSet<ModelId>) {
     ModelsRead { meta, queries: Queries::of(model), found: into, junction: false }.visit_expr(filter);
+}
+
+/// The fields of `model` that `filter`, a condition on its rows, is about.
+pub(crate) fn fields_read(meta: &Meta, model: ModelId, filter: &Expr) -> BTreeSet<String> {
+    let mut read = FieldsRead { depth: 0, found: BTreeSet::new() };
+    read.visit_expr(filter);
+
+    let m = meta.model(model);
+    let column = |index| m.column_by_index(index).map(|c| &c.name);
+    let name = |index| column(index).or_else(|| m.relation_by_index(index).map(|r| &r.name));
+    read.found.into_iter().filter_map(name).cloned().collect()
+}
+
+struct FieldsRead {
+    /// How many queries are around the current expression.
+    depth: usize,
+
+    found: BTreeSet<usize>,
+}
+
+impl Visit for FieldsRead {
+    fn visit_stmt_query(&mut self, query: &Query) {
+        self.depth += 1;
+        visit::visit_stmt_query(self, query);
+        self.depth -= 1;
+    }
+
+    fn visit_expr(&mut self, e: &Expr) {
+        if let Some(FieldPath { nesting, steps }) = FieldPath::to_value(e)
+            && nesting == self.depth
+        {
+            self.found.extend(steps.first());
+        }
+
+        visit::visit_expr(self, e);
+    }
 }
 
 /// Whether `filter` follows a relation through a junction, which only the

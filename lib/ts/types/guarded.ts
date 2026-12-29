@@ -100,8 +100,31 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   ): Promise<RowOf<DB, T>[]>;
 
   /**
-   * Updates the matching rows the caller may update and returns them.
+   * Updates the matching rows the caller may update and returns them, or only
+   * how many there were with `returning: false`. That doesn't load the rows, so
+   * use it for thousands of them. With app level filters, columns the caller
+   * may set on some rows only, or rules that read the updated table again it
+   * has to load them nevertheless.
+   *
+   * What allows the update has to hold before and after it. If it changes a row
+   * so that no ability matches any more, it is rolled back with a `FORBIDDEN`
+   * error, and the log says which condition failed.
+   *
+   * @example
+   * ```ts
+   * const count = await guarded.notifications.update({
+   *   where: { read: false },
+   *   set: { read: true },
+   *   returning: false,
+   * });
+   * ```
    */
+  update(
+    options: Writing<DB, T, Action> & {
+      set: UpdateOf<DB, T>;
+      returning: false;
+    },
+  ): Promise<number>;
   update(
     options: Writing<DB, T, Action> & { set: UpdateOf<DB, T> },
   ): Promise<RowOf<DB, T>[]>;
@@ -140,8 +163,13 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   ): Promise<[RowOf<DB, T>, ...RowOf<DB, T>[]]>;
 
   /**
-   * Deletes the matching rows the caller may delete and returns them.
+   * Deletes the matching rows the caller may delete and returns them, or only
+   * how many there were with `returning: false`. That doesn't load the rows
+   * unless the table has an app level filter.
    */
+  delete(
+    options: Writing<DB, T, Action> & { returning: false },
+  ): Promise<number>;
   delete(options: Writing<DB, T, Action>): Promise<RowOf<DB, T>[]>;
 
   /**

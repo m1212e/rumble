@@ -32,6 +32,10 @@ impl TableAbilities {
         let mut b = self.setup.open(|| format!("abilities.{table}.allow()"))?;
         let id = b.model(table).map_err(err)?;
         let rule = b.abilities.allow(id, actions(action)?);
+        if let Some(place) = caller_of("allow") {
+            b.abilities.place(rule, &place);
+        }
+
         Ok(AbilityRule { setup: self.setup.clone(), table: table.clone(), fields: self.fields.clone(), rule })
     }
 
@@ -161,6 +165,15 @@ impl RowFilter {
 pub(crate) fn params<const N: usize>(caller: &Caller, more: [(&str, JsValue); N]) -> js_sys::Object {
     let caller = [("context", ctx_js(&caller.ctx)), ("isAI", caller.is_ai.into())];
     js::object(&caller.into_iter().chain(more).collect::<Vec<_>>())
+}
+
+/// Where the app's code calls `method` right now, as `/app/rules.ts:12:5`.
+fn caller_of(method: &str) -> Option<String> {
+    let stack = js::get(&js_sys::Error::new(""), "stack").ok()?.as_string()?;
+    let mut frames = stack.lines().skip_while(|frame| !frame.contains(&format!("{method} (")));
+    let frame = frames.nth(1)?.trim();
+    let place = frame.rsplit_once('(').map_or(frame.trim_start_matches("at "), |(_, place)| place);
+    Some(place.trim_end_matches(')').trim_start_matches("file://").into())
 }
 
 /// One action, or a list of them.

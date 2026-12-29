@@ -20,6 +20,7 @@ mod compile;
 mod decode;
 mod flat;
 mod level;
+mod mass_update;
 mod related;
 
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use self::compile::Scope;
 pub(crate) use self::compile::{Part, column_in};
 pub(crate) use self::flat::{MostEach, Select};
 use self::level::Level;
+pub(crate) use self::mass_update::MassUpdate;
 use crate::abilities::Mask;
 use crate::heavy::Text;
 use crate::loader::{ListArgs, Row};

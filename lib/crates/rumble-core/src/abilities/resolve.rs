@@ -8,7 +8,7 @@ use toasty_core::stmt::Expr;
 use tokio::sync::OnceCell;
 
 use super::registry::{Access, AccessRules, AiHidden, Compiled};
-use super::rule::{Caller, Ctx, Grant, ListLimit, Outcome, Rule};
+use super::rule::{Caller, Ctx, Grant, ListLimit, Outcome, Placed, Rule};
 use crate::Error;
 use crate::filter;
 use crate::meta::{Meta, ModelMeta};
@@ -63,15 +63,24 @@ pub struct Resolved {
 
     /// No rule grants anything.
     pub blocked: bool,
+
+    /// What it is made of, unless a rule grants everything.
+    pub(crate) grants: Arc<Vec<Placed<Grant>>>,
 }
 
 impl Resolved {
     pub fn unrestricted() -> Self {
-        Self { filter: filter::always(), limit: ListLimit::Default, columns: ColumnAccess::All, blocked: false }
+        Self {
+            filter: filter::always(),
+            limit: ListLimit::Default,
+            columns: ColumnAccess::All,
+            blocked: false,
+            grants: Default::default(),
+        }
     }
 
     pub fn blocked() -> Self {
-        Self { filter: filter::never(), limit: ListLimit::Default, columns: ColumnAccess::All, blocked: true }
+        Self { filter: filter::never(), blocked: true, ..Self::unrestricted() }
     }
 
     /// Tells the columns shown on some rows only.
@@ -124,22 +133,24 @@ impl Compiled {
 
         let mut grants = Vec::new();
         let mut dynamic = Vec::new();
-        for rule in rules {
+        for Placed { place, of: rule } in rules {
             match rule {
                 Rule::Bare => {}
-                Rule::Static(g) => grants.push(g.clone()),
-                Rule::Dynamic(f) => dynamic.push(f(caller.clone())),
+                Rule::Static(g) => grants.push(Placed { place: place.clone(), of: g.clone() }),
+                Rule::Dynamic(f) => {
+                    let outcome = f(caller.clone());
+                    dynamic.push(async move { (place, outcome.await) });
+                }
             }
         }
 
         // dynamic rules may be slow (e.g. call another service): run them at once
         let outcomes = futures_util::future::join_all(dynamic).await;
-        for outcome in outcomes {
-            let outcome = outcome?;
-            match outcome {
+        for (place, outcome) in outcomes {
+            match outcome? {
                 Outcome::Allow => return Ok(Resolved::unrestricted()),
                 Outcome::Deny => {}
-                Outcome::Grant(g) => grants.push(g),
+                Outcome::Grant(g) => grants.push(Placed { place: place.clone(), of: g }),
             }
         }
 
@@ -153,8 +164,14 @@ impl Compiled {
 
 /// OR-merges grants: a row is readable if any grant covers it; a column of a
 /// row is readable if a grant covering the row exposes it.
-fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>, default_limit: Option<i64>) -> Result<Resolved, Error> {
+fn merge(
+    meta: &Meta,
+    model: ModelId,
+    placed: Vec<Placed<Grant>>,
+    default_limit: Option<i64>,
+) -> Result<Resolved, Error> {
     let m = meta.model(model);
+    let grants: Vec<&Grant> = placed.iter().map(|g| &g.of).collect();
     if let Some(name) = grants.iter().find_map(|g| filter::whole_enum(meta, model, g.filter.as_ref()?)) {
         return Err(Error::new(format!(
             "an ability of `{}` compares a whole `{name}`, an enum with data: check its variant and fields instead",
@@ -169,11 +186,12 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>, default_limit: Option<
     };
 
     let limit = ListLimit::largest(grants.iter().map(|g| g.limit), default_limit);
-    Ok(Resolved { filter, limit, columns: exposed_columns(m, &grants)?, blocked: false })
+    let columns = exposed_columns(m, &grants)?;
+    Ok(Resolved { filter, limit, columns, blocked: false, grants: Arc::new(placed) })
 }
 
 /// Which columns the grants expose on which rows.
-fn exposed_columns(m: &ModelMeta, grants: &[Grant]) -> Result<ColumnAccess, Error> {
+fn exposed_columns(m: &ModelMeta, grants: &[&Grant]) -> Result<ColumnAccess, Error> {
     let all: BTreeSet<usize> = m.columns.iter().map(|c| c.index).collect();
     let exposed = grants.iter().map(|g| granted_columns(m, g)).collect::<Result<Vec<_>, _>>()?;
 
@@ -284,7 +302,7 @@ impl RequestAbilities {
 
         let (total, dynamic) = match self.compiled.access.get(&(model, action.to_string())) {
             Some(AccessRules::Conditional(rules)) => {
-                (rules.len(), rules.iter().filter(|r| matches!(r, Rule::Dynamic(_))).count())
+                (rules.len(), rules.iter().filter(|r| matches!(r.of, Rule::Dynamic(_))).count())
             }
             Some(AccessRules::Unrestricted) => (1, 0),
             None => (0, 0),

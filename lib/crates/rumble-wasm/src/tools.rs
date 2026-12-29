@@ -20,7 +20,7 @@ use crate::js;
 use crate::setup::Shared;
 use crate::transaction::{Slot, Transaction};
 use crate::{driver, runtime};
-use options::Options;
+use options::{Options, UpdateOptions};
 
 /// A request, handed to custom resolvers to read and write through the
 /// caller's abilities.
@@ -65,8 +65,12 @@ impl Session {
     }
 
     /// Updates the matching rows the caller may update with `options.set`;
-    /// resolves to them.
+    /// resolves to them, or to their number with `returning: false`.
     pub fn update(&self, table: &str, options: &JsValue) -> Promise {
+        if wants_count(options) {
+            return self.start(self.count_updated(table, options), |_, count| Ok(JsValue::from_f64(count as f64)));
+        }
+
         self.start(self.write_update(table, options, Matches::Any), Shared::rows)
     }
 
@@ -92,8 +96,12 @@ impl Session {
     }
 
     /// Deletes the matching rows the caller may delete; resolves to them as
-    /// they were.
+    /// they were, or to their number with `returning: false`.
     pub fn delete(&self, table: &str, options: &JsValue) -> Promise {
+        if wants_count(options) {
+            return self.start(self.count_deleted(table, options), |_, count| Ok(JsValue::from_f64(count as f64)));
+        }
+
         self.start(self.write_delete(table, options, Matches::Any), Shared::rows)
     }
 
@@ -261,23 +269,27 @@ impl Session {
         options: &JsValue,
         matches: Matches,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let set = js::get(options, "set")?;
-        let options = self.write_options(table, options, "update")?;
-        let model = options.model;
-        let set = if set.is_null_or_undefined() {
-            vec![]
-        } else {
-            self.shared.tables.columns.assignments(model, table, &set)?
-        };
-
-        let rows = options.written(table, "update")?;
-        let defaults = self.defaults(model, |c| c.on_update.as_ref(), &set)?;
+        let UpdateOptions { model, action, rows, set, defaults } = self.update_options(table, options)?;
         let session = self.session.clone();
 
         Ok(async move {
-            let update = Update { rows, set, defaults, action: &options.action, matches, accept: None };
+            let update = Update { rows, set, defaults, action: &action, matches, accept: None };
             let rows = session.update_rows(model, update).await.map_err(rumble_err)?;
             Ok(Rows { model, rows })
+        })
+    }
+
+    fn count_updated(
+        &self,
+        table: &str,
+        options: &JsValue,
+    ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
+        let UpdateOptions { model, action, rows, set, defaults } = self.update_options(table, options)?;
+        let session = self.session.clone();
+
+        Ok(async move {
+            let update = Update { rows, set, defaults, action: &action, matches: Matches::Any, accept: None };
+            session.update_count(model, update).await.map_err(rumble_err)
         })
     }
 
@@ -297,6 +309,26 @@ impl Session {
             Ok(Rows { model: options.model, rows })
         })
     }
+
+    fn count_deleted(
+        &self,
+        table: &str,
+        options: &JsValue,
+    ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
+        let options = self.write_options(table, options, "delete")?;
+        let rows = options.written(table, "delete")?;
+        let session = self.session.clone();
+
+        Ok(async move {
+            let delete = Delete { rows, action: &options.action, matches: Matches::Any, accept: None };
+            session.delete_count(options.model, delete).await.map_err(rumble_err)
+        })
+    }
+}
+
+/// Whether a write is asked for `returning: false`.
+fn wants_count(options: &JsValue) -> bool {
+    js::get(options, "returning").is_ok_and(|returning| returning == JsValue::FALSE)
 }
 
 /// The rows read, or a `NOT_FOUND` error when there are none.

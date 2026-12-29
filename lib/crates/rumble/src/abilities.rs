@@ -205,8 +205,14 @@ impl<'r, M: Model + IntoExpr<M> + Send + 'static> ModelAbilities<'r, M> {
     /// ```ignore
     /// r.abilities::<Post>().allow(["read", "update"]);
     /// ```
+    #[track_caller]
     pub fn allow(&self, actions: impl Actions) -> RuleBuilder<'r, M> {
-        let id = self.r.configure("allow()", |b| b.abilities.allow(M::id(), actions.names()));
+        let place = std::panic::Location::caller().to_string();
+        let id = self.r.configure("allow()", |b| {
+            let id = b.abilities.allow(M::id(), actions.names());
+            b.abilities.place(id, &place);
+            id
+        });
         RuleBuilder { r: self.r, id, columns: None, _model: PhantomData }
     }
 

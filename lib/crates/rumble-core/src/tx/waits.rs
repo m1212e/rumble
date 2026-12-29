@@ -1,6 +1,8 @@
 //! How long writes wait for others: for one of the transactions that may be
 //! open at once, and for the rows others have locked.
 
+use std::sync::Arc;
+
 use futures_util::future::{Either, select};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
@@ -47,13 +49,16 @@ impl Session {
         let (end, ended) = oneshot::channel();
         if let Some(most) = self.shared.limits.write_wait {
             let too_long = self.shared.runtime.sleep(most);
-            let warn = self.shared.warn.clone();
+            let shared = Arc::downgrade(&self.shared);
             self.shared.runtime.spawn(async move {
-                if let Either::Right(_) = select(ended, too_long).await {
-                    warn(&format!(
-"a transaction is open for more than {} ms: it keeps a connection and the rows it changed from others",
-most.as_millis()
-));
+                if let Either::Right(_) = select(ended, too_long).await
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.warnings.say(&format!(
+                        "a transaction is open for more than {} ms: it keeps a connection and the rows it changed \
+                         from others",
+                        most.as_millis()
+                    ));
                 }
             });
         }

@@ -208,6 +208,32 @@ impl Guarded {
         self.update_matching(page_of::<M>(query), assignments_of::<M, F>(set), Matches::One).then(only_row)
     }
 
+    /// Like [`update`](Self::update), but returns only how many rows it
+    /// updated. It doesn't load them, so use it for thousands of rows. With app
+    /// level filters, columns the caller may set on some rows only, or rules that
+    /// read the updated table again it has to load them nevertheless.
+    ///
+    /// ```ignore
+    /// let read = r.guarded.update_count(Note::all(), |n| n.read(true)).await?;
+    /// ```
+    pub fn update_count<M, Q, F>(&self, query: Q, set: F) -> GuardedRequest<u64>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+        F: FnOnce(M::UpdateQuery) -> M::UpdateQuery,
+        M::UpdateQuery: From<toasty::stmt::Query<List<M>>> + IntoStatement + Clone,
+    {
+        let (query, set) = (page_of::<M>(query), assignments_of::<M, F>(set));
+        let model = M::id();
+
+        GuardedRequest::new(&self.session, "update", move |s, action| async move {
+            running::refuse_inside(&s, "guarded")?;
+            let NewValues { set, defaults } = set?;
+            let update = Update { rows: query?, set, defaults, action: &action, matches: Matches::Any, accept: None };
+            s.update_count(model, update).await
+        })
+    }
+
     /// Deletes the one row of a query and returns it as it was. Deletes
     /// nothing and fails with `NOT_FOUND` when no row the caller may delete
     /// matches, or with `BAD_REQUEST` when several do.
@@ -249,6 +275,23 @@ impl Guarded {
         Q: IntoStatement<Returning = List<M>>,
     {
         self.delete_matching(page_of::<M>(query), Matches::Any)
+    }
+
+    /// Like [`delete`](Self::delete), but returns only how many rows it
+    /// deleted. It doesn't load them unless the model has an app level filter.
+    pub fn delete_count<M, Q>(&self, query: Q) -> GuardedRequest<u64>
+    where
+        M: Model + Send + 'static,
+        Q: IntoStatement<Returning = List<M>>,
+    {
+        let query = page_of::<M>(query);
+        let model = M::id();
+
+        GuardedRequest::new(&self.session, "delete", move |s, action| async move {
+            running::refuse_inside(&s, "guarded")?;
+            let delete = Delete { rows: query?, action: &action, matches: Matches::Any, accept: None };
+            s.delete_count(model, delete).await
+        })
     }
 
     /// Updates the rows of a query, as many as `matches` says.

@@ -17,6 +17,7 @@ use crate::pubsub::exchange;
 use crate::shared::Shared;
 use crate::subscriptions::Subscriptions;
 use crate::tx::Transactions;
+use crate::warnings::Warnings;
 use crate::{
     Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
     TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
@@ -215,7 +216,7 @@ impl Builder {
             runtime: self.runtime,
             debounce: self.subscription_debounce,
             batcher: Batcher::new(self.shared_reads),
-            warn: self.warn,
+            warnings: Warnings::new(self.warn),
         });
 
         if let Some(backend) = self.pubsub {

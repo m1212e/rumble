@@ -18,7 +18,7 @@ use crate::abilities::Mask;
 use crate::filter::{FieldPath, constant};
 use crate::heavy::{PlanCount, Text};
 use crate::loader::Trigrams;
-use crate::meta::{Meta, RelationMeta};
+use crate::meta::{ColumnMeta, Meta, RelationMeta};
 use crate::shared::Shared;
 use crate::sql_bridge::{self, quoted, unescaped};
 
@@ -136,6 +136,22 @@ impl<'a> Compiler<'a> {
 
         self.params.push(TypedValue { value, ty });
         Ok(format!("${}", self.params.len()))
+    }
+
+    /// What an `UPDATE` sets a field to.
+    pub(super) fn assignment(&mut self, model: ModelId, index: usize, value: &Expr) -> Result<String> {
+        if self.meta.model(model).column_by_index(index).is_none_or(ColumnMeta::is_embedded) {
+            return unsupported("setting an embedded struct");
+        }
+
+        let column = self.column(model, &[index], Part::Value)?;
+        let value = match constant(value) {
+            Some(value) if value.is_null() => "NULL".into(),
+            Some(value) => self.param(value, Some(&column.storage_ty))?,
+            None => return unsupported("setting a column to an expression"),
+        };
+
+        Ok(format!("{} = {value}", quoted(&unescaped(&column.name))))
     }
 
     /// `inner` rows of `relation` belonging to the `outer` row.

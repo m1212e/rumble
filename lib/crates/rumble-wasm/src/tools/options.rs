@@ -22,6 +22,17 @@ pub(super) struct Options {
     pub action: String,
 }
 
+/// The options of an update.
+pub(super) struct UpdateOptions {
+    pub model: ModelId,
+    pub action: String,
+    pub rows: ListArgs,
+    pub set: Assignments,
+
+    /// What the app fills in.
+    pub defaults: Assignments,
+}
+
 impl Options {
     /// The rows a read goes to.
     pub fn rows(&self) -> ListArgs {
@@ -49,6 +60,21 @@ impl Session {
     /// The options of an update or a delete.
     pub(super) fn write_options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
         self.options(table, options, action, self.shared.read_written(table, js::get(options, "where")?)?)
+    }
+
+    pub(super) fn update_options(&self, table: &str, options: &JsValue) -> Result<UpdateOptions, JsValue> {
+        let set = js::get(options, "set")?;
+        let options = self.write_options(table, options, "update")?;
+        let model = options.model;
+        let set = if set.is_null_or_undefined() {
+            vec![]
+        } else {
+            self.shared.tables.columns.assignments(model, table, &set)?
+        };
+
+        let rows = options.written(table, "update")?;
+        let defaults = self.defaults(model, |c| c.on_update.as_ref(), &set)?;
+        Ok(UpdateOptions { model, action: options.action, rows, set, defaults })
     }
 
     fn options(

@@ -152,6 +152,14 @@ impl<T> From<Option<toasty::stmt::Expr<T>>> for Outcome {
 
 pub type DynamicRule = Arc<dyn Fn(Caller) -> BoxFuture<Result<Outcome, Error>> + Send + Sync>;
 
+/// A rule or what it granted, and where the host wrote the rule: a place in its
+/// code, for messages to its developer.
+#[derive(Debug, Clone)]
+pub(crate) struct Placed<T> {
+    pub place: Arc<str>,
+    pub of: T,
+}
+
 #[derive(Clone)]
 pub enum Rule {
     /// `allow(action)` without conditions.
@@ -162,10 +170,8 @@ pub enum Rule {
 }
 
 /// An application level filter: gets the rows a read returned and answers
-/// with the indices of the rows to keep. Long lists come in several calls:
-/// limits, offsets and counts only count kept rows, so reading goes on until a
-/// page is full, and a count reads every row the abilities grant. With several
-/// filters, a row has to pass all of them.
+/// with the indices of the rows to keep. A page gets shorter by the others, and
+/// counts include them. With several filters, a row has to pass all of them.
 pub type AppFilter = Arc<dyn Fn(Caller, FilterRows) -> BoxFuture<Result<Vec<usize>, Error>> + Send + Sync>;
 
 /// The rows an application level filter judges, before column masks.

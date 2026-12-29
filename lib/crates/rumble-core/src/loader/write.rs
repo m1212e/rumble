@@ -1,10 +1,12 @@
 //! Writing rows through the caller's abilities.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use futures_util::future::BoxFuture;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{self, Expr, Path, Query, Returning, Statement, Value};
 
+use super::lost_rows::Lost;
 use super::{ListArgs, Page, Row, key_chunks, key_filter, key_text};
 use crate::Error;
 use crate::abilities::Resolved;
@@ -90,15 +92,22 @@ pub struct Delete<'a> {
 }
 
 /// A write of existing rows, checked against the caller's ability.
-struct Allowed {
-    model: ModelMeta,
-    ability: Arc<Resolved>,
-    action: String,
+pub(super) struct Allowed {
+    pub model: ModelMeta,
+    pub ability: Arc<Resolved>,
+    pub action: String,
     matches: Matches,
     accept: Option<Accept>,
+
+    /// Set when the write fails because of a row that left the rules.
+    pub lost: Mutex<Option<Lost>>,
 }
 
 impl Allowed {
+    fn new(model: ModelMeta, ability: Arc<Resolved>, action: &str, matches: Matches, accept: Option<Accept>) -> Self {
+        Self { model, ability, action: action.into(), matches, accept, lost: Mutex::default() }
+    }
+
     fn accept(&self, rows: &[Arc<Row>]) -> Result<(), Error> {
         self.matches.check(rows.len(), &self.model, &self.action)?;
         self.accept.as_ref().map_or(Ok(()), |accept| accept(rows))
@@ -106,12 +115,12 @@ impl Allowed {
 }
 
 /// The new values of an update.
-struct NewValues {
+pub(super) struct NewValues {
     /// The columns the caller may set on some rows only, with a filter for
     /// these rows.
-    partly_granted: Vec<(String, Expr)>,
+    pub partly_granted: Vec<(String, Expr)>,
 
-    assignments: Assignments,
+    pub assignments: Assignments,
 }
 
 impl Session {
@@ -137,12 +146,8 @@ impl Session {
             return Ok(vec![]);
         }
 
-        let action = action.to_string();
-        self.atomically(move |s| {
-            let write = Allowed { model: m, ability, action, matches: Matches::Any, accept };
-            Box::pin(async move { s.run_insert(records, &write).await })
-        })
-        .await
+        let write = Allowed::new(m, ability, action, Matches::Any, accept);
+        self.atomically(move |s| Box::pin(async move { s.run_insert(records, &write).await })).await
     }
 
     async fn run_insert(&self, records: Vec<Expr>, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
@@ -208,29 +213,33 @@ impl Session {
     /// Deletes rows the caller may `action` (usually `delete`), returning them
     /// as the caller could read them before.
     pub async fn delete_rows(&self, model: ModelId, delete: Delete<'_>) -> Result<Vec<Arc<Row>>, Error> {
+        let deleted = self.deleting(model, delete, |s, rows, write| Box::pin(s.run_delete(rows, write))).await?;
+        self.remember_deleted(&deleted);
+        Ok(deleted)
+    }
+
+    /// Runs a deletion, entirely or not at all.
+    pub(super) async fn deleting<T>(
+        &self,
+        model: ModelId,
+        delete: Delete<'_>,
+        run: impl for<'a> FnOnce(&'a Session, ListArgs, &'a Allowed) -> BoxFuture<'a, Result<T, Error>> + Send + 'static,
+    ) -> Result<T, Error> {
         let Delete { rows, action, matches, accept } = delete;
         let ability = self.write_ability(model, action).await?;
-        let m = self.meta().model(model).clone();
-        let action = action.to_string();
+        let write = Allowed::new(self.meta().model(model).clone(), ability, action, matches, accept);
         // known when the delete is announced
         if self.shared.pubsub.has_listeners() {
             self.shared.followers().await;
         }
 
-        let deleted = self
-            .atomically(move |s| {
-                let write = Allowed { model: m, ability, action, matches, accept };
-                Box::pin(async move { s.run_delete(rows, &write).await })
-            })
-            .await?;
-
-        self.remember_deleted(&deleted);
-        Ok(deleted)
+        self.atomically(move |s| Box::pin(async move { run(s, rows, &write).await })).await
     }
 
     async fn run_delete(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
         let m = &write.model;
         let targets = self.targets(rows, write).await?;
+        self.note_loaded(targets.len(), write);
         if targets.is_empty() {
             return Ok(vec![]);
         }
@@ -239,15 +248,23 @@ impl Session {
         let before = self.read_by_keys(m.id, keys.clone(), None).await?;
         write.accept(&before)?;
 
-        self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys.clone())).await?;
-        self.changed(m.id, ChangeKind::Delete, &keys);
+        self.delete_keys(write, &keys).await?;
         Ok(before)
     }
 
-    /// Deletes the rows matching `filter`, without any checks. Toasty's own
+    /// Deletes the rows with these keys and announces it.
+    pub(super) async fn delete_keys(&self, write: &Allowed, keys: &[Vec<Value>]) -> Result<(), Error> {
+        let m = &write.model;
+        self.delete_matching(m.id, key_filter(m.id, &m.primary_key, keys.to_vec())).await?;
+        self.changed(m.id, ChangeKind::Delete, keys);
+        Ok(())
+    }
+
+    /// Deletes the rows matching `filter`, without any checks; how many there
+    /// were. Toasty's own
     /// delete changes related rows too, whatever the foreign keys say, and
     /// never ends for a table with a relation to itself.
-    async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<(), Error> {
+    pub(super) async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
         let failed = |e| match e {
             PlanError::Failed(e) => e,
             PlanError::Unsupported(why) => Error::new(format!("the rows to delete can't be written as SQL: {why}")),
@@ -261,15 +278,14 @@ impl Session {
                 let pk = &self.meta().model(model).primary_key;
                 let rows = self.select_all(model, filter).await?;
                 if rows.is_empty() {
-                    return Ok(());
+                    return Ok(0);
                 }
 
                 self.delete_statement(model, &key_filter(model, pk, keys_of(&rows, pk))).map_err(failed)?
             }
         };
 
-        statement.exec(&mut *self.db().await?).await?;
-        Ok(())
+        Ok(statement.exec(&mut *self.db().await?).await?)
     }
 
     /// Updates rows the caller may `action`, returning them as the caller may
@@ -277,24 +293,37 @@ impl Session {
     /// rows it changes, and the rows must still be rows the caller may `action`
     /// afterwards; otherwise nothing changes and the call fails.
     pub async fn update_rows(&self, model: ModelId, update: Update<'_>) -> Result<Vec<Arc<Row>>, Error> {
+        self.updating(model, update, |s, rows, write, values| Box::pin(s.run_update(rows, write, values))).await
+    }
+
+    /// Runs an update, entirely or not at all.
+    pub(super) async fn updating<T>(
+        &self,
+        model: ModelId,
+        update: Update<'_>,
+        run: impl for<'a> FnOnce(&'a Session, ListArgs, &'a Allowed, &'a NewValues) -> BoxFuture<'a, Result<T, Error>>
+        + Send
+        + 'static,
+    ) -> Result<T, Error> {
         let Update { rows, set, defaults, action, matches, accept } = update;
         let ability = self.write_ability(model, action).await?;
         let m = self.meta().model(model).clone();
         let partly_granted = grants_to_set(&m, &ability, &set)?;
         let assignments = if set.is_empty() { set } else { [defaults, set].concat() };
-        let action = action.to_string();
+        let values = NewValues { partly_granted, assignments };
+        let write = Arc::new(Allowed::new(m, ability, action, matches, accept));
 
-        self.atomically(move |s| {
-            let write = Allowed { model: m, ability, action, matches, accept };
-            let values = NewValues { partly_granted, assignments };
-            Box::pin(async move { s.run_update(rows, &write, &values).await })
-        })
-        .await
+        let running = write.clone();
+        let updated = self.atomically(move |s| Box::pin(async move { run(s, rows, &running, &values).await })).await;
+
+        self.tell_lost(&write).await;
+        updated
     }
 
     async fn run_update(&self, rows: ListArgs, write: &Allowed, values: &NewValues) -> Result<Vec<Arc<Row>>, Error> {
         let m = &write.model;
         let before = self.targets(rows, write).await?;
+        self.note_loaded(before.len(), write);
         let keys = keys_of(&before, &m.primary_key);
         if keys.is_empty() || values.assignments.is_empty() {
             let rows = self.read_by_keys(m.id, keys, None).await?;
@@ -302,26 +331,42 @@ impl Session {
             return Ok(rows);
         }
 
-        self.check_partly_granted(write, values, &keys).await?;
+        self.update_keys(write, values, &keys).await?;
+        self.finish_write(write, ChangeKind::Update, keys).await
+    }
+
+    /// Updates the rows with these keys, which the caller may change before and
+    /// after.
+    pub(super) async fn update_keys(
+        &self,
+        write: &Allowed,
+        values: &NewValues,
+        keys: &[Vec<Value>],
+    ) -> Result<(), Error> {
+        let m = &write.model;
+        self.check_partly_granted(write, values, keys).await?;
 
         let mut updated = 0;
-        for keys in key_chunks(keys.clone()) {
+        for keys in key_chunks(keys.to_vec()) {
             let rows = key_filter(m.id, &m.primary_key, keys);
             updated += self.update_unchecked(m, rows, &values.assignments).await?;
         }
 
-        // every row, and as updated they must still be rows the caller may change
-        if updated != keys.len() || !self.still_allowed(write, &keys).await? {
+        if updated != keys.len() {
             return Err(Error::forbidden(format!("Not allowed to {} this `{}` like that", write.action, m.name)));
         }
 
-        self.finish_write(write, ChangeKind::Update, keys).await
+        if !self.still_allowed(write, keys).await? {
+            return Err(self.refuse_lost(write, values, keys).await);
+        }
+
+        Ok(())
     }
 
     /// The rows a write goes to, as many as it may match. They stay as they
     /// are until the transaction ends: of two callers who want the same row, the
     /// second one waits and then finds it as the first one left it.
-    async fn targets(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Row>, Error> {
+    pub(super) async fn targets(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Row>, Error> {
         let Allowed { model: m, ability, action, .. } = write;
         let mut args = ListArgs { filter: Some(ability.narrow(rows.filter.clone())), ..rows };
 
@@ -394,7 +439,7 @@ impl Session {
     }
 
     /// Announces a write of these rows of `model` to query subscriptions.
-    fn changed(&self, model: ModelId, kind: ChangeKind, keys: &[Vec<Value>]) {
+    pub(super) fn changed(&self, model: ModelId, kind: ChangeKind, keys: &[Vec<Value>]) {
         let keys = keys.iter().map(|k| key_text(k)).collect();
         self.announce(Change { model: self.shared.meta.model(model).name.clone(), rows: Some((kind, keys)) });
     }
@@ -413,7 +458,7 @@ fn mark_nulls(value: &mut Expr) {
     }
 }
 
-fn keys_of(rows: &[Row], pk: &[usize]) -> Vec<Vec<Value>> {
+pub(super) fn keys_of(rows: &[Row], pk: &[usize]) -> Vec<Vec<Value>> {
     rows.iter().map(|r| r.key(pk)).collect()
 }
 
