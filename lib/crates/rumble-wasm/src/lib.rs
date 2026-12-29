@@ -38,6 +38,8 @@ mod filters;
 mod grants;
 mod host;
 mod js;
+#[cfg(target_arch = "wasm32")]
+mod memory;
 mod options;
 mod pubsub;
 mod runtime;
