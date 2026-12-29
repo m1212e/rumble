@@ -12,7 +12,7 @@ use std::sync::Arc;
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
-    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, Termination,
+    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, Termination, Warn,
     WebhookConfig, ui, webhook,
 };
 use serde::{Deserialize, Serialize};
@@ -262,6 +262,8 @@ impl JsOptions {
             b.telemetry = sink.config();
         }
 
+        b.warn = warn(sink.clone());
+
         let pubsub = self.pubsub.map(|p| Arc::new(pubsub::JsPubSub::new(p)));
         b.pubsub = pubsub.clone().map(|p| p as Arc<dyn rumble_core::pubsub::PubSubBackend>);
         Kept { pubsub, sink }
@@ -358,6 +360,15 @@ pub(crate) fn report_message(on_error: Option<&Js<Function>>, message: &str, tra
     let Some(f) = on_error else { return log(message, trace_id) };
     let info = to_js(&ErrorInfo { trace_id }).unwrap_or_default();
     notify(f, &Array::of2(&message.into(), &info), format!("`onError` for \"{message}\""));
+}
+
+/// Writes warnings to the app's logger, or else to the console.
+fn warn(sink: Option<Arc<Sink>>) -> Warn {
+    Arc::new(move |message| {
+        if !sink.as_ref().is_some_and(|sink| sink.warn(message)) {
+            web_sys::console::warn_2(&"rumble:".into(), &message.into());
+        }
+    })
 }
 
 fn log(message: &str, trace_id: Option<String>) {

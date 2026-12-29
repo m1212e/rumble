@@ -117,7 +117,8 @@ async function setup() {
       }
 
       const { matches, ...answer } = grants[i];
-      return answer;
+      // a rule must not be empty
+      return Object.keys(answer).length > 0 ? (answer as any) : "allow";
     });
   }
 

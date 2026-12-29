@@ -13,6 +13,32 @@ use crate::filters::{FieldPath, Filter};
 use crate::js::{self, json_text};
 use crate::setup::Schema;
 
+/// What to do with the parts of a filter object that say nothing.
+#[derive(Clone, Copy, PartialEq)]
+enum Empty {
+    /// Skipped, as in Drizzle.
+    Skipped,
+
+    /// Refused: in a rule, they may have lost their condition.
+    Refused,
+}
+
+/// The `where` of a rule. It has to say something in all of its parts, but for
+/// those that are `EmptyFilter`.
+pub fn read_rule(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Filter, JsValue> {
+    let filter = match Filter::read(value)? {
+        Some(filter) => Some(filter),
+        None => conditions(schema, Empty::Refused, table, value)?,
+    };
+
+    let filter = filter.ok_or_else(|| filter_error("it has no condition"))?;
+    if filter.has_gap {
+        return Err(filter_error("`and` or `or` got `undefined`: use `Filter.always()` for no condition"));
+    }
+
+    Ok(filter)
+}
+
 /// What users write as `where`: a filter or one of Drizzle's filter objects.
 pub fn read(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if value.is_null_or_undefined() {
@@ -27,12 +53,12 @@ pub fn read(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<F
         return Err(filter_error(format!("expected a filter for \"{table}\", got {}", json_text(value))));
     }
 
-    conditions(schema, table, value)
+    conditions(schema, Empty::Skipped, table, value)
 }
 
-fn conditions(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
-    all(entries(value)?, |key, value| {
-        if let Some(logic) = logic(key, value, |sub| conditions(schema, table, sub)) {
+fn conditions(schema: Schema<'_>, empty: Empty, table: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+    all(entries(value, empty)?, |key, value| {
+        if let Some(logic) = logic(key, value, |sub| conditions(schema, empty, table, sub)) {
             return logic;
         }
 
@@ -46,23 +72,27 @@ fn conditions(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option
             return Err(filter_error(format!("unknown filter field \"{key}\" on \"{table}\"")));
         };
 
-        if path.is_column() { column(&path, &format!("{table}.{key}"), value) } else { relation(schema, &path, value) }
+        if path.is_column() {
+            column(&path, empty, &format!("{table}.{key}"), value)
+        } else {
+            relation(schema, empty, &path, value)
+        }
     })
 }
 
 /// A relation's filter: `true`/`false` for exists, or a filter object.
-fn relation(schema: Schema<'_>, path: &FieldPath, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn relation(schema: Schema<'_>, empty: Empty, path: &FieldPath, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if let Some(wanted) = value.as_bool() {
         let exists = path.some(&Filter::always());
         return Ok(Some(if wanted { exists } else { exists.not() }));
     }
 
     // Drizzle skips a relation filter that filters nothing
-    Ok(conditions(schema, path.table(), value)?.map(|inner| path.some(&inner)))
+    Ok(conditions(schema, empty, path.table(), value)?.map(|inner| path.some(&inner)))
 }
 
 /// A column's filter object (`{ gt: 1, lt: 9 }`) or value (`1`).
-fn column(path: &FieldPath, name: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn column(path: &FieldPath, empty: Empty, name: &str, value: &JsValue) -> Result<Option<Filter>, JsValue> {
     if value.is_null() {
         return Err(filter_error(format!("`null` is no value to filter \"{name}\" by: use `{{ isNull: true }}`")));
     }
@@ -72,13 +102,24 @@ fn column(path: &FieldPath, name: &str, value: &JsValue) -> Result<Option<Filter
         return path.eq(value.clone()).map(Some);
     }
 
-    all(entries(value)?, |op, arg| {
-        logic(op, arg, |sub| column(path, name, sub)).unwrap_or_else(|| operator(path, name, op, arg))
+    all(entries(value, empty)?, |op, arg| {
+        // `false` is no condition
+        if matches!(op, "isNull" | "isNotNull") && arg.is_falsy() {
+            return match empty {
+                Empty::Skipped => Ok(None),
+                Empty::Refused => Err(filter_error(format!(
+                    "`{op}: {}` on \"{name}\" is no condition: use the opposite operator with `true`",
+                    json_text(arg)
+                ))),
+            };
+        }
+
+        logic(op, arg, |sub| column(path, empty, name, sub)).unwrap_or_else(|| operator(path, name, op, arg).map(Some))
     })
 }
 
 /// One operator of a column's filter object, e.g. `gt: 1`.
-fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Option<Filter>, JsValue> {
+fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Filter, JsValue> {
     let value = || arg.clone();
     let list = || {
         value()
@@ -104,8 +145,6 @@ fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Opt
         "ilike" => path.ilike(pattern()?),
         "notLike" => path.like(pattern()?).not(),
         "notIlike" => path.ilike(pattern()?).not(),
-        // `false` is no condition
-        "isNull" | "isNotNull" if arg.is_falsy() => return Ok(None),
         "isNull" => path.is_null(),
         "isNotNull" => path.is_not_null(),
         "arrayContains" | "arrayContained" | "arrayOverlaps" => {
@@ -114,7 +153,7 @@ fn operator(path: &FieldPath, name: &str, op: &str, arg: &JsValue) -> Result<Opt
         _ => return Err(filter_error(format!("unknown filter operator \"{op}\" on \"{name}\""))),
     };
 
-    Ok(Some(filter))
+    Ok(filter)
 }
 
 /// `OR`, `AND` or `NOT` of filter objects; `None` for other keys.
@@ -151,11 +190,11 @@ fn all(
 
 fn join(parts: Vec<Option<Filter>>, combine: fn(Vec<Expr>) -> Expr) -> Option<Filter> {
     let parts: Vec<_> = parts.into_iter().flatten().map(|f| f.expr).collect();
-    (!parts.is_empty()).then(|| Filter { expr: combine(parts) })
+    (!parts.is_empty()).then(|| combine(parts).into())
 }
 
 /// The entries of a filter object, without those that are `EmptyFilter`.
-fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
+fn entries(value: &JsValue, empty: Empty) -> Result<Vec<(String, JsValue)>, JsValue> {
     if is_empty_filter(value) {
         return Ok(vec![]);
     }
@@ -172,8 +211,13 @@ fn entries(value: &JsValue) -> Result<Vec<(String, JsValue)>, JsValue> {
         return Err(filter_error(format!("expected a filter object, got {}", json_text(value))));
     }
 
+    let given = js::entries(value);
+    if given.is_empty() && empty == Empty::Refused {
+        return Err(filter_error("`{}` is no condition; `EmptyFilter` skips a part"));
+    }
+
     let mut out = Vec::new();
-    for (key, value) in js::entries(value) {
+    for (key, value) in given {
         if value.is_undefined() {
             return Err(filter_error(format!(
                 "unexpected `undefined` for \"{key}\" in a filter: use `EmptyFilter` to skip it"

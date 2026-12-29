@@ -11,10 +11,12 @@ use crate::js::Js;
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
 /**
- * A logger rumble writes one line per operation to. pino fits as is.
+ * A logger rumble writes one line per operation to, and its warnings when it
+ * starts. pino fits as is.
  */
 export type RumbleLogger = {
     info(fields: Record<string, unknown>, message: string): void;
+    warn(fields: Record<string, unknown>, message: string): void;
     error(fields: Record<string, unknown>, message: string): void;
 };
 
@@ -42,6 +44,9 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     pub(super) fn info(this: &Logger, fields: &JsValue, message: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    pub(super) fn warn(this: &Logger, fields: &JsValue, message: &str) -> Result<(), JsValue>;
 
     #[wasm_bindgen(method, catch)]
     pub(super) fn error(this: &Logger, fields: &JsValue, message: &str) -> Result<(), JsValue>;

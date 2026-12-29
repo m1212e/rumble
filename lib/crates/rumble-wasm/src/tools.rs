@@ -116,7 +116,7 @@ impl Session {
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
             let ability = s.ability(id, &action).await.map_err(rumble_err)?;
-            Ok(Filter { expr: ability.filter.clone() }.into())
+            Ok(Filter::from(ability.filter.clone()).into())
         })
     }
 

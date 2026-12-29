@@ -113,7 +113,7 @@ async function setup() {
 
       return userId
         ? { where: { OR: [{ published: true }, { ownerId: userId }] } }
-        : {};
+        : "allow";
     });
 
   r.implementObject({ table: "profiles" });

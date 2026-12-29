@@ -117,6 +117,11 @@ impl Sink {
         report_message(self.on_error.as_ref(), js_error(e).message(), self.trace_id(span));
     }
 
+    /// Writes a warning to the logger; `false` when there is none.
+    pub fn warn(&self, message: &str) -> bool {
+        self.log.as_ref().is_some_and(|log| log.logger.warn(&js_sys::Object::new(), message).is_ok())
+    }
+
     /// Whether spans called `name` go anywhere: a log line is written per
     /// operation, the steps inside one only go to OpenTelemetry.
     pub(super) fn wants(&self, name: &str) -> bool {

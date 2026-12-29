@@ -8,7 +8,7 @@ use async_graphql::dynamic::Schema;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use crate::abilities::AiHidden;
+use crate::abilities::{AiHidden, Compiled, missing_rules};
 use crate::loader::FuzzySearch;
 use crate::meta::ModelHints;
 use crate::overdue::{self, Overdue, RunApart};
@@ -23,6 +23,9 @@ use crate::{
 
 /// Decides from the request context whether the caller is an AI.
 pub type AiDetect = Arc<dyn Fn(&Ctx) -> bool + Send + Sync>;
+
+/// Tells the developer something.
+pub type Warn = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// What [`Builder::default_limit`] starts with.
 pub const DEFAULT_LIMIT: i64 = 100;
@@ -91,6 +94,10 @@ pub struct Builder {
     /// Tells the driver who each statement runs for.
     pub callers: Option<Callers>,
 
+    /// Gets what is probably a mistake in the configuration, but may be meant
+    /// (default: `tracing::warn!`).
+    pub warn: Warn,
+
     /// Runs what ends the reads that take longer than the query timeout
     /// (default: over a new connection of the driver). Without it, Postgres
     /// goes on with them after the caller got the error.
@@ -135,6 +142,7 @@ impl Builder {
             on_mcp_call: None,
             atomic_writes: true,
             callers: None,
+            warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
 
@@ -168,7 +176,7 @@ impl Builder {
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;
-        let abilities = self.abilities.compile(&self.meta, self.default_limit)?;
+        let abilities = self.compile_abilities()?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
         let forward = self.forward();
         let errors = self.schema.errors;
@@ -231,6 +239,14 @@ impl Builder {
             }),
             ui: self.ui_assets,
         })
+    }
+
+    /// The rules, ready to resolve. Warns of the tables they leave out.
+    fn compile_abilities(&self) -> Result<Compiled, Error> {
+        let abilities = self.abilities.compile(&self.meta, self.default_limit)?;
+        let warnings = missing_rules(&self.meta, &self.schema, &self.read_action, &abilities);
+        warnings.iter().for_each(|warning| (self.warn)(warning));
+        Ok(abilities)
     }
 
     /// Decides between types of the same name.

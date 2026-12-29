@@ -36,7 +36,7 @@ const ids = <T extends { id: string }>(rows: T[], n: number) =>
  */
 const cases: Case[] = [
   // column values and operators
-  ["empty filter", "users", () => ({})],
+  ["only EmptyFilter", "users", () => ({ id: EmptyFilter })],
   ["column value", "users", (d) => ({ id: u(d).id })],
   ["boolean value", "comments", () => ({ published: true })],
   ["eq", "users", (d) => ({ id: { eq: u(d).id } })],
@@ -74,7 +74,11 @@ const cases: Case[] = [
     "comments",
     () => ({ published: true, someNumber: { gt: 10 } }),
   ],
-  ["EmptyFilter value is skipped", "users", () => ({ id: EmptyFilter })],
+  [
+    "EmptyFilter value is skipped",
+    "users",
+    (d) => ({ id: EmptyFilter, email: u(d).email }),
+  ],
   [
     "EmptyFilter in OR is skipped",
     "users",
@@ -311,7 +315,7 @@ async function rumbleOn(db: DB) {
   const ruled = await rumble({ db, defaultLimit: null });
   let current: object = {};
   for (const t of ["users", "posts", "comments"] as const) {
-    ruled.abilities[t].allow("read").when(() => ({ where: current as any }));
+    (ruled as any).abilities[t].allow("read").when(() => ({ where: current }));
 
     ruled.implementObject({ table: t });
     ruled.implementQuery({ table: t });
@@ -467,7 +471,10 @@ describe("tools: findMany, findFirst, count take drizzle's where", () => {
 });
 
 describe("abilities: when(() => ({ where })) takes drizzle's where", () => {
-  test.each(cases)("%s (%s)", async (_n, table, where) => {
+  // a rule without any condition is refused, see ruleMistakes.test.ts
+  const conditions = cases.filter(([name]) => name !== "only EmptyFilter");
+
+  test.each(conditions)("%s (%s)", async (_n, table, where) => {
     const w = where(rows);
     const expected = await drizzleIds(db, table, w);
     expect(await r.ability(table, w)).toEqual(expected);

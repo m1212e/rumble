@@ -3728,6 +3728,36 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
 
 // ------------------------------------------------------------- options
 
+/// A table without rules looks empty: the developer hears why.
+#[tokio::test(flavor = "multi_thread")]
+async fn tables_nobody_may_read_give_a_warning() {
+    let mut b = blog_builder("missing_rules").await;
+    let heard: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let hear = heard.clone();
+    b.warn = Arc::new(move |message| hear.lock().unwrap().push(message.into()));
+
+    // allowed, but nobody reads by it
+    let posts = b.model("posts").unwrap();
+    b.abilities.allow(posts, vec!["update".into()]);
+    // a rule that grants nothing is one
+    let comments = b.model("comments").unwrap();
+    let rule = b.abilities.allow(comments, vec!["read".into()]);
+    b.abilities.set(rule, Rule::Static(Grant::filter(rumble_core::filter::never())));
+
+    let profiles = b.model("profiles").unwrap();
+    b.abilities.allow(profiles, vec!["read".into()]);
+
+    b.finish().unwrap();
+    let warning = |table: &str| {
+        format!(
+            "no ability allows \"read\" on `{table}`, so nobody gets any of its rows. \
+             Allow it, or ignore this if you mean it."
+        )
+    };
+
+    assert_eq!(*heard.lock().unwrap(), [warning("posts"), warning("users")]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_builder_starts_with_the_defaults_for_production() {
     let mut b = blog_builder("options").await;

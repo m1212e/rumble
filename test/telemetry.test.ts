@@ -27,7 +27,11 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
 
-  const logger = { info: mock(() => {}), error: mock(() => {}) };
+  const logger = {
+    info: mock(() => {}),
+    warn: mock(() => {}),
+    error: mock(() => {}),
+  };
   const { db, data } = await makeSeededDBInstanceForTest();
   const tracer = provider.getTracer("test");
   const r = await rumble({
@@ -287,7 +291,11 @@ function sinks() {
   });
 
   const tracer = provider.getTracer("test");
-  const logger = { info: mock(() => {}), error: mock(() => {}) };
+  const logger = {
+    info: mock(() => {}),
+    warn: mock(() => {}),
+    error: mock(() => {}),
+  };
   const spans = () => exporter.getFinishedSpans();
   const logged = (level: "info" | "error" = "info") =>
     logger[level].mock.calls as unknown as [Record<string, any>, string][];
@@ -515,7 +523,9 @@ describe("telemetry sinks", () => {
           throw new Error("no variables");
         },
       },
-      logger: { logger: { info: () => run("logger"), error: () => {} } },
+      logger: {
+        logger: { info: () => run("logger"), warn: () => {}, error: () => {} },
+      },
       onError: () => run("onError"),
     });
 

@@ -5,10 +5,12 @@
 //! resolved into one [`Resolved`]: the row filter, the row limit and which
 //! columns each row may show.
 
+mod missing;
 mod registry;
 mod resolve;
 mod rule;
 
+pub(crate) use missing::warnings as missing_rules;
 pub(crate) use registry::{AiHidden, Compiled};
 pub use registry::{Registry, RuleId};
 pub(crate) use resolve::RequestAbilities;

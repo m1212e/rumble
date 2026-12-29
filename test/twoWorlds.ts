@@ -263,7 +263,7 @@ export async function makeWorld(world: World) {
   });
 
   for (const name of Object.keys(tables) as TableName[]) {
-    r.abilities[name]
+    (r as any).abilities[name]
       .allow("read")
       .when(({ context }: any) => (context.user === "admin" ? "allow" : null));
 

@@ -100,7 +100,8 @@ impl AbilityRule {
             boxed(async move {
                 let (f, fields, built, columns) = &*js;
                 let params = params(&caller, [("fields", fields.clone())]);
-                let answer = call_js(f, &Array::of1(&params)).await.map_err(js_error)?;
+                let answer = call_js(f, &Array::of1(&params)).await;
+                let answer = answer.map_err(|e| js_error(grants::hidden_mistake("", e)))?;
                 let meta = built.get().ok_or_else(|| rumble_core::Error::new("the engine is not built yet"))?;
                 grants::outcome(Schema { meta, columns }, &table, &answer, fields).map_err(js_error)
             })

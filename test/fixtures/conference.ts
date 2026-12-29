@@ -250,7 +250,7 @@ export async function conferenceApp(
     "speakers",
     "notes",
   ] as const) {
-    ab[t].allow("read").when(machine);
+    (ab as any)[t].allow("read").when(machine);
   }
 
   // a conference and what hangs off it: for its members only

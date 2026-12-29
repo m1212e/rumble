@@ -22,20 +22,23 @@ pub(crate) use fields::{FieldCache, fields};
 #[derive(Clone)]
 pub struct Filter {
     pub(crate) expr: Expr,
+
+    /// `and` or `or` skipped an `undefined`, which a rule must not lose.
+    pub(crate) has_gap: bool,
 }
 
 #[wasm_bindgen]
 impl Filter {
     pub fn and(&self, other: &Filter) -> Filter {
-        Filter { expr: filter::and(vec![self.expr.clone(), other.expr.clone()]) }
+        self.with(other, filter::and)
     }
 
     pub fn or(&self, other: &Filter) -> Filter {
-        Filter { expr: filter::or(vec![self.expr.clone(), other.expr.clone()]) }
+        self.with(other, filter::or)
     }
 
     pub fn not(&self) -> Filter {
-        Filter { expr: filter::not(self.expr.clone()) }
+        Filter { expr: filter::not(self.expr.clone()), ..*self }
     }
 
     /// Leaves a copy for [`Filter::read`].
@@ -45,11 +48,11 @@ impl Filter {
     }
 
     pub fn always() -> Filter {
-        Filter { expr: filter::always() }
+        filter::always().into()
     }
 
     pub fn never() -> Filter {
-        Filter { expr: filter::never() }
+        filter::never().into()
     }
 }
 
@@ -57,7 +60,17 @@ thread_local! {
     static HANDED_OVER: RefCell<Option<Filter>> = const { RefCell::new(None) };
 }
 
+impl From<Expr> for Filter {
+    fn from(expr: Expr) -> Self {
+        Self { expr, has_gap: false }
+    }
+}
+
 impl Filter {
+    fn with(&self, other: &Filter, combine: fn(Vec<Expr>) -> Expr) -> Filter {
+        Filter { expr: combine(vec![self.expr.clone(), other.expr.clone()]), has_gap: self.has_gap || other.has_gap }
+    }
+
     /// Copies the filter `value` holds, which JS keeps; `None` for other values.
     /// Conditions of abilities are read on every request, so the copy takes no
     /// JS object of its own.
@@ -83,16 +96,29 @@ extern "C" {
     pub type ListedFilter;
 }
 
-fn exprs(filters: &[ListedFilter]) -> Result<Vec<Expr>, JsValue> {
-    let given = filters.iter().filter(|f| !f.is_falsy());
-    given.map(|f| Ok(Filter::read(f)?.ok_or_else(|| wrong_filter(f))?.expr)).collect()
+fn combined(filters: &[ListedFilter], combine: fn(Vec<Expr>) -> Expr) -> Result<Filter, JsValue> {
+    let mut exprs = Vec::with_capacity(filters.len());
+    let mut has_gap = filters.is_empty();
+    for given in filters {
+        if given.is_falsy() {
+            has_gap = true;
+            continue;
+        }
+
+        let filter = Filter::read(given)?.ok_or_else(|| wrong_filter(given))?;
+        has_gap |= filter.has_gap;
+        exprs.push(filter.expr);
+    }
+
+    Ok(Filter { expr: combine(exprs), has_gap })
 }
 
 fn wrong_filter(got: &JsValue) -> JsValue {
     setup_error(format!("`and` and `or` take filters, got {}", js::json_text(got)))
 }
 
-/// Matches when all filters match. `undefined` entries are skipped.
+/// Matches when all filters match. `undefined` entries are skipped, but
+/// refused in the rules of `abilities`.
 ///
 /// @example
 /// ```ts
@@ -100,10 +126,11 @@ fn wrong_filter(got: &JsValue) -> JsValue {
 /// ```
 #[wasm_bindgen(variadic)]
 pub fn and(filters: Vec<ListedFilter>) -> Result<Filter, JsValue> {
-    Ok(Filter { expr: filter::and(exprs(&filters)?) })
+    combined(&filters, filter::and)
 }
 
-/// Matches when any filter matches. `undefined` entries are skipped.
+/// Matches when any filter matches. `undefined` entries are skipped, but
+/// refused in the rules of `abilities`.
 ///
 /// @example
 /// ```ts
@@ -111,7 +138,7 @@ pub fn and(filters: Vec<ListedFilter>) -> Result<Filter, JsValue> {
 /// ```
 #[wasm_bindgen(variadic)]
 pub fn or(filters: Vec<ListedFilter>) -> Result<Filter, JsValue> {
-    Ok(Filter { expr: filter::or(exprs(&filters)?) })
+    combined(&filters, filter::or)
 }
 
 /// Matches when the filter doesn't.

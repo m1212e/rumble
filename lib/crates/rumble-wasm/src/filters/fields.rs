@@ -98,7 +98,8 @@ impl RelatedRows {
     }
 
     fn matching(&self, method: &str, filter: &JsValue) -> Result<Filter, JsValue> {
-        if filter.is_undefined() {
+        // every row matches no filter, so `every` would say nothing
+        if filter.is_undefined() && method != "every" {
             return Ok(Filter::always());
         }
 

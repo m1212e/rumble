@@ -15,7 +15,7 @@
 
 import { expectTypeOf } from "bun:test";
 import type { Tracer } from "@opentelemetry/api";
-import { defineRelations, type SQL } from "drizzle-orm";
+import { defineRelations, EmptyFilter, type SQL } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   alias,
@@ -40,6 +40,7 @@ import {
   scalar,
   type ValueOf,
 } from "../../lib/ts";
+import type { Abilities } from "../../lib/ts/types/abilities";
 import type { DB } from "../db/db";
 import * as schema from "../db/schema";
 
@@ -162,6 +163,56 @@ export async function apiTypes() {
     limit: 1,
   }));
 
+  r.abilities.users.allow("read").when(() => ({ columns: ["id"] }));
+  r.abilities.users.allow("read").when({ limit: null });
+  // @ts-expect-error an empty rule may have lost its condition
+  r.abilities.users.allow("read").when({});
+  // @ts-expect-error so may an empty answer
+  r.abilities.users.allow("read").when(({ isAI }) => (isAI ? {} : "allow"));
+  // @ts-expect-error also a promised one
+  r.abilities.users.allow("read").when(async () => ({}));
+
+  type Visitor = { userId?: string; admin: boolean; raw: any };
+  const own = {} as Abilities<DB, Visitor, "read">["posts"];
+  const read = own.allow("read");
+  read.when(({ context: c }) => (c.admin ? "allow" : { where: { text: "x" } }));
+  read.when(({ context: c }) =>
+    c.userId ? { where: { ownerId: c.userId } } : undefined,
+  );
+  read.when(({ context: c, isAI }) => ({
+    where: { ownerId: c.userId ?? EmptyFilter, ...(isAI && { text: "x" }) },
+  }));
+  read.when(({ context: c }) => ({ where: { ownerId: c.raw } }));
+  read.when(({ context: c }) => ({
+    where: { OR: [{ text: "x" }, { author: { id: c.userId ?? "" } }] },
+    columns: ["id", "text"],
+  }));
+
+  // @ts-expect-error the id may be undefined
+  read.when(({ context: c }) => ({ where: { ownerId: c.userId } }));
+  // @ts-expect-error the id may be undefined
+  read.when(({ context: c }) => ({ where: { ownerId: { eq: c.userId } } }));
+  // @ts-expect-error the id may be undefined, further inside
+  read.when(({ context: c }) => ({
+    where: { OR: [{ text: "x" }, { ownerId: c.userId }] },
+  }));
+  // @ts-expect-error the id may be undefined, in a promise
+  read.when(async ({ context: c }) => ({ where: { ownerId: c.userId } }));
+  // @ts-expect-error the condition may be empty
+  read.when(({ context: c }) => ({
+    where: c.userId ? { ownerId: c.userId } : {},
+  }));
+  // @ts-expect-error the columns may be undefined
+  read.when(({ context: c }) => ({
+    where: { text: "x" },
+    columns: c.admin ? undefined : ["id"],
+  }));
+  // @ts-expect-error a misspelled column next to a right one
+  read.when(() => ({ where: { text: "x", ownerID: "a" } }));
+  // @ts-expect-error a misspelled part in one of the answers
+  read.when(({ context: c }) => {
+    return c.admin ? "allow" : { where: { text: "x" }, colums: ["id"] };
+  });
   // @ts-expect-error only "allow" is a valid string answer
   r.abilities.users.allow("read").when(() => "deny");
   // @ts-expect-error the context has no such field
@@ -660,7 +711,7 @@ expectTypeOf<IncludeVariables>().toEqualTypeOf<
 expectTypeOf<Options["otel"]>().toEqualTypeOf<OtelOptions | undefined>();
 expectTypeOf<OtelOptions["tracer"]>().toEqualTypeOf<Tracer | undefined>();
 
-const logger = { info: () => {}, error: () => {} };
+const logger = { info: () => {}, warn: () => {}, error: () => {} };
 ({
   db,
   otel: {

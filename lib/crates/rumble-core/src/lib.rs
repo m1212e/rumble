@@ -60,7 +60,7 @@ pub use serde_json::Value as Json;
 
 pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
 pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, ListLimit, Outcome, Registry, Rule, RuleId};
-pub use builder::{AiDetect, Builder, DEFAULT_LIMIT};
+pub use builder::{AiDetect, Builder, DEFAULT_LIMIT, Warn};
 pub use callers::{Callers, marked_caller};
 pub(crate) use document::Operation;
 pub use engine::Engine;

@@ -227,9 +227,16 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   transaction, only JIT goes off, until the transaction ends. Over a single `Client`, and
   for your own queries with `guarded.posts.sql(...)`, turn it off yourself:
   `new Pool({ options: "-c jit=off" })`.
-- **Mistakes grant nothing:** a rule without `where` grants every row. One
-  whose `where` is `undefined`, `null` or a promise, or that has keys or columns
-  rumble doesn't know, is refused.
+- **Tables without rules are blocked:** when the schema is built, rumble warns for each table
+  of the API that no rule allows to read (through `logger`, or else the console; `tracing::warn!` in Rust).
+- **Mistakes grant nothing:** `allow(...)` without `when`, or a rule that answers `"allow"`,
+  grants every row; one that answers `undefined` or `null` grants none. A rule that may have
+  lost its restriction is refused: an empty one (`{}`, `{ where: {} }`, as in
+  `userId ? { where: { userId } } : {}`), one with an `undefined` part or value, `isNull: false`,
+  `Filter.and(undefined)`, a promise, and keys or columns rumble doesn't know. `EmptyFilter` leaves
+  out one condition of several. The types report most of this while you write; rumble checks fixed
+  rules when you write them and functions on each request, where the error goes to your log and
+  the client reads nothing about it.
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.
@@ -441,6 +448,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
 | `.when((ctx) => ...)`                            | `.when(({ context }) => ...)`, also with `fields` and `isAI`                             |
 | `allow("read")` next to `allow("read").when()`   | an error: keep the one you mean                                                          |
+| rules that are `{}` or `{ where: {} }`           | an error: answer `"allow"` to grant every row                                            |
 | several `filter("read")` on a table              | a row has to pass all of them; one was enough before                                     |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |

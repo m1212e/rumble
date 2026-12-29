@@ -117,7 +117,6 @@ describe("abilities", () => {
       [(me) => ({ where: (u: any) => u.id.eq(me) }), false],
       [() => Filter.always(), true],
       [() => ({ where: Filter.always() }), true],
-      [() => ({}), true],
       [() => "allow", true],
     ];
 
@@ -162,7 +161,7 @@ describe("abilities", () => {
       r.abilities.users.allow("read").when(condition as any);
 
     expect(when("allow")).toThrow('an ability of "users" needs a filter');
-    expect(when({ where: 42 })).toThrow('expected a filter for "users"');
+    expect(when({ where: 42 })).toThrow("expected a filter object, got 42");
     expect(when({ limit: "5" })).toThrow("needs a whole number");
     expect(when({ columns: "id" })).toThrow("needs a list of names");
     expect(when({ columns: { id: 1 } })).toThrow("a map of booleans");
@@ -330,23 +329,24 @@ describe("abilities", () => {
     const asked = "{ users(limit: 100000) { id } }";
     const counts = async (
       defaultLimit: number | null | undefined,
-      ...rules: { limit?: number | null }[]
+      ...rules: ({ limit: number | null } | undefined)[]
     ) => {
       const { r, finish, ids, data } = await setup(defaultLimit);
       for (const rule of rules) {
-        r.abilities.users.allow("read").when(rule);
+        r.abilities.users.allow("read").when(rule ?? { columns: ["id"] });
       }
+
       finish();
       const got = [(await ids()).length, (await ids(asked)).length];
       return got.map((n) => (n === data.users.length ? "all" : n));
     };
 
     test("is 100, whatever a client asks for", async () => {
-      expect(await counts(undefined, {})).toEqual([100, 100]);
+      expect(await counts(undefined, undefined)).toEqual([100, 100]);
     });
 
     test("is off with null", async () => {
-      expect(await counts(null, {})).toEqual(["all", "all"]);
+      expect(await counts(null, undefined)).toEqual(["all", "all"]);
     });
 
     test("gives way to the limit of a rule, larger or smaller", async () => {
@@ -356,9 +356,8 @@ describe("abilities", () => {
     });
 
     test("counts for the rules that name none", async () => {
-      expect(await counts(5, { limit: 3 }, {})).toEqual([5, 5]);
-      expect(await counts(5, { limit: 7 }, {})).toEqual([7, 7]);
-      expect(await counts(5, { limit: undefined })).toEqual([5, 5]);
+      expect(await counts(5, { limit: 3 }, undefined)).toEqual([5, 5]);
+      expect(await counts(5, { limit: 7 }, undefined)).toEqual([7, 7]);
     });
 
     test("holds for the host's own reads that name no number", async () => {

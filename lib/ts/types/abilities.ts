@@ -1,12 +1,21 @@
 // The types of `r.abilities`.
 
 import type { Filter } from "#wasm";
+import type { NoMistake } from "./ruleMistakes";
 import type { FieldsOf, RowOf, TableKeys, Where } from "./schema";
 
 /**
- * What a rule grants on table `T`.
+ * What a rule grants on table `T`: at least one of its parts, as an empty rule
+ * may have lost its condition. `"allow"` grants every row.
  */
-export type AbilityGrant<DB, T extends string> = {
+export type AbilityGrant<DB, T extends string> = GrantParts<DB, T> &
+  {
+    [Part in keyof GrantParts<DB, T>]-?: Required<
+      Pick<GrantParts<DB, T>, Part>
+    >;
+  }[keyof GrantParts<DB, T>];
+
+type GrantParts<DB, T extends string> = {
   /**
    * Limits the rule to matching rows. Leave it out to match every row.
    */
@@ -79,7 +88,9 @@ export type Abilities<DB, Ctx, Action extends string> = {
       /**
        * Limits the rule, usually to the rows the request context may see.
        * Return a `where` filter, and optionally `columns` or a `limit`;
-       * `"allow"` for every row, or `null` to grant nothing.
+       * `"allow"` for every row, or `null` to grant nothing. A value that
+       * may be undefined and an empty object are errors, as the condition may
+       * have been lost: use `EmptyFilter` to skip a part on purpose.
        *
        * @example
        * ```ts
@@ -93,13 +104,15 @@ export type Abilities<DB, Ctx, Action extends string> = {
        * }));
        * ```
        */
-      when(
-        condition:
-          | AbilityGrant<DB, T>
-          | Filter
-          | ((
-              params: Caller<Ctx> & { fields: FieldsOf<DB, T> },
-            ) => AbilityAnswer<DB, T> | Promise<AbilityAnswer<DB, T>>),
+      when<const Answer extends PromisedOr<AbilityAnswer<DB, T>>>(
+        condition: (
+          params: Caller<Ctx> & { fields: FieldsOf<DB, T> },
+        ) => Answer,
+        ...mistake: NoMistake<DB, T, Answer, PromisedOr<AbilityAnswer<DB, T>>>
+      ): void;
+      when<const Answer extends AbilityGrant<DB, T> | Filter>(
+        condition: Answer,
+        ...mistake: NoMistake<DB, T, Answer, AbilityGrant<DB, T> | Filter>
       ): void;
     };
 
@@ -136,6 +149,8 @@ export type Abilities<DB, Ctx, Action extends string> = {
     hideFromAI(columns?: readonly (keyof RowOf<DB, T> & string)[]): void;
   };
 };
+
+type PromisedOr<T> = T | Promise<T>;
 
 type AbilityAnswer<DB, T extends string> =
   AbilityGrant<DB, T> | Filter | "allow" | undefined | null;

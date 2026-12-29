@@ -542,7 +542,13 @@ async function setup() {
       for (let i = 0; i < MOST_RULES; i++) {
         r.abilities[table].allow(action).when(({ context: { me } }: any) => {
           const { where, columns } = grantsOf(me, table, action)[i] ?? {};
-          return where && { where, columns };
+          if (!where) {
+            return undefined;
+          }
+
+          const rows = where === everything.where ? {} : { where };
+          const rule = columns ? { ...rows, columns } : rows;
+          return Object.keys(rule).length > 0 ? rule : "allow";
         });
       }
     }

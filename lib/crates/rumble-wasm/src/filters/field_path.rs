@@ -58,10 +58,14 @@ impl FieldPath {
 
     /// Some related row matches.
     pub(crate) fn some(&self, f: &Filter) -> Filter {
-        Filter { expr: self.target.reaches(f.expr.clone()) }
+        Filter { expr: self.target.reaches(f.expr.clone()), ..*f }
     }
 
     fn value(&self, v: &JsValue) -> Result<Value, JsValue> {
+        if v.is_undefined() {
+            return Err(err("rumble: a filter compares with `undefined`: leave out the condition, or use `null`"));
+        }
+
         self.column.as_ref().ok_or_else(|| err("a relation cannot be compared with a value"))?.value(v)
     }
 
@@ -71,13 +75,8 @@ impl FieldPath {
 
     /// The condition `on` puts on the column, reached over related rows only.
     fn column(&self, on: impl FnOnce(Path) -> Expr) -> Filter {
-        let expr = if self.target.filtered() {
-            self.target.reaches(on(self.target.leaf.clone()))
-        } else {
-            on(self.path.clone())
-        };
-
-        Filter { expr }
+        if self.target.filtered() { self.target.reaches(on(self.target.leaf.clone())) } else { on(self.path.clone()) }
+            .into()
     }
 
     fn cmp(&self, op: Op, value: JsValue) -> Result<Filter, JsValue> {
@@ -132,7 +131,7 @@ impl FieldPath {
 
     #[wasm_bindgen(js_name = isNotNull)]
     pub fn is_not_null(&self) -> Filter {
-        Filter { expr: self.target.is_not_null() }
+        self.target.is_not_null().into()
     }
 
     pub fn like(&self, pattern: String) -> Filter {
