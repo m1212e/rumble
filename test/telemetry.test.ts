@@ -236,8 +236,9 @@ describe("telemetry", () => {
     );
 
     const op = spans().find((s) => s.name === "graphql.execute")!;
+    const { traceId } = op.spanContext();
     expect(seen).toEqual([
-      ["disk on fire", { traceId: op.spanContext().traceId }],
+      ["disk on fire", expect.objectContaining({ traceId })],
     ]);
 
     expect(op.status.message).toBe("disk on fire");

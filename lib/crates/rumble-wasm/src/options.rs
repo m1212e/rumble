@@ -107,6 +107,17 @@ pub struct ErrorInfo {
     #[tsify(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_id: Option<String>,
+
+    /// The field that failed, e.g. `users.posts`.
+    #[tsify(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+
+    /// What your code threw, with its stack. Left out when rumble or the
+    /// database failed.
+    #[tsify(optional, type = "unknown")]
+    #[serde(skip_serializing_if = "JsValue::is_undefined", with = "serde_wasm_bindgen::preserve")]
+    error: JsValue,
 }
 
 /// The part of the REST options that holds callbacks.
@@ -384,7 +395,9 @@ fn report(on_error: Option<Js<Function>>) -> ErrorReport {
 pub(crate) fn report_error(on_error: Option<&Js<Function>>, e: &Error, trace_id: Option<String>) {
     let Some(f) = on_error else { return log(e, trace_id) };
     let message = e.message();
-    let info = to_js(&ErrorInfo { trace_id }).unwrap_or_default();
+    let info = ErrorInfo { trace_id, path: e.path().map(Into::into), error: thrown(e).unwrap_or_default() };
+    // field by field, as JSON would lose the error
+    let info = serde_wasm_bindgen::to_value(&info).unwrap_or_default();
     notify(f, &Array::of2(&message.into(), &info), format!("`onError` for \"{message}\""));
 }
 

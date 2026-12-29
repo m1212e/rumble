@@ -63,6 +63,28 @@ test.each<[string, unknown, unknown]>([
   });
 });
 
+test("`onError` gets the field and what was thrown", async () => {
+  const thrown = new Error("no luck");
+  const reported: unknown[][] = [];
+  const onError = (...args: unknown[]) => void reported.push(args);
+  const r = await rumble({ db, onError });
+  r.queryField("boom", {
+    type: "String",
+    resolve: () => {
+      throw thrown;
+    },
+  });
+  r.queryField("wrong", { type: "Int", resolve: () => "a" as any });
+
+  await r.execute({ query: "{ boom }" }, {});
+  await r.execute({ query: "{ wrong }" }, {});
+  expect(reported).toEqual([
+    ["no luck", { path: "boom", error: thrown }],
+    ['expected a value of `Int`, got `"a"`', { path: "wrong" }],
+  ]);
+  expect((reported[0]![1] as any).error).toBe(thrown);
+});
+
 test("the log shows the field and the error that was thrown", async () => {
   const thrown = new Error("no luck");
   const r = await rumble({ db });

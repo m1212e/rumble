@@ -457,7 +457,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   messages of unexpected errors, which otherwise only `onError` sees while
   clients get "Unexpected error.". `limits` bounds documents. So
   `apiDocs: true` is fine for a public API: the limits and the masked errors stay. With `otel`
-  on, `onError(message, { traceId })` names the failed operation's trace,
+  on, `onError(message, { traceId, path, error })` names the failed operation's trace,
   and the operation span keeps the real message, so log lines and traces
   find each other. In Rust, internal errors are `tracing` error events, and
   `on_error` runs inside the operation span (`tracing::Span::current()`).
