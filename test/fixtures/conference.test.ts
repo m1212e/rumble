@@ -120,8 +120,7 @@ describe("deep per-row rules", async () => {
     const sent = a.statements.slice(before);
     expect(sent.length).toBe(1);
 
-    // the old library needed resolveRelationalRules for nested EXISTS:
-    // Postgres spent ~100 MB planning them
+    // Postgres can spend ~100 MB on planning nested EXISTS
     const explained = await a.pool.query(
       `explain (analyze, summary, format json) ${sent[0]}`,
       a.values[before] as unknown[],

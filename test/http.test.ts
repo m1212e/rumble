@@ -5,7 +5,7 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
 import { until } from "./until";
 
-// Ported from cors.test.ts and armor.test.ts, plus the HTTP basics yoga did.
+// CORS, the limits of a request and the basics of GraphQL over HTTP.
 
 const ORIGIN = "https://evil.example";
 

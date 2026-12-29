@@ -3,9 +3,8 @@ import { type DocumentNode, parse, print } from "graphql";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
-// Ported from address.test.ts. A failed validation leaves the field null
-// (the TS package nulled all of `data`); the custom `validationError`
-// formatter is gone: messages name the field, e.g. "postalCode: ...".
+// The address scalars. A failed validation leaves the field null, and its
+// message names the field, e.g. "postalCode: ...".
 
 async function makeAddressTestInstance(db: any, userId: string) {
   const r = await rumble({

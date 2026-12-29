@@ -1,9 +1,8 @@
 /**
  * Type tests of the `__args` of the generated client's selections, checked by
  * `tsc --noEmit`. A field whose arguments are all optional is generated as
- * `(p?: A) => X`; its `__args` used to go unchecked, so a misspelled or
- * mistyped argument only failed at runtime. Ported from main's
- * test/src/types/client-args.test-d.ts.
+ * `(p?: A) => X`; if its `__args` went unchecked, a misspelled or mistyped
+ * argument would only fail at runtime.
  */
 
 import { expectTypeOf } from "bun:test";
