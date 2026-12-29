@@ -99,7 +99,7 @@ pub fn enter<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// A future for a JS promise that pumps the runtime once the promise settles.
-/// One that never settles leaves nothing behind.
+/// One that never settles leaks the callbacks of its future.
 pub fn await_js(promise: Promise) -> JsFuture {
     // JsFuture subscribes first, so its waker fires before the pump runs.
     let future = JsFuture::from(promise.clone());

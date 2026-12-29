@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { describe, expect, test } from "bun:test";
 import { rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
@@ -135,4 +136,37 @@ describe("subscriptions leave nothing behind", () => {
     await tick();
     expect(r.activeSubscriptions()).toBe(0);
   });
+});
+
+/**
+ * How many functions are alive, once the garbage is gone.
+ */
+async function functions() {
+  for (let i = 0; i < 3; i++) {
+    Bun.gc(true);
+    await tick(20);
+  }
+
+  return heapStats().objectTypeCounts.Function ?? 0;
+}
+
+// every read starts timers for its timeout. The callbacks of those that never
+// fired stayed forever, about 3 KB for each request
+test("queries that are done leave nothing behind", async () => {
+  const { r } = await setup();
+  const run = async (times: number) => {
+    for (let i = 0; i < times; i++) {
+      const { errors } = await r.execute(
+        { query: "{ comments(limit: 1) { id } }" },
+        {},
+      );
+
+      expect(errors).toBeUndefined();
+    }
+  };
+
+  await run(50);
+  const before = await functions();
+  await run(300);
+  expect((await functions()) - before).toBeLessThan(150);
 });

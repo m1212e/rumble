@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use js_sys::{Function, Promise};
 use rumble_core::{BoxFuture, Error};
+use tokio::sync::oneshot;
 use wasm_bindgen::prelude::*;
 use web_sys::{AbortSignal, Headers, RequestInit, RequestRedirect, Response};
 
@@ -37,12 +38,29 @@ extern "C" {
     fn fetch(url: &str, init: &RequestInit) -> Result<Promise, JsValue>;
 }
 
-/// Stops its timer when nobody waits for it any more.
-struct Running(Option<Timer>);
+/// A timer under way. Stopped and freed when nobody waits for it any more, as for
+/// the timeout of a query that was fast enough.
+struct Running {
+    timer: Timer,
+
+    /// What the timer calls. No promise: a `JsFuture` frees its callbacks when
+    /// its promise settles, and that of a stopped timer never does.
+    _on_time: Closure<dyn FnMut()>,
+}
+
+impl Running {
+    fn start(ms: f64, on_time: impl FnOnce() + 'static) -> Self {
+        let on_time = Closure::once(on_time);
+        let timer = set_timeout(on_time.as_ref().unchecked_ref(), ms);
+        // only Node, Bun and Deno have `unref`
+        let _ = timer.unref();
+        Self { timer, _on_time: on_time }
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.iter().for_each(clear_timeout);
+        clear_timeout(&self.timer);
     }
 }
 
@@ -52,15 +70,13 @@ pub fn sleep(d: Duration) -> BoxFuture<()> {
     boxed(async move {
         // longer than setTimeout's limit would fire at once
         let ms = d.as_millis().min(i32::MAX as u128) as f64;
-        let mut timer = Running(None);
-        let promise = Promise::new(&mut |resolve, _| {
-            let started = set_timeout(&resolve, ms);
-            // only Node, Bun and Deno have `unref`
-            let _ = started.unref();
-            timer.0 = Some(started);
+        let (fired, is_time) = oneshot::channel();
+        let _running = Running::start(ms, move || {
+            let _ = fired.send(());
+            runtime::pump();
         });
 
-        let _ = runtime::await_js(promise).await;
+        let _ = is_time.await;
     })
 }
 
