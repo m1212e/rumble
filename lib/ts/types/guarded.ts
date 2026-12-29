@@ -52,23 +52,35 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   /**
    * Reads the matching rows the caller may read, up to `defaultLimit` (100)
    * unless you pass a `limit`. It may be higher, but not than that of a rule.
+   *
+   * @example
+   * ```ts
+   * await guarded.posts.findMany({
+   *   where: { published: true },
+   *   orderBy: { createdAt: "desc", id: "asc" },
+   *   limit: 20,
+   * });
+   * ```
    */
   findMany(
-    options?: Matching<DB, T, Action> & { limit?: number; offset?: number },
+    options?: Matching<DB, T, Action> &
+      Sorted<DB, T> & { limit?: number; offset?: number },
   ): Promise<RowOf<DB, T>[]>;
 
   /**
    * Reads the first matching row the caller may read.
    */
   findFirst(
-    options?: Matching<DB, T, Action>,
+    options?: Matching<DB, T, Action> & Sorted<DB, T>,
   ): Promise<RowOf<DB, T> | undefined>;
 
   /**
    * Like `findFirst`, but throws a `NOT_FOUND` error when the caller can't read
    * a matching row.
    */
-  findFirstOrThrow(options?: Matching<DB, T, Action>): Promise<RowOf<DB, T>>;
+  findFirstOrThrow(
+    options?: Matching<DB, T, Action> & Sorted<DB, T>,
+  ): Promise<RowOf<DB, T>>;
 
   /**
    * Counts the matching rows the rules let the caller read, no more than
@@ -221,6 +233,13 @@ type Writing<DB, T extends string, Action> = {
    */
   where: Where<DB, T>;
   action?: Action;
+};
+
+type Sorted<DB, T extends string> = {
+  /**
+   * The columns to sort by, first one first.
+   */
+  orderBy?: { [Column in keyof RowOf<DB, T>]?: "asc" | "desc" };
 };
 
 type Matching<DB, T extends string, Action> = Partial<Writing<DB, T, Action>>;

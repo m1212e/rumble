@@ -117,6 +117,27 @@ describe("reads", () => {
     expect(await count({ action: "publish" })).toBe(0);
   });
 
+  test("reads sort by columns, the first one first", async () => {
+    const { run, me, data } = await setup();
+    const by = (a: any, b: any) => (a < b ? -1 : a > b ? 1 : 0);
+    const mine = data.posts
+      .filter((p) => p.ownerId === me.id)
+      .sort((a, b) => by(a.ownerId, b.ownerId) || -by(a.id, b.id));
+
+    const orderBy = { ownerId: "asc", title: undefined, id: "desc" };
+    const [rows, second, first]: any = await run(({ guarded: { posts } }) =>
+      Promise.all([
+        posts.findMany({ orderBy }),
+        posts.findMany({ orderBy, limit: 1, offset: 1 }),
+        posts.findFirst({ orderBy }),
+      ]),
+    );
+
+    expect(rows.map((p: any) => p.id)).toEqual(mine.map((p) => p.id));
+    expect(second[0].id).toBe(mine[1]!.id);
+    expect(first.id).toBe(mine[0]!.id);
+  });
+
   test("findMany pages with limit and offset", async () => {
     const { run, mine } = await setup();
     expect(mine.length).toBeGreaterThan(1);
@@ -446,7 +467,9 @@ describe("options", () => {
         posts.findMany({ where: { nope: 1 } }),
         posts.update({ set: { title: "x" } }),
         posts.insert("x"),
-        posts.findMany({ orderBy: { id: "asc" } }),
+        posts.findMany({ orderby: { id: "asc" } }),
+        posts.findMany({ orderBy: { nope: "asc" } }),
+        posts.findMany({ orderBy: { id: "up" } }),
         posts.findFirst({ were: { id: "1" } }),
         posts.insert({ title: "x" }, { where: {} }),
         posts.delete({ where: { id: "1" }, limit: 1 }),
@@ -460,7 +483,9 @@ describe("options", () => {
       'rumble: unknown filter field "nope" on "posts"',
       expect.stringContaining("update on `posts` needs `where`"),
       'rumble: expected the values of a `posts` row, got "x"',
-      "rumble: a read of `posts` has no option `orderBy`, only `action`, `limit`, `offset`, `where`",
+      "rumble: a read of `posts` has no option `orderby`, only `action`, `limit`, `offset`, `orderBy`, `where`",
+      'rumble: `orderBy`: "posts" has no column `nope`',
+      'rumble: `orderBy` sorts `id` by "asc" or "desc", got "up"',
       expect.stringContaining("a read of `posts` has no option `were`"),
       expect.stringContaining("insert into `posts` has no option `where`"),
       expect.stringContaining("delete on `posts` has no option `limit`"),

@@ -4,26 +4,27 @@ use js_sys::Function;
 use rumble_core::Error;
 use rumble_core::loader::{Assignments, ListArgs};
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::Expr;
+use toasty_core::stmt::{Direction, Expr};
 use wasm_bindgen::prelude::*;
 
 use super::{Session, model_id};
 use crate::columns::Column;
 use crate::errors::{rumble_err, setup_error};
-use crate::filters::Filter;
+use crate::filters::{FieldPath, Filter};
 use crate::js::{self, Js};
 use crate::options::known::check_names;
 
-/// The options of a read or write: `{ where, limit, offset, action }`.
+/// The options of a read or write: `{ where, orderBy, limit, offset, action }`.
 pub(super) struct Options {
     pub model: ModelId,
     pub filter: Option<Expr>,
+    pub order: Vec<(Expr, Direction)>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub action: String,
 }
 
-const OF_READS: [&str; 4] = ["where", "limit", "offset", "action"];
+const OF_READS: [&str; 5] = ["where", "orderBy", "limit", "offset", "action"];
 const OF_INSERTS: [&str; 1] = ["action"];
 const OF_WRITES: [&str; 4] = ["where", "set", "returning", "action"];
 
@@ -41,7 +42,8 @@ pub(super) struct UpdateOptions {
 impl Options {
     /// The rows a read goes to.
     pub fn rows(&self) -> ListArgs {
-        ListArgs { filter: self.filter.clone(), limit: self.limit, offset: self.offset, ..Default::default() }
+        let Self { filter, order, limit, offset, .. } = self;
+        ListArgs { filter: filter.clone(), order: order.clone(), limit: *limit, offset: *offset }
     }
 
     /// The rows a write goes to. `where` is required, so a forgotten one can't
@@ -112,10 +114,33 @@ impl Session {
         Ok(Options {
             model: model_id(&self.session, table)?,
             filter: filter.map(|f| f.expr),
+            order: self.order(table, &js::get(options, "orderBy")?)?,
             limit: number("limit")?,
             offset: number("offset")?,
             action: js::text(options, "action")?.unwrap_or_else(|| action.into()),
         })
+    }
+
+    /// The sort keys of an `orderBy`, first one first.
+    fn order(&self, table: &str, order_by: &JsValue) -> Result<Vec<(Expr, Direction)>, JsValue> {
+        let given = js::entries(order_by).into_iter().filter(|(_, direction)| !direction.is_undefined());
+        given.map(|(name, direction)| self.sort_key(table, &name, &direction)).collect()
+    }
+
+    fn sort_key(&self, table: &str, name: &str, direction: &JsValue) -> Result<(Expr, Direction), JsValue> {
+        let column = FieldPath::resolve(self.shared.tables.schema(self.session.meta()), table, &[name])?
+            .filter(FieldPath::is_column);
+        let column = column.ok_or_else(|| setup_error(format!("`orderBy`: \"{table}\" has no column `{name}`")))?;
+        let direction = match direction.as_string().as_deref() {
+            Some("asc") => Direction::Asc,
+            Some("desc") => Direction::Desc,
+            _ => {
+                let given = js::json_text(direction);
+                return Err(setup_error(format!("`orderBy` sorts `{name}` by \"asc\" or \"desc\", got {given}")));
+            }
+        };
+
+        Ok((column.path(), direction))
     }
 
     /// What the app fills in for the columns `row` leaves out. The caller needs

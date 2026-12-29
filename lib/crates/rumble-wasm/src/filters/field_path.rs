@@ -52,6 +52,11 @@ impl FieldPath {
         &self.table
     }
 
+    /// The path as an expression.
+    pub(crate) fn path(&self) -> Expr {
+        self.path.clone().into_stmt()
+    }
+
     pub(crate) fn is_column(&self) -> bool {
         self.target.column.is_some()
     }
