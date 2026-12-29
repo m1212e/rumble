@@ -143,14 +143,15 @@ impl Engine {
     /// Executes a GraphQL request.
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         let limits = self.document_limits(session.transport);
-        let trace = session.errors.clone();
+        let (trace, answer) = (session.errors.clone(), session.answer.clone());
         let mut request = request.into();
         let document = document::read(&mut request, limits).cloned();
         let operation = document.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
         let span =
             telemetry::operation_span(&self.shared, session.transport, &request, operation.as_ref(), Parent::Current);
-        let query = operation.is_some_and(|o| o.kind == OperationType::Query);
-        let timeout = self.shared.limits.query_timeout.filter(|_| query);
+        let kind = operation.map(|o| o.kind);
+        let is_mutation = kind == Some(OperationType::Mutation);
+        let timeout = self.shared.limits.query_timeout.filter(|_| kind == Some(OperationType::Query));
         let run = async {
             let rows = self.row_bound(limits);
             let prepared = match document::prepare(&self.schema, &request, document, limits, rows.as_ref()).await {
@@ -161,6 +162,7 @@ impl Engine {
             let mut response = self.schema.execute(prepared.request().data(session)).await;
             errors_ext::collect(&trace, &mut response);
             prepared.clean(&mut response);
+            answer.check(&mut response, is_mutation);
             response
         };
 

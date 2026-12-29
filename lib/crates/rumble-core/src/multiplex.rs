@@ -215,6 +215,7 @@ impl Subscriber {
         let failed = response.is_err();
         errors_ext::collect(&self.session.errors, &mut response);
         self.spec.prepared.clean(&mut response);
+        self.session.answer.check(&mut response, false);
 
         let first = std::mem::replace(&mut alone.first, false);
         if first
@@ -289,6 +290,7 @@ impl GroupRun {
             let failed = response.is_err();
             errors_ext::collect(&self.session.errors, &mut response);
             self.prepared.clean(&mut response);
+            self.session.answer.check(&mut response, false);
             self.span.in_scope(|| self.engine.finish(&self.session.errors, &self.span, &mut response));
             self.session.errors.lock().unwrap().reset();
 

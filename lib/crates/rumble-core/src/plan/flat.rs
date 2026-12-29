@@ -32,6 +32,10 @@ pub(crate) struct Select {
     /// is changing is waited for, and checked again as it is then.
     pub lock: bool,
 
+    /// Whether the rows are for the answer, whose size is bound, and not for
+    /// code of the host.
+    pub is_for_answer: bool,
+
     /// Leaves out rows that go beyond this, instead of a page in `args`.
     pub most_each: Option<MostEach>,
 }
@@ -55,13 +59,23 @@ impl Session {
             (Some(batcher), Selecting::Shareable(read)) => {
                 let is_subscription = self.transport == Transport::Shared;
                 let text = batcher.read(&self.shared, read, params, is_subscription).await?;
+                self.count_for_answer(select, text.len())?;
                 decode::decode_flat(self.meta(), &layout, &text)
             }
             (_, read) => {
                 let texts = self.texts(&read.into_rows(), params).await?;
+                self.count_for_answer(select, texts.iter().map(String::len).sum())?;
                 texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text)).collect()
             }
         }
+    }
+
+    fn count_for_answer(&self, select: &Select, bytes: usize) -> Result<()> {
+        if select.is_for_answer {
+            self.answer.count_read(bytes as u64)?;
+        }
+
+        Ok(())
     }
 
     /// Counts the rows of `model` that match `filter`.

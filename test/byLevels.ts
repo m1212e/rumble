@@ -8,7 +8,8 @@ import type { Pool } from "pg";
  */
 export function byLevels<DB extends { $client: Pool }>(db: DB) {
   const pool = db.$client;
-  const planned = /^(\/\*.*?\*\/ )?SELECT (\(SELECT )?coalesce\(json_agg/;
+  const planned =
+    /^(\/\*.*?\*\/ )?SELECT (\(SELECT )?(CASE .*? FROM \(SELECT )?coalesce\(json_agg/;
 
   const query = async (...args: Parameters<Pool["query"]>) => {
     const result: any = await pool.query(...args);

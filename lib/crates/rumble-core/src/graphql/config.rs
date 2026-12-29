@@ -256,6 +256,14 @@ pub struct Limits {
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_rows: Option<u64>,
 
+    /// Largest answer in bytes, for a subscription each of its results: both the
+    /// rows read for it and what is sent, about as long as its JSON. A larger
+    /// one is an error with the code `RESPONSE_TOO_LARGE`. An answer takes several times its
+    /// size in memory while it is made. What your own code reads doesn't
+    /// count. Default 32 MiB.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
+    pub max_response_bytes: Option<u64>,
+
     /// Longest document in bytes, checked before it is parsed. Variables don't
     /// count, so long texts belong there. Default 16 KiB.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
@@ -331,6 +339,7 @@ impl Default for Limits {
             max_directives: Some(50),
             max_aliases: Some(15),
             max_rows: Some(100_000),
+            max_response_bytes: Some(32 * 1024 * 1024),
             max_document_bytes: Some(16 * 1024),
             max_body_bytes: Some(1024 * 1024),
             query_timeout: Some(Duration::from_secs(30)),
@@ -344,7 +353,7 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// No limits on what a document may ask for, for development; those on
+    /// No limits on what a document may ask for and get, for development; those on
     /// requests and the database stay.
     pub fn development() -> Self {
         Self {
@@ -353,6 +362,7 @@ impl Limits {
             max_directives: None,
             max_aliases: None,
             max_rows: None,
+            max_response_bytes: None,
             max_document_bytes: None,
             ..Self::default()
         }

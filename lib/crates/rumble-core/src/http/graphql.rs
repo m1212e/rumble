@@ -10,7 +10,7 @@ use super::message::{HttpRequest, HttpResponse, JSON, is_json};
 use super::url::{path, query_params};
 use crate::graphql::code_of;
 use crate::session::{Refresh, Transport};
-use crate::{Engine, ErrorCode, ui};
+use crate::{Engine, ErrorCode, RESPONSE_TOO_LARGE, ui};
 
 impl Engine {
     pub(super) async fn graphql(&self, request: &HttpRequest, context: Refresh) -> HttpResponse {
@@ -124,10 +124,11 @@ fn graphql_response(request: &HttpRequest, response: &Response) -> HttpResponse 
 }
 
 /// Whether a request was refused before a resolver ran. Errors of resolvers
-/// have a path, and a timeout ends a request that runs.
+/// have a path, and a timeout or an answer that gets too large ends a request
+/// that runs.
 pub(crate) fn never_ran(response: &Response) -> bool {
-    let of_the_run =
-        |e: &ServerError| !e.path.is_empty() || code_of(e.extensions.as_ref()) == Some(ErrorCode::Timeout.name());
+    let ends_a_run = |code: &str| code == ErrorCode::Timeout.name() || code == RESPONSE_TOO_LARGE;
+    let of_the_run = |e: &ServerError| !e.path.is_empty() || code_of(e.extensions.as_ref()).is_some_and(ends_a_run);
 
     response.is_err() && response.data == Value::Null && !response.errors.iter().any(of_the_run)
 }

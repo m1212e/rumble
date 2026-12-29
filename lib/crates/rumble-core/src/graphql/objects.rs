@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_graphql::ErrorExtensions;
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
+use toasty_core::stmt::Value;
 
 use super::custom::{FieldOf, custom_field};
 use super::inputs::list_inputs;
@@ -63,6 +64,13 @@ fn column_field(meta: &Arc<Meta>, column: &ColumnMeta, type_name: &str, types: &
         let value = c.unwrap(&row.values[c.index]);
         if has_null_item(value) {
             return failed(unreadable(Error::new(format!("an item of `{}` is null", c.name))));
+        }
+
+        // the answer is replaced then
+        if let Value::String(text) = value
+            && !session(&ctx).is_ok_and(|session| session.answer.count_written(text.len()))
+        {
+            return FieldFuture::Value(None);
         }
 
         FieldFuture::Value(match c.kind {

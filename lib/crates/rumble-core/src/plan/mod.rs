@@ -151,9 +151,10 @@ impl Session {
         };
 
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, None)).await?;
-        let (statement, params) = c.finish(json_list(&rows_sql))?;
+        let (statement, params) = c.finish(self.answer.bound(json_list(&rows_sql)))?;
 
         let text = self.one(statement, params).await?;
+        self.answer.count_bound(&text)?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;
         let rows = self.app_filter_unmasked(model, action, rows).await?;
         Ok(Box::pin(self.filter_children(&layout, rows)).await?)

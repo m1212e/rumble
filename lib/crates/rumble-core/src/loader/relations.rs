@@ -146,7 +146,9 @@ impl Session {
 
         let args = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
         let most_each = page.end().map(|most| MostEach { fields: relation.target_fields.clone(), most });
-        self.select(relation.target, Select { args, mask: ability.mask(), most_each, ..Default::default() }).await
+        let mask = ability.mask();
+        let select = Select { args, mask, most_each, is_for_answer: true, ..Default::default() };
+        self.select(relation.target, select).await
     }
 }
 

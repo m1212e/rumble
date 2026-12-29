@@ -9,6 +9,7 @@ use toasty_core::stmt::Expr;
 
 use crate::Error;
 use crate::abilities::{Caller, ColumnAccess, Ctx, RequestAbilities, Resolved};
+use crate::answer_size::AnswerSize;
 use crate::errors_ext::ErrorTrace;
 use crate::filter;
 use crate::loader::Row;
@@ -79,6 +80,9 @@ pub struct Session {
 
     /// The fields that failed, to complete the errors of the response.
     pub(crate) errors: Arc<Mutex<ErrorTrace>>,
+
+    /// How large the answer is so far. Shared with its transactions.
+    pub(crate) answer: Arc<AnswerSize>,
 
     /// How the request came in.
     pub(crate) transport: Transport,
@@ -153,6 +157,7 @@ impl Session {
         let identity = RwLock::new(Identity::new(&shared, ctx, transport));
 
         Self {
+            answer: Arc::new(AnswerSize::new(shared.limits.max_response_bytes)),
             shared,
             identity,
             refresh,
@@ -178,6 +183,7 @@ impl Session {
             identity: RwLock::new(Identity { ctx, abilities: Arc::new(abilities.copied()) }),
             refresh: None,
             errors: Arc::new(Mutex::new(errors)),
+            answer: Arc::new(AnswerSize::new(self.answer.most)),
             transport: Transport::Shared,
             touched: Mutex::new(self.touched()),
             reads: Mutex::new(self.reads.lock().unwrap().clone()),
@@ -194,6 +200,7 @@ impl Session {
             identity: RwLock::new(self.identity()),
             refresh: None,
             errors: self.errors.clone(),
+            answer: self.answer.clone(),
             transport: self.transport,
             touched: Default::default(),
             reads: Default::default(),

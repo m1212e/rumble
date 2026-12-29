@@ -91,7 +91,7 @@ impl Session {
         self.note_reads(crate::graphql::models_read(self.meta(), model, args.filter.as_ref(), selection));
 
         let Some(selection) = selection else {
-            return self.read_level(model, args, action).await;
+            return self.read_level(model, args, action, false).await;
         };
 
         let unsupported = match self.read_planned(model, &args, selection, action).await {
@@ -102,7 +102,7 @@ impl Session {
 
         // covers the level by level read
         let _fallback = crate::telemetry::span!("rumble.plan.fallback", rumble.plan.reason = %unsupported);
-        let mut rows = self.read_level(model, args, action).await?;
+        let mut rows = self.read_level(model, args, action, true).await?;
         Box::pin(self.attach(model, &mut rows, selection)).await?;
         Ok(rows)
     }
@@ -123,10 +123,17 @@ impl Session {
     }
 
     /// Rows of one model, filtered and masked, without their relations.
-    async fn read_level(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
+    async fn read_level(
+        &self,
+        model: ModelId,
+        args: ListArgs,
+        action: &str,
+        is_for_answer: bool,
+    ) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
         let args = ListArgs { filter: Some(ability.narrow(args.filter)), ..args };
-        let rows = self.select(model, Select { args, mask: ability.mask(), ..Default::default() }).await?;
+        let rows =
+            self.select(model, Select { args, mask: ability.mask(), is_for_answer, ..Default::default() }).await?;
         let mut rows = self.app_filter_unmasked(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
         Ok(rows)

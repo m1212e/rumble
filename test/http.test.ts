@@ -102,6 +102,26 @@ describe("limits", () => {
     expect(result.errors).toBeUndefined();
   });
 
+  test("answers larger than `maxResponseBytes` are refused", async () => {
+    const query = "{ users { posts { id } } }";
+    const run = async (maxResponseBytes?: number | null) => {
+      const { r } = await instance({ limits: { maxResponseBytes } });
+      return r.execute({ query }, {});
+    };
+
+    expect((await run()).errors).toBeUndefined();
+    expect((await run(null)).errors).toBeUndefined();
+    expect(await run(200)).toEqual({
+      data: null,
+      errors: [
+        {
+          message: expect.stringContaining("limits.maxResponseBytes"),
+          extensions: { code: "RESPONSE_TOO_LARGE" },
+        },
+      ],
+    });
+  });
+
   test("lists that multiply to more rows than `maxRows` are refused", async () => {
     const { r } = await instance({ limits: { maxRows: 500 } });
     const run = (most: number | null) =>

@@ -1021,7 +1021,7 @@ async fn a_planned_read_selects_what_it_needs() {
     assert!(sql.contains(r#"(SELECT t.r FROM (SELECT json_build_array(r2."id", r2."name") AS r"#), "{sql}");
     assert!(sql.contains(r#"r2."id" = r1."owner_id""#), "{sql}");
     assert!(sql.contains(r#"row_number() OVER (ORDER BY r1."rank" ASC, r1."id" ASC)"#), "{sql}");
-    let page = r#"ORDER BY r1."rank" ASC, r1."id" ASC LIMIT 2) r1 ORDER BY r1."rank" ASC, r1."id" ASC) t"#;
+    let page = r#"ORDER BY r1."rank" ASC, r1."id" ASC LIMIT 2) r1 ORDER BY r1."rank" ASC, r1."id" ASC) t) a(t)"#;
     assert!(sql.ends_with(page), "{sql}");
 
     // a many relation joins on the parent's key; no order, no window

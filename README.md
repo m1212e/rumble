@@ -522,7 +522,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   deep or has too many aliases is refused before your `context` runs), at most 100,000 rows in
   one answer (`limits.maxRows`: the `limit` of every list, or 100 where it has none, times those
   of the lists around it; three lists inside of each other need a `limit`, as they could return a
-  million rows), request bodies and
+  million rows), at most 32 MiB in one answer or result of a subscription
+  (`limits.maxResponseBytes`, error `RESPONSE_TOO_LARGE`), request bodies and
   WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
   504 over REST), POSTs only as JSON (a cross-site form can't run a
   mutation), GET and QUERY never run mutations, WebSockets only from this
@@ -533,6 +534,9 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   numbers are in `limits` and `defaultLimit`. How many connections a client may open is up to the
   proxy in front: rumble doesn't limit it. Responses over 1 KiB are gzipped for clients that accept
   it (`compression: false` when a proxy in front compresses).
+  A list beyond `maxResponseBytes` stays in Postgres, which still builds it, so it costs
+  time and memory there, up to `queryTimeoutMs`. Only where an app filter on a
+  table in the middle takes a statement per level do its rows arrive first.
 - **Edge:** on Cloudflare Workers the `workerd` import condition picks an
   engine loader without file access (`bun run test:workerd` checks it against
   Postgres). Vercel's Edge runtime is not supported; use its Node.js runtime.
@@ -590,6 +594,7 @@ queries written by hand:
 | `Float` for a `numeric`                  | `Decimal`: text with every digit, `"19.90"`; `mode: "number"` keeps the `Float`      |
 | `ID` for texts whose name ends with "id" | `ID` for primary keys, `String` for other texts                                      |
 | one client per module, also on servers   | `createClient` for each request on servers, `client.reset()` after a login or logout |
+| an answer of more than 32 MiB            | refused: ask for less, or raise `limits.maxResponseBytes` on the server              |
 | three nested lists without a `limit`     | refused: give them a `limit`, or raise `limits.maxRows` on the server                |
 
 ### Using the generated client
