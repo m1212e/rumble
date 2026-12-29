@@ -131,6 +131,24 @@ describe("pages", () => {
     },
   );
 
+  test.each(WAYS)(
+    "have every row once, even if the order leaves it open, %s",
+    async (_, on) => {
+      const pages = [];
+      for (let offset = 0; offset < 43; offset += 4) {
+        const { books } = await run(
+          `{ books(orderBy: { copies: asc }, limit: 4, offset: ${offset}) { id } }`,
+          {},
+          on,
+        );
+
+        pages.push(...ids(books));
+      }
+
+      expect(pages).toEqual(await bySql("order by copies, id"));
+    },
+  );
+
   test("have every row once with an application filter, even if the order leaves it open", async () => {
     const pages = [];
     for (let offset = 0; offset < 43; offset += 4) {

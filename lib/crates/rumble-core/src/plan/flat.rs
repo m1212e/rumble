@@ -8,8 +8,8 @@ use toasty_core::driver::operation::TypedValue;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use super::compile::{Compiler, json_array};
-use super::level::order_by;
+use super::compile::{Compiler, Scope, json_array};
+use super::level::{Page, order_by};
 use super::{Layout, PlanError, Result, decode};
 use crate::abilities::Mask;
 use crate::filter;
@@ -31,7 +31,8 @@ pub(crate) struct Select {
     /// is changing is waited for, and checked again as it is then.
     pub lock: bool,
 
-    /// Leaves out rows that go beyond this. Toasty can't, and reads them all.
+    /// Leaves out rows that go beyond this, instead of a page in `args`. Toasty
+    /// can't, and reads them all.
     pub most_each: Option<MostEach>,
 }
 
@@ -117,33 +118,39 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(T
     }
 
     let ListArgs { filter, order, limit, offset } = &select.args;
-    let condition = c.filter(filter.as_ref().unwrap_or(&filter::always()), &scopes)?;
-    let from = c.from(scope);
     let row = json_array(&items);
-    let order_by = match &order[..] {
-        [] => String::new(),
-        order => format!(" ORDER BY {}", order_by(&mut c, order, &scopes)?),
+    let page = Page {
+        condition: c.filter(filter.as_ref().unwrap_or(&filter::always()), &scopes)?,
+        order: order_by(&mut c, order, &scopes)?,
+        limit: *limit,
+        offset: *offset,
     };
 
-    let mut sql = match &select.most_each {
-        None => format!("SELECT {row}::text FROM {from} WHERE {condition}{order_by}"),
-        Some(MostEach { fields, most }) => {
-            let group = fields.iter().map(|field| c.col(scope, *field)).collect::<Result<Vec<_>>>()?.join(", ");
-            format!(
-                "SELECT t.r::text FROM (SELECT {row} AS r, row_number() OVER ({}) AS o, \
-                 row_number() OVER (PARTITION BY {group}{order_by}) AS n \
-                 FROM {from} WHERE {condition}) t WHERE t.n <= {most} ORDER BY t.o",
-                order_by.trim_start()
-            )
+    let sql = match &select.most_each {
+        Some(most_each) => most_each_sql(&c, scope, &row, &page, most_each)?,
+        // only a table's own rows can be locked, not those of a subquery
+        None if select.lock => {
+            format!("SELECT {row}::text FROM {} FOR NO KEY UPDATE OF {}", page.of_table(&c, scope), scope.alias)
         }
+        None => format!("SELECT {row}::text FROM {}", page.cut_first(&c, scope)),
     };
-
-    sql.push_str(&super::level::page(*limit, *offset));
-
-    if select.lock {
-        sql.push_str(&format!(" FOR NO KEY UPDATE OF {}", scope.alias));
-    }
 
     let (statement, params) = c.finish(sql)?;
     Ok((statement, params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))
+}
+
+/// The rows matching `condition` that are among the first of their group, in
+/// the order of the page.
+fn most_each_sql(c: &Compiler<'_>, scope: &Scope, row: &str, page: &Page, most_each: &MostEach) -> Result<String> {
+    let MostEach { fields, most } = most_each;
+    let group = fields.iter().map(|field| c.col(scope, *field)).collect::<Result<Vec<_>>>()?.join(", ");
+    let order_by = page.order_by();
+    Ok(format!(
+        "SELECT t.r::text FROM (SELECT {row} AS r, row_number() OVER ({}) AS o, \
+         row_number() OVER (PARTITION BY {group}{order_by}) AS n \
+         FROM {} WHERE {}) t WHERE t.n <= {most} ORDER BY t.o",
+        order_by.trim_start(),
+        c.from(scope),
+        page.condition,
+    ))
 }

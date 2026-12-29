@@ -143,4 +143,26 @@ describe("planned reads", () => {
     // and the result still holds only what was asked
     expect(Object.keys(out.posts[0])).toEqual(["id"]);
   });
+
+  // Postgres used to build the JSON of every row, relations included, before
+  // it cut the page: it sorted whole tables on the disk for 20 rows
+  test("only the rows of the page become JSON", async () => {
+    const { db, read } = await setup();
+    await db.execute(
+      `insert into users_table (id, email) values ('writer', 'w@example.com');
+       insert into posts_table (id, title, text, "ownerId")
+         select 'p' || n, md5(n::text), repeat('x', 500), 'writer' from generate_series(1, 5000) n;
+       analyze`,
+    );
+
+    const { reads } = await read(
+      "{ posts(limit: 5, offset: 10, orderBy: { title: asc }) { id text author { id } } }",
+    );
+
+    const { rows } = await db.$client.query(`explain analyze ${reads[0]}`);
+    const plan = rows.map((row: any) => row["QUERY PLAN"]).join("\n");
+    expect(plan).toContain("top-N heapsort");
+    // the author of each row of the page, and of no other
+    expect(plan).toMatch(/users_table r2 .*loops=5\)/);
+  });
 });

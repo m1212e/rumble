@@ -606,7 +606,8 @@ after a login or logout.
 `orderBy` sorts by its keys in their order. JSON objects may lose that on the
 way, so what comes next can also go into `THEN`:
 `orderBy: { title: asc, THEN: { id: asc } }`. The generated client does so by
-itself.
+itself. Rows that are equal in all of that come in the order of their primary
+key (if the caller may read it), so no row is on two pages or on none.
 
 The client hands out `Date` and `DateTime` values as `Date`s, going by the
 schema, so text that looks like a date stays text. `BigInt` is a `number`, or a

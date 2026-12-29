@@ -239,20 +239,48 @@ fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], condition
 
     // without an order there is nothing to keep: skip the window
     let position = if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {order})") };
+    let page = Page { condition: conditions.join(" AND "), order, limit: level.limit, offset: level.offset };
+    Ok(format!("SELECT {} AS r, {position} AS o FROM {}", json_array(items), page.cut_first(c, level.scope())))
+}
 
-    let mut sql = format!(
-        "SELECT {} AS r, {position} AS o FROM {} WHERE {}",
-        json_array(items),
-        c.from(level.scope()),
-        conditions.join(" AND ")
-    );
+/// Which rows of a table a statement returns.
+pub(super) struct Page {
+    pub condition: String,
 
-    if !order.is_empty() {
-        sql.push_str(&format!(" ORDER BY {order}"));
+    /// The keys of an `ORDER BY`; empty without any.
+    pub order: String,
+
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Page {
+    /// What reads them from the table of `scope`, after a `FROM`.
+    pub fn of_table(&self, c: &Compiler<'_>, scope: &Scope) -> String {
+        format!("{} WHERE {}{}{}", c.from(scope), self.condition, self.order_by(), page(self.limit, self.offset))
     }
 
-    sql.push_str(&page(level.limit, level.offset));
-    Ok(sql)
+    /// [`of_table`](Self::of_table) for rows that become JSON, with their
+    /// relations perhaps.
+    ///
+    /// The page is cut in a subquery before that. So Postgres only keeps the
+    /// first rows while it sorts, and doesn't read the relations of those before
+    /// the offset. Otherwise it would sort all rows with everything the JSON
+    /// needs, on the disk if there are many.
+    pub fn cut_first(&self, c: &Compiler<'_>, scope: &Scope) -> String {
+        let is_sorted = !self.order.is_empty();
+        if self.offset.is_none() && !(is_sorted && self.limit.is_some()) {
+            return self.of_table(c, scope);
+        }
+
+        let alias = &scope.alias;
+        format!("(SELECT {alias}.* FROM {}) {alias}{}", self.of_table(c, scope), self.order_by())
+    }
+
+    /// Its `ORDER BY`, with a space before it.
+    pub fn order_by(&self) -> String {
+        if self.order.is_empty() { String::new() } else { format!(" ORDER BY {}", self.order) }
+    }
 }
 
 /// The keys of an `ORDER BY`; empty without any.
@@ -266,7 +294,7 @@ pub(super) fn order_by(c: &mut Compiler<'_>, order: &[(Expr, Direction)], scopes
 }
 
 /// `LIMIT` and `OFFSET`. A negative number counts as 0.
-pub(super) fn page(limit: Option<i64>, offset: Option<i64>) -> String {
+fn page(limit: Option<i64>, offset: Option<i64>) -> String {
     let limit = limit.map(|limit| format!(" LIMIT {}", limit.max(0)));
     let offset = offset.map(|offset| format!(" OFFSET {}", offset.max(0)));
     limit.unwrap_or_default() + &offset.unwrap_or_default()

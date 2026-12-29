@@ -62,7 +62,33 @@ impl Session {
             self.search(model, value, &guard, &mut out).await?;
         }
 
+        if !out.order.is_empty() {
+            self.order_ties(model, &guard, &mut out.order);
+        }
+
         Ok(out)
+    }
+
+    /// Sorts rows that are equal so far by their key. Postgres would return them
+    /// in any order, another one for each page, so rows would be on two pages or
+    /// on none.
+    fn order_ties(&self, model: ModelId, guard: &Guard, order: &mut Vec<(Expr, Direction)>) {
+        let meta = self.meta();
+        let keys: Vec<&ColumnMeta> = meta.model(model).key_columns().collect();
+        let is_shown = |key: &&ColumnMeta| {
+            guard.usable(model, meta, key.index, "sort").is_ok() && filter::is_always(&guard.visible(model, key.index))
+        };
+
+        // the order must not tell anything about keys the caller can't read
+        if !keys.iter().all(is_shown) {
+            return;
+        }
+
+        for key in keys.iter().map(|key| key.path(model).into_stmt()) {
+            if !order.iter().any(|(sorted, _)| *sorted == key) {
+                order.push((key, Direction::Asc));
+            }
+        }
     }
 
     /// What client filters and sorting may see: the listed model with the
