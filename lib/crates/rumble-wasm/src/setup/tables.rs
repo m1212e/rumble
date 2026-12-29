@@ -4,14 +4,16 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use js_sys::Function;
-use rumble_core::Builder;
+use js_sys::{Array, Function};
 use rumble_core::meta::Meta;
+use rumble_core::pubsub::ChangeKind;
+use rumble_core::{Builder, Json};
 use wasm_bindgen::prelude::*;
 
 use super::results::Results;
 use super::scalars::Scalars;
 use crate::columns::Columns;
+use crate::convert::js_to_json;
 use crate::errors::err;
 use crate::filters::{self, Filter};
 use crate::where_object;
@@ -83,6 +85,32 @@ impl Tables {
         let builder = self.builder.borrow();
         builder.as_ref().map(Builder::meta).or(self.built.get()).cloned().ok_or_else(|| err("the build failed"))
     }
+
+    /// Reads a change the app announces (`kind`: insert, update or delete;
+    /// `keys`: primary keys, arrays for composite ones).
+    pub(crate) fn announced(&self, table: &str, kind: &str, keys: JsValue) -> Result<Announced, JsValue> {
+        let kind = ChangeKind::from_name(kind).ok_or_else(|| err(format!("unknown change `{kind}`")))?;
+
+        let keys = keys.dyn_into::<Array>().unwrap_or_else(|key| Array::of1(&key));
+        let columns = &self.columns;
+        let keys = match self.meta()?.by_name(table) {
+            // an unknown row that changed is read again, a deleted one is not
+            Ok(model) if kind == ChangeKind::Delete && !columns.has_exact_key(model.id) => return Ok(Announced::Any),
+            Ok(model) => keys.iter().map(|key| columns.announced_key(model.id, &key)).collect::<Result<_, _>>()?,
+            // the name of a database table
+            Err(_) => keys.iter().map(|key| js_to_json(&key)).collect::<Result<_, _>>()?,
+        };
+
+        Ok(Announced::Rows(kind, keys))
+    }
+}
+
+/// What changed in a table.
+pub(crate) enum Announced {
+    Rows(ChangeKind, Vec<Json>),
+
+    /// Rows whose keys the engine may write differently.
+    Any,
 }
 
 /// The tables with their columns, to read filters with.

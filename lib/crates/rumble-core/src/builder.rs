@@ -115,6 +115,9 @@ pub struct Builder {
     /// Reads the errors of the driver (default: none). Without it, writes that
     /// break a constraint fail with an internal error.
     pub read_database_error: ReadDatabaseError,
+
+    /// Where changes go, once the first one was announced.
+    forward: Option<pubsub::Forward>,
 }
 
 impl Builder {
@@ -158,6 +161,7 @@ impl Builder {
             callers: None,
             missing_index_warnings: true,
             read_database_error: |_| None,
+            forward: None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -317,10 +321,18 @@ impl Builder {
 
     /// Where the changes of this instance go: to the other instances, and to
     /// the host.
-    fn forward(&self) -> Option<pubsub::Forward> {
-        let Some(backend) = self.pubsub.clone() else { return self.on_change.clone() };
-        let report = self.schema.errors.report.clone();
-        Some(exchange::forward(backend, self.on_change.clone(), self.instance.clone(), &self.runtime, report))
+    pub(crate) fn forward(&mut self) -> Option<pubsub::Forward> {
+        if self.forward.is_none() {
+            self.forward = match self.pubsub.clone() {
+                None => self.on_change.clone(),
+                Some(backend) => {
+                    let (on_change, report) = (self.on_change.clone(), self.schema.errors.report.clone());
+                    Some(exchange::forward(backend, on_change, self.instance.clone(), &self.runtime, report))
+                }
+            };
+        }
+
+        self.forward.clone()
     }
 
     /// Refuses options that contradict each other or make no sense.

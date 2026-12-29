@@ -172,6 +172,7 @@ describe("publishing changes", () => {
     r.abilities.users.allow("read");
     r.implementObject({ table: "users" });
     r.implementQuery({ table: "users" });
+    r.build();
     r.changed("users");
     await until(() => pubsub.sent.length > 0);
     expect(pubsub.sent[0]).toEndWith(":users");
@@ -608,6 +609,7 @@ describe("an instance with a pubsub", () => {
   test("announced row changes are published with this instance's id", async () => {
     const broker = manual();
     const { r } = await setup(broker.pubsub);
+    r.build();
     r.inserted("comments", ["c1"]);
     r.updated("comments", ["c2"]);
     r.deleted("comments", ["c3"]);
@@ -623,6 +625,38 @@ describe("an instance with a pubsub", () => {
       'comments;update;["c2"]',
       'comments;delete;["c3"]',
     ]);
+  });
+
+  test("changes announced before the fields are declared reach the others", async () => {
+    const broker = manual();
+    const { r } = await setup(broker.pubsub);
+    r.changed("users");
+    r.updated("comments", ["c1"]);
+    await until(() => broker.published.length > 0);
+
+    // the API is not built yet, so it can still change
+    r.queryField("late", { type: "Int", resolve: () => 1 });
+    const { data } = await r.execute({ query: "{ late }" }, {});
+    expect(data).toEqual({ late: 1 });
+
+    r.updated("comments", ["c2"]);
+    await until(() => broker.published.length > 1);
+    const [early, later] = broker.published.map((m) => m.split(":"));
+    expect(early![0]).toBe(later![0]!);
+    expect(early![1]).toBe('users\ncomments;update;["c1"]');
+    expect(later![1]).toBe('comments;update;["c2"]');
+  });
+
+  test("a delete announced that early counts as one of any rows", async () => {
+    const broker = manual();
+    const { r, data } = await setup(broker.pubsub);
+    r.deleted("users", [data.users[0]!.id]);
+    await until(() => broker.published.length > 0);
+
+    // Postgres may have deleted rows of the others along
+    const changes = broker.published.join("\n").split(/[:\n]/);
+    expect(changes).toContain("comments");
+    expect(changes).toContain("posts");
   });
 
   test("messages of other instances re-run subscriptions, its own and malformed ones do not", async () => {

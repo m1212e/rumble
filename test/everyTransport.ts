@@ -94,7 +94,7 @@ export const SUBSCRIPTION = {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let text = "";
-    while (!text.includes("\n\n")) {
+    while (!text.endsWith("}\n\n")) {
       const { value, done } = await reader.read();
       if (done) {
         throw new Error(`the stream ended without an event: ${text}`);
@@ -104,9 +104,7 @@ export const SUBSCRIPTION = {
     }
 
     await reader.cancel();
-    return JSON.parse(
-      text.split("\n\n")[0]!.replace("event: next\ndata: ", ""),
-    );
+    return JSON.parse(/^data: (.*)$/m.exec(text)![1]!);
   },
 };
 

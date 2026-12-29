@@ -394,6 +394,7 @@ async fn subscriptions_over_sse_and_websocket() {
     assert_eq!(res.status, 200);
 
     let Body::Stream(mut events) = res.body else { panic!("expected a stream") };
+    assert_eq!(events.next().await.unwrap(), b":\n\n");
     let first = String::from_utf8(events.next().await.unwrap()).unwrap();
     assert!(first.starts_with("event: next\ndata: {\"data\":{\"users\":[{\"firstName\":\"Ada\"}"), "{first}");
     rumble.raw("update users set first_name = 'Bobby' where id = 'u2'").await.unwrap();

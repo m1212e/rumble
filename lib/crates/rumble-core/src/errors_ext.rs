@@ -27,6 +27,10 @@ pub(crate) struct ErrorTrace {
     above: HashSet<String>,
 
     errors: Vec<ServerError>,
+
+    /// The root fields whose event has no value (see
+    /// [`note_empty_event`](Self::note_empty_event)).
+    empty_events: HashSet<String>,
 }
 
 impl ErrorTrace {
@@ -36,7 +40,16 @@ impl ErrorTrace {
 
     /// Forgets the fields that failed, for the next event of a subscription.
     pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.leaves_out);
+        // another root field may be about to send its event
+        let empty_events = std::mem::take(&mut self.empty_events);
+        *self = Self { empty_events, ..Self::new(self.leaves_out) };
+    }
+
+    /// Notes that the event the root field `name` sends next has no value. A
+    /// subscription of async-graphql can't say so: it takes a null for an object
+    /// and resolves its fields.
+    pub(crate) fn note_empty_event(&mut self, name: &str) {
+        self.empty_events.insert(name.to_owned());
     }
 }
 
@@ -121,7 +134,11 @@ impl Extension for ErrorPathExtension {
         let return_type = info.return_type;
         // ends the subscription, so async-graphql has to see it
         let ends_subscription = node.parent.is_none() && info.parent_type == SUBSCRIPTION;
-        let result = next.run(ctx, info).await;
+        let result = match ends_subscription && takes_empty_event(ctx, node) {
+            true => Ok(None),
+            false => next.run(ctx, info).await,
+        };
+
         // hot path: nothing failed so far, nothing to record
         if result.is_ok() && !self.failed.load(Ordering::Relaxed) {
             return result;
@@ -167,6 +184,13 @@ impl Extension for ErrorPathExtension {
             }
         }
     }
+}
+
+/// Whether the event that the root field `node` sends has no value.
+fn takes_empty_event(ctx: &ExtensionContext<'_>, node: &QueryPathNode<'_>) -> bool {
+    let QueryPathSegment::Name(name) = node.segment else { return false };
+    let session = ctx.data_opt::<Arc<Session>>();
+    session.is_some_and(|session| session.errors.lock().unwrap().empty_events.remove(name))
 }
 
 /// A null on the way is an object of which every field failed: what an error

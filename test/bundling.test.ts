@@ -37,6 +37,10 @@ test("the server needs no package that is optional", async () => {
   expect(packages).not.toContain("@opentelemetry/api");
 });
 
+test("the error class comes without the engine", async () => {
+  expect(await packagesOf("error.ts")).toEqual([]);
+});
+
 test("the client needs nothing of the server", async () => {
   const packages = await packagesOf("client/index.ts");
   expect(packages).toContain("@urql/core");

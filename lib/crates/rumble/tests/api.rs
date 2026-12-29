@@ -3,6 +3,7 @@
 //! document limits and telemetry. Against Postgres: DATABASE_URL or the
 //! local dev database.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -523,9 +524,11 @@ async fn custom_subscription_fields() {
     assert!(sdl.contains("\"\"\"\n\tCounts down from n\n\t\"\"\"\n\tticks(n: Int!): [Int!]!"), "{sdl}");
     assert!(sdl.contains("postEvent: Post\n"), "{sdl}");
 
-    let events = collect(me("u1"), "subscription { postEvent { id title } }").await;
-    let events: Vec<_> = events.iter().map(|e| e["data"]["postEvent"].clone()).collect();
+    let sent = collect(me("u1"), "subscription { postEvent { id title } }").await;
+    let events: Vec<_> = sent.iter().map(|e| e["data"]["postEvent"].clone()).collect();
     assert_eq!(events, [json!({ "id": "p1", "title": "A1" }), json!(null)]);
+
+    assert!(sent.iter().all(|event| event.get("errors").is_none()), "a null is no error: {sent:?}");
 
     let mine = collect(me("u2"), "subscription { mine { id } }").await;
     assert_eq!(mine[0]["data"]["mine"], json!([{ "id": "p3" }]));
@@ -554,6 +557,55 @@ async fn configuring_after_the_build_panics() {
 
     let r = built(b);
     r.implement_object::<Post>();
+}
+
+/// Changes may come from anywhere while the app still declares its fields.
+#[tokio::test(flavor = "multi_thread")]
+async fn announcing_changes_does_not_build_the_schema() {
+    let url = database("early_changes");
+    let b = connect(&url).await;
+    b.changed("posts");
+    b.updated("posts", ["p1"]);
+    b.deleted("posts", ["p2"]);
+    assert_eq!((b.active_subscriptions(), b.shared_subscription_groups()), (0, 0));
+
+    expose(&b);
+    built(b);
+}
+
+/// The source of a subscription field may wait for long before it reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_of_a_subscription_goes_by_the_abilities_of_the_moment() {
+    let url = database("source_abilities");
+    let b = connect(&url).await;
+    let revoked = Arc::new(AtomicBool::new(false));
+    let is_revoked = revoked.clone();
+    b.abilities::<Post>().allow("read").when(move |_: &Me| {
+        let is_revoked = is_revoked.load(Ordering::SeqCst);
+        if is_revoked { Post::fields().owner_id().eq("nobody") } else { Post::fields().owner_id().eq("u1") }
+    });
+    expose(&b);
+
+    let (go, wait) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let wait = Arc::new(tokio::sync::Mutex::new(wait));
+    b.subscription_field("counts").stream(move |r: rumble::Resolve<Me, ()>| {
+        futures_util::stream::unfold((r, wait.clone()), |(r, wait)| async move {
+            wait.lock().await.recv().await?;
+            let read = r.guarded.count(Post::all()).await;
+            let inside = r.transaction(|tx| async move { tx.guarded.count(Post::all()).await }).await;
+            let counts = read.and_then(|read| Ok(vec![read as i32, inside? as i32]));
+            Some((counts, (r, wait)))
+        })
+    });
+
+    let rumble = built(b);
+    let mut events = rumble.execute_stream(rumble.session(me("u1")), "subscription { counts }");
+    go.send(()).unwrap();
+    assert_eq!(serde_json::to_value(events.next().await.unwrap()).unwrap()["data"]["counts"], json!([2, 2]));
+
+    revoked.store(true, Ordering::SeqCst);
+    go.send(()).unwrap();
+    assert_eq!(serde_json::to_value(events.next().await.unwrap()).unwrap()["data"]["counts"], json!([0, 0]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -363,19 +363,21 @@ export async function rumble<
     /**
      * Tells subscriptions that a table changed outside rumble, e.g. after raw
      * SQL. Prefer `updated`, `inserted` or `deleted` when you know the rows.
+     * Works at any time, also before your fields are declared.
      *
      * @example
      * ```ts
      * r.changed("posts");
      * ```
      */
-    changed: (table: Tables) => announce(() => build().changed(table)),
+    changed: (table: Tables) =>
+      announce(() => (engine ?? setup).changed(table)),
 
     /**
      * Tells subscriptions that rows were inserted outside rumble.
      */
     inserted: (table: Tables, ids: readonly unknown[]) =>
-      announce(() => build().changedRows(table, "insert", ids)),
+      announce(() => (engine ?? setup).changedRows(table, "insert", ids)),
 
     /**
      * Tells subscriptions that rows were updated outside rumble. Pass their
@@ -387,23 +389,23 @@ export async function rumble<
      * ```
      */
     updated: (table: Tables, ids: readonly unknown[]) =>
-      announce(() => build().changedRows(table, "update", ids)),
+      announce(() => (engine ?? setup).changedRows(table, "update", ids)),
 
     /**
      * Tells subscriptions that rows were deleted outside rumble.
      */
     deleted: (table: Tables, ids: readonly unknown[]) =>
-      announce(() => build().changedRows(table, "delete", ids)),
+      announce(() => (engine ?? setup).changedRows(table, "delete", ids)),
 
     /**
      * Counts the running subscriptions, e.g. for a metrics gauge.
      */
-    activeSubscriptions: () => build().activeSubscriptions(),
+    activeSubscriptions: () => engine?.activeSubscriptions() ?? 0,
 
     /**
      * Counts groups of query subscriptions that share one run per change.
      */
-    sharedSubscriptionGroups: () => build().sharedSubscriptionGroups(),
+    sharedSubscriptionGroups: () => engine?.sharedSubscriptionGroups() ?? 0,
 
     /**
      * Returns the GraphQL schema as SDL text.

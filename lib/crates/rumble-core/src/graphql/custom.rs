@@ -14,6 +14,7 @@ use super::{
     CustomField, Names, Output, ResolveParams, RowRef, SubscriptionDef, gql_err, output_ref, row, rows_value, session,
     type_ref,
 };
+use crate::loader::response_name;
 use crate::types::{TypedName, Types, described};
 use crate::{Error, Session};
 
@@ -119,19 +120,24 @@ pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result
             let args = custom_args(&ctx.args, &def.args, types)?;
             session.mark_context_dependent();
 
-            let events = (def.subscribe)(ResolveParams { session: session.clone(), row: None, args });
+            let source = Arc::new(session.for_source());
+            let events = (def.subscribe)(ResolveParams { session: source, row: None, args });
 
-            let results = events.enumerate().then(move |(index, event)| {
+            let results = events.then(move |event| {
                 let (session, shared) = (session.clone(), shared.clone());
 
                 async move {
-                    if index > 0 {
-                        session.renew().await.map_err(gql_err)?;
-                    }
+                    // also before the first event, which may be long in coming
+                    session.renew().await.map_err(gql_err)?;
 
                     let (def, types) = &*shared;
                     let value = event.map_err(gql_err)?;
-                    Ok(custom_output(&session, &def.output, types, value, field).await?.unwrap_or(FieldValue::NULL))
+                    let output = custom_output(&session, &def.output, types, value, field).await?;
+                    if output.is_none() {
+                        session.errors.lock().unwrap().note_empty_event(response_name(&field));
+                    }
+
+                    Ok(output.unwrap_or(FieldValue::NULL))
                 }
             });
 

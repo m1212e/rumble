@@ -122,7 +122,7 @@ impl Rumble {
     /// r.close().await;
     /// ```
     pub async fn close(&self) {
-        if let Some(Ok(engine)) = self.0.engine.get() {
+        if let Some(engine) = self.built() {
             engine.close().await;
         }
     }
@@ -135,8 +135,8 @@ impl Rumble {
     /// r.changed("posts");
     /// ```
     pub fn changed(&self, table: &str) {
-        let (engine, table) = (self.engine().clone(), table.to_owned());
-        running::announce(move || engine.changed(&table));
+        let (r, table) = (self.clone(), table.to_owned());
+        running::announce(move || r.announce(|builder| builder.changed(&table), |engine| engine.changed(&table)));
     }
 
     /// Tells subscriptions that rows were updated outside rumble. Pass their
@@ -160,19 +160,39 @@ impl Rumble {
     }
 
     fn changed_rows<K: Into<Json>>(&self, table: &str, kind: ChangeKind, keys: impl IntoIterator<Item = K>) {
-        let (engine, table) = (self.engine().clone(), table.to_owned());
+        let (r, table) = (self.clone(), table.to_owned());
         let keys: Vec<Json> = keys.into_iter().map(Into::into).collect();
-        running::announce(move || engine.changed_rows(&table, kind, keys.clone()));
+        running::announce(move || {
+            r.announce(
+                |builder| builder.changed_rows(&table, kind, keys.clone()),
+                |engine| engine.changed_rows(&table, kind, keys.clone()),
+            );
+        });
+    }
+
+    /// Announces a change without building the schema, which may still lack
+    /// fields.
+    fn announce(&self, early: impl FnOnce(&mut Builder), late: impl FnOnce(&Engine)) {
+        if let Some(builder) = self.0.builder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            return early(builder);
+        }
+
+        late(&self.engine());
+    }
+
+    /// The engine, if a request or [`build`](Self::build) asked for it.
+    fn built(&self) -> Option<&Engine> {
+        self.0.engine.get()?.as_ref().ok()
     }
 
     /// Counts the running subscriptions, e.g. for a metrics gauge.
     pub fn active_subscriptions(&self) -> usize {
-        self.engine().active_subscriptions()
+        self.built().map_or(0, Engine::active_subscriptions)
     }
 
     /// Counts groups of query subscriptions that share one run per change.
     pub fn shared_subscription_groups(&self) -> usize {
-        self.engine().shared_subscription_groups()
+        self.built().map_or(0, Engine::shared_subscription_groups)
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).

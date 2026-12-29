@@ -19,6 +19,10 @@
       "types": "./lib/dist/index.d.ts",
       "default": "./lib/dist/index.js"
     },
+    "./error": {
+      "types": "./lib/dist/error.d.ts",
+      "default": "./lib/dist/error.js"
+    },
     "./client": {
       "types": "./lib/dist/client.d.ts",
       "default": "./lib/dist/client.js"

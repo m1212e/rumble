@@ -81,6 +81,7 @@ describe("a client of server-sent events that leaves", () => {
     const { r, stopped } = await setup();
     const res = await r.handle(ticksOverHttp(left.signal));
     const reader = res.body!.getReader();
+    await reader.read(); // the comment that opens the stream
     const { value } = await reader.read();
     expect(new TextDecoder().decode(value)).toContain('{"ticks":1}');
     expect(r.activeSubscriptions()).toBe(1);
