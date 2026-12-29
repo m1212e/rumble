@@ -2802,12 +2802,12 @@ async fn websocket_ids_and_operation_limit() {
     assert_eq!(next_json(&mut out).await["type"], "next");
     assert_eq!(next_json(&mut out).await["type"], "complete");
 
-    for i in 0..1001 {
+    for i in 0..101 {
         tx.unbounded_send(subscribe(&i.to_string(), "subscription { silent }")).unwrap();
     }
 
     let refused = next_json(&mut out).await;
-    assert_eq!((&refused["type"], &refused["id"]), (&json!("error"), &json!("1000")));
+    assert_eq!((&refused["type"], &refused["id"]), (&json!("error"), &json!("100")));
     tx.unbounded_send(r#"{"type":"ping"}"#.into()).unwrap();
     assert_eq!(next_json(&mut out).await, json!({ "type": "pong" }), "the others go on");
 }

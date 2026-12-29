@@ -53,9 +53,6 @@ impl Engine {
     }
 }
 
-/// Operations one connection may run at once.
-const MAX_OPERATIONS: usize = 1000;
-
 const TOO_BIG: u16 = 1009;
 const TRY_AGAIN: u16 = 1013;
 const INVALID_MESSAGE: u16 = 4400;
@@ -275,8 +272,9 @@ where
             return Some(close(DUPLICATE_ID, format!("Subscriber for {id} already exists")));
         }
 
-        if self.running.len() >= MAX_OPERATIONS {
-            let message = format!("a connection runs at most {MAX_OPERATIONS} operations at once");
+        let most = self.engine.shared.limits.max_connection_operations;
+        if let Some(most) = most.filter(|most| self.running.len() >= *most) {
+            let message = format!("a connection runs at most {most} operations at once");
             return Some(text(ServerMessage::Error { id: &id, payload: &[ServerError::new(message, None)] }));
         }
 

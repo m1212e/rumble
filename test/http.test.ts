@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
+import { until } from "./until";
 
 // Ported from cors.test.ts and armor.test.ts, plus the HTTP basics yoga did.
 
@@ -643,6 +644,47 @@ describe("secure defaults", () => {
     expect(silent.closed).toEqual([
       [4408, "Connection initialisation timeout"],
     ]);
+  });
+
+  test("WebSockets: one connection runs only so many operations", async () => {
+    const { r } = await instance({ limits: { maxConnectionOperations: 2 } });
+    const received: any[] = [];
+    const { message } = openSocket(r, {
+      send: (text: string) => received.push(JSON.parse(text)),
+      close: () => {},
+      request: new Request("http://api/graphql"),
+    } as any);
+
+    const send = (body: object) => message(JSON.stringify(body));
+    const query = "subscription { users { id } }";
+    const subscribe = (id: string) =>
+      send({ type: "subscribe", id, payload: { query } });
+    const answers = (id: string) => received.filter((m) => m.id === id);
+
+    send({ type: "connection_init" });
+    await until(() => received.length === 1);
+    ["1", "2", "3"].forEach(subscribe);
+    await until(() => received.length === 4);
+    expect(answers("3")).toEqual([
+      {
+        type: "error",
+        id: "3",
+        payload: [
+          { message: "a connection runs at most 2 operations at once" },
+        ],
+      },
+    ]);
+
+    // the others go on, and one that ends makes room
+    expect([...answers("1"), ...answers("2")].map((m) => m.type)).toEqual([
+      ...["next", "next"],
+    ]);
+    send({ type: "complete", id: "1" });
+    subscribe("4");
+    await until(() => answers("4").length === 1);
+    expect(answers("4")[0].type).toBe("next");
+    send({ type: "complete", id: "2" });
+    send({ type: "complete", id: "4" });
   });
 });
 

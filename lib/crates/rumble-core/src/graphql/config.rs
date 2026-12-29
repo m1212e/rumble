@@ -306,6 +306,12 @@ pub struct Limits {
     )]
     pub connection_init_timeout: Option<Duration>,
 
+    /// How many operations, subscriptions above all, one WebSocket connection
+    /// may run at once. One more fails with an error and the others go on.
+    /// Default 100; `apiDocs` doesn't lift it.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
+    pub max_connection_operations: Option<usize>,
+
     /// Answers introspection queries (the schema, for tools and explorers)
     /// and suggests field names in errors.
     #[cfg_attr(feature = "typescript", serde(skip))]
@@ -326,6 +332,7 @@ impl Default for Limits {
             max_filter_joins: Some(10),
             max_jit_subqueries: Some(32),
             connection_init_timeout: Some(Duration::from_secs(3)),
+            max_connection_operations: Some(100),
             introspection: false,
         }
     }

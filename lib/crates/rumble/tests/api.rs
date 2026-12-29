@@ -988,6 +988,7 @@ fn limits_for_development_lift_document_limits_only() {
     assert_eq!(dev.max_body_bytes, prod.max_body_bytes);
     assert_eq!(dev.query_timeout, Some(Duration::from_secs(30)));
     assert_eq!(dev.connection_init_timeout, Some(Duration::from_secs(3)));
+    assert_eq!((dev.max_connection_operations, dev.write_wait), (Some(100), Some(Duration::from_secs(10))));
 }
 
 // ------------------------------------------------------ custom outputs
