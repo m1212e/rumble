@@ -388,8 +388,9 @@ describe("server-side rendering with many operations", async () => {
     }
 
     expect(a.contexts() - contextsBefore).toBe(results.length);
-    // each operation is one statement: no per-level or per-row queries
-    expect(a.statements.length - before).toBe(results.length);
+    // each operation is one statement at most, as equal ones share theirs: no
+    // per-level or per-row queries
+    expect(a.statements.length - before).toBeLessThanOrEqual(results.length);
     console.log(`ssr: ${results.length} operations in ${ms.toFixed(0)} ms`);
   });
 });

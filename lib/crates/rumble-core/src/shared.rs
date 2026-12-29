@@ -72,7 +72,7 @@ pub(crate) struct Shared {
     pub overdue: Option<crate::overdue::Overdue>,
 
     /// Collects equal planned reads into one statement.
-    pub batcher: crate::batch::Batcher,
+    pub batcher: Option<crate::batch::Batcher>,
 
     /// Tells the developer of what is probably a mistake.
     pub warnings: crate::warnings::Warnings,

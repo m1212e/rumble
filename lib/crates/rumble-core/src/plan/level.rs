@@ -236,11 +236,14 @@ fn row_conditions(c: &mut Compiler<'_>, level: &Level<'_>, parent: Option<Parent
 
 fn rows_sql(c: &mut Compiler<'_>, level: &Level<'_>, items: &[String], conditions: &[String]) -> Result<String> {
     let order = order_by(c, &level.order, &level.scopes)?;
-
-    // without an order there is nothing to keep: skip the window
-    let position = if order.is_empty() { "0".to_string() } else { format!("row_number() OVER (ORDER BY {order})") };
     let page = Page { condition: conditions.join(" AND "), order, limit: level.limit, offset: level.offset };
-    Ok(format!("SELECT {} AS r, {position} AS o FROM {}", json_array(items), page.cut_first(c, level.scope())))
+    Ok(format!("SELECT {} AS r, {} AS o FROM {}", json_array(items), page.position(), page.cut_first(c, level.scope())))
+}
+
+/// One text with the list of the rows `r` that `rows` selects, in the order of
+/// their positions `o`.
+pub(super) fn json_list(rows: &str) -> String {
+    format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows}) t")
 }
 
 /// Which rows of a table a statement returns.
@@ -275,6 +278,12 @@ impl Page {
 
         let alias = &scope.alias;
         format!("(SELECT {alias}.* FROM {}) {alias}{}", self.of_table(c, scope), self.order_by())
+    }
+
+    /// The position of a row among them. Without an order there is nothing to
+    /// keep, so Postgres is spared the window.
+    pub fn position(&self) -> String {
+        if self.order.is_empty() { "0".into() } else { format!("row_number() OVER (ORDER BY {})", self.order) }
     }
 
     /// Its `ORDER BY`, with a space before it.

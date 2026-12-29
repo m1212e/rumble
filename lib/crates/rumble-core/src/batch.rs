@@ -12,7 +12,9 @@
 //! SELECT (<statement, $n read from b.pn>) FROM (VALUES ($1, $2), ($3, $4)) b(p1, p2) ORDER BY b.i
 //! ```
 //!
-//! so Postgres plans once and the engine makes one round trip.
+//! so Postgres plans once and the engine makes one round trip. The reads of
+//! resolvers, whose statements return a row for each of theirs, become a list
+//! in one text for that.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,7 +27,8 @@ use crate::heavy::Text;
 use crate::shared::Shared;
 use crate::{Error, ErrorCode, text_rows};
 
-/// How long a read waits for equal ones, which it then shares its answer with.
+/// Which reads go to the database together, and how long they wait for each
+/// other. Turn all of it off with `false` in place of these options.
 #[derive(Debug, Clone)]
 #[cfg_attr(
     feature = "typescript",
@@ -48,12 +51,38 @@ pub struct SharedReads {
         tsify(optional, type = "number")
     )]
     pub subscription_window: Duration,
+
+    /// Whether reads that differ only in their values, like the rows of two
+    /// users, become one statement (default true). Without, only equal ones
+    /// share their answer. Turn it off if you mostly read very wide lists from
+    /// big tables: Postgres then reads them on several connections at once,
+    /// not one after the other on one.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
+    pub merge_parameters: bool,
+
+    /// Whether the reads of your resolvers take part, `findMany` and `findFirst`
+    /// of `guarded` (default true). A field that reads for each row of a list then
+    /// sends one statement instead of one per row. Turn it off if such fields
+    /// read many wide rows each.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
+    pub host_reads: bool,
 }
 
 impl Default for SharedReads {
     fn default() -> Self {
-        Self { turns: 4, subscription_window: Duration::from_millis(5) }
+        Self { turns: 4, subscription_window: Duration::from_millis(5), merge_parameters: true, host_reads: true }
     }
+}
+
+/// A read whose answer is one text.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Read {
+    /// Returns one row with one text column.
+    pub statement: Text,
+
+    /// Returns the items of the list that `statement` answers with, a row for
+    /// each. Postgres has less work with it, so it runs when nobody shares it.
+    pub items: Option<String>,
 }
 
 /// At most this many parameter sets in one statement (Postgres takes up to
@@ -82,15 +111,24 @@ impl ParamSet {
     }
 }
 
-/// A statement, and the caller who must not share it with others (see
-/// [`crate::Callers::apart`]).
-type Key = (Option<u64>, Text);
+/// What reads have in common that wait for each other.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    /// The caller who must not share it with others, see
+    /// [`crate::Callers::apart`].
+    caller: Option<u64>,
+
+    read: Read,
+
+    /// The parameters, unless different ones go together.
+    params: Option<String>,
+}
 
 /// The callers waiting for each statement.
 type Pending = Mutex<HashMap<Key, Vec<Waiting>>>;
 
 pub(crate) struct Batcher {
-    options: SharedReads,
+    pub options: SharedReads,
     pending: Pending,
 }
 
@@ -118,21 +156,22 @@ impl Batcher {
         Self { options, pending: Default::default() }
     }
 
-    /// The text a statement (one row, one text column) returns for `params`.
+    /// The text that `read` returns for `params`.
     /// Runs of query subscriptions wait longer for others, since each group
     /// wakes from a timer of its own.
     pub async fn read(
         &self,
         shared: &Shared,
-        statement: Text,
+        read: Read,
         params: Vec<TypedValue>,
         is_subscription: bool,
     ) -> Result<String, Error> {
         use futures_util::future::{Either, select};
 
         // before the channel, so it runs once the receiver is gone
-        let key = (shared.caller_apart(), statement);
-        let statement = &key.1;
+        let own_params = (!self.options.merge_parameters).then(|| format!("{params:?}"));
+        let key = Key { caller: shared.caller_apart(), read, params: own_params };
+        let read = &key.read;
         let _forget = ForgetGone { pending: &self.pending, key: &key };
         let (reply, rx) = oneshot::channel();
         let waiting = Waiting { params: params.clone(), reply };
@@ -144,7 +183,7 @@ impl Batcher {
         // client gone, a timeout) leaves its queue to the next.
         let wait = Box::pin(async move {
             for _ in 0..self.options.turns {
-                tokio::task::yield_now().await;
+                shared.runtime.turn().await;
             }
 
             let window = self.options.subscription_window;
@@ -154,15 +193,15 @@ impl Batcher {
         });
 
         let rx = match select(rx, wait).await {
-            Either::Left((answer, _)) => return answer_or_alone(shared, statement, params, answer).await,
+            Either::Left((answer, _)) => return answer_or_alone(shared, read, params, answer).await,
             Either::Right(((), rx)) => rx,
         };
 
         let batch = self.pending.lock().unwrap().remove(&key).unwrap_or_default();
-        run(shared, statement, batch).await;
+        run(shared, read, batch).await;
 
         let answer = rx.await;
-        answer_or_alone(shared, statement, params, answer).await
+        answer_or_alone(shared, read, params, answer).await
     }
 }
 
@@ -170,24 +209,24 @@ impl Batcher {
 /// running the batch went away before answering.
 async fn answer_or_alone(
     shared: &Shared,
-    statement: &Text,
+    read: &Read,
     params: Vec<TypedValue>,
     answer: Result<Result<String, Error>, oneshot::error::RecvError>,
 ) -> Result<String, Error> {
     match answer {
         Ok(result) => result,
-        Err(_) => alone(shared, statement, params).await,
+        Err(_) => alone(shared, read, params).await,
     }
 }
 
 /// Answers everyone in `batch`, with as few statements as possible.
-async fn run(shared: &Shared, statement: &Text, batch: Vec<Waiting>) {
+async fn run(shared: &Shared, read: &Read, batch: Vec<Waiting>) {
     for sets in by_types(distinct(batch)) {
         let width = sets[0].params.len().max(1);
         let mut sets = sets.into_iter().peekable();
         while sets.peek().is_some() {
             let chunk = sets.by_ref().take((MAX_PARAMS / width).max(1)).collect();
-            run_together(shared, statement, chunk).await;
+            run_together(shared, read, chunk).await;
         }
     }
 }
@@ -230,9 +269,9 @@ fn by_types(sets: Vec<ParamSet>) -> Vec<Vec<ParamSet>> {
 }
 
 /// Runs sets of the same types as one statement.
-async fn run_together(shared: &Shared, statement: &Text, sets: Vec<ParamSet>) {
+async fn run_together(shared: &Shared, read: &Read, sets: Vec<ParamSet>) {
     if sets.len() > 1 {
-        match many(shared, statement, sets.iter().map(|s| s.params.clone()).collect()).await {
+        match many(shared, &read.statement, sets.iter().map(|s| s.params.clone()).collect()).await {
             Ok(texts) => {
                 for (set, text) in sets.into_iter().zip(texts) {
                     set.answer(Ok(text));
@@ -252,13 +291,18 @@ async fn run_together(shared: &Shared, statement: &Text, sets: Vec<ParamSet>) {
     // alone, or the batch failed: each set on its own, so one caller's failing
     // read does not fail the others
     for set in sets {
-        let result = alone(shared, statement, set.params.clone()).await;
+        let result = alone(shared, read, set.params.clone()).await;
         set.answer(result);
     }
 }
 
-async fn alone(shared: &Shared, statement: &Text, params: Vec<TypedValue>) -> Result<String, Error> {
-    text_rows::only(shared.texts(statement, params).await?)
+async fn alone(shared: &Shared, read: &Read, params: Vec<TypedValue>) -> Result<String, Error> {
+    let Some(items) = &read.items else {
+        return text_rows::only(shared.texts(&read.statement, params).await?);
+    };
+
+    let items = Text { sql: items.clone(), heavy: read.statement.heavy };
+    Ok(format!("[{}]", shared.texts(&items, params).await?.join(",")))
 }
 
 async fn many(shared: &Shared, statement: &Text, sets: Vec<Vec<TypedValue>>) -> Result<Vec<String>, Error> {
@@ -313,7 +357,8 @@ mod tests {
     #[test]
     fn callers_that_went_away_leave_no_queue() {
         let pending = Pending::default();
-        let key = (None, Text { sql: "a".into(), heavy: false });
+        let read = Read { statement: Text { sql: "a".into(), heavy: false }, items: None };
+        let key = Key { caller: None, read, params: None };
         let (gone, _) = oneshot::channel();
         let (reply, still_waiting) = oneshot::channel();
         let waiting = |reply| Waiting { params: vec![], reply };

@@ -32,9 +32,10 @@ use toasty_core::schema::app::ModelId;
 use self::compile::Scope;
 pub(crate) use self::compile::{Part, column_in};
 pub(crate) use self::flat::{MostEach, Select};
-use self::level::Level;
+use self::level::{Level, json_list};
 pub(crate) use self::mass_update::MassUpdate;
 use crate::abilities::Mask;
+use crate::batch::Read;
 use crate::heavy::Text;
 use crate::loader::{ListArgs, Row};
 use crate::meta::RelationMeta;
@@ -140,8 +141,7 @@ impl Session {
         };
 
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, None)).await?;
-        let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
-        let (statement, params) = c.finish(sql)?;
+        let (statement, params) = c.finish(json_list(&rows_sql))?;
 
         let text = self.one(statement, params).await?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;
@@ -153,11 +153,12 @@ impl Session {
     /// transactions, equal ones at the same moment share one round trip (see
     /// [`crate::batch`]).
     async fn one(&self, statement: Text, params: Vec<TypedValue>) -> std::result::Result<String, Error> {
-        if self.tx.is_some() {
-            return crate::text_rows::only(self.texts(&statement, params).await?);
+        match &self.shared.batcher {
+            Some(batcher) if self.tx.is_none() => {
+                let read = Read { statement, items: None };
+                batcher.read(&self.shared, read, params, self.transport == Transport::Shared).await
+            }
+            _ => crate::text_rows::only(self.texts(&statement, params).await?),
         }
-
-        let is_subscription = self.transport == Transport::Shared;
-        self.shared.batcher.read(&self.shared, statement, params, is_subscription).await
     }
 }

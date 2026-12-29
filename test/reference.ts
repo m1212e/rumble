@@ -439,7 +439,7 @@ export async function makeBlog() {
   } = {}) => {
     const r = await rumble({
       defaultLimit,
-      db: isByLevels ? byLevels(db) : db,
+      ...(isByLevels ? byLevels(db) : { db }),
       context: () => ({ me: "" }),
       // tests count the statements sent
       missingIndexWarnings: false,

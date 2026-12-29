@@ -59,8 +59,8 @@ type DB = Awaited<ReturnType<typeof openDB>>;
 const withDriver = (db: object, driver: object) =>
   Object.assign(Object.create(db), driver) as DB;
 
-async function instance(db: DB) {
-  const r = await rumble({ db });
+async function instance(options: { db: DB }) {
+  const r = await rumble(options);
   r.abilities.things.allow(["read", "create"]);
   r.implementObject({ table: "things" });
   r.implementQuery({ table: "things" });
@@ -87,7 +87,7 @@ async function instance(db: DB) {
 async function read(rows: string) {
   const db = await openDB(rows);
   const query = `{ things(orderBy: { id: asc }) { ${FIELDS} } }`;
-  const planned = await (await instance(db))(query);
+  const planned = await (await instance({ db }))(query);
   const plain = await (await instance(byLevels(db)))(query);
 
   expect(plain).toEqual(planned);
@@ -149,7 +149,7 @@ describe("values", () => {
 describe("node-postgres", () => {
   test("a write takes one connection of the pool and hands it back", async () => {
     const db = await openDB();
-    const run = await instance(db);
+    const run = await instance({ db });
     let taken = 0;
     const count = () => {
       taken++;
@@ -197,7 +197,7 @@ describe("node-postgres", () => {
     await client.connect();
 
     try {
-      const run = await instance(drizzle({ client, relations }) as any);
+      const run = await instance({ db: drizzle({ client, relations }) as any });
       expect(await run("{ add(id: 7) }")).toBe(
         "guarded writes need transactions, which this driver can't open",
       );
@@ -246,7 +246,7 @@ describe("a driver of the host", () => {
       },
     };
 
-    return { run: await instance(withDriver(db, driver)), log };
+    return { run: await instance({ db: withDriver(db, driver) }), log };
   }
 
   test("runs the statements, those of a write on what `begin` gives", async () => {
@@ -265,12 +265,12 @@ describe("a driver of the host", () => {
 
   test("may ignore parameters, answer right away and have no limit", async () => {
     const db = await openDB();
-    const run = await instance(
-      withDriver(db, {
+    const run = await instance({
+      db: withDriver(db, {
         query: (sql: string) => (sql.startsWith("SELECT") ? [["[[7]]"]] : 0),
         maxConnections: Number.POSITIVE_INFINITY,
       }),
-    );
+    });
 
     expect(await run("{ things { id } }")).toEqual({ things: [{ id: "7" }] });
   });

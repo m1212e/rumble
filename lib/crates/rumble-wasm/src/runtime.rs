@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::future::Future;
+use std::sync::Arc;
 
 use js_sys::{Function, Promise};
 use send_wrapper::SendWrapper;
@@ -176,5 +177,13 @@ where
 
 /// The runtime as the engine uses it, with the timers of JS.
 pub fn js_runtime() -> rumble_core::Runtime {
-    rumble_core::Runtime::new(spawn_detached, host::sleep)
+    let runtime = rumble_core::Runtime::new(spawn_detached, host::sleep);
+    rumble_core::Runtime { turn: Arc::new(|| Box::pin(SendWrapper::new(js_turn()))), ..runtime }
+}
+
+/// Lets the JS code that is ready go first, such as the resolvers of the other
+/// rows. Yielding in the runtime isn't enough: it runs its tasks until they
+/// wait for JS, before the next resolver gets to go on.
+async fn js_turn() {
+    let _ = await_js(Promise::resolve(&JsValue::UNDEFINED)).await;
 }

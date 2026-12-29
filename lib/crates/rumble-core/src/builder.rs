@@ -79,8 +79,8 @@ pub struct Builder {
     /// Lets equal query subscriptions share their runs (default on).
     pub multiplex_subscriptions: bool,
 
-    /// How long a read waits for equal ones.
-    pub shared_reads: SharedReads,
+    /// Which reads go to the database together; `None` sends each on its own.
+    pub shared_reads: Option<SharedReads>,
 
     /// The files of GraphiQL and the API reference; `None` serves neither page.
     pub ui_assets: Option<ui::Assets>,
@@ -150,7 +150,7 @@ impl Builder {
             max_subscription_lifetime: None,
             subscription_debounce: Some(Duration::from_millis(100)),
             multiplex_subscriptions: true,
-            shared_reads: SharedReads::default(),
+            shared_reads: Some(SharedReads::default()),
             ui_assets: None,
             change_feed: None,
             on_mcp_call: None,
@@ -213,7 +213,7 @@ impl Builder {
             ai_detect: self.ai_detect,
             runtime: self.runtime,
             debounce: self.subscription_debounce,
-            batcher: Batcher::new(self.shared_reads),
+            batcher: self.shared_reads.map(Batcher::new),
             warnings: Warnings::new(self.warn),
             read_database_error: self.read_database_error,
         });

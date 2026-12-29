@@ -1175,7 +1175,7 @@ describe("telemetry through the engine", () => {
   });
 
   test("concurrent operations keep their spans apart", async () => {
-    const { r, spans, ops } = await engineSetup();
+    const { r, spans, ops } = await engineSetup({ sharedReads: false });
     await Promise.all(
       Array.from({ length: 5 }, (_, n) =>
         r.execute({ query: `query Q${n} { users(limit: 1) { id } }` }, {}),
@@ -1199,6 +1199,19 @@ describe("telemetry through the engine", () => {
         expect(c.spanContext().traceId).toBe(op.spanContext().traceId);
       }
     }
+  });
+
+  test("a read that operations share is a span of one of them", async () => {
+    const { r, spans, ops } = await engineSetup();
+    const query = "{ users(limit: 1) { id } }";
+    await Promise.all([1, 2, 3].map(() => r.execute({ query }, {})));
+
+    expect(ops().length).toBe(3);
+    const reads = spans().filter((span) => span.name === "SELECT");
+    expect(reads).toHaveLength(1);
+    expect(ops().map((op) => op.spanContext().spanId)).toContain(
+      reads[0]!.parentSpanContext!.spanId,
+    );
   });
 
   test("each instance reports to its own sinks", async () => {

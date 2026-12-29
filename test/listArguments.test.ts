@@ -40,8 +40,10 @@ const db = await makeDBForTest(
   })),
 );
 
-async function makeInstance(on = db) {
-  const r = await rumble({ db: on, rest: true, search: true });
+type DB = typeof db;
+
+async function makeInstance(on: { db: DB } = { db }) {
+  const r = await rumble({ ...on, rest: true, search: true });
   for (const table of ["shelves", "books"] as const) {
     r.abilities[table].allow("read");
     r.implementObject({ table });

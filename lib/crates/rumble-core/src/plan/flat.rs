@@ -9,14 +9,15 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use super::compile::{Compiler, Scope, json_array};
-use super::level::{Page, order_by};
+use super::level::{Page, json_list, order_by};
 use super::{Layout, PlanError, Result, decode};
 use crate::abilities::Mask;
+use crate::batch::Read;
 use crate::filter;
 use crate::heavy::Text;
 use crate::loader::{ListArgs, Row};
 use crate::meta::Meta;
-use crate::session::Session;
+use crate::session::{Session, Transport};
 
 /// The rows of one model to read.
 #[derive(Default)]
@@ -58,13 +59,23 @@ impl Session {
 
     /// Reads rows without their relations.
     pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Selected> {
-        let (statement, params, layout) = select_sql(self.compiler(), model, select)?;
-        let texts = self.texts(&statement, params).await?;
-        let rows = texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text));
+        let (read, params, layout) = select_sql(self.compiler(), model, select)?;
+        let batcher = self.shared.batcher.as_ref().filter(|b| b.options.host_reads && self.tx.is_none());
+        let rows = match (batcher, read) {
+            (Some(batcher), Selecting::Shareable(read)) => {
+                let is_subscription = self.transport == Transport::Shared;
+                let text = batcher.read(&self.shared, read, params, is_subscription).await?;
+                decode::decode_flat(self.meta(), &layout, &text)?
+            }
+            (_, read) => {
+                let texts = self.texts(&read.into_rows(), params).await?;
+                texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text)).collect::<Result<_>>()?
+            }
+        };
 
         let known = |index: &usize| layout.columns.contains(index);
         let missing = self.meta().model(model).columns.iter().map(|c| c.index).filter(|index| !known(index)).collect();
-        Ok(Selected { rows: rows.collect::<Result<_>>()?, missing })
+        Ok(Selected { rows, missing })
     }
 
     /// Counts the rows of `model` that match `filter`.
@@ -92,8 +103,28 @@ impl Session {
     }
 }
 
-/// The statement of `select`, one row of text for each row, and how to read it.
-fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(Text, Vec<TypedValue>, Layout)> {
+/// The statement of a [`Select`].
+enum Selecting {
+    /// Returns one row of text for each row.
+    Rows(Text),
+
+    /// The same, which others may share.
+    Shareable(Read),
+}
+
+impl Selecting {
+    fn into_rows(self) -> Text {
+        match self {
+            Self::Rows(text) => text,
+            Self::Shareable(Read { statement, items }) => {
+                Text { sql: items.unwrap_or(statement.sql), heavy: statement.heavy }
+            }
+        }
+    }
+}
+
+/// The statement of `select` and how to read its rows.
+fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(Selecting, Vec<TypedValue>, Layout)> {
     let meta: &Meta = c.meta;
     let m = meta.model(model);
     let scopes = [c.scope(model)];
@@ -126,17 +157,24 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(T
         offset: *offset,
     };
 
-    let sql = match &select.most_each {
+    let layout = Layout { model, columns, mask: select.mask.clone(), relations: vec![] };
+    let rows = match &select.most_each {
         Some(most_each) => most_each_sql(&c, scope, &row, &page, most_each)?,
         // only a table's own rows can be locked, not those of a subquery
         None if select.lock => {
             format!("SELECT {row}::text FROM {} FOR NO KEY UPDATE OF {}", page.of_table(&c, scope), scope.alias)
         }
-        None => format!("SELECT {row}::text FROM {}", page.cut_first(&c, scope)),
+        None => {
+            let from = page.cut_first(&c, scope);
+            let list = json_list(&format!("SELECT {row} AS r, {} AS o FROM {from}", page.position()));
+            let (statement, params) = c.finish(list)?;
+            let items = Some(format!("SELECT {row}::text FROM {from}"));
+            return Ok((Selecting::Shareable(Read { statement, items }), params, layout));
+        }
     };
 
-    let (statement, params) = c.finish(sql)?;
-    Ok((statement, params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))
+    let (statement, params) = c.finish(rows)?;
+    Ok((Selecting::Rows(statement), params, layout))
 }
 
 /// The rows matching `condition` that are among the first of their group, in

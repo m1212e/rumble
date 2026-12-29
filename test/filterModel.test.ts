@@ -314,9 +314,9 @@ async function setup() {
     }),
   );
 
-  const instance = async (on: typeof db) => {
+  const instance = async (on: { db: typeof db }) => {
     const r = await rumble({
-      db: on,
+      ...on,
       limits: { maxAliases: null, maxComplexity: null, maxDepth: null },
     });
 
@@ -332,7 +332,7 @@ async function setup() {
 
   return {
     db,
-    r: await instance(db),
+    r: await instance({ db }),
     leveled: await instance(byLevels(db)),
     rand,
   };

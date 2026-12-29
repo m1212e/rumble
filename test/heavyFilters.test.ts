@@ -455,8 +455,9 @@ describe("heavy filters", async () => {
     expect(await isHeavy(4, either)).toBe(false);
     expect(await isHeavy(3, either)).toBe(true);
     expect(await isHeavy(0, { id: 1 })).toBe(false);
+    // Postgres compiles this one, which takes seconds on a busy machine
     expect(await isHeavy(null, heavy.where)).toBe(false);
-  });
+  }, 20_000);
 
   test("run without JIT and with a timeout, only for themselves", async () => {
     const { sent } = await find(heavy.where);

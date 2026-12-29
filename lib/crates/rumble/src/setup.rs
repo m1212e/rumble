@@ -115,10 +115,10 @@ pub async fn rumble<D: Driver>(
     /// database once, after the schema is built (default true).
     #[builder(default = true)]
     missing_index_warnings: bool,
-    /// How long a read waits for equal ones (same SQL and values) that it
-    /// answers as well.
-    #[builder(default)]
-    shared_reads: SharedReads,
+    /// Which reads go to the database together. On by default; pass `false`
+    /// to send each on its own, or [`SharedReads`] for a part of it.
+    #[builder(into, default = Toggle(Some(SharedReads::default())))]
+    shared_reads: Toggle<SharedReads>,
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`). Off by default; pass `true`
     /// or a [`ChangeFeed`].
@@ -151,7 +151,7 @@ pub async fn rumble<D: Driver>(
     b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
     b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
     b.multiplex_subscriptions = multiplex_subscriptions;
-    b.shared_reads = shared_reads;
+    b.shared_reads = shared_reads.0;
     b.missing_index_warnings = missing_index_warnings;
     b.change_feed = change_feed.0;
     b.ai_detect = is_ai;
@@ -205,7 +205,7 @@ macro_rules! toggle_with_bool {
     };
 }
 
-toggle_with_bool!(Search, RestConfig, McpConfig, ChangeFeed);
+toggle_with_bool!(SharedReads, Search, RestConfig, McpConfig, ChangeFeed);
 
 /// Background tasks and timers on the tokio runtime the setup runs in.
 fn tokio_runtime() -> Result<Runtime, Error> {

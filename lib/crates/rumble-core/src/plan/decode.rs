@@ -15,14 +15,20 @@ use crate::meta::Meta;
 /// The rows of the text the statement returned, read straight into rows
 /// (no JSON tree in between).
 pub(super) fn decode(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row>> {
+    decode_rows(meta, layout, text).map_err(|e| PlanError::Unsupported(format!("decoding the planned result: {e}")))
+}
+
+/// [`decode`] of rows without relations, which nothing else reads instead.
+pub(super) fn decode_flat(meta: &Meta, layout: &Layout, text: &str) -> Result<Vec<Row>> {
+    decode_rows(meta, layout, text).map_err(|e| PlanError::Failed(Error::internal(format!("decoding a row: {e}"))))
+}
+
+fn decode_rows(meta: &Meta, layout: &Layout, text: &str) -> serde_json::Result<Vec<Row>> {
     use serde::de::DeserializeSeed;
 
     let mut de = serde_json::Deserializer::from_str(text);
-    let rows = Rows { meta, layout }
-        .deserialize(&mut de)
-        .map_err(|e| PlanError::Unsupported(format!("decoding the planned result: {e}")))?;
-
-    de.end().map_err(|e| PlanError::Failed(Error::new(e.to_string())))?;
+    let rows = Rows { meta, layout }.deserialize(&mut de)?;
+    de.end()?;
     Ok(rows)
 }
 

@@ -14,10 +14,16 @@ pub type Spawn = Arc<dyn Fn(BoxFuture<()>) + Send + Sync>;
 /// Resolves after a time.
 pub type Sleep = Arc<dyn Fn(Duration) -> BoxFuture<()> + Send + Sync>;
 
+/// Resolves once other work that is ready had its turn.
+pub type Turn = Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Runtime {
     pub spawn: Spawn,
     pub sleep: Sleep,
+
+    /// Yields to the other tasks of tokio unless the host has work elsewhere.
+    pub turn: Turn,
 }
 
 impl Runtime {
@@ -25,7 +31,7 @@ impl Runtime {
         spawn: impl Fn(BoxFuture<()>) + Send + Sync + 'static,
         sleep: impl Fn(Duration) -> BoxFuture<()> + Send + Sync + 'static,
     ) -> Self {
-        Self { spawn: Arc::new(spawn), sleep: Arc::new(sleep) }
+        Self { spawn: Arc::new(spawn), sleep: Arc::new(sleep), turn: Arc::new(|| Box::pin(tokio::task::yield_now())) }
     }
 
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -43,6 +49,10 @@ impl Runtime {
         });
 
         result
+    }
+
+    pub(crate) fn turn(&self) -> BoxFuture<()> {
+        (self.turn)()
     }
 
     pub(crate) fn sleep(&self, time: Duration) -> BoxFuture<()> {

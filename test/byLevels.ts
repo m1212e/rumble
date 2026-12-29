@@ -1,11 +1,12 @@
 import type { Pool } from "pg";
 
 /**
- * `db` for an instance that reads its relations level by level, the way the
+ * The options of an instance on `db` that reads its relations level by level, the way the
  * engine falls back to when it can't use the one statement of its planner:
- * this one never gets a readable answer to it.
+ * this one never gets a readable answer to it. The reads of a level must not
+ * merge, as one statement for many looks like the planner's.
  */
-export function byLevels<DB extends { $client: Pool }>(db: DB): DB {
+export function byLevels<DB extends { $client: Pool }>(db: DB) {
   const pool = db.$client;
   const planned = /^(\/\*.*?\*\/ )?SELECT (\(SELECT )?coalesce\(json_agg/;
 
@@ -18,7 +19,9 @@ export function byLevels<DB extends { $client: Pool }>(db: DB): DB {
       : result;
   };
 
-  return Object.create(db, {
-    $client: { value: Object.create(pool, { query: { value: query } }) },
-  });
+  const $client = Object.create(pool, { query: { value: query } });
+  return {
+    db: Object.create(db, { $client: { value: $client } }) as DB,
+    sharedReads: { hostReads: false },
+  };
 }

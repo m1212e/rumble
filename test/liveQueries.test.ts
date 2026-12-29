@@ -434,7 +434,7 @@ describe("a subscriber hears of", () => {
     await settled();
     await db.delete(posts).where(eq(posts.id, 1));
     r.deleted("posts", [1]);
-    const { live } = await settled(700);
+    const { live } = await settled();
     expect(live).toEqual({ data: { comments: [{ id: "2" }] } });
   });
 

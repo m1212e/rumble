@@ -242,6 +242,14 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   of your own that wait for a locked row can take the free one, too, and then all
   wait for each other. With a `connectionTimeoutMillis` on the pool, the filter's
   query fails instead, and the write is rolled back.
+- **Reads go together:** equal reads that arrive at the same moment share their answer, and those
+  that differ only in their values become one statement. This holds for queries, for
+  subscriptions, and for `guarded.<table>.findMany` and `findFirst`: a field that reads
+  for each row of a list sends one statement, not one per row. Reads in a
+  `transaction` stay apart, and one that fails doesn't fail the others. Each part can be turned off:
+  `sharedReads: { hostReads: false }` leaves out the reads of your resolvers,
+  `{ mergeParameters: false }` merges only equal ones, and `sharedReads: false` sends each on its own.
+  In traces, a statement that several operations share is a span of one of them.
 - **Filters through several relations:** Postgres takes a filter with an `OR`
   over relations for far more expensive than it is, and may spend seconds
   compiling it (JIT). So rumble asks for the rows of one relation once, and runs what is still

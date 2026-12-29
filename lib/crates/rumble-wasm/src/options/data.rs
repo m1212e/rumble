@@ -111,10 +111,11 @@ pub struct Options {
     #[tsify(optional)]
     pub missing_index_warnings: Option<bool>,
 
-    /// How long a read waits for equal ones (same SQL and values) that it
-    /// answers as well.
+    /// Which reads go to the database together. `false` sends each on its own.
+    ///
+    /// @default true
     #[tsify(optional)]
-    pub shared_reads: Option<SharedReads>,
+    pub shared_reads: Option<Toggle<SharedReads>>,
 
     /// Follows writes made outside rumble (other services, migrations,
     /// psql) through Postgres logical decoding, so query subscriptions see them
@@ -163,7 +164,7 @@ impl Options {
         }
 
         b.multiplex_subscriptions = self.multiplex_subscriptions.unwrap_or(true);
-        b.shared_reads = self.shared_reads.unwrap_or_default();
+        b.shared_reads = self.shared_reads.unwrap_or(Toggle::On(true)).options();
         b.missing_index_warnings = self.missing_index_warnings.unwrap_or(true);
         b.change_feed = self.change_feed.and_then(Toggle::options);
 
