@@ -2,7 +2,7 @@
 
 rumble is a combined ability and GraphQL builder for your [Toasty](https://docs.rs/toasty) models. You define who may do what, and rumble gives you an api which applies this to everything it reads and writes. Besides GraphQL it speaks REST and MCP, and offers strong support for real time data via subscriptions. It only works with Postgres.
 
-The [example](https://github.com/m1212e/rumble/tree/main/example/rust) is a complete project with comments. Start it with `cargo run -p rumble-example`.
+The [example](https://github.com/m1212e/rumble/tree/main/example/rust) is a complete project that shows everything rumble can do, with comments. Start it with `cargo run -p rumble-example`.
 
 ## Getting started
 
