@@ -86,7 +86,7 @@ impl Session {
         let these = key_filter(model, pk, found.iter().map(|row| row.key(pk)).collect());
 
         let filter = Some(these.clone());
-        let lock = Select { args: ListArgs { filter, ..Default::default() }, mask: None, lock: true };
+        let lock = Select { args: ListArgs { filter, ..Default::default() }, lock: true, ..Default::default() };
         match self.select_flat(model, &lock).await {
             // a key only Toasty can compare
             Err(PlanError::Unsupported(_)) => return Ok(found),

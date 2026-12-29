@@ -346,6 +346,40 @@ describe("an AND over many relations", async () => {
     }
   });
 
+  test("or another number", async () => {
+    for (const [maxFilterJoins, left] of [
+      [3, 9],
+      [0, 12],
+      [null, 0],
+    ] as const) {
+      const api = await setup({ limits: { maxFilterJoins } });
+      const filter = many(12, hasOther);
+      const { found, sent } = await api.find(filter.where);
+      expect(apart(sent[0]!)).toBe(left);
+      expect(found).toEqual(expected(filter));
+    }
+  });
+
+  test("joins the relations of rules before those of clients", async () => {
+    const { run } = await setup({
+      readablePosts: { owner: { name: { ne: "nobody" } } },
+      limits: { maxFilterJoins: 1 },
+    });
+
+    const comments = "comments: { id: { ne: 0 } }";
+    const one = `{ posts(where: { ${comments} }) { id } }`;
+    const nested = `{ users { posts(where: { ${comments} }) { id } } }`;
+    for (const query of [one, nested]) {
+      const { errors, sent } = await run(query);
+      expect(errors).toBeUndefined();
+
+      const last = sent[0]!.split("EXISTS (SELECT 1 FROM ").at(-1);
+      expect(last).toStartWith('"comments"');
+      expect(last).toContain(" IS TRUE)");
+      expect(apart(sent[0]!)).toBe(1);
+    }
+  });
+
   test("a NOT around one that is left of an OR counts, too", async () => {
     const either = { OR: [{ posts: { id: 3 } }, { posts: { id: 4 } }] };
     const { sent } = await find({
@@ -409,6 +443,20 @@ describe("heavy filters", async () => {
       }
     },
   );
+
+  test("are those above `maxJitSubqueries`", async () => {
+    const either = { OR: [{ posts: { id: 3 } }, { comments: { id: 4 } }] };
+    const isHeavy = async (maxJitSubqueries: number | null, where: object) => {
+      const api = await setup({ limits: { maxJitSubqueries } });
+      return withoutJit((await api.find(where)).sent).length > 0;
+    };
+
+    // two subqueries, which count 2 each
+    expect(await isHeavy(4, either)).toBe(false);
+    expect(await isHeavy(3, either)).toBe(true);
+    expect(await isHeavy(0, { id: 1 })).toBe(false);
+    expect(await isHeavy(null, heavy.where)).toBe(false);
+  });
 
   test("run without JIT and with a timeout, only for themselves", async () => {
     const { sent } = await find(heavy.where);

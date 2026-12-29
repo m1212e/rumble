@@ -9,6 +9,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::abilities::{AiHidden, Compiled, missing_rules};
+use crate::batch::{Batcher, SharedReads};
 use crate::loader::FuzzySearch;
 use crate::meta::ModelHints;
 use crate::overdue::{self, Overdue, RunApart};
@@ -77,6 +78,9 @@ pub struct Builder {
     /// Lets equal query subscriptions share their runs (default on).
     pub multiplex_subscriptions: bool,
 
+    /// How long a read waits for equal ones.
+    pub shared_reads: SharedReads,
+
     /// The files of GraphiQL and the API reference; `None` serves neither page.
     pub ui_assets: Option<ui::Assets>,
 
@@ -141,6 +145,7 @@ impl Builder {
             max_subscription_lifetime: None,
             subscription_debounce: Some(Duration::from_millis(100)),
             multiplex_subscriptions: true,
+            shared_reads: SharedReads::default(),
             ui_assets: None,
             change_feed: None,
             on_mcp_call: None,
@@ -209,7 +214,7 @@ impl Builder {
             ai_detect: self.ai_detect,
             runtime: self.runtime,
             debounce: self.subscription_debounce,
-            batcher: Default::default(),
+            batcher: Batcher::new(self.shared_reads),
         });
 
         if let Some(backend) = self.pubsub {

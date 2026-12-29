@@ -8,10 +8,9 @@ pub fn serialize<S: Serializer>(time: &Duration, to: S) -> Result<S::Ok, S::Erro
     to.serialize_f64(time.as_secs_f64() * 1000.0)
 }
 
-/// Reads a time; less than none is none.
 pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Duration, D::Error> {
     let millis = f64::deserialize(from)?;
-    Ok(Duration::try_from_secs_f64(millis / 1000.0).unwrap_or_default())
+    Duration::try_from_secs_f64(millis / 1000.0).map_err(serde::de::Error::custom)
 }
 
 /// Whole milliseconds, or null.

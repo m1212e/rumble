@@ -30,7 +30,7 @@ use toasty_core::schema::app::ModelId;
 
 use self::compile::Scope;
 pub(crate) use self::compile::{Part, column_in};
-pub(crate) use self::flat::Select;
+pub(crate) use self::flat::{MostEach, Select};
 use self::level::Level;
 use crate::abilities::Mask;
 use crate::heavy::Text;
@@ -155,8 +155,7 @@ impl Session {
             return crate::text_rows::only(self.texts(&statement, params).await?);
         }
 
-        let window = (self.transport == Transport::Shared).then_some(crate::batch::SUBSCRIPTION_WINDOW);
-
-        self.shared.batcher.read(&self.shared, statement, params, window).await
+        let is_subscription = self.transport == Transport::Shared;
+        self.shared.batcher.read(&self.shared, statement, params, is_subscription).await
     }
 }

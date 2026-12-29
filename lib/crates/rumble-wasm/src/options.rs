@@ -12,8 +12,8 @@ use std::sync::Arc;
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
-    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, Termination, Warn,
-    WebhookConfig, ui, webhook,
+    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads, Termination,
+    Warn, WebhookConfig, ui, webhook,
 };
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
@@ -297,6 +297,7 @@ fn check_options(options: &JsValue) -> Result<(), JsValue> {
     known::check::<WebhookOptions>(&js::get(&rest, "webhooks")?, "`rest.webhooks`", &[])?;
     known::check::<Search>(&of("search")?, "`search`", &[])?;
     known::check::<Limits>(&of("limits")?, "`limits`", &[])?;
+    known::check::<SharedReads>(&of("sharedReads")?, "`sharedReads`", &[])?;
     known::check::<Cors>(&of("cors")?, "`cors`", &[])?;
     known::check::<McpConfig>(&of("mcp")?, "`mcp`", &[])?;
     known::check::<ChangeFeed>(&of("changeFeed")?, "`changeFeed`", &[])?;

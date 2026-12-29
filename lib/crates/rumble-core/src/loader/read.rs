@@ -107,7 +107,7 @@ impl Session {
     async fn read_level(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
         let args = ListArgs { filter: Some(ability.narrow(args.filter)), ..args };
-        let rows = self.select(model, Select { args, mask: ability.mask(), lock: false }).await?;
+        let rows = self.select(model, Select { args, mask: ability.mask(), ..Default::default() }).await?;
         let mut rows = self.app_filter_unmasked(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
         Ok(rows)

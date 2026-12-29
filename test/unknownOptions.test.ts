@@ -24,6 +24,7 @@ describe("options rumble doesn't know are refused", () => {
     ["search", { enable: false }],
     ["cors", { origin: "https://a.example" }],
     ["limits", { maxDeep: 3 }],
+    ["sharedReads", { turn: 3 }],
     ["mcp", { readOnly: true }],
     ["rest", { basePath: "/api", auth: true }],
     ["rest", { webhooks: { maxactive: 1 } }],
@@ -96,6 +97,15 @@ describe("options rumble doesn't know are refused", () => {
     expect(rumble({ db, ...options })).rejects.toThrow(
       `has \`NaN\` for \`${name}\``,
     );
+  });
+
+  test.each([
+    { limits: { maxFilterJoins: -1 } },
+    { limits: { maxJitSubqueries: 1.5 } },
+    { sharedReads: { turns: -1 } },
+    { sharedReads: { subscriptionWindowMs: -1 } },
+  ])("nor numbers without a meaning: %o", async (options) => {
+    expect(rumble({ db, ...options })).rejects.toThrow();
   });
 
   test("`Infinity` is no limit", async () => {

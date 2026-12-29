@@ -266,6 +266,25 @@ pub struct Limits {
     )]
     pub query_timeout: Option<Duration>,
 
+    /// How many tables of filters and rules Postgres may join in one query. It
+    /// tries the joins in many orders to find the fastest, which takes about
+    /// 10 ms for ten tables, twice as long with every two or three more, and
+    /// minutes for a hundred. Filters on relations beyond that find the same
+    /// rows, but one by one: slower where only few rows match. Default 10;
+    /// `apiDocs` doesn't lift it.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
+    pub max_filter_joins: Option<usize>,
+
+    /// Postgres compiles statements that it takes for expensive to machine
+    /// code (JIT), and an `OR` over relations always looks expensive. Compiling
+    /// can take seconds, and nothing can stop it. So a statement with more
+    /// subqueries of this kind runs without JIT, which costs three more round
+    /// trips. One counts 2, one within it 4, then 8, and so on, as each adds
+    /// about 10 ms. Default 32. With 0 every `OR` over a relation runs without
+    /// JIT, with `null` none. `apiDocs` doesn't lift it.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
+    pub max_jit_subqueries: Option<u64>,
+
     /// WebSocket clients must send `connection_init` within this time, or
     /// the socket closes with 4408. Default 3 s.
     #[cfg_attr(
@@ -291,6 +310,8 @@ impl Default for Limits {
             max_document_bytes: Some(16 * 1024),
             max_body_bytes: Some(1024 * 1024),
             query_timeout: Some(Duration::from_secs(30)),
+            max_filter_joins: Some(10),
+            max_jit_subqueries: Some(32),
             connection_init_timeout: Some(Duration::from_secs(3)),
             introspection: false,
         }

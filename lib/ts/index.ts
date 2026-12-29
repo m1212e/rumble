@@ -40,6 +40,7 @@ export type {
   RestConfig,
   RumbleLogger,
   Search,
+  SharedReads,
   Toggle,
   WebhookOptions,
   WebSocketPeer,

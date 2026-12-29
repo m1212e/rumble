@@ -19,6 +19,7 @@ use crate::filter::{FieldPath, constant};
 use crate::heavy::{PlanCount, Text};
 use crate::loader::Trigrams;
 use crate::meta::{Meta, RelationMeta};
+use crate::shared::Shared;
 use crate::sql_bridge::{self, quoted, unescaped};
 
 /// A table in scope: its model and SQL alias.
@@ -58,8 +59,15 @@ pub(super) struct Operand {
 }
 
 impl<'a> Compiler<'a> {
-    pub(super) fn new(meta: &'a Meta, schema: &'a toasty_core::Schema, trigrams: Option<&'a Trigrams>) -> Self {
-        Self { meta, schema, params: vec![], aliases: 0, trigrams, count: PlanCount::default() }
+    pub(super) fn new(shared: &'a Shared) -> Self {
+        Self {
+            meta: &shared.meta,
+            schema: shared.db.schema(),
+            params: vec![],
+            aliases: 0,
+            trigrams: shared.search.trigrams.get(),
+            count: PlanCount::new(&shared.limits),
+        }
     }
 
     /// The statement with this SQL, and its parameters.
@@ -104,7 +112,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn col(&self, scope: &Scope, index: usize) -> Result<String> {
+    pub(super) fn col(&self, scope: &Scope, index: usize) -> Result<String> {
         Ok(self.named(scope, self.column(scope.model, &[index], Part::Value)?))
     }
 

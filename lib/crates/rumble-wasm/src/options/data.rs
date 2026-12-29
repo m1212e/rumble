@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use rumble_core::change_feed::ChangeFeed;
-use rumble_core::{Builder, Cors, DEFAULT_LIMIT, Limits, McpConfig, RestConfig, Search};
+use rumble_core::{Builder, Cors, DEFAULT_LIMIT, Limits, McpConfig, RestConfig, Search, SharedReads};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -100,6 +100,11 @@ pub struct Options {
     #[tsify(optional)]
     pub missing_index_warnings: Option<bool>,
 
+    /// How long a read waits for equal ones (same SQL and values) that it
+    /// answers as well.
+    #[tsify(optional)]
+    pub shared_reads: Option<SharedReads>,
+
     /// Follows writes made outside rumble (other services, migrations,
     /// psql) through Postgres logical decoding, so query subscriptions see them
     /// without announcing them by hand. Needs `wal_level = logical`. Off by
@@ -132,6 +137,7 @@ impl Options {
         }
 
         b.multiplex_subscriptions = self.multiplex_subscriptions.unwrap_or(true);
+        b.shared_reads = self.shared_reads.unwrap_or_default();
         b.missing_index_warnings = self.missing_index_warnings.unwrap_or(true);
         b.change_feed = self.change_feed.and_then(Toggle::options);
 

@@ -189,6 +189,11 @@ impl Page {
         Self { offset: offset.map_or(0, size), limit: limit.map_or(usize::MAX, size) }
     }
 
+    /// How many of the first rows reach to its end; `None` for all.
+    pub fn end(self) -> Option<usize> {
+        (self.limit < usize::MAX).then(|| self.offset.saturating_add(self.limit))
+    }
+
     pub fn of<T>(self, rows: impl IntoIterator<Item = T>) -> impl Iterator<Item = T> {
         rows.into_iter().skip(self.offset).take(self.limit)
     }

@@ -12,7 +12,7 @@ use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
 use crate::meta::RelationMeta;
-use crate::plan::Select;
+use crate::plan::{MostEach, Select};
 use crate::session::Session;
 
 /// The values of the fields that a relation joins on.
@@ -55,9 +55,9 @@ impl Session {
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
         let related = self.related_keys(relation, rows).await?;
-        let children = self.related_rows(relation, &related, &args, &ability).await?;
         let limit = ability.limit.for_client(args.limit, self.default_limit());
         let page = if relation.many { Page::new(limit, args.offset) } else { Page::new(Some(1), None) };
+        let children = self.related_rows(relation, &related, &args, page, &ability).await?;
         let pages = pages(relation, rows, &related, &children, page);
         let readable = self.readable_rows(relation, children, &pages, &ability, child).await?;
         for (row, page) in rows.iter_mut().zip(pages) {
@@ -109,7 +109,7 @@ impl Session {
         let these = key_filter(junction.model, &junction.source_fields, sources.into_values().collect());
         let filter = filter::and(vec![these, junction.connecting(&ability)]);
         let args = ListArgs { filter: Some(filter), ..Default::default() };
-        let pairs = self.select(junction.model, Select { args, mask: None, lock: false }).await?;
+        let pairs = self.select(junction.model, Select { args, ..Default::default() }).await?;
         let pairs = self.app_filter_unmasked(junction.model, action, pairs).await?;
         let mut related: HashMap<String, Vec<Keys>> = HashMap::new();
         for pair in pairs {
@@ -123,13 +123,14 @@ impl Session {
         Ok(related)
     }
 
-    /// The rows of `relation` with one of the `related` keys, neither paged nor
-    /// seen by the application filters yet.
+    /// The rows of `relation` with one of the `related` keys: for each key at
+    /// least those on the `page`, not seen by the application filters yet.
     async fn related_rows(
         &self,
         relation: &RelationMeta,
         related: &HashMap<String, Vec<Keys>>,
         args: &ListArgs,
+        page: Page,
         ability: &Resolved,
     ) -> Result<Vec<Row>, Error> {
         let mut seen = HashSet::new();
@@ -137,14 +138,15 @@ impl Session {
 
         let filter = filter::and(vec![
             key_filter(relation.target, &relation.target_fields, keys),
-            args.filter.clone().unwrap_or_else(filter::always),
+            relation.rows(),
             ability.filter.clone(),
             ability.exposing_all(&relation.target_fields),
-            relation.rows(),
+            args.filter.clone().unwrap_or_else(filter::always),
         ]);
 
         let args = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
-        self.select(relation.target, Select { args, mask: ability.mask(), lock: false }).await
+        let most_each = page.end().map(|most| MostEach { fields: relation.target_fields.clone(), most });
+        self.select(relation.target, Select { args, mask: ability.mask(), most_each, ..Default::default() }).await
     }
 }
 

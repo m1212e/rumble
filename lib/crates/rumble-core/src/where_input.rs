@@ -196,10 +196,10 @@ impl Session {
         let there = Place { relations: place.relations + 1, ..place };
         let condition = self.conditions(r.target, input, guard, there).await?;
         let mut rows = filter::and(vec![
-            condition.unwrap_or_else(filter::always),
+            r.rows(),
             guard.read_filter(r.target),
             guard.visible_all(r.target, &r.target_fields),
-            r.rows(),
+            condition.unwrap_or_else(filter::always),
         ]);
 
         // the application's filters can't be asked in a statement: without
@@ -211,7 +211,7 @@ impl Session {
         }
 
         let between = r.junction.as_ref().and_then(|junction| guard.ability(junction.model));
-        let rows = filter::and(vec![rows, self.connected(r, between).await?]);
+        let rows = filter::and(vec![self.connected(r, between).await?, rows]);
         Ok(filter::any(Path::field(model, r.index), r.target, rows))
     }
 }

@@ -328,7 +328,7 @@ impl Session {
         // two writes that lock the same rows do so in the same order
         args.order.extend(self.key_order(m.id));
 
-        let select = |args| Select { args, mask: None, lock: true };
+        let select = |args| Select { args, lock: true, ..Default::default() };
         let targets = if self.shared.abilities.has_app_filter(m.id, action) {
             // the page counts the rows the filters keep
             let page = Page::new(args.limit.take(), args.offset.take());

@@ -30,6 +30,15 @@ pub(crate) struct Select {
     /// Locks the rows until the transaction ends. A row another transaction
     /// is changing is waited for, and checked again as it is then.
     pub lock: bool,
+
+    /// Leaves out rows that go beyond this. Toasty can't, and reads them all.
+    pub most_each: Option<MostEach>,
+}
+
+/// The first rows of each group with the same values in some fields.
+pub(crate) struct MostEach {
+    pub fields: Vec<usize>,
+    pub most: usize,
 }
 
 /// The rows of a [`Select`].
@@ -43,7 +52,7 @@ pub(crate) struct Selected {
 
 impl Session {
     pub(super) fn compiler(&self) -> Compiler<'_> {
-        Compiler::new(&self.shared.meta, self.shared.db.schema(), self.shared.search.trigrams.get())
+        Compiler::new(&self.shared)
     }
 
     /// Reads rows without their relations.
@@ -110,11 +119,24 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(T
     let ListArgs { filter, order, limit, offset } = &select.args;
     let condition = c.filter(filter.as_ref().unwrap_or(&filter::always()), &scopes)?;
     let from = c.from(scope);
-    let mut sql = format!("SELECT {}::text FROM {from} WHERE {condition}", json_array(&items));
+    let row = json_array(&items);
+    let order_by = match &order[..] {
+        [] => String::new(),
+        order => format!(" ORDER BY {}", order_by(&mut c, order, &scopes)?),
+    };
 
-    if !order.is_empty() {
-        sql.push_str(&format!(" ORDER BY {}", order_by(&mut c, order, &scopes)?));
-    }
+    let mut sql = match &select.most_each {
+        None => format!("SELECT {row}::text FROM {from} WHERE {condition}{order_by}"),
+        Some(MostEach { fields, most }) => {
+            let group = fields.iter().map(|field| c.col(scope, *field)).collect::<Result<Vec<_>>>()?.join(", ");
+            format!(
+                "SELECT t.r::text FROM (SELECT {row} AS r, row_number() OVER ({}) AS o, \
+                 row_number() OVER (PARTITION BY {group}{order_by}) AS n \
+                 FROM {from} WHERE {condition}) t WHERE t.n <= {most} ORDER BY t.o",
+                order_by.trim_start()
+            )
+        }
+    };
 
     sql.push_str(&super::level::page(*limit, *offset));
 

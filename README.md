@@ -225,7 +225,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   and your pool needs no settings. An `AND`
   over many relations has another problem: Postgres looks for the best order of all
   its joins, for minutes with 100 of them. So it gets ten to join, and the rest as
-  subqueries (`EXISTS (...) IS TRUE`). In a
+  subqueries (`EXISTS (...) IS TRUE`). Both bounds are options: `limits.maxJitSubqueries`
+  and `limits.maxFilterJoins`. In a
   transaction, only JIT goes off, until the transaction ends. Over a single `Client`, and
   for your own queries with `guarded.posts.sql(...)`, turn it off yourself:
   `new Pool({ options: "-c jit=off" })`.

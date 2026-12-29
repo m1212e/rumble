@@ -25,11 +25,36 @@ use crate::heavy::Text;
 use crate::shared::Shared;
 use crate::{Error, ErrorCode, text_rows};
 
-/// Scheduler turns the first read of a statement waits for others.
-const TURNS: usize = 4;
+/// How long a read waits for equal ones, which it then shares its answer with.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "typescript",
+    derive(serde::Deserialize, serde::Serialize, tsify::Tsify),
+    serde(rename_all = "camelCase", default)
+)]
+pub struct SharedReads {
+    /// How often other work goes first, such as further requests that came in
+    /// at the same moment. It takes microseconds. Default 4. With 0, only
+    /// query subscriptions share their reads.
+    #[cfg_attr(feature = "typescript", tsify(optional))]
+    pub turns: usize,
 
-/// How long query subscription runs wait for others of the same statement.
-pub(crate) const SUBSCRIPTION_WINDOW: Duration = Duration::from_millis(5);
+    /// The time that runs of query subscriptions wait on top. One change starts
+    /// many of them, each a little later than the other. Default 5 ms. With 0,
+    /// they wait only `turns`.
+    #[cfg_attr(
+        feature = "typescript",
+        serde(rename = "subscriptionWindowMs", with = "crate::millis"),
+        tsify(optional, type = "number")
+    )]
+    pub subscription_window: Duration,
+}
+
+impl Default for SharedReads {
+    fn default() -> Self {
+        Self { turns: 4, subscription_window: Duration::from_millis(5) }
+    }
+}
 
 /// At most this many parameter sets in one statement (Postgres takes up to
 /// 65535 parameters).
@@ -64,8 +89,8 @@ type Key = (Option<u64>, Text);
 /// The callers waiting for each statement.
 type Pending = Mutex<HashMap<Key, Vec<Waiting>>>;
 
-#[derive(Default)]
 pub(crate) struct Batcher {
+    options: SharedReads,
     pending: Pending,
 }
 
@@ -89,16 +114,19 @@ impl Drop for ForgetGone<'_> {
 }
 
 impl Batcher {
+    pub fn new(options: SharedReads) -> Self {
+        Self { options, pending: Default::default() }
+    }
+
     /// The text a statement (one row, one text column) returns for `params`.
-    /// `window`, if given, is how long the first read waits for others besides
-    /// the scheduler turns: query subscription runs pass one, since each group
+    /// Runs of query subscriptions wait longer for others, since each group
     /// wakes from a timer of its own.
     pub async fn read(
         &self,
         shared: &Shared,
         statement: Text,
         params: Vec<TypedValue>,
-        window: Option<Duration>,
+        is_subscription: bool,
     ) -> Result<String, Error> {
         use futures_util::future::{Either, select};
 
@@ -115,12 +143,13 @@ impl Batcher {
         // depends on another one staying alive: a cancelled request (a
         // client gone, a timeout) leaves its queue to the next.
         let wait = Box::pin(async move {
-            for _ in 0..TURNS {
+            for _ in 0..self.options.turns {
                 tokio::task::yield_now().await;
             }
 
-            if let Some(duration) = window {
-                shared.runtime.sleep(duration).await;
+            let window = self.options.subscription_window;
+            if is_subscription && !window.is_zero() {
+                shared.runtime.sleep(window).await;
             }
         });
 

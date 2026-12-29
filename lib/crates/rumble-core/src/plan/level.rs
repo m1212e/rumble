@@ -161,12 +161,13 @@ impl Session {
         };
 
         let limit = ability.limit.for_client(args.limit, self.default_limit());
+        // the client's filter comes last, as in `Resolved::narrow`
         let filter = filter::and(vec![
-            args.filter.unwrap_or_else(filter::always),
+            connected,
+            relation.rows(),
             ability.filter.clone(),
             ability.exposing_all(&relation.target_fields),
-            relation.rows(),
-            connected,
+            args.filter.unwrap_or_else(filter::always),
         ]);
 
         let (limit, offset) = if relation.many { (limit, args.offset.filter(|o| *o > 0)) } else { (Some(1), None) };

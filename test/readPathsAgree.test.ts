@@ -89,6 +89,15 @@ describe("each way to read gives the same answer", async () => {
     expect(await count(plain["level by level"])).toBe(3);
   });
 
+  test("the database cuts the pages of relations, on either way", async () => {
+    for (const r of Object.values(plain)) {
+      statements.length = 0;
+      await run(r, "{ users { id posts(limit: 2, offset: 1) { id } } }");
+      const last = JSON.stringify(statements.at(-1));
+      expect(last).toMatch(r === plain.planned ? /LIMIT 2 OFFSET 1/ : /n <= 3/);
+    }
+  });
+
   /**
    * Compares random queries on both ways to read.
    */

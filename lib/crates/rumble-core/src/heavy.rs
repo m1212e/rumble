@@ -17,19 +17,11 @@
 
 use toasty_core::driver::operation::TypedValue;
 
+use crate::graphql::Limits;
 use crate::overdue::as_timeout;
 use crate::session::Session;
 use crate::shared::Shared;
 use crate::{Error, text_rows};
-
-/// A statement is heavy with more of these plans. Compiling takes about 10 ms
-/// for each, so up to here it does little harm, and most statements need no
-/// settings, which cost round trips. Three levels of two relations each make 84.
-const MANY_PLANS: u64 = 32;
-
-/// So many tables a query joins for its filter. Postgres takes about 10 ms to put
-/// them in order, and twice as long with every two or three more.
-const MOST_JOINS: usize = 10;
 
 /// How deep the count goes on doubling. Filters have at most 10 relations inside
 /// each other.
@@ -37,8 +29,16 @@ const DEEPEST: u32 = 32;
 
 /// Counts the plans Postgres makes for the subqueries it can't join, and the
 /// tables of those it can.
-#[derive(Default)]
 pub(crate) struct PlanCount {
+    /// See [`Limits::max_filter_joins`].
+    most_joins: usize,
+
+    /// A statement is heavy with more of these plans, see
+    /// [`Limits::max_jit_subqueries`]. Up to here compiling does little harm,
+    /// and the settings of a heavy one cost round trips. Three levels of two
+    /// relations each make 84.
+    many_plans: u64,
+
     /// What is compiled now can't become a join.
     unjoinable: bool,
 
@@ -71,6 +71,17 @@ pub(crate) struct Before {
 }
 
 impl PlanCount {
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            most_joins: limits.max_filter_joins.unwrap_or(usize::MAX),
+            many_plans: limits.max_jit_subqueries.unwrap_or(u64::MAX),
+            unjoinable: false,
+            nesting: 0,
+            plans: 0,
+            joins: 0,
+        }
+    }
+
     /// Goes into an `OR` or another place where subqueries stay subqueries.
     pub fn enter_unjoinable(&mut self) -> Before {
         let before = self.here();
@@ -87,7 +98,7 @@ impl PlanCount {
 
     /// Goes into an `EXISTS` over so many tables.
     pub fn enter_exists(&mut self, tables: usize) -> (Exists, Before) {
-        let is_joined = !self.unjoinable && self.joins + tables <= MOST_JOINS;
+        let is_joined = !self.unjoinable && self.joins + tables <= self.most_joins;
         if is_joined {
             self.joins += tables;
             return (Exists::AsWritten, self.enter_subquery());
@@ -125,7 +136,7 @@ impl PlanCount {
     }
 
     pub fn is_heavy(&self) -> bool {
-        self.plans > MANY_PLANS
+        self.plans > self.many_plans
     }
 }
 
@@ -219,7 +230,7 @@ mod tests {
     #[test]
     fn plans_double_with_every_level() {
         let plans = |depth| {
-            let mut count = PlanCount::default();
+            let mut count = PlanCount::new(&Limits::default());
             alternatives(&mut count, depth);
             count.plans
         };
@@ -229,7 +240,7 @@ mod tests {
 
     #[test]
     fn subqueries_that_become_joins_do_not_count() {
-        let mut count = PlanCount::default();
+        let mut count = PlanCount::new(&Limits::default());
         for _ in 0..100 {
             let before = count.enter_subquery();
             count.leave(before);
@@ -240,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_query_joins_some_and_keeps_the_rest_apart() {
-        let mut count = PlanCount::default();
+        let mut count = PlanCount::new(&Limits::default());
         let exists = |count: &mut PlanCount| {
             let (exists, before) = count.enter_exists(1);
             count.leave(before);
@@ -248,7 +259,7 @@ mod tests {
         };
 
         let query = count.enter_query();
-        for _ in 0..MOST_JOINS {
+        for _ in 0..10 {
             assert_eq!(exists(&mut count), Exists::AsWritten);
         }
 

@@ -977,6 +977,7 @@ async fn relations_to_models_without_object_type_are_left_out() {
 #[test]
 fn limits_for_development_lift_document_limits_only() {
     let dev = rumble::Limits::development();
+    assert_eq!((dev.max_filter_joins, dev.max_jit_subqueries), (Some(10), Some(32)), "they protect the database");
     let prod = rumble::Limits::default();
     assert_eq!(
         (dev.max_depth, dev.max_complexity, dev.max_directives, dev.max_aliases, dev.max_document_bytes),

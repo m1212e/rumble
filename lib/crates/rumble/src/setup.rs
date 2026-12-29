@@ -22,7 +22,7 @@ use crate::change_feed::ChangeFeed;
 use crate::context::{ContextFn, context_fn};
 use crate::{
     Cors, Ctx, Error, ErrorReport, Limits, McpCall, McpCallHook, McpConfig, PubSubBackend, RequestHead, RestConfig,
-    Rumble, Search, TelemetryConfig, column_scalars, ui,
+    Rumble, Search, SharedReads, TelemetryConfig, column_scalars, ui,
 };
 
 /// Creates a rumble instance: sets the engine-wide options and, with
@@ -110,6 +110,10 @@ pub async fn rumble<D: Driver>(
     /// Asks the database once, after the schema is built (default true).
     #[builder(default = true)]
     missing_index_warnings: bool,
+    /// How long a read waits for equal ones (same SQL and values) that it
+    /// answers as well.
+    #[builder(default)]
+    shared_reads: SharedReads,
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`). Off by default; pass `true`
     /// or a [`ChangeFeed`].
@@ -140,6 +144,7 @@ pub async fn rumble<D: Driver>(
     b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
     b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
     b.multiplex_subscriptions = multiplex_subscriptions;
+    b.shared_reads = shared_reads;
     b.missing_index_warnings = missing_index_warnings;
     b.change_feed = change_feed.0;
     b.ai_detect = is_ai;

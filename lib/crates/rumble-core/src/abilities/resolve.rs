@@ -82,9 +82,11 @@ impl Resolved {
         }
     }
 
-    /// The rows matching `filter` (every row without one) that are granted.
+    /// The rows matching `filter` (every row without one) that are granted. The
+    /// rule comes first, so that Postgres joins its relations rather than those
+    /// of a client's filter (see [`crate::Limits::max_filter_joins`]).
     pub(crate) fn narrow(&self, filter: Option<Expr>) -> Expr {
-        filter::and(vec![filter.unwrap_or_else(filter::always), self.filter.clone()])
+        filter::and(vec![self.filter.clone(), filter.unwrap_or_else(filter::always)])
     }
 
     /// The rows exposing column `index`.
