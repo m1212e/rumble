@@ -24,7 +24,8 @@ const DDL = `
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) {
+  // the last first: an engine tells its targets of the end while they still listen
+  for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
 });
