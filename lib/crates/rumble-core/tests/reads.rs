@@ -1024,10 +1024,14 @@ async fn a_planned_read_selects_what_it_needs() {
     let page = r#"ORDER BY r1."rank" ASC, r1."id" ASC LIMIT 2) r1 ORDER BY r1."rank" ASC, r1."id" ASC) t) a(t)"#;
     assert!(sql.ends_with(page), "{sql}");
 
-    // a many relation joins on the parent's key; no order, no window
-    let (_, sql, _) = traced(&r, "PlanMany", r#"{ user(id: "u1") { posts(offset: 1) { id } } }"#).await;
+    // a many relation joins on the parent's key; no order and no page, so no window
+    let (_, sql, _) = traced(&r, "PlanMany", r#"{ user(id: "u1") { posts { id } } }"#).await;
     assert!(sql[0].contains(r#"r2."owner_id" = r1."id""#), "{}", sql[0]);
     assert!(sql[0].contains("0 AS o"), "{}", sql[0]);
+
+    // a page without an order goes by the key
+    let (_, sql, _) = traced(&r, "PlanPage", r#"{ user(id: "u1") { posts(offset: 1) { id } } }"#).await;
+    assert!(sql[0].contains(r#"row_number() OVER (ORDER BY r2."id" ASC)"#), "{}", sql[0]);
     assert!(sql[0].contains("OFFSET 1"), "{}", sql[0]);
     assert!(sql[0].contains("json_agg(t.r ORDER BY t.o)"), "{}", sql[0]);
 

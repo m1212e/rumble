@@ -29,7 +29,10 @@ const db = await makeDBForTest(
    insert into books select i, 'Book ' || i, nullif(i * 7 % 5, 0), i * 3 % 4,
      case when i % 3 = 0 then 'a' else 'b' end from generate_series(1, 40) i;
    insert into books values (41, 'garden', 1, 9, 'a'), (42, 'gardens', 2, 8, 'b'),
-     (43, 'gardening', 3, 7, 'a');`,
+     (43, 'gardening', 3, 7, 'a');
+
+   -- Postgres now returns every third book last, not in the order of the ids
+   update books set title = title where id % 3 = 0;`,
   defineRelations({ shelves, books }, (r) => ({
     shelves: {
       books: r.many.books({ from: r.shelves.id, to: r.books.shelfId }),
@@ -150,6 +153,40 @@ describe("pages", () => {
       expect(pages).toEqual(await bySql("order by copies, id"));
     },
   );
+
+  test.each(WAYS)("without an order go by the key, %s", async (_, on) => {
+    const read = async (args: string) => {
+      const { books, shelves } = await run(
+        `{
+          books(${args}) { id }
+          shelves(where: { id: { eq: "a" } }) { books(${args}) { id } }
+        }`,
+        {},
+        on,
+      );
+
+      return [ids(books), ids(shelves[0].books)];
+    };
+
+    // the first page often comes without an offset
+    for (const [args, page] of [
+      ["limit: 4", "limit 4"],
+      ["limit: 4, offset: 4", "limit 4 offset 4"],
+      ["offset: 8", "offset 8"],
+      ["limit: 4, orderBy: {}", "limit 4"],
+    ]) {
+      expect(await read(args)).toEqual([
+        await bySql(`order by id ${page}`),
+        await bySql(`where shelf_id = 'a' order by id ${page}`),
+      ]);
+    }
+  });
+
+  test.each(WAYS)("are the only lists sorted by the key, %s", async (_, on) => {
+    const { books } = await run("{ books { id } }", {}, on);
+    expect(ids(books)).toEqual(await bySql(""));
+    expect(ids(books)).not.toEqual(await bySql("order by id"));
+  });
 
   test("have every row once with an application filter, even if the order leaves it open", async () => {
     const pages = [];

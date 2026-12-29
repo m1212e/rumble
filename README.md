@@ -673,7 +673,10 @@ after a login or logout.
 way, so what comes next can also go into `THEN`:
 `orderBy: { title: asc, THEN: { id: asc } }`. The generated client does so by
 itself. Rows that are equal in all of that come in the order of their primary
-key (if the caller may read it), so no row is on two pages or on none.
+key (if the caller may read it), so no row is on two pages or on none. The same
+goes for a page without `orderBy`, which is a list with a `limit` or an `offset`
+in the request. A list without any of them isn't sorted, also when `defaultLimit`
+or a rule cuts it.
 
 The client hands out `Date` and `DateTime` values as `Date`s, going by the
 schema, so text that looks like a date stays text. `BigInt` is a `number`, or a
