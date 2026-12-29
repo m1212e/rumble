@@ -184,9 +184,13 @@ async fn tower_service_adapts_http_types() {
         (200, &"text/event-stream; charset=utf-8".parse::<http::HeaderValue>().unwrap())
     );
 
-    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame()).await.unwrap().unwrap().unwrap();
-    let data = frame.into_data().unwrap();
-    assert!(data.starts_with(b"event: next\ndata: {\"data\":{\"posts\":"), "{data:?}");
+    let mut data = Vec::new();
+    while data.len() <= b":\n\n".len() {
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame()).await.unwrap().unwrap().unwrap();
+        data.extend(frame.into_data().unwrap());
+    }
+
+    assert!(data.starts_with(b":\n\nevent: next\ndata: {\"data\":{\"posts\":"), "{data:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

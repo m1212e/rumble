@@ -123,6 +123,7 @@ impl Session {
 
         runtime::spawn(async move {
             let id = model_id(&s, &model)?;
+            s.keep_current().await.map_err(rumble_err)?;
             let ability = s.ability(id, &action).await.map_err(rumble_err)?;
             Ok(Filter::from(ability.filter.clone()).into())
         })
@@ -158,7 +159,11 @@ impl Session {
     /// to free after its end.
     pub fn slot(&self) -> Promise {
         let s = self.session.clone();
-        runtime::spawn(async move { Ok(Slot::new(s.slot().await.map_err(rumble_err)?).into()) })
+
+        runtime::spawn(async move {
+            s.keep_current().await.map_err(rumble_err)?;
+            Ok(Slot::new(s.slot().await.map_err(rumble_err)?).into())
+        })
     }
 
     /// Joins the transaction open on `client`, a node-postgres connection: the

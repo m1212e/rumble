@@ -117,6 +117,7 @@ impl Session {
     /// their relations. For the host's own code, which may ask for more rows
     /// than clients get, unless a rule sets a limit.
     pub async fn find_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
+        self.keep_current().await?;
         let ability = self.ability(model, action).await?;
         let limit = ability.limit.for_host(args.limit, self.default_limit());
         self.read_page(model, ListArgs { limit, ..args }, None, action).await
@@ -218,6 +219,7 @@ impl Session {
     /// Counts the rows of a list the caller may `action`, no more than its
     /// `limit`.
     pub async fn count_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<u64, Error> {
+        self.keep_current().await?;
         let size = |n: i64| u64::try_from(n).unwrap_or(0);
         let found = self.count(model, args.filter, Some(action)).await?;
         let left = found.saturating_sub(args.offset.map_or(0, size));

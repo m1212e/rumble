@@ -3,13 +3,10 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use js_sys::{Array, Promise};
-use rumble_core::pubsub::ChangeKind;
+use js_sys::Promise;
 use wasm_bindgen::prelude::*;
 
-use crate::convert::js_to_json;
-use crate::errors::err;
-use crate::setup::Shared;
+use crate::setup::{Announced, Shared};
 use crate::{crash, pubsub, runtime, tracing_js};
 
 #[wasm_bindgen]
@@ -57,22 +54,11 @@ impl Engine {
     /// or delete; `keys`: primary keys, arrays for composite ones).
     #[wasm_bindgen(js_name = changedRows)]
     pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
-        let kind = ChangeKind::from_name(kind).ok_or_else(|| err(format!("unknown change `{kind}`")))?;
+        match self.shared.tables.announced(table, kind, keys)? {
+            Announced::Rows(kind, keys) => self.engine.changed_rows(table, kind, keys),
+            Announced::Any => self.engine.changed(table),
+        }
 
-        let keys = keys.dyn_into::<Array>().unwrap_or_else(|key| Array::of1(&key));
-        let columns = &self.shared.tables.columns;
-        let keys = match self.shared.tables.meta()?.by_name(table) {
-            // an unknown row that changed is read again, a deleted one is not
-            Ok(model) if kind == ChangeKind::Delete && !columns.has_exact_key(model.id) => {
-                self.changed(table);
-                return Ok(());
-            }
-            Ok(model) => keys.iter().map(|key| columns.announced_key(model.id, &key)).collect::<Result<Vec<_>, _>>()?,
-            // the name of a database table
-            Err(_) => keys.iter().map(|key| js_to_json(&key)).collect::<Result<_, _>>()?,
-        };
-
-        self.engine.changed_rows(table, kind, keys);
         runtime::pump();
         Ok(())
     }

@@ -189,6 +189,7 @@ impl Session {
     /// read what was written: rules may ask the database, and must not wait for
     /// a connection while the write's transaction holds one.
     async fn write_ability(&self, model: ModelId, action: &str) -> Result<Arc<Resolved>, Error> {
+        self.keep_current().await?;
         self.ability(model, &self.shared.read_action).await?;
         self.ability(model, action).await
     }

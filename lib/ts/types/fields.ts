@@ -173,6 +173,9 @@ export type AddSubscriptionField<A extends App> = <
      * resolved like a resolver's result. It may be `async` itself, to connect
      * to the source of the events first.
      *
+     * `guarded` and `transaction` go by the rights the caller has at the time
+     * of each call. `context` stays the one the subscription started with.
+     *
      * @example
      * ```ts
      * r.subscriptionField("tick", {

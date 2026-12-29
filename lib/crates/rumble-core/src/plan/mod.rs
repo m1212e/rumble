@@ -108,6 +108,7 @@ impl Session {
         action: &str,
         table: &str,
     ) -> Result<(String, Vec<TypedValue>), Error> {
+        self.keep_current().await?;
         self.note_reads([model]);
 
         let ability = self.ability(model, action).await?;

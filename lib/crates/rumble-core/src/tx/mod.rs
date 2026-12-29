@@ -159,6 +159,7 @@ impl Transactions {
 impl Session {
     /// Opens a transaction on a new connection.
     pub async fn begin(&self) -> Result<Transaction, Error> {
+        self.keep_current().await?;
         self.open(true).await
     }
 

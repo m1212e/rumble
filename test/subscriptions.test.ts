@@ -553,6 +553,8 @@ describe("query subscriptions", async () => {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     const read = async () => decoder.decode((await reader.read()).value);
+    expect(res.headers.get("cache-control")).toBe("no-cache, no-transform");
+    expect(await read()).toBe(":\n\n");
     expect(await read()).toBe(
       `event: next\ndata: ${JSON.stringify({ data: { comment: { text: comment.text } } })}\n\n`,
     );
