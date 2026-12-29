@@ -15,13 +15,14 @@ use toasty_driver_postgresql::PostgreSQL;
 
 use crate::AnyError;
 use crate::models::{Comment, Post, User};
+use crate::profile::{Address, Contact, Role};
 
 /// The files in `toasty/migrations`, compiled into the program.
 const MIGRATIONS: MigrationSet = toasty::embed_migrations!();
 
 /// Applies the migrations the database doesn't have yet, and adds the example
-/// data if there is none.
-pub async fn prepare(url: &str) -> Result<(), AnyError> {
+/// data if there is none. Returns the connection.
+pub async fn prepare(url: &str) -> Result<Db, AnyError> {
     let mut db = Db::builder().models(toasty::models!(User, Post, Comment)).build(PostgreSQL::new(url)?).await?;
     MIGRATIONS.apply(&db).await?;
 
@@ -29,13 +30,24 @@ pub async fn prepare(url: &str) -> Result<(), AnyError> {
         fill(&mut db).await?;
     }
 
-    Ok(())
+    Ok(db)
 }
 
 async fn fill(db: &mut Db) -> Result<(), AnyError> {
     let users = toasty::create!(User::[
-        { name: "Ada", email: "ada@example.com".parse::<EmailAddress>()? },
-        { name: "Bob", email: "bob@example.com".parse::<EmailAddress>()? },
+        {
+            name: "Ada",
+            email: "ada@example.com".parse::<EmailAddress>()?,
+            role: Role::Moderator,
+            address: Address { street: "Mill Lane 1".into(), city: "Bonn".into() },
+            contact: Contact::Phone("+49 228 123456".parse()?),
+        },
+        {
+            name: "Bob",
+            email: "bob@example.com".parse::<EmailAddress>()?,
+            role: Role::Author,
+            contact: Contact::Chat { server: "chat.example.com".into(), nick: "bob".into() },
+        },
     ])
     .exec(db)
     .await?;

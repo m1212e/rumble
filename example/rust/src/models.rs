@@ -3,6 +3,8 @@
 use rumble::EmailAddress;
 use toasty::Deferred;
 
+use crate::profile::{Address, Contact, Role};
+
 #[derive(Debug, toasty::Model)]
 #[table = "rust_example_users"]
 pub struct User {
@@ -16,6 +18,13 @@ pub struct User {
     /// has to be an `Option`. As an `EmailAddress` it is one in the API, too:
     /// filters check and normalize the address they look for.
     pub email: Option<EmailAddress>,
+
+    pub role: Role,
+
+    /// An object in the API: `where: { address: { city: { eq: "Bonn" } } }`.
+    pub address: Option<Address>,
+
+    pub contact: Option<Contact>,
 
     #[has_many(pair = author)]
     pub posts: Deferred<Vec<Post>>,

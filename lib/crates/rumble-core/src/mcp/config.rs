@@ -43,7 +43,7 @@ pub struct McpConfig {
     /// sign in again. Only requests to this endpoint count as AI callers
     /// by themselves: a context function that accepts these tokens on the
     /// GraphQL and REST endpoints too should check the token's audience,
-    /// or mark its callers as AI (`ai_detect` in Rust, `isAI` in TypeScript),
+    /// or mark its callers as AI (`is_ai` in Rust, `isAI` in TypeScript),
     /// so what is hidden from AI stays hidden there.
     #[cfg_attr(feature = "typescript", tsify(optional))]
     pub oauth: Option<McpOAuth>,
