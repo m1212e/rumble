@@ -4,8 +4,7 @@ import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
 
-// Ported from schemaConstellations.test.ts and enumArrayWhere.test.ts (the
-// Postgres parts), with round trips through the database.
+// The column types of Postgres, with round trips through the database.
 
 const mood = pg.pgEnum("mood_array_native", ["sad", "ok", "happy"]);
 const things = pg.pgTable("things", {

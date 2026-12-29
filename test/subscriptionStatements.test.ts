@@ -4,12 +4,9 @@ import { and, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 
-// Ported from liveQueryArgs.test.ts: a list query re-ran on every change
-// with the very same `args` object, the resolver wrote the guarded `where`
-// back into it, so each run added the read rules of the related tables and
-// the column conditions once more and the statement grew with every change.
-// Query subscriptions run their query again on every change, so every run
-// must send the statement of the first one.
+// Query subscriptions run their query again on every change. Every run must
+// send the statement of the first one: if a run added its rules to the
+// arguments, the statement would grow with every change.
 
 /**
  * Waits until no statement was sent for `quietMs` (at most `maxMs`).

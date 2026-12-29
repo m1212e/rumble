@@ -6,12 +6,8 @@ import * as schema from "./db/schema";
 import { makeRumbleSeedInstance } from "./rumble/baseInstance";
 
 /**
- * Ported from `resolveRules.test.ts`, `statementSize.test.ts` and
- * `sqlWhereRelations.test.ts`. The TS library resolved relational rules to
- * primary key lists to keep drizzle's statements small. The engine loads one
- * query per relation level, so a relational rule appears once per statement
- * and is evaluated by the database at query time: the setting is gone, and
- * these tests check that the results stay the same.
+ * Rules that follow relations. The database evaluates them as part of the
+ * statement that reads the rows.
  */
 describe("relational rules", async () => {
   let { db, data } = await makeSeededDBInstanceForTest();

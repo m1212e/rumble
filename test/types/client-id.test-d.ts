@@ -1,8 +1,7 @@
 /**
  * Type tests of what the generated client's results carry, checked by
  * `tsc --noEmit`: the field `autoIncludeIdField` adds at runtime, and what
- * `subscribe` answers. Ported from main's test/src/types/client-id.test-d.ts;
- * the `makeLiveQuery` parts now run on `makeSubscription` (94c66c2).
+ * `subscribe` answers.
  */
 
 import { expectTypeOf } from "bun:test";

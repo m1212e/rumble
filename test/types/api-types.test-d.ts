@@ -1,8 +1,6 @@
 /**
  * Type tests of the server API, checked by `tsc --noEmit` (`bun run
- * typecheck`); nothing here runs. Ported from main's
- * test/src/types/api-types.test-d.ts onto the current API: Pothos, drizzle
- * `pubsub`, `query` handlers and `$inferContext` are gone; resolvers take one
+ * typecheck`); nothing here runs. Resolvers take one
  * named parameter (`({ parent, args, context, guarded })`); field types are
  * built-in scalar names, type refs or object refs, required unless
  * `nullable: true`; a `where` is Drizzle's filter object (see

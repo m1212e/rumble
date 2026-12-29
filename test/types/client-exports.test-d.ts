@@ -2,9 +2,7 @@
  * The return types of the `make…` helpers and of their fields must stay
  * importable from the client entry. A declaration emit of the generated
  * `client` names them; when it cannot, it inlines them over the whole schema
- * and runs out of memory. Ported from main's
- * test/src/types/client-exports.test-d.ts; `makeLiveQuery` is gone
- * (94c66c2): `makeSubscription` subscribes to the query twins.
+ * and runs out of memory.
  */
 
 import { expectTypeOf } from "bun:test";

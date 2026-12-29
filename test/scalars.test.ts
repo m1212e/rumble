@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { normalizePhoneNumber, RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
-// Ported from phoneNumber.test.ts, plus the built-in scalars end to end.
+// `normalizePhoneNumber`, and the built-in scalars end to end.
 
 describe("normalizePhoneNumber", () => {
   test("returns the E.164 form", () => {
