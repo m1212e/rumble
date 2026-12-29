@@ -206,7 +206,7 @@ impl<'a> Compiler<'a> {
     /// An operator of pg_trgm, whose schema need not be on the search path.
     fn trigram_operator(&self, operator: &str) -> String {
         match self.trigrams {
-            Some(Trigrams { schema: Some(schema), .. }) => format!("OPERATOR({}.{operator})", quoted(schema)),
+            Some(Trigrams { schema, .. }) => format!("OPERATOR({}.{operator})", quoted(schema)),
             _ => operator.to_owned(),
         }
     }

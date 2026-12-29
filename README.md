@@ -181,11 +181,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   request that started them, so a webhook ends once that request's token
   expires: start webhooks with a long-lived key.
 - **Search:** with `search: true` in `rumble()`, list queries and relations take `search: { term, fields }` and
-  answer the closest matches first, through Postgres' `pg_trgm`. The first
-  search installs the extension into the `public` schema if it is missing,
-  which needs the privilege to do so. Pick a type's columns with `search: { columns }` in `implementObject`,
+  answer the closest matches first, through Postgres' `pg_trgm`. rumble
+  installs the extension into the `public` schema at the start if it is missing, or logs a warning
+  if it lacks the privilege to do so. Pick a type's columns with `search: { columns }` in `implementObject`,
   or turn it off there with `search: false`. A term has at most 1000
-  characters. A search reads the whole table unless its columns have a trigram index.
+  characters. A search reads the whole table unless every column it looks at has a trigram index
+  (`create index on posts using gin (title gin_trgm_ops)`), and the log warns of those without.
 - **List limits:** a list has at most 100 rows, also one within other rows, and whatever
   `limit` a client asks for; `defaultLimit` in `rumble()` sets another number. The `limit` of a rule
   takes its place, larger or smaller, and `limit: null` lifts it (Rust:
@@ -249,7 +250,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   of the API that no rule allows to read (through `logger`, or else the console; `tracing::warn!` in Rust).
 - **Relations need indexes:** related rows are looked up for each row of a list, and Postgres makes
   no index for a foreign key by itself. After the schema is built, rumble asks the database
-  once and warns of each table that has none for a relation of the API. `missingIndexWarnings: false`
+  once and warns of each table that has none for a relation of the API, or that lacks a trigram
+  index for a column it searches. `missingIndexWarnings: false`
   turns that off, e.g. for tables that stay small.
 - **Mistakes grant nothing:** `allow(...)` without `when`, or a rule that answers `"allow"`,
   grants every row; one that answers `undefined` or `null` grants none. A rule that may have

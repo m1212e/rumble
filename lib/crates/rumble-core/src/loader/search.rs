@@ -1,6 +1,7 @@
 //! The fuzzy search of lists, with the similarity of pg_trgm.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use async_graphql::Value as Gql;
 use toasty_core::schema::app::ModelId;
@@ -25,7 +26,7 @@ pub(crate) struct FuzzySearch {
     /// The similarity a match needs, if not that of the database.
     pub threshold: Option<f64>,
 
-    /// Found out by the first search.
+    /// Found out at the start, or by the first search if that failed.
     pub trigrams: OnceCell<Trigrams>,
 }
 
@@ -33,7 +34,7 @@ pub(crate) struct FuzzySearch {
 #[derive(Debug)]
 pub(crate) struct Trigrams {
     /// The schema it is in, which need not be on the search path.
-    pub schema: Option<String>,
+    pub schema: String,
 
     /// See [`FuzzySearch::threshold`].
     pub threshold: Option<f64>,
@@ -91,30 +92,55 @@ impl Session {
             out.order.push((distance, Direction::Asc));
         }
 
-        self.shared.prepare_search().await;
+        self.shared.prepare_search().await?;
         Ok(())
     }
 }
 
 impl Shared {
-    /// Installs pg_trgm and finds out where it is, once.
-    async fn prepare_search(&self) {
-        let install = || async {
-            let schema = match self.executor().await {
-                Ok(mut db) => install_trigrams(&mut *db).await,
-                Err(_) => None,
-            };
+    /// Prepares the search in the background, if there is any, and tells when
+    /// the database doesn't have what it needs.
+    pub(crate) fn check_search(self: &Arc<Self>) {
+        if self.search.columns.is_empty() {
+            return;
+        }
 
-            Trigrams { schema, threshold: self.search.threshold }
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            match shared.prepare_search().await {
+                Err(e) if e.message() == NO_TRIGRAMS => shared.warnings.say(NO_TRIGRAMS),
+                // reads tell when the database can't be reached
+                Err(e) => tracing::debug!(error = %e, "the search is prepared later"),
+                Ok(()) => {}
+            }
+        });
+    }
+
+    /// Installs pg_trgm and finds out where it is, until that worked.
+    async fn prepare_search(&self) -> Result<(), Error> {
+        let find = || async {
+            let schema = find_trigrams(&mut *self.executor().await?).await?;
+            let schema = schema.ok_or_else(|| Error::internal(NO_TRIGRAMS))?;
+            Ok(Trigrams { schema, threshold: self.search.threshold })
         };
 
-        self.search.trigrams.get_or_init(install).await;
+        self.search.trigrams.get_or_try_init(find).await.map(drop)
     }
 }
 
-/// Installs pg_trgm; the schema it is in. Goes on without the privileges for
-/// it: the host may have installed it already.
-async fn install_trigrams(db: &mut dyn toasty::Executor) -> Option<String> {
+const NO_TRIGRAMS: &str = "searches fail: the database lacks the extension pg_trgm, and this user may not install it \
+     (`CREATE EXTENSION pg_trgm`)";
+
+/// The schema pg_trgm is in. Installs it if it is missing; `None` without the
+/// privileges for that.
+async fn find_trigrams(db: &mut dyn toasty::Executor) -> Result<Option<String>, Error> {
+    let schema = "SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                  WHERE e.extname = 'pg_trgm'";
+
+    if let Some(schema) = text_rows::texts(db, schema, vec![]).await?.pop() {
+        return Ok(Some(schema));
+    }
+
     // where every connection finds it, not in the first schema of the search
     // path this one happens to have
     let public = "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public";
@@ -122,13 +148,11 @@ async fn install_trigrams(db: &mut dyn toasty::Executor) -> Option<String> {
     if toasty::sql::statement(public).exec(db).await.is_err()
         && let Err(e) = toasty::sql::statement(anywhere).exec(db).await
     {
-        tracing::warn!(error = %e, "installing pg_trgm failed");
+        // another instance may have been faster
+        tracing::debug!(error = %e, "installing pg_trgm failed");
     }
 
-    let schema = "SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
-                  WHERE e.extname = 'pg_trgm'";
-
-    text_rows::texts(db, schema, vec![]).await.ok()?.pop()
+    Ok(text_rows::texts(db, schema, vec![]).await?.pop())
 }
 
 /// The names in a list of enum values or strings; `None` for null.

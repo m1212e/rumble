@@ -50,7 +50,7 @@ pub async fn rumble<D: Driver>(
     default_limit: Option<Option<i64>>,
     /// Fuzzy search (pg_trgm) on list queries and relations. Off by default;
     /// pass `true` to turn it on, or a [`Search`] to set the threshold. The
-    /// first search installs the Postgres extension if it is missing.
+    /// extension is installed at the start if it is missing.
     #[builder(into, default)]
     search: Toggle<Search>,
     /// Shows how the API is built: GraphiQL, the OpenAPI document and its
@@ -111,7 +111,8 @@ pub async fn rumble<D: Driver>(
     /// Warns, as `tracing::warn!`, when a table has no index to find the rows
     /// of a relation by. Postgres makes none for a foreign key by itself, and
     /// then reads the whole table for each row whose related ones are asked for.
-    /// Asks the database once, after the schema is built (default true).
+    /// Warns as well of searched columns without a trigram index. Asks the
+    /// database once, after the schema is built (default true).
     #[builder(default = true)]
     missing_index_warnings: bool,
     /// How long a read waits for equal ones (same SQL and values) that it

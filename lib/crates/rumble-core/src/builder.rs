@@ -216,9 +216,8 @@ impl Builder {
             exchange::listen(backend, &shared, report.clone());
         }
 
-        if self.missing_index_warnings {
-            indexes::check(&shared, &self.schema.objects);
-        }
+        shared.check_search();
+        indexes::check(&shared, &self.schema.objects, self.missing_index_warnings);
 
         if let Some(feed) = self.change_feed {
             change_feed::start(&shared, feed, report);

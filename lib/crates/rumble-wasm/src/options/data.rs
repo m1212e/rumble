@@ -26,7 +26,7 @@ pub struct Options {
 
     /// Fuzzy search (Postgres pg_trgm): list queries and relations get a
     /// `search: { term, fields }` argument, results come closest first. The
-    /// first search installs the extension if it is missing. A search reads
+    /// extension is installed at the start if it is missing. A search reads
     /// the whole table unless its columns have a trigram index.
     ///
     /// @default false
@@ -106,8 +106,8 @@ pub struct Options {
 
     /// Warns when a table has no index to find the rows of a relation by.
     /// Postgres makes none for a foreign key by itself, and then reads the
-    /// whole table for each row whose related ones are asked for. Asks the
-    /// database once, after the schema is built (default true).
+    /// whole table for each row whose related ones are asked for. Warns as
+    /// well of searched columns without a trigram index. Asks the database once, after the schema is built (default true).
     #[tsify(optional)]
     pub missing_index_warnings: Option<bool>,
 
