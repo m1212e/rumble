@@ -23,7 +23,7 @@ async-graphql-value.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 pluralizer = "0.6"
 flate2.workspace = true
 phonenumber = { version = "0.3.10", default-features = false }
