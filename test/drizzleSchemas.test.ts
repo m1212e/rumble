@@ -19,7 +19,8 @@ const id = () => pg.integer().primaryKey();
  * An API over `tables` whose rows everybody may read, create and change.
  */
 async function open(db: any, tables: string[]) {
-  const r: any = await rumble({ db });
+  // some of the documents nest three lists
+  const r: any = await rumble({ db, limits: { maxRows: null } });
   for (const table of tables) {
     r.abilities[table].allow(["read", "create", "update"]);
     r.implementObject({ table });

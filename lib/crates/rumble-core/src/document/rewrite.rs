@@ -46,12 +46,7 @@ fn rewrite_operation(
     operation: &Positioned<OperationDefinition>,
     registry: &Registry,
 ) -> Result<Rewritten> {
-    let root = match operation.node.ty {
-        OperationType::Query => Some(registry.query_type.as_str()),
-        OperationType::Mutation => registry.mutation_type.as_deref(),
-        OperationType::Subscription => registry.subscription_type.as_deref(),
-    };
-
+    let root = root_type(registry, operation.node.ty);
     let mut rewriter = Rewriter {
         fragments: document,
         registry,
@@ -92,6 +87,15 @@ fn rewrite_operation(
     };
 
     Ok(Rewritten { prepared, unchanged })
+}
+
+/// The type an operation of this `kind` selects from, if the schema has it.
+pub(super) fn root_type(registry: &Registry, kind: OperationType) -> Option<&str> {
+    match kind {
+        OperationType::Query => Some(registry.query_type.as_str()),
+        OperationType::Mutation => registry.mutation_type.as_deref(),
+        OperationType::Subscription => registry.subscription_type.as_deref(),
+    }
 }
 
 struct Rewriter<'d> {

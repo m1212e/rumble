@@ -466,7 +466,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Secure by default:** lists of at most 100 rows, document limits like graphql-armor's (depth 6,
   complexity 5000, 50 directives, 15 aliases, 16 KiB per document; introspection has a
   bound of its own; a document that is too long or
-  deep or has too many aliases is refused before your `context` runs), request bodies and
+  deep or has too many aliases is refused before your `context` runs), at most 100,000 rows in
+  one answer (`limits.maxRows`: the `limit` of every list, or 100 where it has none, times those
+  of the lists around it; three lists inside of each other need a `limit`, as they could return a
+  million rows), request bodies and
   WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
   504 over REST), POSTs only as JSON (a cross-site form can't run a
   mutation), GET and QUERY never run mutations, WebSockets only from this
@@ -530,6 +533,7 @@ queries written by hand:
 | `where: { status: DRAFT }` on an enum    | `where: { status: { eq: DRAFT } }`                                                   |
 | `ID` for texts whose name ends with "id" | `ID` for primary keys, `String` for other texts                                      |
 | one client per module, also on servers   | `createClient` for each request on servers, `client.reset()` after a login or logout |
+| three nested lists without a `limit`     | refused: give them a `limit`, or raise `limits.maxRows` on the server                |
 
 ### Using the generated client
 

@@ -93,9 +93,40 @@ describe("limits", () => {
   });
 
   test("custom limits allow deeper queries", async () => {
-    const { r } = await instance({ apiDocs: false, limits: { maxDepth: 12 } });
+    const { r } = await instance({
+      apiDocs: false,
+      limits: { maxDepth: 12, maxRows: null },
+    });
+
     const result = await r.execute({ query: DEEP_QUERY }, {});
     expect(result.errors).toBeUndefined();
+  });
+
+  test("lists that multiply to more rows than `maxRows` are refused", async () => {
+    const { r } = await instance({ limits: { maxRows: 500 } });
+    const run = (most: number | null) =>
+      r.execute(
+        {
+          query: `query ($most: Int) { users { ...Posts } }
+            fragment Posts on User { posts { comments(limit: $most) { id } } }`,
+          variables: { most },
+        },
+        {},
+      );
+
+    // 9 users, 81 posts, and 5 comments of each
+    expect((await run(5)).errors).toBeUndefined();
+    expect((await run(6)).errors).toMatchObject([
+      {
+        message:
+          "the document can return 576 rows, more than 500: give its lists a smaller `limit`",
+      },
+    ]);
+
+    // the default limit of 9 where the document names none
+    expect((await run(null)).errors?.[0]?.message).toStartWith(
+      "the document can return 819 rows",
+    );
   });
 
   test("api docs leave the limits, but the query of explorers passes", async () => {

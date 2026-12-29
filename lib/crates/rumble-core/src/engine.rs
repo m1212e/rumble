@@ -10,7 +10,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream::{self, BoxStream};
 use tracing::Instrument;
 
-use crate::document::{self, Operation};
+use crate::document::{self, Operation, RowBound};
 use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
 use crate::subscriptions::Subscriptions;
@@ -138,6 +138,11 @@ impl Engine {
         (!transport.selects_itself()).then_some(&self.shared.limits)
     }
 
+    /// The rows a document with these `limits` can return at most.
+    fn row_bound(&self, limits: Option<&Limits>) -> Option<RowBound> {
+        RowBound::new(limits?, self.shared.abilities.default_limit)
+    }
+
     /// Executes a GraphQL request.
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         let limits = self.document_limits(session.transport);
@@ -150,7 +155,8 @@ impl Engine {
         let query = operation.is_some_and(|o| o.kind == OperationType::Query);
         let timeout = self.shared.limits.query_timeout.filter(|_| query);
         let run = async {
-            let prepared = match document::prepare(&self.schema, &request, document, limits).await {
+            let rows = self.row_bound(limits);
+            let prepared = match document::prepare(&self.schema, &request, document, limits, rows.as_ref()).await {
                 Ok(prepared) => prepared,
                 Err(errors) => return Response::from_errors(errors),
             };
@@ -191,10 +197,12 @@ impl Engine {
         let span =
             telemetry::operation_span(&self.shared, session.transport, &request, Some(&operation), Parent::Current);
         let results = stream::once(async move {
-            let prepared = match document::prepare(&this.schema, &request, document, limits.as_ref()).await {
-                Ok(prepared) => prepared,
-                Err(errors) => return stream::once(async { Response::from_errors(errors) }).boxed(),
-            };
+            let rows = this.row_bound(limits.as_ref());
+            let prepared =
+                match document::prepare(&this.schema, &request, document, limits.as_ref(), rows.as_ref()).await {
+                    Ok(prepared) => prepared,
+                    Err(errors) => return stream::once(async { Response::from_errors(errors) }).boxed(),
+                };
 
             let distinct = !prepared.root_fields().any(|field| this.subscriptions.own_fields.contains(field));
             let spec = multiplex::Spec::new(&request, operation, prepared);

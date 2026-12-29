@@ -50,7 +50,7 @@ pub struct Options {
 
     /// What requests may ask for, and how long they may take. With
     /// `NODE_ENV === "development"` those on documents (`maxDepth`,
-    /// `maxComplexity`, `maxDirectives`, `maxAliases`, `maxDocumentBytes`)
+    /// `maxComplexity`, `maxDirectives`, `maxAliases`, `maxRows`, `maxDocumentBytes`)
     /// only apply if you set them.
     #[tsify(optional)]
     pub limits: Option<Limits>,
@@ -137,7 +137,7 @@ pub(super) fn add_development_defaults(options: &mut serde_json::Map<String, ser
 
     let limits = options.entry("limits").or_insert_with(|| serde_json::json!({}));
     if let Some(limits) = limits.as_object_mut() {
-        for name in ["maxDepth", "maxComplexity", "maxDirectives", "maxAliases", "maxDocumentBytes"] {
+        for name in ["maxDepth", "maxComplexity", "maxDirectives", "maxAliases", "maxRows", "maxDocumentBytes"] {
             limits.entry(name).or_insert_with(Default::default);
         }
     }

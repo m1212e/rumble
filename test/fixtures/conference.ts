@@ -235,6 +235,8 @@ export async function conferenceApp(
 
       return { userId: auth.replace(/^Bearer /, "") || undefined };
     },
+    // conferences, their committees and what those hold: three lists
+    limits: { maxRows: null },
   });
 
   const ab = r.abilities;

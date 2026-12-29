@@ -247,6 +247,15 @@ pub struct Limits {
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_aliases: Option<usize>,
 
+    /// Most rows a document can return: the `limit` of each of its lists, or
+    /// the default limit where it names none, multiplied with those of the
+    /// lists around it, and all of them added up. Without it three lists
+    /// inside of each other return a hundred times a hundred times a hundred
+    /// rows. What a rule says about a list's length does not count. Default
+    /// 100,000.
+    #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
+    pub max_rows: Option<u64>,
+
     /// Longest document in bytes, checked before it is parsed. Variables don't
     /// count, so long texts belong there. Default 16 KiB.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
@@ -321,6 +330,7 @@ impl Default for Limits {
             max_complexity: Some(5000),
             max_directives: Some(50),
             max_aliases: Some(15),
+            max_rows: Some(100_000),
             max_document_bytes: Some(16 * 1024),
             max_body_bytes: Some(1024 * 1024),
             query_timeout: Some(Duration::from_secs(30)),
@@ -342,6 +352,7 @@ impl Limits {
             max_complexity: None,
             max_directives: None,
             max_aliases: None,
+            max_rows: None,
             max_document_bytes: None,
             ..Self::default()
         }

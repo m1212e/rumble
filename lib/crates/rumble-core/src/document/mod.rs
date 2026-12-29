@@ -10,6 +10,7 @@
 mod limits;
 mod original;
 mod rewrite;
+mod rows;
 mod values;
 
 use async_graphql::dynamic::Schema;
@@ -18,6 +19,7 @@ use async_graphql::{Name, Positioned, Request, Response, ServerError, Variables}
 
 pub(crate) use limits::check_size;
 pub(crate) use original::Phases;
+pub(crate) use rows::RowBound;
 
 use crate::Limits;
 
@@ -90,12 +92,14 @@ pub(crate) fn read<'r>(request: &'r mut Request, limits: Option<&Limits>) -> Res
 
 /// Checks the `document` that [`read`] got from `request`, and rewrites its
 /// operation. async-graphql checks the document as the client wrote it first
-/// when the operation is another one afterwards.
+/// when the operation is another one afterwards. `rows` bounds what a
+/// client's document can return.
 pub(crate) async fn prepare(
     schema: &Schema,
     request: &Request,
     document: Result<ExecutableDocument>,
     limits: Option<&Limits>,
+    rows: Option<&RowBound>,
 ) -> Result<Prepared, Vec<ServerError>> {
     let refused = |e: ServerError| vec![e];
     let document = document.map_err(refused)?;
@@ -108,10 +112,13 @@ pub(crate) async fn prepare(
         original::check(schema, request, document).await?;
     }
 
-    match rewritten {
-        Some(rewritten) => Ok(rewritten.map_err(refused)?.prepared),
-        None => Err(refused(refusal("the document has no operation to run"))),
+    let Some(rewritten) = rewritten else { return Err(refused(refusal("the document has no operation to run"))) };
+    let prepared = rewritten.map_err(refused)?.prepared;
+    if let Some(rows) = rows {
+        rows::check(&prepared, schema.registry(), rows).map_err(refused)?;
     }
+
+    Ok(prepared)
 }
 
 /// The operation called `name`, or the only one.

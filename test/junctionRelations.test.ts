@@ -69,7 +69,8 @@ async function setup({
     relations,
   );
 
-  const r = await rumble({ db });
+  // the documents nest three lists
+  const r = await rumble({ db, limits: { maxRows: null } });
   r.abilities.users.allow("read");
   r.abilities.comments.allow("read");
   readLikes(r.abilities.likes);

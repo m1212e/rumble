@@ -981,8 +981,8 @@ fn limits_for_development_lift_document_limits_only() {
     assert_eq!((dev.max_filter_joins, dev.max_jit_subqueries), (Some(10), Some(32)), "they protect the database");
     let prod = rumble::Limits::default();
     assert_eq!(
-        (dev.max_depth, dev.max_complexity, dev.max_directives, dev.max_aliases, dev.max_document_bytes),
-        (None, None, None, None, None)
+        (dev.max_depth, dev.max_complexity, dev.max_directives, dev.max_aliases, dev.max_rows, dev.max_document_bytes),
+        (None, None, None, None, None, None)
     );
 
     assert_eq!(dev.max_body_bytes, prod.max_body_bytes);
@@ -1070,6 +1070,50 @@ async fn a_read_that_takes_too_long_ends_in_postgres() {
     admin.batch_execute("rollback").await.unwrap();
 
     let res = run(&rumble, Arc::new(()), "{ users { id } }").await;
+    assert!(res["errors"].is_null(), "{res}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_refused_when_its_lists_multiply_to_too_many_rows() {
+    let url = database("rows");
+    let b = setup!(&url).connect().await.unwrap();
+    b.abilities::<User>().allow("read");
+    b.abilities::<Post>().allow("read");
+    expose(&b);
+
+    let rumble = built(b);
+    let error = |q: &'static str| {
+        let rumble = rumble.clone();
+        async move { run(&rumble, Arc::new(()), q).await["errors"][0]["message"].as_str().map(str::to_owned) }
+    };
+
+    // 100 users, 100 posts of each, their owners, and 100 posts of each owner
+    let there_and_back = "{ users { posts { owner { posts { id } } } } }";
+    let refused = "the document can return 1020100 rows, more than 100000: give its lists a smaller `limit`";
+    assert_eq!(error(there_and_back).await.as_deref(), Some(refused));
+
+    let shorter = "{ users(limit: 10) { posts(limit: 10) { owner { posts { id } } } } }";
+    assert_eq!(error(shorter).await, None, "10 + 100 + 100 + 10000 rows");
+
+    // the lists of all fields add up
+    let twice = "{ a: users { posts { id } } b: users(limit: 1000) { posts { id } } }";
+    assert_eq!(error(twice).await, None, "a limit above the default reads as many rows as the default");
+    let often =
+        "{ a: users { posts { id } } b: users { posts { id } } c: users { posts { id } } d: users { posts { id } }
+        e: users { posts { id } } f: users { posts { id } } g: users { posts { id } } h: users { posts { id } }
+        i: users { posts { id } } j: users { posts { id } } }";
+    assert!(error(often).await.is_some_and(|e| e.starts_with("the document can return 101000 rows")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn max_rows_can_be_lifted() {
+    let url = database("rows_lifted");
+    let b = setup!(&url).limits(rumble::Limits { max_rows: None, ..Default::default() }).connect().await.unwrap();
+    b.abilities::<User>().allow("read");
+    b.abilities::<Post>().allow("read");
+    expose(&b);
+
+    let res = run(&built(b), Arc::new(()), "{ users { posts { owner { posts { id } } } } }").await;
     assert!(res["errors"].is_null(), "{res}");
 }
 
