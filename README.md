@@ -10,7 +10,7 @@ rumble is a combined ability and graphql builder built around [drizzle](https://
 
 > Comes with a fully TS based client to consume any GraphQL API. See the client docs at the end to learn about usage with rumble and independent usage with any GraphQL API.
 
-This README covers the basics. The [examples](./example/typescript) show every feature with comments. Writing Rust? See [the Rust section](#rust). Coming from rumble 0.x? See the [migration guide](./MIGRATION.md).
+This README covers the basics. The [examples](./example/typescript) show every feature with comments. Writing Rust? See [the Rust section](#rust).
 
 ## Getting started
 
