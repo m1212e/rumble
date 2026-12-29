@@ -89,10 +89,12 @@ pub fn create_setup(
         // writes run in transactions when one can have a connection of its own
         let atomic = client.has_transactions();
         let callers = scope::callers(client.is_host());
+        let run_apart = client.run_apart();
         let mut builder = catalog.connect(JsDriver::new(client), runtime::js_runtime()).await.map_err(rumble_err)?;
 
         builder.atomic_writes = atomic;
         builder.callers = callers;
+        builder.run_apart = run_apart;
         if let Some(scalar) = builder.schema.types.scalars.get_mut("BigInt") {
             scalar.parse = Some(Arc::new(codecs::parse_js_big_int));
         }

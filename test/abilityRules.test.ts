@@ -7,7 +7,7 @@ import { makeSeededDBInstanceForTest } from "./db/db";
 // shape of drizzle `where` objects and column flags, which the engine has no
 // more (see perRowColumns.test.ts for masks).
 
-async function setup(defaultLimit?: number) {
+async function setup(defaultLimit?: number | null) {
   const { db, data } = await makeSeededDBInstanceForTest();
   const r = await rumble({
     db,
@@ -325,15 +325,56 @@ describe("abilities", () => {
     expect(answer).toEqual({ data: { rename: data.users.length } });
   });
 
-  test("the ability limit applies, capped by the default limit", async () => {
-    const limited = await setup();
-    limited.r.abilities.users.allow("read").when({ limit: 3 });
-    limited.finish();
-    expect((await limited.ids()).length).toBe(3);
+  describe("the default limit", () => {
+    // more than the client may have
+    const asked = "{ users(limit: 100000) { id } }";
+    const counts = async (
+      defaultLimit: number | null | undefined,
+      ...rules: { limit?: number | null }[]
+    ) => {
+      const { r, finish, ids, data } = await setup(defaultLimit);
+      for (const rule of rules) {
+        r.abilities.users.allow("read").when(rule);
+      }
+      finish();
+      const got = [(await ids()).length, (await ids(asked)).length];
+      return got.map((n) => (n === data.users.length ? "all" : n));
+    };
 
-    const capped = await setup(2);
-    capped.r.abilities.users.allow("read").when({ limit: 3 });
-    capped.finish();
-    expect((await capped.ids()).length).toBe(2);
+    test("is 100, whatever a client asks for", async () => {
+      expect(await counts(undefined, {})).toEqual([100, 100]);
+    });
+
+    test("is off with null", async () => {
+      expect(await counts(null, {})).toEqual(["all", "all"]);
+    });
+
+    test("gives way to the limit of a rule, larger or smaller", async () => {
+      expect(await counts(5, { limit: 7 })).toEqual([7, 7]);
+      expect(await counts(5, { limit: 3 })).toEqual([3, 3]);
+      expect(await counts(5, { limit: null })).toEqual(["all", "all"]);
+    });
+
+    test("counts for the rules that name none", async () => {
+      expect(await counts(5, { limit: 3 }, {})).toEqual([5, 5]);
+      expect(await counts(5, { limit: 7 }, {})).toEqual([7, 7]);
+      expect(await counts(5, { limit: undefined })).toEqual([5, 5]);
+    });
+
+    test("holds for the host's own reads that name no number", async () => {
+      const { r, finish } = await setup(5);
+      r.abilities.users.allow("read");
+      finish();
+      r.queryField("counts", {
+        type: ["Int"],
+        resolve: async ({ guarded }) => [
+          (await guarded.users.findMany()).length,
+          (await guarded.users.findMany({ limit: 8 })).length,
+        ],
+      });
+
+      const answer = await r.execute({ query: "{ counts }" }, { userId: "" });
+      expect(answer).toEqual({ data: { counts: [5, 8] } });
+    });
   });
 });

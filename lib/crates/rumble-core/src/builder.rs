@@ -11,6 +11,7 @@ use toasty_core::stmt::Expr;
 use crate::abilities::AiHidden;
 use crate::loader::FuzzySearch;
 use crate::meta::ModelHints;
+use crate::overdue::{self, Overdue, RunApart};
 use crate::pubsub::exchange;
 use crate::shared::Shared;
 use crate::subscriptions::Subscriptions;
@@ -23,6 +24,9 @@ use crate::{
 /// Decides from the request context whether the caller is an AI.
 pub type AiDetect = Arc<dyn Fn(&Ctx) -> bool + Send + Sync>;
 
+/// What [`Builder::default_limit`] starts with.
+pub const DEFAULT_LIMIT: i64 = 100;
+
 /// The engine's configuration. [`Builder::finish`] builds the [`Engine`].
 pub struct Builder {
     pub(crate) db: toasty::Db,
@@ -34,7 +38,8 @@ pub struct Builder {
     pub abilities: Registry,
     pub schema: SchemaConfig,
 
-    /// Caps list reads that ask for no limit.
+    /// The most rows a list returns to a client, whatever it asks for; `None`
+    /// for no limit. The limit of a rule takes its place.
     pub default_limit: Option<i64>,
 
     /// The action generated reads check.
@@ -85,6 +90,11 @@ pub struct Builder {
 
     /// Tells the driver who each statement runs for.
     pub callers: Option<Callers>,
+
+    /// Runs what ends the reads that take longer than the query timeout
+    /// (default: over a new connection of the driver). Without it, Postgres
+    /// goes on with them after the caller got the error.
+    pub run_apart: Option<RunApart>,
 }
 
 impl Builder {
@@ -97,18 +107,19 @@ impl Builder {
     /// knows more about them than the Toasty schema says.
     pub fn with_hints(db: toasty::Db, hints: &ModelHints, runtime: Runtime) -> Result<Self, Error> {
         let meta = Meta::from_schema(&db.schema().app, hints)?;
-        let mut schema = SchemaConfig { search: Some(graphql::Search::default()), ..Default::default() };
+        let mut schema = SchemaConfig::default();
         scalars::register(&mut schema.types);
         // an embedded `Address` takes the place of the built-in type
         meta.embedded_names().for_each(|name| schema.types.remove(name));
 
         Ok(Self {
+            run_apart: Some(overdue::with_driver(db.clone())),
             db,
             meta: Arc::new(meta),
             runtime,
             abilities: Registry::default(),
             schema,
-            default_limit: None,
+            default_limit: Some(DEFAULT_LIMIT),
             read_action: "read".into(),
             on_change: None,
             telemetry: TelemetryConfig::default(),
@@ -157,7 +168,7 @@ impl Builder {
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
         let search = graphql::search_columns(&self.meta, &self.schema)?;
-        let abilities = self.abilities.compile(&self.meta)?;
+        let abilities = self.abilities.compile(&self.meta, self.default_limit)?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
         let forward = self.forward();
         let errors = self.schema.errors;
@@ -166,13 +177,17 @@ impl Builder {
         // members of a group may be callers of different databases
         let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
 
+        let timeout = self.schema.limits.query_timeout.filter(|timeout| !timeout.is_zero());
+        let overdue =
+            timeout.zip(self.run_apart).map(|(timeout, run)| Overdue::new(timeout, run, self.runtime.clone()));
+
         let shared = Arc::new(Shared {
+            overdue,
             transactions: Transactions::new(self.db.driver(), self.atomic_writes),
             db: self.db,
             callers: self.callers,
             meta: self.meta,
             abilities: Arc::new(abilities),
-            default_limit: self.default_limit,
             read_action: self.read_action,
             search: FuzzySearch {
                 columns: search,

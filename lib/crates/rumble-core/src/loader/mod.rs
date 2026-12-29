@@ -14,7 +14,7 @@ mod statements;
 mod write;
 
 pub(crate) use list_args::Page;
-pub use list_args::{ListArgs, column_value, resolve_limit};
+pub use list_args::{ListArgs, column_value};
 pub(crate) use read::Stretch;
 pub(crate) use relations::response_name;
 use row::key_chunks;

@@ -1,6 +1,7 @@
 // Filters with an `OR` over relations, which Postgres takes for far more
 // expensive than they are: rumble writes them as few subqueries as it can, and
-// runs what is still heavy with settings of its own.
+// runs what is still heavy with settings of its own. And what still takes too
+// long, which ends in Postgres as well.
 import { describe, expect, test } from "bun:test";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -490,7 +491,7 @@ describe("heavy filters", async () => {
   });
 });
 
-describe("a heavy filter that takes too long", () => {
+describe("a read that takes too long", () => {
   /**
    * Runs `request` while its table is locked, and waits until Postgres works on
    * nothing of the pool any more, with the lock still held.
@@ -523,14 +524,72 @@ describe("a heavy filter that takes too long", () => {
   const query =
     "query ($where: UserWhereInputArgument) { users(where: $where) { id } }";
 
-  test("ends in Postgres, too, and gives its connection back", async () => {
-    const own = await setup({ limits: { queryTimeoutMs: 200 }, max: 1 });
-    const { errors } = await whileLocked(own, () =>
-      own.run(query, { where: heavy.where }),
+  const light = { comments: { text: { like: "comment%" } } };
+
+  test.each([
+    ["heavy", heavy.where],
+    ["light", light],
+  ])(
+    "ends in Postgres, too, and gives its connection back: %s",
+    async (_, where) => {
+      const own = await setup({ limits: { queryTimeoutMs: 200 }, max: 1 });
+      const before = (await own.find(where)).found;
+      const { errors } = await whileLocked(own, () =>
+        own.run(query, { where }),
+      );
+
+      expect(errors[0].extensions.code).toBe("TIMEOUT");
+      expect((await own.find(where)).found).toEqual(before);
+    },
+  );
+
+  test("ends when more wait than the pool has connections", async () => {
+    const own = await setup({ limits: { queryTimeoutMs: 200 }, max: 2 });
+    const answers = await whileLocked(own, () =>
+      Promise.all(
+        Array.from({ length: 10 }, () => own.run(query, { where: light })),
+      ),
     );
 
-    expect(errors[0].extensions.code).toBe("TIMEOUT");
-    expect((await own.find(heavy.where)).found).toEqual(expected(heavy));
+    for (const { errors } of answers) {
+      expect(errors[0].extensions.code).toBe("TIMEOUT");
+    }
+
+    expect((await own.find(light)).found).not.toHaveLength(0);
+  });
+
+  test("ends in a mutation, which has no timeout itself", async () => {
+    const own = await setup({ limits: { queryTimeoutMs: 200 } });
+    const code = await whileLocked(own, () =>
+      own.inResolver(({ guarded }: any) =>
+        guarded.comments.findMany().catch((e: any) => e.code),
+      ),
+    );
+
+    expect(code).toBe("TIMEOUT");
+  });
+
+  test("only ends the reads of rumble that are overdue", async () => {
+    const own = await setup({ limits: { queryTimeoutMs: 200 } });
+    const patient = await setup({ limits: { queryTimeoutMs: 60_000 } });
+    const slow = own.pool.query("select pg_sleep(1)");
+    await whileLocked(own, () => own.run(query, { where: light }));
+    await slow;
+
+    const lock = await patient.admin.connect();
+    await lock.query("begin; lock table comments in access exclusive mode");
+    const waiting = patient.run(query, { where: light });
+    await whileLocked(own, () => own.run(query, { where: light }));
+    await lock.query("rollback");
+    lock.release();
+    expect((await waiting).errors).toBeUndefined();
+  });
+
+  test("may take its time without a timeout", async () => {
+    const own = await setup({ limits: { queryTimeoutMs: null } });
+    const { errors, sent } = await own.run(query, { where: light });
+    expect(errors).toBeUndefined();
+    expect(sent[0]).toStartWith("SELECT");
   });
 
   test("keeps a shorter timeout of the pool", async () => {

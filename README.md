@@ -180,12 +180,22 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   of the last run: after granting some, call `r.changed("posts")`. Webhooks and MCP's `subscriptions/listen` do so from the
   request that started them, so a webhook ends once that request's token
   expires: start webhooks with a long-lived key.
-- **Search:** list queries and relations take `search: { term, fields }` and
+- **Search:** with `search: true` in `rumble()`, list queries and relations take `search: { term, fields }` and
   answer the closest matches first, through Postgres' `pg_trgm`. The first
   search installs the extension into the `public` schema if it is missing,
   which needs the privilege to do so. Pick a type's columns with `search: { columns }` in `implementObject`,
-  or turn search off with `search: false`, there or in `rumble()`. A term has
-  at most 1000 characters.
+  or turn it off there with `search: false`. A term has at most 1000
+  characters. A search reads the whole table unless its columns have a trigram index.
+- **List limits:** a list has at most 100 rows, also one within other rows, and whatever
+  `limit` a client asks for; `defaultLimit` in `rumble()` sets another number. The `limit` of a rule
+  takes its place, larger or smaller, and `limit: null` lifts it (Rust:
+  `Grant::all().limit(500)`, `.unlimited()`). With several rules the largest counts.
+  `guarded.<table>.findMany` stops at the default as well, unless you pass a larger
+  `limit`. Counts and writes see every row.
+- **Slow reads:** `limits.queryTimeoutMs` ends a read in Postgres as well, also those of
+  mutations and subscriptions, so it gives its connection back. Another connection
+  besides the pool cancels it. With a single `Client` or a driver of your own that doesn't happen:
+  set `statement_timeout` there. Reads in a transaction last as long as you let them.
 - **App level filters:** `abilities.posts.filter("read").by(...)` runs after
   the database, and limits, offsets and counts still only count the rows it
   keeps. That has a price: a page reads on until it is full, and a count reads
@@ -209,8 +219,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   over relations for far more expensive than it is, and may spend seconds
   compiling it (JIT). So rumble asks for the rows of one relation once, and runs what is still
   heavy in a short transaction of its own, without JIT and with
-  `limits.queryTimeoutMs` as its `statement_timeout`, so that Postgres stops
-  as well. That takes three more round trips, and your pool needs no settings. An `AND`
+  `limits.queryTimeoutMs` as its `statement_timeout`. That takes three more round trips,
+  and your pool needs no settings. An `AND`
   over many relations has another problem: Postgres looks for the best order of all
   its joins, for minutes with 100 of them. So it gets ten to join, and the rest as
   subqueries (`EXISTS (...) IS TRUE`). In a
@@ -400,17 +410,18 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `on_error` runs inside the operation span (`tracing::Span::current()`).
   In TypeScript `otel` loads the package `@opentelemetry/api`; an app bundled
   without its packages passes it in: `otel: { api }`.
-- **Secure by default:** document limits like graphql-armor's (depth 6,
+- **Secure by default:** lists of at most 100 rows, document limits like graphql-armor's (depth 6,
   complexity 5000, 50 directives, 15 aliases, 16 KiB per document, no introspection
-  and no "did you mean" hints; `apiDocs` lifts them), request bodies and
+  and no "did you mean" hints; `apiDocs` lifts them; a document that is too long or
+  deep or has too many aliases is refused before your `context` runs), request bodies and
   WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
   504 over REST), POSTs only as JSON (a cross-site form can't run a
   mutation), GET and QUERY never run mutations, WebSockets only from this
   server's origin or the CORS origins and closed when `connection_init`
   doesn't come within 3 s, `nosniff` on every response and a strict
   Content-Security-Policy on the GraphiQL and Scalar pages, and a `: ping`
-  every 5 s on event streams so proxies and servers keep quiet subscriptions open. All
-  are in `limits`. Responses over 1 KiB are gzipped for clients that accept
+  every 5 s on event streams so proxies and servers keep quiet subscriptions open. The
+  numbers are in `limits` and `defaultLimit`. Responses over 1 KiB are gzipped for clients that accept
   it (`compression: false` when a proxy in front compresses).
 - **Edge:** on Cloudflare Workers the `workerd` import condition picks an
   engine loader without file access (`bun run test:workerd` checks it against
@@ -430,7 +441,6 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `where` objects in abilities                     | the same Drizzle filter objects (or filter builders: `(p) => p.ownerId.eq(id)`)          |
 | `.when((ctx) => ...)`                            | `.when(({ context }) => ...)`, also with `fields` and `isAI`                             |
 | `allow("read")` next to `allow("read").when()`   | an error: keep the one you mean                                                          |
-| `search: true`                                   | on by default; `search: false` turns it off                                              |
 | several `filter("read")` on a table              | a row has to pass all of them; one was enough before                                     |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
@@ -443,7 +453,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
 | `implementObject({ adjust })`                    | `implementObject({ fields: (t) => ({ ... }) })`                                          |
 | `implementQuery({ findMany, findFirst })`        | `queryField` with a resolver of your own, or a rule in `abilities`                       |
-| lists end after 100 rows without a `limit`       | they don't: set `defaultLimit`, and `limit` in a rule as the most a caller gets          |
+| `limit` in a rule, at most `defaultLimit`        | it takes the place of `defaultLimit`, also when it is larger                             |
 | messages of thrown `RumbleError`s are masked     | clients read them; those of any other error stay masked                                  |
 | an option rumble doesn't know                    | an error, as it may have restricted something                                            |
 | SOFA webhooks                                    | `rest: { webhooks: true }`, same routes and options                                      |
@@ -557,9 +567,9 @@ r.query_field("myPosts").resolve(|r: Resolve<Me>| async move {
 let app = axum::Router::new().nest("/graphql", rumble::axum::router(r));
 ```
 
-GraphQL and fuzzy search are on from the start, REST and MCP once you add
-`.rest(true)` or `.mcp(true)`. Pass a `RestConfig` or `McpConfig` instead of
-`true` to change their settings, and `.search(false)` to go without search.
+GraphQL is on from the start; REST, MCP and fuzzy search once you add
+`.rest(true)`, `.mcp(true)` or `.search(true)`. Pass a `RestConfig`, `McpConfig`
+or `Search` instead of `true` to change their settings.
 
 Configure everything before the first request: the schema is built then, and
 later configuration panics. Call `r.build()?` to fail early instead.

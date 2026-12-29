@@ -256,6 +256,7 @@ export async function makeWorld(world: World) {
     db,
     rest: true,
     mcp: true,
+    search: true,
     limits: { maxDepth: 12, maxAliases: 30 },
     onError: (message) => reported.push(message),
     context: (request) => ({ user: request.headers.get("x-user") ?? "ada" }),

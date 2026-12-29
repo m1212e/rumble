@@ -7,7 +7,7 @@ use async_graphql::SelectionField;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Value;
 
-use super::{ListArgs, Page, Related, Row, hkey, key_filter, resolve_limit};
+use super::{ListArgs, Page, Related, Row, hkey, key_filter};
 use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
@@ -63,7 +63,7 @@ impl Session {
             grouped.entry(c.hkey(&relation.target_fields)).or_default().push(Arc::new(c));
         }
 
-        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
+        let limit = ability.limit.for_client(args.limit, self.default_limit());
         let page = Page::new(limit, args.offset);
         for row in rows.iter_mut() {
             let keys = related.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));

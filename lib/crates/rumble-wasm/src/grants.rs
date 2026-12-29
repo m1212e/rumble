@@ -3,7 +3,7 @@
 //! refused, so a mistake never grants more than intended.
 
 use js_sys::{Array, Function};
-use rumble_core::{Grant, Outcome};
+use rumble_core::{Grant, ListLimit, Outcome};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::err;
@@ -123,13 +123,19 @@ fn columns(schema: Schema<'_>, table: &str, value: &JsValue) -> Result<Option<Ve
     Ok(Some(all.iter().map(|c| c.name.clone()).filter(|name| !hidden.contains(name)).collect()))
 }
 
-fn limit(table: &str, value: &JsValue) -> Result<Option<i64>, JsValue> {
-    if value.is_null_or_undefined() {
-        return Ok(None);
+/// The rows a read may return: `null` for all of them, `undefined` for as many
+/// as the default limit says.
+fn limit(table: &str, value: &JsValue) -> Result<ListLimit, JsValue> {
+    if value.is_undefined() {
+        return Ok(ListLimit::Default);
+    }
+
+    if value.is_null() {
+        return Ok(ListLimit::Unlimited);
     }
 
     let limit = value.as_f64().filter(|limit| *limit >= 0.0 && limit.fract() == 0.0);
-    limit.map(|limit| Some(limit as i64)).ok_or_else(|| {
+    limit.map(|limit| ListLimit::Rows(limit as i64)).ok_or_else(|| {
         rule_error(format!("`limit` in an ability of \"{table}\" needs a whole number, got {}", json_text(value)))
     })
 }

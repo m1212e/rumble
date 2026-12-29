@@ -71,15 +71,7 @@ fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
 
 /// Refuses a document that asks for too much. `limits` are those for clients;
 /// `None` for a document rumble wrote itself.
-pub(super) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>) -> Result<()> {
-    if let Some(max) = limits.and_then(|limits| limits.max_aliases) {
-        let sets = document.operations.iter().map(|(_, o)| &o.node.selection_set);
-        let sets = sets.chain(document.fragments.values().map(|f| &f.node.selection_set));
-        if sets.map(|set| aliases(&set.node)).sum::<usize>() > max {
-            return Err(refusal(format!("the document has more than {max} aliases")));
-        }
-    }
-
+pub(crate) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>) -> Result<()> {
     let max_complexity = limits.map_or(Some(usize::MAX), |limits| limits.max_complexity);
     let mut size = Size {
         document,
@@ -87,6 +79,7 @@ pub(super) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>)
         max_selections: max_complexity.map_or(MAX_SELECTIONS, |max| max.saturating_mul(2).max(MAX_SELECTIONS)),
         selections: 0,
         fields: 0,
+        aliases: 0,
         depth: 0,
         spreading: vec![],
     };
@@ -95,11 +88,15 @@ pub(super) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>)
         size.visit(&operation.node.selection_set, 0, 0)?;
     }
 
-    let (fields, depth) = (size.fields, size.depth);
+    let (fields, aliases, depth) = (size.fields, size.aliases, size.depth);
 
     // unused ones are only refused later, by checks that follow them
     for fragment in document.fragments.values() {
         size.visit(&fragment.node.selection_set, 0, 0)?;
+    }
+
+    if let Some(max) = limits.and_then(|limits| limits.max_aliases).filter(|max| aliases > *max) {
+        return Err(refusal(format!("the document has more than {max} aliases")));
     }
 
     if max_complexity.is_some_and(|max| fields > max) {
@@ -113,17 +110,6 @@ pub(super) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>)
     Ok(())
 }
 
-fn aliases(set: &SelectionSet) -> usize {
-    set.items
-        .iter()
-        .map(|s| match &s.node {
-            Selection::Field(f) => usize::from(f.node.alias.is_some()) + aliases(&f.node.selection_set.node),
-            Selection::InlineFragment(f) => aliases(&f.node.selection_set.node),
-            Selection::FragmentSpread(_) => 0,
-        })
-        .sum()
-}
-
 /// Counts what a document asks for with its fragments written out, and stops
 /// as soon as that is too much.
 struct Size<'d> {
@@ -132,6 +118,7 @@ struct Size<'d> {
     max_selections: usize,
     selections: usize,
     fields: usize,
+    aliases: usize,
 
     /// Of the deepest field.
     depth: usize,
@@ -157,6 +144,7 @@ impl<'d> Size<'d> {
                 Selection::Field(field) => {
                     self.check_directives(field)?;
                     self.fields += 1;
+                    self.aliases += usize::from(field.node.alias.is_some());
                     self.depth = self.depth.max(depth + 1);
                     self.visit(&field.node.selection_set, depth + 1, nesting + 1)?;
                 }

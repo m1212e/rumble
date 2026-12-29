@@ -200,7 +200,7 @@ describe("awkward values", () => {
       ddl,
       defineRelations({ things }, () => ({})),
     );
-    r = await rumble({ db });
+    r = await rumble({ db, defaultLimit: null });
     r.abilities.things.allow(["read", "create"]);
     r.implementObject({ table: "things" });
     r.implementQuery({ table: "things" });
@@ -407,7 +407,7 @@ test(`random texts arrive as they were sent (seed ${SEED})`, async () => {
     defineRelations({ texts }, () => ({})),
   );
 
-  const r = await rumble({ db });
+  const r = await rumble({ db, defaultLimit: null });
   r.abilities.texts.allow(["read", "create"]);
   r.implementObject({ table: "texts" });
   r.implementQuery({ table: "texts" });

@@ -60,6 +60,7 @@ rust_decimal = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 futures-util = { workspace = true, features = ["std"] }
 futures-channel.workspace = true
+tokio-postgres = "0.7"
 tower = { version = "0.5", features = ["util"] }
 # the version axum uses
 tokio-tungstenite = "0.29"

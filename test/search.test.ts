@@ -59,7 +59,7 @@ type Options = {
 };
 
 async function makeInstance({
-  search,
+  search = true,
   authorSearch,
   bookSearch,
   authorColumns,
@@ -321,12 +321,31 @@ describe("search", () => {
       expect(sdl).not.toContain("BookSearchInputArgument");
     });
 
-    test("is on unless `rumble()` turns it off", async () => {
-      expect((await makeInstance()).sdl()).toContain("search:");
-      expect((await makeInstance({ search: true })).sdl()).toContain("search:");
+    test("is off unless `rumble()` turns it on", async () => {
+      const db = await makeDBForTest(DDL, relations);
+      for (const [options, isOn] of [
+        [{}, false],
+        [{ search: undefined }, false],
+        [{ search: false }, false],
+        [{ search: true }, true],
+        [{ search: {} }, true],
+      ] as const) {
+        const r = await rumble({ db, ...options });
+        r.abilities.book.allow("read");
+        r.implementObject({ table: "book" });
+        r.implementObject({ table: "author" });
+        r.implementQuery({ table: "book" });
+        expect(r.sdl().includes("search")).toBe(isOn);
+      }
+    });
 
-      const off = (await makeInstance({ search: false })).sdl();
-      expect(off).not.toContain("search");
+    test("columns named without turning it on throw", async () => {
+      const r = await makeInstance({
+        search: false,
+        bookSearch: { columns: ["title"] },
+      });
+
+      expect(() => r.sdl()).toThrow("names columns, but search is off");
     });
 
     test("offers every text column by default, only the named ones otherwise", async () => {

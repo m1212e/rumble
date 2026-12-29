@@ -39,7 +39,9 @@ impl Guarded {
         Ok(toasty::stmt::Expr::from_untyped(filter))
     }
 
-    /// Reads the rows of a query the caller may read.
+    /// Reads the rows of a query the caller may read, up to the `default_limit`
+    /// (100) unless it has a limit of its own. That may be higher, but not than
+    /// the one of a rule.
     ///
     /// ```ignore
     /// let posts = r.guarded.find_many(Post::filter_by_author_id(id)).await?;

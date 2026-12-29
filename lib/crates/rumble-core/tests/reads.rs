@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use json_rows::JsonRows;
 use rumble_core::filter;
-use rumble_core::{Builder, Grant, ObjectConfig, QueryConfig, Rule, SearchColumns};
+use rumble_core::{Builder, Grant, ListLimit, ObjectConfig, QueryConfig, Rule, SearchColumns};
 use rumble_wasm::catalog::Catalog;
 use rumble_wasm::filter_path;
 use serde_json::{Value as Json, json};
@@ -1041,24 +1041,52 @@ async fn a_planned_read_selects_what_it_needs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn default_limit_caps_lists_unless_asked_for_more() {
+async fn the_default_limit_caps_every_list() {
     for mode in [Mode::Planned, Mode::Fallback] {
         let mut b = blog_builder(&format!("default_limit_{mode:?}").to_lowercase()).await;
         allow_all(&mut b, mode);
         b.default_limit = Some(2);
+        let comments = b.model("comments").unwrap();
+        b.schema.counts.push(rumble_core::CountConfig::new(comments));
 
         let r = b.finish().unwrap();
-        let ids = |data: &Json| column(data, "posts", "id");
-        assert_eq!(
-            ids(&run(&r, "{ posts(orderBy: {rank: asc}) { id } }").await),
-            [json!("p1"), json!("p2")],
-            "{mode:?}"
-        );
+        let first_two = [json!("p1"), json!("p2")];
+        for limit in ["", ", limit: 3", ", limit: 1000000"] {
+            let data = run(&r, &format!("{{ posts(orderBy: {{rank: asc}}{limit}) {{ id }} }}")).await;
+            assert_eq!(column(&data, "posts", "id"), first_two, "{mode:?}{limit}");
 
-        assert_eq!(ids(&run(&r, "{ posts(orderBy: {rank: asc}, limit: 3) { id } }").await).len(), 3, "{mode:?}");
+            // per parent row in relations
+            let nested = format!(r#"{{ post(id: "p1") {{ comments(orderBy: {{rank: asc}}{limit}) {{ id }} }} }}"#);
+            let data = run(&r, &nested).await;
+            assert_eq!(data["post"]["comments"], json!([{ "id": "c1" }, { "id": "c2" }]), "{mode:?}{limit}");
+        }
 
-        let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}) { id } } }"#).await;
-        assert_eq!(data["post"]["comments"], json!([{ "id": "c1" }, { "id": "c2" }]), "{mode:?}");
+        assert_eq!(ids(&r, "{ posts(limit: 1) { id } }", "posts").await.len(), 1, "{mode:?}");
+        assert_eq!(run(&r, "{ commentsCount }").await["commentsCount"], 5, "counts see every row, {mode:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_change_the_default_limit() {
+    for mode in [Mode::Planned, Mode::Fallback] {
+        let mut b = blog_builder(&format!("rule_limits_{mode:?}").to_lowercase()).await;
+        b.default_limit = Some(2);
+
+        let every = match mode {
+            Mode::Planned => None,
+            Mode::Fallback => Some(rank_between(&b, "posts", 0, 100)),
+        };
+
+        // the default counts for a rule without a limit, and the larger one wins
+        grant(&mut b, "posts", Grant { filter: every.clone(), limit: ListLimit::Rows(1), ..Default::default() });
+        grant(&mut b, "posts", Grant { filter: every, ..Default::default() });
+        grant(&mut b, "comments", Grant::all().unlimited());
+        grant(&mut b, "users", Grant::all().limit(1));
+
+        let r = b.finish().unwrap();
+        assert_eq!(ids(&r, "{ posts(limit: 9) { id } }", "posts").await.len(), 2, "{mode:?}");
+        assert_eq!(ids(&r, "{ comments { id } }", "comments").await.len(), 5, "{mode:?}");
+        assert_eq!(ids(&r, "{ users(limit: 9) { id } }", "users").await.len(), 1, "{mode:?}");
     }
 }
 
@@ -1223,12 +1251,12 @@ async fn ability_limits_cap_reads() {
             Mode::Fallback => Some(rank_between(&b, "posts", 0, 100)),
         };
 
-        grant(&mut b, "posts", Grant { filter: every.clone(), limit: Some(1), ..Default::default() });
-        grant(&mut b, "posts", Grant { filter: every, limit: Some(3), ..Default::default() });
+        grant(&mut b, "posts", Grant { filter: every.clone(), limit: ListLimit::Rows(1), ..Default::default() });
+        grant(&mut b, "posts", Grant { filter: every, limit: ListLimit::Rows(3), ..Default::default() });
         // one grant without a limit lifts it
-        grant(&mut b, "comments", Grant { limit: Some(1), ..Default::default() });
+        grant(&mut b, "comments", Grant { limit: ListLimit::Rows(1), ..Default::default() });
         grant(&mut b, "comments", Grant::default());
-        grant(&mut b, "users", Grant { limit: Some(2), ..Default::default() });
+        grant(&mut b, "users", Grant { limit: ListLimit::Rows(2), ..Default::default() });
 
         let r = b.finish().unwrap();
         let ids = |data: &Json, key: &str| column(data, key, "id").len();
@@ -1258,30 +1286,40 @@ async fn ability_limits_cap_reads() {
 }
 
 #[test]
-fn limits_resolve_between_ability_request_and_default() {
-    use rumble_core::loader::resolve_limit;
+fn a_client_gets_at_most_what_the_rules_or_the_default_allow() {
+    use ListLimit::{Default, Rows, Unlimited};
 
-    assert_eq!(resolve_limit(None, None, None), None);
-    assert_eq!(resolve_limit(None, Some(5), None), Some(5));
-    assert_eq!(resolve_limit(Some(3), Some(5), None), Some(3));
-    assert_eq!(resolve_limit(Some(10), Some(5), None), Some(5));
-    assert_eq!(resolve_limit(Some(5), Some(5), None), Some(5));
-    assert_eq!(resolve_limit(None, None, Some(20)), Some(20));
-    assert_eq!(resolve_limit(Some(10), None, Some(20)), Some(10));
-    assert_eq!(resolve_limit(Some(30), None, Some(20)), Some(20));
-    assert_eq!(resolve_limit(None, Some(50), Some(20)), Some(50), "asking for more than the default is fine");
+    for (limit, asked, default, rows) in [
+        (Default, None, None, None),
+        (Default, Some(10), None, Some(10)),
+        (Default, None, Some(20), Some(20)),
+        (Default, Some(10), Some(20), Some(10)),
+        (Default, Some(30), Some(20), Some(20)),
+        (Rows(50), None, Some(20), Some(50)),
+        (Rows(50), Some(50), Some(20), Some(50)),
+        (Rows(50), Some(60), Some(20), Some(50)),
+        (Rows(5), Some(10), Some(20), Some(5)),
+        (Rows(5), Some(3), None, Some(3)),
+        (Unlimited, None, Some(20), None),
+        (Unlimited, Some(30), Some(20), Some(30)),
+    ] {
+        assert_eq!(limit.for_client(asked, default), rows, "{limit:?}, asked for {asked:?}, default {default:?}");
+    }
 }
 
 #[test]
-fn asking_for_exactly_the_ability_limit_gets_it() {
-    assert_eq!(rumble_core::loader::resolve_limit(Some(2), Some(2), Some(1)), Some(2), "asked for the ability's limit");
+fn the_default_binds_the_host_only_when_it_names_no_number() {
+    assert_eq!(ListLimit::Default.for_host(None, Some(20)), Some(20));
+    assert_eq!(ListLimit::Default.for_host(Some(30), Some(20)), Some(30));
+    assert_eq!(ListLimit::Rows(5).for_host(Some(30), Some(20)), Some(5), "a rule's limit holds");
+    assert_eq!(ListLimit::Unlimited.for_host(None, Some(20)), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn asking_for_exactly_the_ability_limit_reads_it() {
     let mut b = blog_builder("limit_equal").await;
     b.default_limit = Some(1);
-    grant(&mut b, "posts", Grant { limit: Some(2), ..Default::default() });
+    grant(&mut b, "posts", Grant { limit: ListLimit::Rows(2), ..Default::default() });
 
     let r = b.finish().unwrap();
     assert_eq!(ids(&r, "{ posts(limit: 2) { id } }", "posts").await.len(), 2, "asked for the ability's limit");
@@ -3206,7 +3244,7 @@ async fn guarded_filters_see_only_what_the_caller_may_read() {
     );
 
     let blocked = rumble_core::abilities::Resolved::blocked();
-    assert!(blocked.blocked && blocked.filter == rumble_core::filter::never() && blocked.limit.is_none());
+    assert!(blocked.blocked && blocked.filter == rumble_core::filter::never() && blocked.limit == ListLimit::Default);
 }
 
 /// Rules exposing every column of p1 and p2 only, by their nullable owner: p4
@@ -3622,7 +3660,7 @@ fn a_grant_becomes_an_outcome() {
     use rumble_core::abilities::Outcome;
 
     assert!(
-        matches!(Outcome::from(Grant { limit: Some(1), ..Default::default() }), Outcome::Grant(g) if g.limit == Some(1))
+        matches!(Outcome::from(Grant { limit: ListLimit::Rows(1), ..Default::default() }), Outcome::Grant(g) if g.limit == ListLimit::Rows(1))
     );
 }
 
@@ -3699,7 +3737,8 @@ async fn a_builder_starts_with_the_defaults_for_production() {
     assert_eq!(b.schema.limits.max_depth, Some(6));
     assert!(!b.schema.limits.introspection);
     assert!(b.change_feed.is_none() && b.http.rest.is_none() && b.http.mcp.is_none());
-    assert!(b.schema.search.is_some());
+    assert!(b.schema.search.is_none(), "apps ask for search");
+    assert_eq!(b.default_limit, Some(100));
 
     // lifts the document limits, not the request limits
     b.schema.limits.query_timeout = Some(std::time::Duration::from_secs(1));

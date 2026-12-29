@@ -1,18 +1,16 @@
 //! The GraphQL endpoint: requests in a URL or a body, answered whole or as
 //! server-sent events.
 
-use std::sync::Arc;
-
 use async_graphql::parser::types::OperationType;
 use async_graphql::{Request, Response, ServerError, Value, Variables};
-use futures_util::StreamExt;
 use futures_util::stream;
+use futures_util::{Stream, StreamExt};
 
 use super::message::{HttpRequest, HttpResponse, JSON, is_json};
 use super::url::{path, query_params};
 use crate::graphql::code_of;
 use crate::session::{Refresh, Transport};
-use crate::{Engine, ErrorCode, Session, ui};
+use crate::{Engine, ErrorCode, ui};
 
 impl Engine {
     pub(super) async fn graphql(&self, request: &HttpRequest, context: Refresh) -> HttpResponse {
@@ -30,7 +28,8 @@ impl Engine {
             Err(response) => return response,
         };
 
-        let kind = self.operation(&mut gql).map(|operation| operation.kind);
+        let (operation, checked) = self.operation(&mut gql, Transport::GraphQl);
+        let kind = operation.map(|operation| operation.kind);
         // GET and QUERY are safe: a link or an image could otherwise run
         // mutations with the user's cookies
         if kind == Some(OperationType::Mutation) && !request.is("POST") {
@@ -42,13 +41,18 @@ impl Engine {
             return HttpResponse::error(406, "subscriptions need `accept: text/event-stream` or a WebSocket");
         }
 
+        // the context often asks the database who the caller is
+        if let Err(response) = checked {
+            return if subscription { sse(stream::iter([response])) } else { graphql_response(request, &response) };
+        }
+
         let ctx = match context().await {
             Ok(c) => c,
             Err(e) => return self.context_failed(&e),
         };
 
         if subscription {
-            return self.sse(self.session_refreshing(ctx, Transport::Sse, context), gql);
+            return sse(self.execute_stream(self.session_refreshing(ctx, Transport::Sse, context), gql));
         }
 
         let response = self.execute(self.session_via(ctx, Transport::GraphQl), gql).await;
@@ -65,16 +69,16 @@ impl Engine {
         let asks = query_params(&request.url).iter().any(|(name, _)| name == "query");
         (!asks && request.accepts("text/html")).then(|| HttpResponse::html(ui::graphiql(path(&request.url))))
     }
+}
 
-    /// GraphQL over SSE, distinct connections mode.
-    fn sse(&self, session: Arc<Session>, gql: Request) -> HttpResponse {
-        let events = self.execute_stream(session, gql).map(|response| {
-            let data = serde_json::to_string(&response).unwrap_or_default();
-            format!("event: next\ndata: {data}\n\n").into_bytes()
-        });
+/// GraphQL over SSE, distinct connections mode.
+fn sse(results: impl Stream<Item = Response> + Send + 'static) -> HttpResponse {
+    let events = results.map(|response| {
+        let data = serde_json::to_string(&response).unwrap_or_default();
+        format!("event: next\ndata: {data}\n\n").into_bytes()
+    });
 
-        HttpResponse::event_stream(events.chain(stream::once(async { b"event: complete\ndata:\n\n".to_vec() })))
-    }
+    HttpResponse::event_stream(events.chain(stream::once(async { b"event: complete\ndata:\n\n".to_vec() })))
 }
 
 /// A GraphQL request in the query string. async-graphql's `parse_query_string`

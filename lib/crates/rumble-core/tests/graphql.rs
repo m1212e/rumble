@@ -145,8 +145,7 @@ async fn masks_columns_per_row() {
         r,
         Rule::Static(Grant {
             filter: Some(filter::compare(p, filter::Op::Eq, toasty_core::stmt::Value::String("u1".into()))),
-            columns: None,
-            limit: None,
+            ..Default::default()
         }),
     );
 

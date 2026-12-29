@@ -77,6 +77,7 @@ async function setup() {
     db,
     rest: { relationDepth: 2 },
     mcp: { mutations: true },
+    search: true,
   });
 
   r.abilities.author.allow("read");

@@ -16,6 +16,7 @@ use async_graphql::dynamic::Schema;
 use async_graphql::parser::types::{ExecutableDocument, OperationDefinition, OperationType, Selection};
 use async_graphql::{Name, Positioned, Request, Response, ServerError, Variables};
 
+pub(crate) use limits::check_size;
 pub(crate) use original::Phases;
 
 use crate::Limits;
@@ -98,7 +99,7 @@ pub(crate) async fn prepare(
 ) -> Result<Prepared, Vec<ServerError>> {
     let refused = |e: ServerError| vec![e];
     let document = document.map_err(refused)?;
-    limits::check_size(&document, limits).map_err(refused)?;
+    check_size(&document, limits).map_err(refused)?;
     original::check_variable_types(&document, schema.registry()).map_err(refused)?;
 
     let rewritten = rewrite::rewrite(request, &document, schema.registry());

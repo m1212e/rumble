@@ -50,7 +50,8 @@ export type RequestTools<DB, Action extends string> = {
 
 export type GuardedTable<DB, T extends string, Action extends string> = {
   /**
-   * Reads the matching rows the caller may read.
+   * Reads the matching rows the caller may read, up to `defaultLimit` (100)
+   * unless you pass a `limit`. It may be higher, but not than that of a rule.
    */
   findMany(
     options?: Matching<DB, T, Action> & { limit?: number; offset?: number },

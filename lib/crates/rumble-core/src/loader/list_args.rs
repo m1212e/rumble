@@ -201,24 +201,6 @@ fn page_number(name: &str, value: &Gql) -> Result<i64, Error> {
     number.ok_or_else(|| Error::bad_request(format!("`{name}` needs a whole number, got {value}")))
 }
 
-/// The limit of a list read: an explicit limit wins unless the ability allows
-/// less; otherwise the default limit caps the ability limit.
-pub fn resolve_limit(ability: Option<i64>, explicit: Option<i64>, default: Option<i64>) -> Option<i64> {
-    if let Some(e) = explicit
-        && ability.is_none_or(|a| a >= e)
-    {
-        return Some(e);
-    }
-
-    if let Some(d) = default
-        && ability.is_none_or(|a| a > d)
-    {
-        return Some(d);
-    }
-
-    ability
-}
-
 /// Reads a GraphQL input value for a column.
 pub fn column_value(meta: &Meta, model: ModelId, column: &str, value: &Gql) -> Result<Value, Error> {
     let m = meta.model(model);

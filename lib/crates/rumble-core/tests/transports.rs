@@ -536,6 +536,40 @@ async fn http_context_failures() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+/// Documents that are too large or no GraphQL are refused before the host is
+/// asked who is calling.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_documents_build_no_context() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut b = open("refused_documents").await;
+    b.schema.limits.max_aliases = Some(1);
+    let r = b.finish().unwrap();
+
+    let refused = [
+        ("{ posts { author { posts { author { posts { author { id } } } } } } }", "nested"),
+        ("{ a: postsCount b: postsCount }", "more than 1 aliases"),
+        ("subscription { a: posts { id } b: posts { id } }", "more than 1 aliases"),
+        ("{ posts { id }", "expected"),
+    ];
+
+    for (query, message) in refused {
+        let headers = [("content-type", "application/json"), ("accept", "application/json, text/event-stream")];
+        let req = request("POST", "/graphql", &headers, json!({ "query": query }).to_string());
+        let body = match r.handle(req, counted(&calls)).await.body {
+            Body::Bytes(bytes) => bytes.to_vec(),
+            Body::Stream(events) => events.concat().await,
+        };
+
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains(message), "{query}: {body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{query}");
+    }
+
+    // strangers don't learn from it what the schema has
+    let res = r.handle(post("/graphql", r#"{ "query": "{ nothing }" }"#), counted(&calls)).await;
+    assert_eq!((res.status, calls.load(Ordering::SeqCst)), (200, 1));
+}
+
 /// CORS headers only for listed origins; `*` never with credentials.
 #[tokio::test(flavor = "multi_thread")]
 async fn cors_headers_follow_the_configuration() {

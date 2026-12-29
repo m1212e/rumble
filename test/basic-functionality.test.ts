@@ -123,7 +123,7 @@ describe("test rumble basics", async () => {
     expect((r as any).errors.length).toBeGreaterThan(0);
   });
 
-  test("defaultLimit caps list results when no explicit limit is given", async () => {
+  test("defaultLimit caps list results", async () => {
     const s = await makeSeededDBInstanceForTest();
     const r = await makeRumbleSeedInstance(s.db, s.data.users[0].id, 2);
     r.rumble.abilities.users.allow(["read"]);

@@ -11,6 +11,8 @@ export async function makeInstance(pool: Pool, scenario: Scenario) {
   const db = drizzle({ client: pool, relations });
   const r = await rumble({
     db,
+    // the lists of 500 rows
+    defaultLimit: null,
     apiDocs: true,
     compression: false,
     context: (request) => ({

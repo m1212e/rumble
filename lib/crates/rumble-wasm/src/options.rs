@@ -268,17 +268,19 @@ impl JsOptions {
     }
 }
 
-/// The options that are data. Read as JSON, which leaves out nested fields
-/// that are `undefined` (they mean the default) or functions.
+/// The options that are data. Those that are `undefined` mean the default at
+/// every level, while `null` lifts a limit.
 pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
     check_options(options)?;
-    let mut data = serde_json::to_value(Options::default()).map_err(err)?;
-
-    for (name, value) in data.as_object_mut().into_iter().flatten() {
-        *value = js_to_json(&Reflect::get(options, &JsValue::from_str(name))?)?;
+    let mut data = serde_json::Map::new();
+    for name in known::fields_of::<Options>() {
+        let value = Reflect::get(options, &JsValue::from_str(name))?;
+        if !value.is_undefined() {
+            data.insert((*name).into(), js_to_json(&value)?);
+        }
     }
 
-    serde_json::from_value(data).map_err(err)
+    serde_json::from_value(data.into()).map_err(err)
 }
 
 /// Refuses options rumble doesn't know, at every level.

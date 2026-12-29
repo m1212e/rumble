@@ -66,7 +66,8 @@ impl HttpConfig {
 
 impl Engine {
     /// Answers a GraphQL over HTTP request. `context` builds the request
-    /// context; it only runs for requests that execute an operation.
+    /// context. It doesn't run for requests that are refused whoever sent them,
+    /// e.g. for a document over the limits.
     pub async fn handle<F, Fut>(&self, request: HttpRequest, context: F) -> HttpResponse
     where
         F: Fn(&HttpRequest) -> Fut + Send + Sync + 'static,

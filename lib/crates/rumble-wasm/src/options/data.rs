@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use rumble_core::change_feed::ChangeFeed;
-use rumble_core::{Builder, Cors, Limits, McpConfig, RestConfig, Search};
+use rumble_core::{Builder, Cors, DEFAULT_LIMIT, Limits, McpConfig, RestConfig, Search};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -15,15 +15,21 @@ use tsify::Tsify;
 #[derive(Default, Deserialize, Serialize, Tsify)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Options {
-    /// Caps list reads that ask for no limit.
+    /// The most rows a list returns to a client, whatever it asks for, also
+    /// within other rows. The `limit` of a rule takes its place, and `null`
+    /// lifts it. `guarded.findMany` stops there as well, unless it asks for more.
+    ///
+    /// @default 100
+    #[serde(default = "default_limit")]
     #[tsify(optional, type = "number | null")]
     pub default_limit: Option<i64>,
 
     /// Fuzzy search (Postgres pg_trgm): list queries and relations get a
     /// `search: { term, fields }` argument, results come closest first. The
-    /// first search installs the extension if it is missing.
+    /// first search installs the extension if it is missing. A search reads
+    /// the whole table unless its columns have a trigram index.
     ///
-    /// @default true
+    /// @default false
     #[tsify(optional)]
     pub search: Option<Toggle<Search>>,
 
@@ -93,6 +99,10 @@ pub struct Options {
     /// default.
     #[tsify(optional)]
     pub change_feed: Option<Toggle<ChangeFeed>>,
+}
+
+fn default_limit() -> Option<i64> {
+    Some(DEFAULT_LIMIT)
 }
 
 impl Options {

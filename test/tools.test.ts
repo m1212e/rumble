@@ -23,7 +23,7 @@ async function setup() {
     (owners.get(b.id)?.length ?? 0) > (owners.get(a.id)?.length ?? 0) ? b : a,
   );
 
-  const r = await rumble({ db });
+  const r = await rumble({ db, defaultLimit: null });
   r.abilities.users.allow("read");
 
   // own posts only, for every action
@@ -544,7 +544,7 @@ describe("transactions", () => {
       transaction: { value: (fn: (tx: unknown) => unknown) => fn({}) },
     });
 
-    const r = await rumble({ db: other });
+    const r = await rumble({ db: other, defaultLimit: null });
     r.abilities.posts.allow("read");
     r.implementObject({ table: "posts" });
     r.implementQuery({ table: "posts" });

@@ -9,7 +9,7 @@ import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 
 async function setup() {
   const seeded = await makeSeededDBInstanceForTest();
-  const r = await rumble({ db: seeded.db });
+  const r = await rumble({ db: seeded.db, defaultLimit: null });
   r.abilities.users.allow("read");
   r.abilities.posts.allow("read");
   r.abilities.comments.allow("read");

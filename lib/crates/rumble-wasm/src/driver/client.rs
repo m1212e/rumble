@@ -1,15 +1,20 @@
 //! The database client statements run on: node-postgres, or a `Driver` of the
 //! host.
 
-use js_sys::{Array, Promise, Reflect};
+use std::sync::Arc;
+
+use js_sys::{Array, Function, Promise, Reflect};
+use rumble_core::RunApart;
 use toasty_core::stmt::{Type, ValueRecord};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use super::pg_text::Oid;
 use super::{js_err, values};
-use crate::errors::{err, setup_error};
-use crate::{js, runtime};
+use crate::call::boxed;
+use crate::errors::{err, js_error, setup_error};
+use crate::js::{self, Js};
+use crate::runtime;
 
 #[wasm_bindgen(typescript_custom_section)]
 const DRIVER: &str = r#"
@@ -20,6 +25,9 @@ const DRIVER: &str = r#"
  * All methods run in the `AsyncLocalStorage` context of the request they are
  * for, so you can pick a database per tenant. Requests therefore never share
  * statements, nor equal subscriptions their runs, as they do on a `Pool`.
+ *
+ * rumble can't end a statement that takes longer than `limits.queryTimeoutMs`
+ * here, as it does on a `Pool`: set a `statement_timeout` for your connections.
  */
 export type Driver = {
     /**
@@ -91,6 +99,9 @@ extern "C" {
 
     #[wasm_bindgen(method, structural, catch)]
     fn off(this: &Pg, event: &str, listener: &JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, structural, catch)]
+    fn end(this: &Pg) -> Result<JsValue, JsValue>;
 
     /// `destroy` closes the connection.
     #[wasm_bindgen(method, structural, catch)]
@@ -181,6 +192,20 @@ impl Client {
             Self::Pool(_) => true,
             Self::Connection(_) => false,
         }
+    }
+
+    /// Runs statements besides the pool, over a connection of their own. Only
+    /// for a pool of node-postgres, which knows how to make one.
+    pub fn run_apart(&self) -> Option<RunApart> {
+        let Self::Pool(pool) = self else { return None };
+        let class = js::get(pool, "Client").ok()?.dyn_into::<Function>().ok()?;
+        let pool = Js::new(pool.clone());
+        let class = Js::new(class);
+
+        Some(Arc::new(move |sql| {
+            let (pool, class) = (pool.clone(), class.clone());
+            boxed(async move { run_once(&pool, &class, &sql).await.map_err(js_error) })
+        }))
     }
 
     /// How many statements may run at once: 10 when not said, as in pg.
@@ -277,6 +302,21 @@ impl Client {
             })
             .collect()
     }
+}
+
+/// Runs a statement over a new connection like those of `pool`.
+async fn run_once(pool: &Pg, class: &Function, sql: &str) -> Result<(), JsValue> {
+    let client: Pg = Reflect::construct(class, &Array::of1(&js::get(pool, "options")?))?.unchecked_into();
+    client.on("error", &ignore())?;
+
+    let ran = async {
+        awaited(&client.connect()?).await?;
+        awaited(&client.query(&sql.into())?).await
+    };
+
+    let ran = ran.await;
+    runtime::ignore(Promise::resolve(&client.end()?));
+    ran.map(drop)
 }
 
 /// Waits for what a client returned: a promise, or right away the answer.

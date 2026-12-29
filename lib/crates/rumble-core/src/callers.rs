@@ -35,14 +35,22 @@ pub fn marked_caller(sql: &str) -> Option<u64> {
 /// What statements outside of transactions run on: `db`, or a connection that
 /// knows the caller.
 pub(crate) async fn executor(db: &toasty::Db, callers: Option<&Callers>) -> Result<Box<dyn Executor>, Error> {
+    match callers {
+        None => Ok(Box::new(db.clone())),
+        Some(_) => connection(db, callers).await,
+    }
+}
+
+/// A connection of the pool that knows the caller.
+pub(crate) async fn connection(db: &toasty::Db, callers: Option<&Callers>) -> Result<Box<dyn Executor>, Error> {
+    let mut connection = db.connection().await?;
     let Some(callers) = callers else {
-        return Ok(Box::new(db.clone()));
+        return Ok(Box::new(connection));
     };
 
     // without one as well: the connection still has the caller before
     let caller = (callers.current)().unwrap_or(0);
 
-    let mut connection = db.connection().await?;
     let marker = toasty::sql::statement(format!("{MARKER}{caller}"));
     // no statement, so not in traces either
     marker.exec(&mut connection).with_subscriber(NoSubscriber::default()).await?;

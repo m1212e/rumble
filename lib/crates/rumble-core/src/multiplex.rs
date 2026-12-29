@@ -308,7 +308,13 @@ impl Engine {
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began
         // it, which may end first
-        let span = telemetry::operation_span(&session, &spec.sent(), Some(&spec.operation), Parent::Follows);
+        let span = telemetry::operation_span(
+            &self.shared,
+            session.transport,
+            &spec.sent(),
+            Some(&spec.operation),
+            Parent::Follows,
+        );
         let prepared = spec.prepared.clone();
         let request = prepared.request().data(session.clone());
         let results = telemetry::in_span(span.clone(), self.schema.execute_stream(request));

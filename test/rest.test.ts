@@ -58,6 +58,7 @@ async function makeInstance(
   const r = await rumble({
     db,
     rest,
+    search: true,
     apiDocs,
     context: (req) => {
       if (req.headers.get("x-token") === "bad") {

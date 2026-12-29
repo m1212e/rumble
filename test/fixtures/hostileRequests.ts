@@ -52,6 +52,7 @@ const r = await rumble({
   apiDocs: false,
   rest: { webhooks: { send: async () => {} } },
   mcp: true,
+  search: true,
   cors: { origins: ["https://app.example"], credentials: true },
   context: (request) => ({ method: request.method }),
   onError: (message) => internalErrors.push(message),

@@ -629,12 +629,12 @@ async fn setup_options_reach_the_engine() {
 
     let rumble = built(b);
 
-    // the default limit caps reads that ask for none
+    // the default limit caps every list, whatever is asked for
     let res = run(&rumble, Arc::new(()), "{ users { id } }").await;
     assert_eq!(res["data"]["users"].as_array().unwrap().len(), 1, "{res}");
 
     let res = run(&rumble, Arc::new(()), "{ users(limit: 2) { id } }").await;
-    assert_eq!(res["data"]["users"].as_array().unwrap().len(), 2, "{res}");
+    assert_eq!(res["data"]["users"].as_array().unwrap().len(), 1, "{res}");
     // search is on: the argument exists
     assert!(rumble.sdl().contains("search: UserSearchInputArgument"), "{}", rumble.sdl());
 
@@ -706,7 +706,7 @@ async fn setup_options_reach_the_engine() {
 // ------------------------------------------------- what is on
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_is_on_and_rest_and_mcp_wait_to_be_turned_on() {
+async fn search_rest_and_mcp_wait_to_be_turned_on() {
     let url = database("toggles");
     let status = async |r: &Rumble, path: &str| {
         let request = http::Request::get(path).header("x-user", "u1").body(String::new()).unwrap();
@@ -716,16 +716,16 @@ async fn search_is_on_and_rest_and_mcp_wait_to_be_turned_on() {
     let b = connect(&url).await;
     expose(&b);
     let r = built(b);
-    assert!(r.sdl().contains("search:"));
+    assert!(!r.sdl().contains("search:"));
     assert_eq!(run(&r, me("u1"), "{ __typename }").await["data"]["__typename"], "Query");
     // both paths are GraphQL's: a request without a query
     assert_eq!(status(&r, "/api/posts").await, 400);
     assert_eq!(status(&r, "/mcp").await, 400);
 
-    let b = setup!(&url).search(false).rest(true).mcp(true).connect().await.unwrap();
+    let b = setup!(&url).search(true).rest(true).mcp(true).connect().await.unwrap();
     expose(&b);
     let r = built(b);
-    assert!(!r.sdl().contains("search:"));
+    assert!(r.sdl().contains("search:"));
     assert_eq!(status(&r, "/api/posts").await, 200);
     assert_eq!(status(&r, "/mcp").await, 405, "MCP takes POST only");
 }
@@ -771,8 +771,13 @@ async fn build_rejects_misconfigured_engines() {
 
     assert_eq!(http(&any, req).await.1["access-control-allow-origin"], "*");
 
-    // search columns must hold text
+    // named search columns need search, and must hold text
     let b = setup!(&url).connect().await.unwrap();
+    expose(&b);
+    b.implement_object::<Post>().search(|p| p.title());
+    assert_eq!(build_err(b), "search on `post` names columns, but search is off; turn it on for the API");
+
+    let b = setup!(&url).search(true).connect().await.unwrap();
     expose(&b);
     b.implement_object::<Post>().search(|p| p.published());
     assert_eq!(build_err(b), "search on `post` names `published`, which is not a text column");
@@ -821,7 +826,7 @@ async fn build_rejects_misconfigured_engines() {
 #[tokio::test(flavor = "multi_thread")]
 async fn object_query_and_count_configuration_shapes_the_schema() {
     let url = database("shapes");
-    let b = setup!(&url).connect().await.unwrap();
+    let b = setup!(&url).search(true).connect().await.unwrap();
     b.abilities::<User>().allow("read");
     // posts: listed only when published, shown one by one when they are yours
     b.abilities::<Post>().allow("browse").when(Post::fields().published().eq(true));
@@ -902,6 +907,7 @@ async fn names_of_models_and_fields_are_camel_case() {
         .models(toasty::models!(User, Post, ReadingList))
         .driver(PostgreSQL::new(&url).unwrap())
         .is_ai(|me: &Me| me.id == "ai")
+        .search(true)
         .connect()
         .await
         .unwrap();
@@ -1031,6 +1037,39 @@ async fn custom_fields_returning_rows_read_them_through_abilities() {
 }
 
 // --------------------------------------------------------------- limits
+
+/// Nobody waits for a read after the timeout, and Postgres ends it as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_takes_too_long_ends_in_postgres() {
+    let url = database("overdue");
+    let timeout = Some(Duration::from_millis(200));
+    let limits = rumble::Limits { query_timeout: timeout, ..Default::default() };
+    let b = setup!(&url).limits(limits).connect().await.unwrap();
+    b.abilities::<User>().allow("read");
+    expose(&b);
+    let rumble = built(b);
+
+    let (admin, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    admin.batch_execute("begin; lock table users in access exclusive mode").await.unwrap();
+    let res = run(&rumble, Arc::new(()), "{ users { id } }").await;
+    assert_eq!(res["errors"][0]["extensions"]["code"], "TIMEOUT", "{res}");
+
+    let waiting = "select count(*) from pg_locks where not granted and database = \
+        (select oid from pg_database where datname = current_database())";
+
+    let ended = async {
+        while admin.query_one(waiting, &[]).await.unwrap().get::<_, i64>(0) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    tokio::time::timeout(Duration::from_secs(5), ended).await.expect("Postgres still works on it");
+    admin.batch_execute("rollback").await.unwrap();
+
+    let res = run(&rumble, Arc::new(()), "{ users { id } }").await;
+    assert!(res["errors"].is_null(), "{res}");
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn document_limits_count_aliases_length_and_depth() {

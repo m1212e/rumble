@@ -100,13 +100,36 @@ impl Engine {
         Arc::new(Session::new(self.shared.clone(), ctx, transport, Some(refresh)))
     }
 
-    /// Which operation a request runs. The request keeps the parsed document,
-    /// so the schema does not parse it again. `None` for a document that is
-    /// going to be refused.
-    pub(crate) fn operation(&self, request: &mut Request) -> Option<Operation> {
-        let wanted = request.operation_name.clone();
-        let document = document::read(request, Some(&self.shared.limits)).ok()?;
-        Operation::of(document, wanted.as_deref())
+    /// Which operation a request of a client runs, or the answer when its
+    /// document is refused whoever sent it: it has a syntax error or asks for
+    /// too much. What the schema refuses only shows when it runs, as strangers
+    /// could guess the names of fields by it. The request keeps the parsed
+    /// document, so the schema does not parse it again.
+    pub(crate) fn operation(
+        &self,
+        request: &mut Request,
+        transport: Transport,
+    ) -> (Option<Operation>, Result<(), Response>) {
+        let limits = Some(&self.shared.limits);
+        let read = document::read(request, limits).cloned();
+        let operation = read.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
+        let checked = read.and_then(|document| document::check_size(&document, limits));
+        let refused = checked.map_err(|e| self.refused(request, operation.as_ref(), transport, e));
+        (operation, refused)
+    }
+
+    /// The answer to a document that is refused before there is a session.
+    fn refused(
+        &self,
+        request: &Request,
+        operation: Option<&Operation>,
+        transport: Transport,
+        error: ServerError,
+    ) -> Response {
+        let span = telemetry::operation_span(&self.shared, transport, request, operation, Parent::Current);
+        let mut response = Response::from_errors(vec![error]);
+        span.in_scope(|| self.finish(&Mutex::default(), &span, &mut response));
+        response
     }
 
     /// The limits on the documents of a transport; `None` where rumble writes
@@ -122,7 +145,8 @@ impl Engine {
         let mut request = request.into();
         let document = document::read(&mut request, limits).cloned();
         let operation = document.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
-        let span = telemetry::operation_span(&session, &request, operation.as_ref(), Parent::Current);
+        let span =
+            telemetry::operation_span(&self.shared, session.transport, &request, operation.as_ref(), Parent::Current);
         let query = operation.is_some_and(|o| o.kind == OperationType::Query);
         let timeout = self.shared.limits.query_timeout.filter(|_| query);
         let run = async {
@@ -164,7 +188,8 @@ impl Engine {
         };
 
         let trace = session.errors.clone();
-        let span = telemetry::operation_span(&session, &request, Some(&operation), Parent::Current);
+        let span =
+            telemetry::operation_span(&self.shared, session.transport, &request, Some(&operation), Parent::Current);
         let results = stream::once(async move {
             let prepared = match document::prepare(&this.schema, &request, document, limits.as_ref()).await {
                 Ok(prepared) => prepared,

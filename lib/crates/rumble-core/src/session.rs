@@ -189,6 +189,11 @@ impl Session {
         }
     }
 
+    /// See [`crate::Builder::default_limit`].
+    pub(crate) fn default_limit(&self) -> Option<i64> {
+        self.shared.abilities.default_limit
+    }
+
     /// Where this session's statements run: its transaction, or the pool.
     pub(crate) async fn db(&self) -> Result<Box<dyn toasty::Executor>, Error> {
         match &self.tx {

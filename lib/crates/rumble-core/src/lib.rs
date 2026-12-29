@@ -33,6 +33,7 @@ pub mod meta;
 #[cfg(feature = "typescript")]
 mod millis;
 mod multiplex;
+mod overdue;
 mod plan;
 pub mod pubsub;
 pub mod rest;
@@ -58,8 +59,8 @@ pub use async_graphql;
 pub use serde_json::Value as Json;
 
 pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
-pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, Outcome, Registry, Rule, RuleId};
-pub use builder::{AiDetect, Builder};
+pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, ListLimit, Outcome, Registry, Rule, RuleId};
+pub use builder::{AiDetect, Builder, DEFAULT_LIMIT};
 pub use callers::{Callers, marked_caller};
 pub(crate) use document::Operation;
 pub use engine::Engine;
@@ -71,6 +72,7 @@ pub use graphql::{
 pub use id::random_id;
 pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
 pub use meta::Meta;
+pub use overdue::RunApart;
 pub use pubsub::PubSubBackend;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};

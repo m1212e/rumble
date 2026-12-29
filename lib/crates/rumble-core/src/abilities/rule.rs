@@ -36,8 +36,53 @@ pub struct Grant {
     pub columns: Option<Vec<String>>,
 
     /// The most rows a single read may return. It caps the whole read: with
-    /// several rules the largest limit counts, and a rule without one lifts it.
-    pub limit: Option<i64>,
+    /// several rules the largest limit counts.
+    pub limit: ListLimit,
+}
+
+/// The most rows a list may return.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListLimit {
+    /// As many as [`Builder::default_limit`](crate::Builder::default_limit)
+    /// says. The host's own reads may ask for more.
+    #[default]
+    Default,
+
+    /// So many, whatever the default.
+    Rows(i64),
+
+    /// All of them.
+    Unlimited,
+}
+
+impl ListLimit {
+    /// The number of rows; `None` for no limit.
+    fn rows(self, default: Option<i64>) -> Option<i64> {
+        match self {
+            Self::Default => default,
+            Self::Rows(rows) => Some(rows),
+            Self::Unlimited => None,
+        }
+    }
+
+    /// The one that allows the most.
+    pub(crate) fn largest(limits: impl IntoIterator<Item = Self>, default: Option<i64>) -> Self {
+        limits.into_iter().max_by_key(|limit| limit.rows(default).unwrap_or(i64::MAX)).unwrap_or_default()
+    }
+
+    /// How many rows a client gets that `asked` for a number of them.
+    pub fn for_client(self, asked: Option<i64>, default: Option<i64>) -> Option<i64> {
+        asked.into_iter().chain(self.rows(default)).min()
+    }
+
+    /// How many rows the host's own code gets. The default is only for reads
+    /// that name no number.
+    pub fn for_host(self, asked: Option<i64>, default: Option<i64>) -> Option<i64> {
+        match self {
+            Self::Default => asked.or(default),
+            _ => self.for_client(asked, default),
+        }
+    }
 }
 
 impl Grant {
@@ -55,9 +100,16 @@ impl Grant {
         Self::default()
     }
 
-    /// Returns at most this many rows per read (see [`Grant::limit`](#structfield.limit)).
+    /// Returns at most this many rows per read, in place of the default limit
+    /// (see [`Grant::limit`](#structfield.limit)).
     pub fn limit(mut self, limit: i64) -> Self {
-        self.limit = Some(limit);
+        self.limit = ListLimit::Rows(limit);
+        self
+    }
+
+    /// Lifts the default limit: a read may return every row.
+    pub fn unlimited(mut self) -> Self {
+        self.limit = ListLimit::Unlimited;
         self
     }
 }

@@ -291,11 +291,7 @@ export function makeReference(
     );
 
   const list = (table: TableName, from: Row[], args: Row) => {
-    const {
-      granted,
-      kept,
-      limit: most = Number.POSITIVE_INFINITY,
-    } = views[table] ?? {};
+    const { granted, kept, limit: most = defaultLimit } = views[table] ?? {};
 
     const found = from
       .filter((row) => (granted?.(row) ?? true) && (kept?.(row) ?? true))
@@ -303,7 +299,7 @@ export function makeReference(
       .sort(byKeys(args.orderBy));
 
     const offset = args.offset ?? 0;
-    const limit = Math.min(args.limit ?? defaultLimit, most);
+    const limit = Math.min(args.limit ?? most, most);
     const page = found.slice(offset, offset + limit);
     stats.partial += page.length > 0 && page.length < from.length ? 1 : 0;
     return page;
@@ -436,13 +432,13 @@ export async function makeBlog() {
    */
   const makeInstance = async ({
     isByLevels = false,
-    ...options
+    defaultLimit = null,
   }: {
-    defaultLimit?: number;
+    defaultLimit?: number | null;
     isByLevels?: boolean;
   } = {}) => {
     const r = await rumble({
-      ...options,
+      defaultLimit,
       db: isByLevels ? byLevels(db) : db,
       context: () => ({ me: "" }),
       limits: {

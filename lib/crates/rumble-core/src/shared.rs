@@ -25,9 +25,6 @@ pub(crate) struct Shared {
     /// The rules and application filters by model and action.
     pub abilities: Arc<Compiled>,
 
-    /// Caps list reads that ask for no limit.
-    pub default_limit: Option<i64>,
-
     /// The action a read checks unless it names another.
     pub read_action: String,
 
@@ -64,6 +61,10 @@ pub(crate) struct Shared {
 
     pub transactions: crate::tx::Transactions,
 
+    /// Runs reads that end after the query timeout; `None` without one, or
+    /// without a connection to end them from.
+    pub overdue: Option<crate::overdue::Overdue>,
+
     /// Collects equal planned reads into one statement.
     pub batcher: crate::batch::Batcher,
 }
@@ -72,6 +73,11 @@ impl Shared {
     /// What a statement outside of transactions runs on.
     pub async fn executor(&self) -> Result<Box<dyn toasty::Executor>, crate::Error> {
         crate::callers::executor(&self.db, self.callers.as_ref()).await
+    }
+
+    /// A connection of the pool.
+    pub async fn connection(&self) -> Result<Box<dyn toasty::Executor>, crate::Error> {
+        crate::callers::connection(&self.db, self.callers.as_ref()).await
     }
 
     /// The caller whose reads must not be answered together with those of

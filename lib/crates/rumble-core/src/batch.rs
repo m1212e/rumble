@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 
 use crate::heavy::Text;
 use crate::shared::Shared;
-use crate::{Error, text_rows};
+use crate::{Error, ErrorCode, text_rows};
 
 /// Scheduler turns the first read of a statement waits for others.
 const TURNS: usize = 4;
@@ -209,6 +209,11 @@ async fn run_together(shared: &Shared, statement: &Text, sets: Vec<ParamSet>) {
                     set.answer(Ok(text));
                 }
 
+                return;
+            }
+            // alone, each would take as long again
+            Err(e) if e.code() == Some(ErrorCode::Timeout) => {
+                sets.into_iter().for_each(|set| set.answer(Err(e.clone())));
                 return;
             }
             Err(e) => tracing::warn!(error = %e, "a batch of {} reads failed, running each alone", sets.len()),

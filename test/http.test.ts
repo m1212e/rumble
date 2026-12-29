@@ -321,6 +321,77 @@ describe("secure defaults", () => {
     expect(dev.errors).toBeUndefined();
   });
 
+  test("fragments count their aliases wherever they are used", async () => {
+    const { r } = await instance({ apiDocs: false });
+    const uses = Array.from({ length: 8 }, (_, i) => `a${i}: users { ...F }`);
+    const { errors } = await sizes(
+      r,
+      `{ ${uses.join(" ")} } fragment F on User { other: id }`,
+    );
+
+    expect(errors?.[0]?.message).toContain("more than 15 aliases");
+  });
+
+  test("no context is built for documents that are refused for their size or syntax", async () => {
+    let contexts = 0;
+    const { r } = await instance({
+      apiDocs: false,
+      context: () => ({ count: ++contexts }),
+    });
+
+    const aliases = Array.from({ length: 16 }, (_, i) => `a${i}: users { id }`);
+    const nested = "{ users ".repeat(300) + "}".repeat(300);
+    for (const [query, message] of [
+      [DEEP_QUERY, "nested"],
+      [`{ ${aliases.join(" ")} }`, "aliases"],
+      [`{ users { ${"id ".repeat(6000)} } }`, "longer than 16384 bytes"],
+      [nested, ""],
+      ["{ users { id }", ""],
+      [`subscription ${DEEP_QUERY}`, "nested"],
+    ] as const) {
+      const response = await r.handle(
+        post(query, { accept: "application/json, text/event-stream" }),
+      );
+
+      const body = await response.text();
+      expect(body).toContain('"errors"');
+      expect(body).toContain(message);
+      expect(contexts).toBe(0);
+    }
+
+    // what the schema has is for callers to know
+    const { errors } = await (await r.handle(post("{ usrs { id } }"))).json();
+    expect(errors).toHaveLength(1);
+    expect(contexts).toBe(1);
+  });
+
+  test("requests at the same time each have their own context", async () => {
+    const { r } = await instance({
+      context: async (request: Request) => {
+        await Bun.sleep(Math.random() * 20);
+        return { userId: request.headers.get("x-user") } as any;
+      },
+    });
+
+    r.queryField("me", {
+      type: "String",
+      resolve: async ({ context }) => {
+        await Bun.sleep(Math.random() * 20);
+        return (context as any).userId;
+      },
+    });
+
+    const users = Array.from({ length: 50 }, (_, i) => `user-${i}`);
+    const seen = await Promise.all(
+      users.map(async (user) => {
+        const response = await r.handle(post("{ me }", { "x-user": user }));
+        return (await response.json()).data.me;
+      }),
+    );
+
+    expect(seen).toEqual(users);
+  });
+
   test("bodies over the limit get 413, also while they stream", async () => {
     const { r } = await instance({ limits: { maxBodyBytes: 100 } });
     const big = await r.handle(

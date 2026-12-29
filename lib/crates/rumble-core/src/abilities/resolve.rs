@@ -8,7 +8,7 @@ use toasty_core::stmt::Expr;
 use tokio::sync::OnceCell;
 
 use super::registry::{Access, AccessRules, AiHidden, Compiled};
-use super::rule::{Caller, Ctx, Grant, Outcome, Rule};
+use super::rule::{Caller, Ctx, Grant, ListLimit, Outcome, Rule};
 use crate::Error;
 use crate::filter;
 use crate::meta::{Meta, ModelMeta};
@@ -58,7 +58,7 @@ pub struct Resolved {
     pub filter: Expr,
 
     /// The most rows a list read may return.
-    pub limit: Option<i64>,
+    pub limit: ListLimit,
     pub columns: ColumnAccess,
 
     /// No rule grants anything.
@@ -67,11 +67,11 @@ pub struct Resolved {
 
 impl Resolved {
     pub fn unrestricted() -> Self {
-        Self { filter: filter::always(), limit: None, columns: ColumnAccess::All, blocked: false }
+        Self { filter: filter::always(), limit: ListLimit::Default, columns: ColumnAccess::All, blocked: false }
     }
 
     pub fn blocked() -> Self {
-        Self { filter: filter::never(), limit: None, columns: ColumnAccess::All, blocked: true }
+        Self { filter: filter::never(), limit: ListLimit::Default, columns: ColumnAccess::All, blocked: true }
     }
 
     /// Tells the columns shown on some rows only.
@@ -145,13 +145,13 @@ impl Compiled {
             return Ok(Resolved::blocked());
         }
 
-        merge(meta, model, grants)
+        merge(meta, model, grants, self.default_limit)
     }
 }
 
 /// OR-merges grants: a row is readable if any grant covers it; a column of a
 /// row is readable if a grant covering the row exposes it.
-fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Error> {
+fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>, default_limit: Option<i64>) -> Result<Resolved, Error> {
     let m = meta.model(model);
     if let Some(name) = grants.iter().find_map(|g| filter::whole_enum(meta, model, g.filter.as_ref()?)) {
         return Err(Error::new(format!(
@@ -166,9 +166,7 @@ fn merge(meta: &Meta, model: ModelId, grants: Vec<Grant>) -> Result<Resolved, Er
         filter::or(grants.iter().filter_map(|g| g.filter.clone()).collect())
     };
 
-    let limit =
-        if grants.iter().any(|g| g.limit.is_none()) { None } else { grants.iter().filter_map(|g| g.limit).max() };
-
+    let limit = ListLimit::largest(grants.iter().map(|g| g.limit), default_limit);
     Ok(Resolved { filter, limit, columns: exposed_columns(m, &grants)?, blocked: false })
 }
 

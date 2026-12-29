@@ -180,7 +180,7 @@ pub struct SchemaConfig {
 
     pub limits: Limits,
 
-    /// `None` turns search off; a [`crate::Builder`] starts with it on.
+    /// `None` turns search off.
     pub search: Option<Search>,
 }
 
@@ -226,7 +226,8 @@ pub struct Limits {
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_directives: Option<usize>,
 
-    /// Most aliases in one document, so a request can't ask for the same
+    /// Most aliases in one document, counted wherever a fragment with them is
+    /// used, so a request can't ask for the same
     /// expensive field many times over.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_aliases: Option<usize>,
@@ -242,8 +243,9 @@ pub struct Limits {
     pub max_body_bytes: Option<usize>,
 
     /// Queries running longer end with the error code `TIMEOUT` (HTTP 504
-    /// over REST). Mutations and subscriptions are not cut, but for single
-    /// reads with a heavy filter, which Postgres ends. Default 30 s.
+    /// over REST). Mutations and subscriptions are not cut, but each of their
+    /// reads outside a transaction is. Postgres ends the read as well.
+    /// Default 30 s.
     #[cfg_attr(
         feature = "typescript",
         serde(rename = "queryTimeoutMs", with = "crate::millis::optional"),

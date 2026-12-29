@@ -12,10 +12,11 @@ use crate::meta::{ColumnMeta, EmbeddedShape, Meta, ModelMeta, ScalarKind};
 
 /// The searchable columns per model, for the models that have search.
 pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashMap<ModelId, Vec<usize>>, Error> {
-    let mut out = HashMap::new();
     if config.search.is_none() {
-        return Ok(out);
+        return no_columns_named(meta, config).map(|()| HashMap::new());
     }
+
+    let mut out = HashMap::new();
 
     for object in &config.objects {
         let m = meta.model(object.model);
@@ -31,6 +32,14 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
     }
 
     Ok(out)
+}
+
+/// Search is off: naming the columns of an object would do nothing.
+fn no_columns_named(meta: &Meta, config: &SchemaConfig) -> Result<(), Error> {
+    let named = config.objects.iter().find(|object| matches!(object.search, SearchColumns::Only(_)));
+    let Some(object) = named else { return Ok(()) };
+    let name = &meta.model(object.model).name;
+    Err(Error::new(format!("search on `{name}` names columns, but search is off; turn it on for the API")))
 }
 
 fn is_searchable(column: &ColumnMeta) -> bool {

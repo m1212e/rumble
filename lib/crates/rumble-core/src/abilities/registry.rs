@@ -62,12 +62,13 @@ impl Registry {
     }
 
     /// Sorts what was registered, and refuses what contradicts itself.
-    pub(crate) fn compile(&self, meta: &Meta) -> Result<Compiled, Error> {
+    pub(crate) fn compile(&self, meta: &Meta, default_limit: Option<i64>) -> Result<Compiled, Error> {
         let access = self.compile_rules(meta)?;
         Ok(Compiled {
             app_filters: self.compile_app_filters(meta, &access)?,
             access,
             ai_hidden: self.compile_ai_hidden(meta)?,
+            default_limit,
         })
     }
 
@@ -175,6 +176,9 @@ pub(crate) struct Compiled {
     pub access: HashMap<Access, AccessRules>,
     pub app_filters: HashMap<Access, Vec<AppFilter>>,
     pub ai_hidden: HashMap<ModelId, AiHidden<usize>>,
+
+    /// What [`ListLimit::Default`](super::ListLimit::Default) stands for.
+    pub default_limit: Option<i64>,
 }
 
 /// The rules of a model and action.

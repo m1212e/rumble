@@ -24,6 +24,9 @@ extern "C" {
     #[wasm_bindgen(js_name = setTimeout)]
     fn set_timeout(f: &Function, ms: f64) -> Timer;
 
+    #[wasm_bindgen(js_name = clearTimeout)]
+    fn clear_timeout(timer: &Timer);
+
     /// A number in browsers and workers, an object in Node.
     type Timer;
 
@@ -34,15 +37,27 @@ extern "C" {
     fn fetch(url: &str, init: &RequestInit) -> Result<Promise, JsValue>;
 }
 
-/// The timer for subscription lifetimes, debouncing and keep-alives. It
+/// Stops its timer when nobody waits for it any more.
+struct Running(Option<Timer>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.iter().for_each(clear_timeout);
+    }
+}
+
+/// The timer for query timeouts, subscription lifetimes, debouncing and keep-alives. It
 /// doesn't keep the process alive.
 pub fn sleep(d: Duration) -> BoxFuture<()> {
     boxed(async move {
         // longer than setTimeout's limit would fire at once
         let ms = d.as_millis().min(i32::MAX as u128) as f64;
+        let mut timer = Running(None);
         let promise = Promise::new(&mut |resolve, _| {
+            let started = set_timeout(&resolve, ms);
             // only Node, Bun and Deno have `unref`
-            let _ = set_timeout(&resolve, ms).unref();
+            let _ = started.unref();
+            timer.0 = Some(started);
         });
 
         let _ = runtime::await_js(promise).await;

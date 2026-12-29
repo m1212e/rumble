@@ -8,7 +8,7 @@ use async_graphql::SelectionField;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr, Value};
 
-use super::{ListArgs, Page, Row, hkey, key_filter, resolve_limit};
+use super::{ListArgs, Page, Row, hkey, key_filter};
 use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter;
@@ -72,7 +72,7 @@ impl Session {
         action: &str,
     ) -> Result<Vec<Arc<Row>>, Error> {
         let ability = self.ability(model, action).await?;
-        let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
+        let limit = ability.limit.for_client(args.limit, self.default_limit());
         let rows = self.read_page(model, ListArgs { limit, ..args }, selection, action).await?;
         Ok(rows.into_iter().map(Arc::new).collect())
     }
@@ -166,10 +166,11 @@ impl Session {
     }
 
     /// Reads rows the caller may `action`, with their column masks and without
-    /// their relations.
+    /// their relations. For the host's own code, which may ask for more rows
+    /// than clients get, unless a rule sets a limit.
     pub async fn find_rows(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
-        let limit = resolve_limit(ability.limit, args.limit, None);
+        let limit = ability.limit.for_host(args.limit, self.default_limit());
         self.read_page(model, ListArgs { limit, ..args }, None, action).await
     }
 

@@ -17,6 +17,7 @@
 
 use toasty_core::driver::operation::TypedValue;
 
+use crate::overdue::as_timeout;
 use crate::session::Session;
 use crate::shared::Shared;
 use crate::{Error, text_rows};
@@ -138,16 +139,27 @@ pub(crate) struct Text {
 impl Shared {
     /// Runs a statement outside of transactions.
     pub async fn texts(&self, statement: &Text, params: Vec<TypedValue>) -> Result<Vec<String>, Error> {
-        let mut db = self.executor().await?;
-
         // over a single connection, the settings would be those of others too
         if !statement.heavy || !self.transactions.atomic_writes {
-            return text_rows::texts(&mut *db, &statement.sql, params).await;
+            return self.light_texts(&statement.sql, params).await.map_err(as_timeout);
         }
 
+        self.heavy_texts(&statement.sql, params).await.map_err(as_timeout)
+    }
+
+    async fn light_texts(&self, sql: &str, params: Vec<TypedValue>) -> Result<Vec<String>, Error> {
+        match &self.overdue {
+            // a connection of its own, which it keeps while it runs
+            Some(overdue) => overdue.texts(self.connection().await?, sql, params).await,
+            None => text_rows::texts(&mut *self.executor().await?, sql, params).await,
+        }
+    }
+
+    async fn heavy_texts(&self, sql: &str, params: Vec<TypedValue>) -> Result<Vec<String>, Error> {
+        let mut db = self.executor().await?;
         let mut tx = db.transaction().await?;
         text_rows::texts(&mut tx, &self.settings(), vec![]).await?;
-        let texts = text_rows::texts(&mut tx, &statement.sql, params).await?;
+        let texts = text_rows::texts(&mut tx, sql, params).await?;
         tx.commit().await?;
         Ok(texts)
     }

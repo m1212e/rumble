@@ -98,9 +98,9 @@ pub use serde_json::{Map as JsonMap, Value as Json};
 pub use toasty_core::stmt::{Expr, Value};
 
 pub use rumble_core::{
-    BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, McpCall, McpCallHook, McpConfig, McpOAuth,
-    Meta, Outcome, PubSubBackend, RestConfig, SUBSCRIPTION_EXPIRED, Search, Session, TelemetryConfig, Termination,
-    WebhookConfig,
+    BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, ListLimit, McpCall, McpCallHook, McpConfig,
+    McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SUBSCRIPTION_EXPIRED, Search, Session, TelemetryConfig,
+    Termination, WebhookConfig,
 };
 
 pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};

@@ -37,7 +37,9 @@ use serde_json::Value as Json;
 use toasty_core::Schema;
 use toasty_core::driver;
 
-use crate::{Operation, Session, sql_bridge};
+use crate::session::Transport;
+use crate::shared::Shared;
+use crate::{Operation, sql_bridge};
 
 /// What operation spans carry.
 #[derive(Clone)]
@@ -110,7 +112,8 @@ pub(crate) enum Parent {
 /// The span of a whole operation, `graphql.subscribe` for a subscription,
 /// `graphql.execute` otherwise.
 pub(crate) fn operation_span(
-    session: &Session,
+    shared: &Shared,
+    transport: Transport,
     request: &async_graphql::Request,
     operation: Option<&Operation>,
     parent: Parent,
@@ -124,8 +127,8 @@ pub(crate) fn operation_span(
                 $name,
                 otel.status_code = Empty,
                 otel.status_message = Empty,
-                rumble.transport = session.transport.name(),
-                rumble.instance = session.shared.instance.as_str(),
+                rumble.transport = transport.name(),
+                rumble.instance = shared.instance.as_str(),
                 graphql.operation.name = Empty,
                 graphql.operation.type = Empty,
                 graphql.document = Empty,
@@ -141,7 +144,7 @@ pub(crate) fn operation_span(
     }
 
     if !span.is_disabled() {
-        record_operation(&span, &session.shared.telemetry, request, operation);
+        record_operation(&span, &shared.telemetry, request, operation);
     }
 
     span
@@ -198,7 +201,7 @@ pub(crate) fn query_span(schema: &Schema, op: &driver::Operation) -> tracing::Sp
 
     let text = match op {
         driver::Operation::QuerySql(q) => sql_bridge::sql_of(schema, q.stmt.clone()),
-        driver::Operation::RawSql(q) => q.sql.clone(),
+        driver::Operation::RawSql(q) => crate::overdue::unmarked(&q.sql).to_owned(),
         op => {
             span.record("otel.name", op.name());
             span.record("db.operation.name", op.name());

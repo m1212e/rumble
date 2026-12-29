@@ -44,13 +44,15 @@ pub async fn rumble<D: Driver>(
     models: toasty::ModelSet,
     /// How to reach the database, e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`.
     driver: D,
-    /// Caps list reads that ask for no limit.
-    default_limit: Option<i64>,
-    /// Fuzzy search (pg_trgm) on list queries and relations. On by default;
-    /// pass `false` to turn it off, or a [`Search`] to set the threshold. The
+    /// The most rows a list returns to a client, whatever it asks for (default
+    /// 100). The limit of a rule takes its place, and `None` lifts it.
+    #[builder(with = |rows: impl Into<Option<i64>>| rows.into())]
+    default_limit: Option<Option<i64>>,
+    /// Fuzzy search (pg_trgm) on list queries and relations. Off by default;
+    /// pass `true` to turn it on, or a [`Search`] to set the threshold. The
     /// first search installs the Postgres extension if it is missing.
-    #[builder(into)]
-    search: Option<Toggle<Search>>,
+    #[builder(into, default)]
+    search: Toggle<Search>,
     /// Discloses the API's structure: introspection, the OpenAPI
     /// document, GraphiQL, unmasked internal errors, and no `limits`. Off by default.
     #[builder(default)]
@@ -117,11 +119,8 @@ pub async fn rumble<D: Driver>(
 
     let mut b = Builder::with_hints(db, &hints, runtime)?;
     scalars.into_iter().for_each(|scalar| (scalar.register)(&mut b.schema.types));
-    b.default_limit = default_limit;
-    if let Some(Toggle(search)) = search {
-        b.schema.search = search;
-    }
-
+    b.default_limit = default_limit.unwrap_or(b.default_limit);
+    b.schema.search = search.0;
     b.schema.limits = limits.unwrap_or_default();
     b.schema.errors.report = on_error;
     b.http.cors = cors;
