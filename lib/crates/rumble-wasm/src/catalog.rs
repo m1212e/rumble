@@ -104,6 +104,11 @@ pub struct CatalogField {
     #[tsify(optional)]
     pub ty: Option<String>,
 
+    /// What a `numeric` is to the app and its clients; text without.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub mode: Option<NumericMode>,
+
     /// A database enum; `type` names the enum type in the database.
     #[serde(default, rename = "enum")]
     #[tsify(optional)]
@@ -135,6 +140,17 @@ pub struct CatalogField {
     #[serde(default)]
     #[tsify(optional)]
     pub through: Option<CatalogJunction>,
+}
+
+/// What Drizzle reads a `numeric` as instead of its text.
+#[derive(Debug, Clone, Copy, Deserialize, Tsify)]
+#[serde(rename_all = "lowercase")]
+pub enum NumericMode {
+    /// Rounded to 64 bits, the API's `Float`.
+    Number,
+
+    /// Whole numbers, the API's `BigInt`.
+    Bigint,
 }
 
 #[derive(Debug, Clone, Deserialize, Tsify)]

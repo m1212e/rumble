@@ -146,6 +146,7 @@ const TYPES: Record<string, (value: any) => boolean> = {
 const FORMATS: Record<string, (value: any) => boolean> = {
   date: (value) => /^\d{4}-\d\d-\d\d$/.test(value),
   "date-time": (value) => new Date(value).toISOString() === value,
+  decimal: (value) => /^-?\d+(\.\d+)?$/.test(value),
   email: (value) => /^\S+@\S+$/.test(value),
   int64: (value) => /^-?\d+$/.test(value),
 };

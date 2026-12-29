@@ -78,7 +78,7 @@ const FULL = {
   genre: "novel",
   pages: 387,
   copies: 9007199254740991,
-  price: 12.5,
+  price: "12.50",
   weight: 0.45,
   isbn: "6f1c2f5e-0a3b-4d57-9b1e-1f2a3b4c5d6e",
   inPrint: true,

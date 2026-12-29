@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use serde_json::Value as Json;
 use toasty_core::stmt::{Type, Uuid, Value};
 
+use super::decimal;
 use crate::Error;
 
 /// How many digits a `Decimal` always has room for.
@@ -62,10 +63,6 @@ impl TextType {
         })
     }
 
-    fn is_decimal(self) -> bool {
-        matches!(self, Self::Decimal | Self::BigDecimal)
-    }
-
     /// A value of it, in a message.
     fn described(self) -> &'static str {
         match self {
@@ -86,7 +83,11 @@ pub(crate) fn text(value: &Value) -> Option<String> {
     match value {
         Value::Bytes(bytes) => Some(BASE64_STANDARD.encode(bytes)),
         value if matches!(TextType::of(&value.infer_ty()), Some(TextType::Cidr | TextType::Inet)) => exact(value),
-        value => exact(value).map(|text| without_empty_digits(&text)),
+        value => exact(value).map(|text| match TextType::of(&value.infer_ty()) {
+            // a `BigDecimal` may write an exponent
+            Some(TextType::Decimal | TextType::BigDecimal) => decimal::plain(&text).unwrap_or(text),
+            _ => without_empty_digits(&text),
+        }),
     }
 }
 
@@ -139,9 +140,9 @@ fn without_empty_digits(text: &str) -> String {
 /// decimal from a number.
 pub(super) fn parse(ty: &Type, text_type: TextType, json: &Json) -> Result<Value, Error> {
     let bad = || Error::bad_request(format!("{json} is not {}", text_type.described()));
-    let text = match json {
-        Json::String(text) => text.clone(),
-        Json::Number(n) if text_type.is_decimal() => plain_digits(n).ok_or_else(bad)?,
+    let text = match (text_type, json) {
+        (TextType::Decimal | TextType::BigDecimal, json) => decimal::read(json)?,
+        (_, Json::String(text)) => text.clone(),
         _ => return Err(bad()),
     };
 
@@ -149,8 +150,9 @@ pub(super) fn parse(ty: &Type, text_type: TextType, json: &Json) -> Result<Value
     let text = match text_type {
         TextType::Uuid => return text.parse::<Uuid>().map(Value::Uuid).map_err(|_| bad()),
         TextType::Bytes => return BASE64_STANDARD.decode(&text).map(Value::Bytes).map_err(|_| bad()),
-        TextType::Decimal => Some(text).filter(|text| digits_of(text).is_some_and(|digits| digits <= DECIMAL_DIGITS)),
-        TextType::BigDecimal => Some(text).filter(|text| digits_of(text).is_some()),
+        TextType::Decimal => {
+            Some(text).filter(|text| decimal::count_digits(text).is_some_and(|digits| digits <= DECIMAL_DIGITS))
+        }
         TextType::Timestamp => instant(&text).map(|at| at.to_string()),
         TextType::Zoned if text.contains('[') => Some(text),
         TextType::Zoned => instant(&text).map(|at| format!("{at}[UTC]")),
@@ -159,24 +161,6 @@ pub(super) fn parse(ty: &Type, text_type: TextType, json: &Json) -> Result<Value
     };
 
     ty.cast(&(), Value::String(text.ok_or_else(bad)?)).map_err(|_| bad())
-}
-
-/// A number without an exponent.
-fn plain_digits(n: &serde_json::Number) -> Option<String> {
-    match n.as_i128() {
-        Some(n) => Some(n.to_string()),
-        None => n.as_f64().map(|n| n.to_string()),
-    }
-}
-
-/// How many digits a decimal number without an exponent has, `None` for text
-/// that is something else.
-fn digits_of(text: &str) -> Option<usize> {
-    let number = text.strip_prefix('-').unwrap_or(text);
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
-    let is_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let count = whole.trim_start_matches('0').len() + number.split_once('.').map_or(0, |(_, f)| f.len());
-    (is_digits(whole) && is_digits(fraction)).then_some(count)
 }
 
 /// The point in time `text` names; in UTC when it doesn't say where.
@@ -226,21 +210,9 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_digits_are_a_decimal() {
-        assert_eq!(digits_of("-0012.50"), Some(4));
-        assert_eq!(digits_of("0.1"), Some(1));
-        for text in ["", "-", "1e5", "1.", ".5", "NaN", "1.2.3", "+1"] {
-            assert_eq!(digits_of(text), None, "{text}");
-        }
-
-        assert_eq!(plain_digits(json!(1e21).as_number().unwrap()).as_deref(), Some("1000000000000000000000"));
-    }
-
-    #[test]
     fn empty_digits_of_times_go() {
         assert_eq!(without_empty_digits("15:22:45.000000000"), "15:22:45");
         assert_eq!(without_empty_digits("2024-06-19T15:22:45.120000000-04:00[X]"), "2024-06-19T15:22:45.12-04:00[X]");
-        assert_eq!(without_empty_digits("1.500000000"), "1.500000000");
     }
 
     #[test]

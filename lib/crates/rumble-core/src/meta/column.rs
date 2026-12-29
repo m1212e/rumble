@@ -145,6 +145,17 @@ impl ColumnMeta {
             (_, serde_json::Value::String(text)) if self.uuid && parse.is_none() && !is_uuid(&text) => {
                 Err(Error::bad_request(format!("\"{text}\" is not a uuid")))
             }
+            (ScalarKind::Decimal, json) if parse.is_none() && !json.is_null() => {
+                crate::value::decimal::read(&json).map(serde_json::Value::String)
+            }
+            // a `numeric` of whole numbers: no type of Rust checks them
+            (ScalarKind::BigInt, json) if *self.item_type() == Type::String && !json.is_null() => {
+                let text = json.as_str().map_or_else(|| json.to_string(), str::to_owned);
+                match crate::value::is_whole(&text) {
+                    true => Ok(serde_json::Value::String(text)),
+                    false => Err(Error::bad_request(format!("{json} is not a whole number"))),
+                }
+            }
             (_, json) => convert(parse, json),
         };
 

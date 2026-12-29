@@ -51,7 +51,7 @@ impl ColumnType {
             "bytea" => Self::new(Type::Bytes, None, ScalarKind::String),
             "timestamp" | "timestamptz" => text(ScalarKind::DateTime),
             "date" => text(ScalarKind::Date),
-            "numeric" => text(ScalarKind::Float),
+            "numeric" => text(ScalarKind::Decimal),
             "json" | "jsonb" => text(ScalarKind::Json),
             "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle" | "geometry" => text(ScalarKind::Json),
             _ => text(ScalarKind::String),

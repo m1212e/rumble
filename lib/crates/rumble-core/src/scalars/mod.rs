@@ -1,5 +1,5 @@
 //! The scalars and types every rumble schema has besides its models:
-//! `BigInt`, `EmailAddress`, `PhoneNumber`, `PersonName`, and `Address` with its
+//! `BigInt`, `Decimal`, `EmailAddress`, `PhoneNumber`, `PersonName`, and `Address` with its
 //! validated input `AddressInput`. The checks are exported for values that
 //! do not arrive through GraphQL, e.g. OIDC claims.
 
@@ -16,6 +16,7 @@ pub use name::normalize_person_name;
 
 use crate::Error;
 use crate::types::{Codec, InputType, ObjectType, ScalarType, TypedName, Types};
+use crate::value::decimal;
 
 /// How messages show a value that has the wrong type.
 fn shown(value: &Json) -> String {
@@ -82,6 +83,12 @@ pub fn parse_big_int(value: &Json) -> Result<i64, Error> {
     number.ok_or_else(|| Error::new(format!("Not a 64 bit integer: {}", shown(value))))
 }
 
+/// A decimal number as text with all its digits, as the `Decimal` scalar has
+/// it, from text or a number.
+pub fn parse_decimal(value: &Json) -> Result<String, Error> {
+    decimal::read(value)
+}
+
 const ADDRESS_FIELDS: [&str; 5] = ["streetAddress", "locality", "region", "postalCode", "countryCode"];
 
 /// The built-in scalars that check what clients send. What they get is not
@@ -113,6 +120,12 @@ pub fn built_in() -> impl Iterator<Item = ScalarType> {
             "A 64 bit integer: a number, or text beyond 2^53 where JavaScript would round it. Arguments take both.",
             json!({ "type": ["integer", "string"], "format": "int64" }),
             Arc::new(|v| parse_big_int(&v).map(Json::from)),
+        ),
+        (
+            "Decimal",
+            "A decimal number as text, e.g. \"19.99\", with every digit it has. Arguments also take numbers, which clients may have rounded.",
+            json!({ "type": "string", "format": "decimal" }),
+            normalized(parse_decimal),
         ),
     ];
 

@@ -115,7 +115,9 @@ describe("makeTSRepresentation", () => {
       GREEN
     }
     scalar BigInt
+    scalar Decimal
     input Filter {
+      price: Decimal
       name: String
       ids: [ID!]!
       sizes: [[BigInt!]]
@@ -135,6 +137,7 @@ describe("makeTSRepresentation", () => {
       search(term: String): [Item]
       count: Int
       total: BigInt!
+      price: Decimal!
     }
     interface Named {
       name: String
@@ -165,14 +168,16 @@ describe("makeTSRepresentation", () => {
     term?: String | null | undefined
   }) => (Item | null)[] | null,
   count: Int | null,
-  total: BigInt
+  total: BigInt,
+  price: Decimal
 }`),
     );
   });
 
-  test("input objects: optional unless required, bigints next to numbers", () => {
+  test("input objects: optional unless required, bigints and numbers next to scalars", () => {
     expect(rep("Filter")).toBe(
       squash(`{
+  price?: Decimal | number | null | undefined,
   name?: String | null | undefined,
   ids: ID[],
   sizes?: ((BigInt | bigint)[] | null)[] | null | undefined,

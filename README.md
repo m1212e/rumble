@@ -432,6 +432,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   rounds them, and arguments may arrive as numbers or text. Rust resolvers get the whole 64 bit
   range, TypeScript ones a `number`, so larger values than
   `Number.MAX_SAFE_INTEGER` are refused there. Filters take any size.
+  `Decimal` is a `numeric` as text with every digit it has (`"19.90"`), as
+  Drizzle reads it. Arguments also take numbers. Give a column that clients
+  calculate with `mode: "number"`, and it is a `Float` that may be rounded;
+  with `mode: "bigint"` it is a `BigInt`.
 - **Tracing and logs:** the engine reports its work as `tracing` spans with
   OpenTelemetry's names: operations (`graphql.execute`, `graphql.subscribe`,
   one `graphql.subscribe.event` per result), ability checks, app filters,
@@ -531,6 +535,7 @@ queries written by hand:
 | Before                                   | Now                                                                                  |
 | ---------------------------------------- | ------------------------------------------------------------------------------------ |
 | `where: { status: DRAFT }` on an enum    | `where: { status: { eq: DRAFT } }`                                                   |
+| `Float` for a `numeric`                  | `Decimal`: text with every digit, `"19.90"`; `mode: "number"` keeps the `Float`      |
 | `ID` for texts whose name ends with "id" | `ID` for primary keys, `String` for other texts                                      |
 | one client per module, also on servers   | `createClient` for each request on servers, `client.reset()` after a login or logout |
 | three nested lists without a `limit`     | refused: give them a `limit`, or raise `limits.maxRows` on the server                |
@@ -615,7 +620,8 @@ key (if the caller may read it), so no row is on two pages or on none.
 
 The client hands out `Date` and `DateTime` values as `Date`s, going by the
 schema, so text that looks like a date stays text. `BigInt` is a `number`, or a
-`bigint` beyond `Number.MAX_SAFE_INTEGER`, and arguments take both.
+`bigint` beyond `Number.MAX_SAFE_INTEGER`, and arguments take both. A `Decimal`
+is a string, and arguments also take numbers.
 
 > The client has special support for the svelte reactive state system (runes). If you read a subscription's result inside a svelte effect context, you get reactivity without subscribing to anything yourself. Please see [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/lib/api/customClient.ts#L12) and [here](https://github.com/DeutscheModelUnitedNations/munify-chase/blob/f70c4484a92551b564c70603ebfd48d5b8cac637/src/routes/app/(launcher)/%2Bpage.svelte#L9C9-L9C23) for real world examples.
 #### Client generation without a rumble instance
@@ -762,7 +768,7 @@ Name such a field for `columns` with `rumble::column`:
 
 Clients read and write a `uuid` as its text and bytes (`Vec<u8>`) as base64. With
 Toasty's features, `jiff` times are ISO 8601 text, `rust_decimal` numbers a
-`Float`, and network addresses text.
+`Decimal`, and network addresses text.
 
 Rules compare the fields of an embedded type, or ask for a variant:
 

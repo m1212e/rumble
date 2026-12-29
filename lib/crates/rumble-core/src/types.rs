@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 
 use crate::Error;
 use crate::graphql::{SchemaTypes, gql_err, type_ref};
+use crate::scalars;
 use crate::value::json_to_gql;
 
 /// `$ty` with a description, if it has one.
@@ -328,6 +329,7 @@ fn built_in(name: &str, value: &Json) -> Option<Json> {
             digits.parse::<i128>().ok().map(|_| value.clone())
         }
         ("BigInt", _) => Some(crate::value::big_int(whole(value)?.into())),
+        ("Decimal", _) => scalars::parse_decimal(value).ok().map(Json::from),
         ("Float", Json::String(number)) => number.parse::<f64>().ok().filter(|n| n.is_finite()).map(Json::from),
         ("Float", _) => value.is_number().then(|| value.clone()),
         ("Boolean", _) => value.is_boolean().then(|| value.clone()),

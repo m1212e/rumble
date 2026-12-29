@@ -24,12 +24,21 @@ const SCALARS: Record<string, string> = {
   Int: "number",
   Float: "number",
   BigInt: "number | bigint",
+  Decimal: "string",
   Date: "Date",
   DateTime: "Date",
   JSON: "any",
   EmailAddress: "string",
   PersonName: "string",
   PhoneNumber: "string",
+};
+
+/**
+ * What arguments of a scalar take besides its values.
+ */
+const ALSO_TAKEN: Record<string, string> = {
+  BigInt: "BigInt | bigint",
+  Decimal: "Decimal | number",
 };
 
 /**
@@ -135,8 +144,7 @@ function reference(type: GraphQLType, input = false): string {
     return item.includes("|") ? `(${item})[]` : `${item}[]`;
   }
 
-  // the client sends JavaScript's bigints too
-  return input && inner.name === "BigInt" ? "BigInt | bigint" : inner.name;
+  return (input && ALSO_TAKEN[inner.name]) || inner.name;
 }
 
 /**

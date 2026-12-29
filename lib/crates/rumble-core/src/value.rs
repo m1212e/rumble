@@ -9,6 +9,7 @@ use crate::meta::ScalarKind;
 
 use text::TextType;
 
+pub(crate) mod decimal;
 pub(crate) mod text;
 pub use text::hex;
 
@@ -25,7 +26,11 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
         },
         (Value::String(s), ScalarKind::Json) => serde_json::from_str(s).unwrap_or_else(|_| Json::String(s.clone())),
         (Value::I64(_) | Value::U64(_), ScalarKind::BigInt) => big_int(to_json(value)),
-        (Value::String(s), ScalarKind::Float | ScalarKind::Int | ScalarKind::BigInt) => s
+        // a `numeric` of whole numbers
+        (Value::String(s), ScalarKind::BigInt) => {
+            s.parse().map_or_else(|_| Json::String(s.clone()), |n: i64| big_int(n.into()))
+        }
+        (Value::String(s), ScalarKind::Float | ScalarKind::Int) => s
             .parse::<f64>()
             .ok()
             .and_then(Number::from_f64)
@@ -37,7 +42,6 @@ pub fn to_json_as(value: &Value, kind: ScalarKind) -> Json {
             Some(at) if kind == ScalarKind::DateTime => {
                 Json::String(text::instant(&at).map_or(at, |at| format!("{at:.3}")))
             }
-            Some(text) if kind == ScalarKind::Float => to_json_as(&Value::String(text), kind),
             Some(text) => Json::String(text),
         },
     }
@@ -72,12 +76,25 @@ fn representable(value: &Value, kind: ScalarKind) -> Result<(), Error> {
         Value::List(items) => return items.iter().try_for_each(|item| representable(item, kind)),
         Value::F32(n) => f64::from(*n),
         Value::F64(n) => *n,
+        Value::String(s) if kind == ScalarKind::Decimal => return no_number_for(!decimal::is_number(s), s),
+        Value::String(s) if kind == ScalarKind::BigInt && !is_whole(s) => {
+            return Err(Error::new(format!("{s} is not a whole number")));
+        }
         Value::String(s) if kind == ScalarKind::Float => s.parse().unwrap_or(0.0),
-        other if kind == ScalarKind::Float => text::text(other).and_then(|text| text.parse().ok()).unwrap_or(0.0),
         _ => return Ok(()),
     };
 
-    if number.is_finite() { Ok(()) } else { Err(Error::new(format!("GraphQL has no number for {number}"))) }
+    no_number_for(!number.is_finite(), number)
+}
+
+fn no_number_for(is_missing: bool, number: impl std::fmt::Display) -> Result<(), Error> {
+    if is_missing { Err(Error::new(format!("GraphQL has no number for {number}"))) } else { Ok(()) }
+}
+
+/// Whether `text` is a whole number, of any size.
+pub(crate) fn is_whole(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A `real` as the shortest number that is nearer to it than to every other
@@ -162,7 +179,7 @@ pub fn to_gql_as(value: &Value, kind: ScalarKind) -> Result<Gql, Error> {
 fn shown(value: &Value, kind: ScalarKind) -> Gql {
     match (value, kind) {
         (Value::Null, _) => Gql::Null,
-        (Value::String(s), ScalarKind::Id | ScalarKind::String) => Gql::String(s.clone()),
+        (Value::String(s), ScalarKind::Id | ScalarKind::String | ScalarKind::Decimal) => Gql::String(s.clone()),
         (Value::Bool(b), _) => Gql::Boolean(*b),
         (Value::I32(n), ScalarKind::Int) => Gql::Number((*n).into()),
         (Value::I64(n), ScalarKind::Int) => Gql::Number((*n).into()),
@@ -266,6 +283,9 @@ mod tests {
             (text("7"), ScalarKind::Id, json!("7")),
             (text("0.10"), ScalarKind::Float, json!(0.1)),
             (text("NaN"), ScalarKind::Float, json!("NaN")),
+            (text("12345678901234567.890"), ScalarKind::Decimal, json!("12345678901234567.890")),
+            (text("7"), ScalarKind::BigInt, json!(7)),
+            (text("12345678901234567890"), ScalarKind::BigInt, json!("12345678901234567890")),
             (text(r#"{"a":1}"#), ScalarKind::Json, json!({ "a": 1 })),
             (text("no json"), ScalarKind::Json, json!("no json")),
             (text("2024-03-01T12:30:00.123456Z"), ScalarKind::DateTime, json!("2024-03-01T12:30:00.123Z")),
@@ -306,9 +326,17 @@ mod tests {
             assert!(to_gql_as(&value, ScalarKind::Float).is_err(), "{value:?}");
         }
 
+        for (value, kind) in
+            [("NaN", ScalarKind::Decimal), ("-Infinity", ScalarKind::Decimal), ("1.5", ScalarKind::BigInt)]
+        {
+            assert!(to_gql_as(&text(value), kind).is_err(), "{value} as {kind:?}");
+        }
+
         for (value, kind) in [
             (Value::F64(f64::MAX), ScalarKind::Float),
             (text("1.5"), ScalarKind::Float),
+            (text(&"9".repeat(400)), ScalarKind::Decimal),
+            (text("-12345678901234567890"), ScalarKind::BigInt),
             // names, not numbers
             (text("NaN"), ScalarKind::String),
             (text("Infinity"), ScalarKind::Id),

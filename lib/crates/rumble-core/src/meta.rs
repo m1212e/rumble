@@ -257,6 +257,7 @@ impl Meta {
             ScalarKind::Int => "Int",
             ScalarKind::BigInt => "BigInt",
             ScalarKind::Float => "Float",
+            ScalarKind::Decimal => "Decimal",
             ScalarKind::Boolean => "Boolean",
             ScalarKind::Json => "JSON",
             ScalarKind::DateTime => "DateTime",
@@ -318,7 +319,8 @@ impl Meta {
 }
 
 /// The kinds a key shows as `ID`.
-const KEYS: [ScalarKind; 4] = [ScalarKind::String, ScalarKind::Int, ScalarKind::BigInt, ScalarKind::Float];
+const KEYS: [ScalarKind; 5] =
+    [ScalarKind::String, ScalarKind::Int, ScalarKind::BigInt, ScalarKind::Float, ScalarKind::Decimal];
 
 /// Primary and foreign keys of plain string or number type become `ID`,
 /// whatever scalar they have.

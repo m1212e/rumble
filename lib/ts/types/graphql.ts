@@ -14,6 +14,7 @@ type Scalars = {
   Int: number;
   Float: number;
   BigInt: number;
+  Decimal: string;
   Boolean: boolean;
   DateTime: string;
   Date: string;
@@ -30,10 +31,11 @@ type Scalars = {
  */
 export type OutputScalars = Omit<
   Scalars,
-  "ID" | "BigInt" | "DateTime" | "Date"
+  "ID" | "BigInt" | "Decimal" | "DateTime" | "Date"
 > & {
   ID: string | number | bigint;
   BigInt: number | bigint;
+  Decimal: string | number;
   DateTime: string | Date;
   Date: string | Date;
 };

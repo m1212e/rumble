@@ -15,7 +15,9 @@ use toasty_core::schema::db::{IndexOp, IndexScope};
 use toasty_core::stmt;
 
 use super::column_type::ColumnType;
-use super::{Catalog, CatalogBelongsTo, CatalogEnum, CatalogField, CatalogHasMany, CatalogJunction, CatalogModel};
+use super::{
+    Catalog, CatalogBelongsTo, CatalogEnum, CatalogField, CatalogHasMany, CatalogJunction, CatalogModel, NumericMode,
+};
 
 /// Name lookups resolved once from the catalog.
 #[derive(Debug, Clone, Default)]
@@ -187,7 +189,13 @@ impl CatalogModel {
         let column = ColumnType::of(ty, enum_kind)
             .map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
 
-        hints.kinds.insert(id, column.kind);
+        let kind = match field.mode {
+            Some(NumericMode::Number) => ScalarKind::Float,
+            Some(NumericMode::Bigint) => ScalarKind::BigInt,
+            None => column.kind,
+        };
+
+        hints.kinds.insert(id, kind);
         Ok(FieldPrimitive { ty: column.ty, storage_ty: column.storage, serialize: None })
     }
 }

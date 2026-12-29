@@ -44,6 +44,14 @@ function columnType(column: any): Pick<CatalogField, "type" | "enum"> {
 }
 
 /**
+ * What a `numeric` with a `mode` is, by Drizzle's name for how it reads one.
+ */
+const NUMERIC_MODES: Record<string, CatalogField["mode"]> = {
+  "numeric:number": "number",
+  "numeric:bigint": "bigint",
+};
+
+/**
  * Lists the columns of a drizzle table with their types and keys.
  */
 function fieldsOf(table: any): CatalogField[] {
@@ -60,6 +68,7 @@ function fieldsOf(table: any): CatalogField[] {
       name,
       column: c.name !== name ? c.name : undefined,
       ...columnType(c),
+      mode: NUMERIC_MODES[c.codec],
       scalar: typeof scalar === "object" ? scalar.name : scalar,
       // Postgres makes the columns of a key required, Drizzle does not say so
       nullable: !c.notNull && !primaryKey,

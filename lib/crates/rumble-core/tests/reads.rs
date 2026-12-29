@@ -328,7 +328,7 @@ async fn column_types_map_to_graphql_types() {
         ("big", "BigInt"),
         ("real", "Float"),
         ("double", "Float"),
-        ("price", "Float"),
+        ("price", "Decimal"),
         ("flag", "Boolean"),
         ("name", "String"),
         ("uid", "String"),
@@ -411,7 +411,7 @@ async fn column_types_map_to_graphql_types() {
 
     let thing_where = block("input ThingWhereInputArgument {");
     for (field, input) in
-        [("id", "ID"), ("moods", "MoodEnumArray"), ("at", "DateTime"), ("nums", "IntArray"), ("price", "Float")]
+        [("id", "ID"), ("moods", "MoodEnumArray"), ("at", "DateTime"), ("nums", "IntArray"), ("price", "Decimal")]
     {
         assert!(thing_where.contains(&format!("\t{field}: {input}WhereInputArgument\n")), "{field} in {thing_where}");
     }
@@ -437,7 +437,7 @@ async fn values_read_back_in_one_statement() {
     same(
         &data["things"],
         &json!([{
-            "id": "1", "small": 1, "big": 9007199254740991i64, "real": 1.5, "double": 2.25, "price": 12.34,
+            "id": "1", "small": 1, "big": 9007199254740991i64, "real": 1.5, "double": 2.25, "price": "12.34",
             "flag": true, "name": "first", "uid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
             "doc": { "a": 1 }, "docb": { "b": [1, 2] },
             "at": "2024-05-01T10:00:00.000Z", "atz": "2024-05-01T08:00:00.000Z", "day": "2024-05-01",
@@ -446,7 +446,7 @@ async fn values_read_back_in_one_statement() {
             "tags": ["a", "b"], "nums": [1, 2, 3], "ids": ["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"],
             "stamps": ["2024-05-01T10:00:00.000Z"], "mood": "happy", "moods": ["happy", "ok"],
         }, {
-            "id": "2", "small": 2, "big": 1, "real": 0.5, "double": 0.25, "price": 0.5, "flag": false,
+            "id": "2", "small": 2, "big": 1, "real": 0.5, "double": 0.25, "price": "0.50", "flag": false,
             "name": "second", "uid": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22", "doc": [1, "x"], "docb": { "b": [] },
             "at": "2023-01-01T00:00:00.000Z", "atz": "2023-07-01T00:30:00.000Z", "day": "2023-12-31",
             "clock": "23:59:59", "span": "02:00:00", "ip": "::1", "spot": { "x": -1.5, "y": 0 },
@@ -2583,7 +2583,7 @@ mod values {
         assert_eq!(to_json_as(&V::from("not json"), K::Json), json!("not json"));
         assert_eq!(to_json_as(&V::from("12.50"), K::Float), json!(12.5));
         assert_eq!(to_json_as(&V::from("-3"), K::Int), json!(-3.0));
-        assert_eq!(to_json_as(&V::from("9007199254740993"), K::BigInt), json!(9007199254740992.0), "as f64");
+        assert_eq!(to_json_as(&V::from("9007199254740993"), K::BigInt), json!("9007199254740993"));
         assert_eq!(to_json_as(&V::from("NaN"), K::Float), json!("NaN"), "no JSON number for NaN");
         assert_eq!(to_json_as(&V::from("abc"), K::Float), json!("abc"));
         assert_eq!(to_json_as(&V::from("2024-05-01"), K::Date), json!("2024-05-01"));

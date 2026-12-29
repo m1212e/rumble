@@ -15,6 +15,10 @@ pub enum ScalarKind {
     BigInt,
 
     Float,
+
+    /// A number with every digit it has, the `Decimal` scalar: text.
+    Decimal,
+
     Boolean,
     Json,
 
@@ -48,7 +52,7 @@ impl ScalarKind {
             other => match TextType::of(other) {
                 Some(TextType::Timestamp | TextType::Zoned | TextType::DateTime) => ScalarKind::DateTime,
                 Some(TextType::Date) => ScalarKind::Date,
-                Some(TextType::Decimal | TextType::BigDecimal) => ScalarKind::Float,
+                Some(TextType::Decimal | TextType::BigDecimal) => ScalarKind::Decimal,
                 Some(_) => ScalarKind::String,
                 None => ScalarKind::Json,
             },
@@ -56,11 +60,12 @@ impl ScalarKind {
     }
 
     /// Kinds with a fixed GraphQL scalar, in registration order.
-    pub(crate) const BUILT_IN: [ScalarKind; 8] = [
+    pub(crate) const BUILT_IN: [ScalarKind; 9] = [
         ScalarKind::String,
         ScalarKind::Int,
         ScalarKind::BigInt,
         ScalarKind::Float,
+        ScalarKind::Decimal,
         ScalarKind::Boolean,
         ScalarKind::Json,
         ScalarKind::DateTime,

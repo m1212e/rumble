@@ -118,13 +118,13 @@ async fn values_are_served_as_clients_know_them() {
     let columns = "id at local zoned day time price address maybeAt before { id day }";
     let first = json!({
         "id": FIRST.to_string(), "at": "2024-03-01T12:30:00.123Z", "local": "2024-03-01T12:30:00.000Z",
-        "zoned": "2024-03-01T12:30:00.000Z", "day": "2024-03-01", "time": "12:30:00", "price": 19.99,
+        "zoned": "2024-03-01T12:30:00.000Z", "day": "2024-03-01", "time": "12:30:00", "price": "19.99",
         "address": "10.0.0.1", "maybeAt": null, "before": null,
     });
 
     let second = json!({
         "id": SECOND.to_string(), "at": "2025-03-01T12:30:00.000Z", "local": "2025-03-01T12:30:00.500Z",
-        "zoned": "2025-03-01T12:30:00.000Z", "day": "2025-03-01", "time": "13:30:00.25", "price": -0.5,
+        "zoned": "2025-03-01T12:30:00.000Z", "day": "2025-03-01", "time": "13:30:00.25", "price": "-0.5",
         "address": "10.0.0.2/8", "maybeAt": "2025-03-01T12:30:00.000Z",
         "before": { "id": FIRST.to_string(), "day": "2024-03-01" },
     });
@@ -154,6 +154,8 @@ async fn a_filter_takes_what_the_api_shows() {
         "price: { eq: 19.99 }",
         "price: { in: [19.99, 1] }",
         "price: { gt: 1 }",
+        r#"price: { eq: "19.990" }"#,
+        r#"price: { in: ["1999e-2"] }"#,
         r#"address: { eq: "10.0.0.1" }"#,
         r#"data: { eq: "AP8=" }"#,
         r#"data: { in: ["AP8=", ""] }"#,
@@ -178,6 +180,7 @@ async fn what_is_no_value_of_a_column_is_refused() {
         r#"at: { eq: "infinity" }"#,
         r#"time: { eq: "noon" }"#,
         "price: { eq: 1e40 }",
+        r#"price: { eq: "a lot" }"#,
         r#"address: { eq: "here" }"#,
         r#"data: { eq: "%" }"#,
     ];

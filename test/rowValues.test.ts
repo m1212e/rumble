@@ -266,7 +266,7 @@ describe("the API", () => {
       id: "1",
       // as a number, it would be 9007199254740992 once parsed
       big: "9007199254740993",
-      price: 1.5,
+      price: "1.50",
       real: 0.1,
       at: "2024-05-01T10:00:00.123Z",
       atText: "2024-05-01T10:00:00.123Z",
@@ -357,9 +357,9 @@ test("custom types work as primary key and default", async () => {
   own.queryField("byKey", { type: [User], resolve: () => ["usr_7"] });
 
   const added = await own.execute({ query: "{ add(id: 7) { credit } }" }, {});
-  expect(added).toEqual({ data: { add: { credit: 2.5 } } });
+  expect(added).toEqual({ data: { add: { credit: "2.50" } } });
   expect(await own.execute({ query: "{ byKey { credit } }" }, {})).toEqual({
-    data: { byKey: [{ credit: 2.5 }] },
+    data: { byKey: [{ credit: "2.50" }] },
   });
 
   // `updated` takes the keys as rows have them
@@ -372,6 +372,6 @@ test("custom types work as primary key and default", async () => {
   const next = events.next();
   await db.update(users).set({ credit: { cents: 5 } });
   own.updated("users", ["usr_7"]);
-  expect((await next).value.data.users).toEqual([{ credit: 0.05 }]);
+  expect((await next).value.data.users).toEqual([{ credit: "0.05" }]);
   await events.return?.(undefined);
 });
