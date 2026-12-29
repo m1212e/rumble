@@ -2,6 +2,7 @@
 
 mod fitting;
 mod null_as_false;
+mod only_values;
 mod paths;
 
 use toasty_core::schema::app::ModelId;
@@ -10,6 +11,7 @@ use toasty_core::stmt::{Expr, Path, Query, Value};
 
 pub(crate) use self::fitting::{filter_for_toasty, fit_for_toasty};
 pub(crate) use self::null_as_false::null_as_false;
+pub(crate) use self::only_values::only_values;
 pub(crate) use self::paths::{FieldPath, constant, fields_read, follows_junction, models_read, whole_enum};
 
 pub fn compare(path: Path, op: Op, value: Value) -> Expr {

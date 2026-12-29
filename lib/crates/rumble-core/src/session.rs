@@ -1,7 +1,7 @@
 //! A request: the caller's context and the abilities resolved for it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use toasty_core::schema::app::ModelId;
@@ -166,11 +166,25 @@ impl Session {
         }
     }
 
-    /// The same session for a caller who is (or is not) an AI, whatever
-    /// its transport says: a shared query subscription runs for its members.
-    pub(crate) fn with_ai(self, ai: bool) -> Self {
-        self.identity.write().unwrap().abilities = Arc::new(RequestAbilities::new(self.shared.abilities.clone(), ai));
-        self
+    /// The session of a shared query subscription, which goes on where this one
+    /// is: with the same caller and what the results depend on so far, but
+    /// without a refresh.
+    pub(crate) fn to_share(&self) -> Self {
+        let Identity { ctx, abilities } = self.identity();
+        let errors = ErrorTrace::new(self.errors.lock().unwrap().leaves_out);
+
+        Self {
+            shared: self.shared.clone(),
+            identity: RwLock::new(Identity { ctx, abilities: Arc::new(abilities.copied()) }),
+            refresh: None,
+            errors: Arc::new(Mutex::new(errors)),
+            transport: Transport::Shared,
+            touched: Mutex::new(self.touched()),
+            reads: Mutex::new(self.reads.lock().unwrap().clone()),
+            as_of: AtomicU64::new(self.as_of.load(Ordering::SeqCst)),
+            deleted: Default::default(),
+            tx: None,
+        }
     }
 
     /// This session's caller inside a transaction.
@@ -299,9 +313,9 @@ impl Session {
     }
 
     /// Adds the models whose rows decided what the abilities used so far
-    /// granted.
-    pub(crate) async fn models_of_rules(&self, into: &mut HashSet<ModelId>) {
-        for (model, action) in self.touched().abilities.iter() {
+    /// granted on the models that `matter`.
+    pub(crate) async fn models_of_rules(&self, matter: impl Fn(ModelId) -> bool, into: &mut HashSet<ModelId>) {
+        for (model, action) in self.touched().abilities.iter().filter(|(model, _)| matter(*model)) {
             // the run reported a rule that fails
             let Ok(ability) = self.ability(model, action).await else { continue };
             filter::models_read(self.meta(), model, &ability.filter, into);

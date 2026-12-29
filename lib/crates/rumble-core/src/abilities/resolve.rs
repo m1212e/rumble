@@ -259,6 +259,12 @@ impl RequestAbilities {
         Self { compiled, cache: Mutex::default(), is_ai }
     }
 
+    /// The same abilities for a session of its own, which refreshes them itself.
+    pub fn copied(&self) -> Self {
+        let cache = Mutex::new(self.cache.lock().unwrap().clone());
+        Self { compiled: self.compiled.clone(), cache, is_ai: self.is_ai }
+    }
+
     pub async fn get(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Arc<Resolved>, Error> {
         let cell = self.cache.lock().unwrap().entry((model, action.to_string())).or_default().clone();
 

@@ -13,7 +13,7 @@ use crate::pubsub::{Change, ChangeKind};
 use crate::{filter, where_input};
 
 /// Rows by model and key (see [`key_text`]).
-pub(super) type Rows = HashSet<(ModelId, String)>;
+pub(crate) type Rows = HashSet<(ModelId, String)>;
 
 /// What a query subscription reads.
 #[derive(Default)]
@@ -91,6 +91,18 @@ impl Watch {
     pub fn note_filtered(&mut self, is_filtered: impl Fn(ModelId) -> bool) {
         let lists = self.joinable.iter().copied().chain(self.list);
         self.paged.extend(lists.filter(|model| is_filtered(*model)));
+    }
+
+    /// Whether the rules of `model` can change the result. They can't when it
+    /// is only read through keys of other rows, and none of them points at one:
+    /// a row that starts to is a change of that row.
+    pub fn minds_rules_of(&self, held: &Rows, model: ModelId) -> bool {
+        let only_by_key = self.models.contains(&model)
+            && self.list != Some(model)
+            && self.single.as_ref().is_none_or(|(single, _)| *single != model)
+            && ![&self.joinable, &self.filtered_by, &self.used].iter().any(|models| models.contains(&model));
+
+        !only_by_key || held.iter().any(|(held, _)| *held == model)
     }
 
     pub fn verdict(&self, held: &Rows, change: &Change, model: ModelId) -> Verdict {
@@ -288,6 +300,17 @@ mod tests {
                 assert_eq!(name(watch.verdict(&Rows::new(), &change(kind, &["x"]), model)), "run");
             }
         }
+    }
+
+    #[test]
+    fn rules_of_models_without_rows() {
+        let watch = Watch { filtered_by: [COMMENTS].into(), ..list() };
+        let minds = |held: &[(ModelId, &str)]| {
+            [USERS, POSTS, COMMENTS, ORGS].map(|model| watch.minds_rules_of(&rows(held), model))
+        };
+
+        assert_eq!(minds(&[(USERS, "u1")]), [true, true, true, false], "no user is in an org");
+        assert_eq!(minds(&[(USERS, "u1"), (ORGS, "o1")]), [true; 4]);
     }
 
     #[test]

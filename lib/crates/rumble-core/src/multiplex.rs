@@ -6,8 +6,9 @@
 //! code saw the context (custom fields, app filters). When no host code did,
 //! the request plus the resolved abilities form a key (see
 //! [`Session::fingerprint`]), and the subscription joins the group of that
-//! key, or starts it. A group runs the operation once, under a session of
-//! its own, and every member receives its results. Members whose sessions
+//! key, or starts it. A group goes on from the first result of the member that
+//! started it, under a session of its own: it runs the operation once for
+//! each change, and every member receives its results. Members whose sessions
 //! build their context again (WebSocket, SSE) do so before each result;
 //! when their abilities resolve differently then, they leave for another
 //! group. The last member to leave stops the group.
@@ -20,11 +21,12 @@ use async_graphql::Response;
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt, StreamExt};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::document::Prepared;
-use crate::graphql::server_error;
-use crate::session::{Session, Transport, UsedAbilities};
+use crate::graphql::{Rows, server_error};
+use crate::pubsub::Change;
+use crate::session::{Session, UsedAbilities};
 use crate::subscriptions::{Digest, clone_response};
 use crate::telemetry::{self, Parent};
 use crate::{Engine, Operation, errors_ext};
@@ -58,12 +60,24 @@ impl Spec {
     }
 }
 
-/// Changes a subscription follows, handed on when its execution ends.
-pub(crate) type Parked = Arc<Mutex<Option<tokio::sync::broadcast::Receiver<Arc<crate::pubsub::Change>>>>>;
+/// Where a query subscription is between two results. Another execution can
+/// take it and go on from there, without running for what is known.
+pub(crate) struct Paused {
+    /// The changes since the last result.
+    pub changes: broadcast::Receiver<Arc<Change>>,
 
-/// Data of a request that may go on with a subscription. async-graphql ends
-/// an execution at its first error, but one that asks for a missing row waits
-/// for the row: it parks what it listens to, and the next execution takes it.
+    /// The rows of the last result.
+    pub held: Rows,
+
+    /// The last result was that the row doesn't exist. async-graphql ends an
+    /// execution at its first error, but this subscription waits for the row.
+    pub is_missing: bool,
+}
+
+/// A place for one to leave and to take.
+pub(crate) type Parked = Arc<Mutex<Option<Paused>>>;
+
+/// Data of a request that may go on with a subscription.
 pub(crate) struct Resume {
     /// How many results the subscriber got before this execution.
     pub earlier: usize,
@@ -193,7 +207,7 @@ impl Subscriber {
 
     async fn step_alone(&self, mut alone: Alone) -> Option<Step> {
         let mut response = alone.stream.next().await?;
-        if alone.parked.lock().unwrap().is_some() {
+        if alone.parked.lock().unwrap().as_ref().is_some_and(|paused| paused.is_missing) {
             return Some(Step::new(response, self.alone(self.received + 1, alone.parked)));
         }
 
@@ -205,7 +219,7 @@ impl Subscriber {
         let first = std::mem::replace(&mut alone.first, false);
         if first
             && !failed
-            && let Some(group) = self.engine.join(&self.session, &self.spec).await
+            && let Some(group) = self.engine.join(&self.session, &self.spec, &alone.parked).await
         {
             // unseen: the member gets the group's latest result, unless its own
             // is newer (dropped later if they are equal)
@@ -322,9 +336,9 @@ impl Engine {
         .boxed()
     }
 
-    /// The group for this session's subscription, started if needed;
-    /// `None` when it can't share.
-    async fn join(&self, session: &Arc<Session>, spec: &Spec) -> Option<Arc<Group>> {
+    /// The group for this session's subscription; `None` when it can't share. A
+    /// new group goes on with what the subscription `parked`.
+    async fn join(&self, session: &Arc<Session>, spec: &Spec, parked: &Parked) -> Option<Arc<Group>> {
         if !self.subscriptions.multiplex {
             return None;
         }
@@ -338,20 +352,24 @@ impl Engine {
         }
 
         groups.retain(|_, g| g.strong_count() > 0);
+        let paused = parked.lock().unwrap().take()?;
 
         tracing::debug!(groups = groups.len() + 1, "query subscription group starts");
-        let group = self.start_group(session, spec, key.clone(), fingerprint);
+        let group = self.start_group(session, spec, paused, key.clone(), fingerprint);
         groups.insert(key, Arc::downgrade(&group));
         Some(group)
     }
 
-    fn start_group(&self, member: &Session, spec: &Spec, key: String, fingerprint: String) -> Arc<Group> {
-        // the group's own session: the same context and abilities, but no
-        // refresh, so one member's revoked context can't end the others
-        // an AI member (over MCP, say) shares runs with AI callers only
-        let session = Session::new(self.shared.clone(), member.ctx(), Transport::Shared, None).with_ai(member.is_ai());
-        session.errors.lock().unwrap().leaves_out = member.errors.lock().unwrap().leaves_out;
-        let session = Arc::new(session);
+    fn start_group(
+        &self,
+        member: &Session,
+        spec: &Spec,
+        paused: Paused,
+        key: String,
+        fingerprint: String,
+    ) -> Arc<Group> {
+        // without a refresh: one member's revoked context can't end the others
+        let session = Arc::new(member.to_share());
         // the group's runs report under a `graphql.subscribe` span of its own
         // (transport `shared`), a trace that follows from the member that began
         // it, which may end first
@@ -363,7 +381,8 @@ impl Engine {
             Parent::Follows,
         );
         let prepared = spec.prepared.clone();
-        let request = prepared.request().data(session.clone());
+        let resume = Resume { earlier: 0, parked: Arc::new(Mutex::new(Some(paused))) };
+        let request = prepared.request().data(session.clone()).data(resume);
         let results = telemetry::in_span(span.clone(), self.schema.execute_stream(request));
 
         let (sender, receiver) = watch::channel(None);

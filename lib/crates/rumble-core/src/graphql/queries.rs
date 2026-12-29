@@ -1,17 +1,19 @@
 //! The generated list, single and count queries and how they read.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputValue, ResolverContext, SubscriptionField, TypeRef};
 use async_graphql::{SelectionField, Value as Gql};
 use toasty_core::schema::app::ModelId;
-use toasty_core::stmt::Value;
+use toasty_core::stmt::{Expr, Value};
 
 use super::inputs::{list_inputs, where_name};
 use super::subscription::{Answer, Ask, Root, Run, subscription};
 use super::{CountConfig, Names, QueryConfig, RowRef, gql_err, plural, rows_value, session, singular};
 use crate::Error;
-use crate::loader::{ListArgs, Row, column_value, key_filter, key_text, parse_key};
+use crate::filter::only_values;
+use crate::loader::{ListArgs, Row, column_value, hkey, key_filter, key_text, parse_key};
 use crate::meta::{Meta, ModelMeta, ScalarKind};
 use crate::session::Session;
 
@@ -226,12 +228,32 @@ async fn may_enter(
     let action = action.unwrap_or(&session.shared.read_action);
     let arguments = field.arguments().map_err(|e| Error::new(e.message))?;
     let args = session.list_args(model, &arguments, Some(action)).await?;
+    if args.filter.as_ref().is_some_and(|filter| rules_out(m, filter, &keys)) {
+        return Ok(false);
+    }
+
     let filter = crate::filter::and(vec![
         args.filter.unwrap_or_else(crate::filter::always),
         key_filter(model, &m.primary_key, keys),
     ]);
 
     Ok(session.count(model, Some(filter), Some(action)).await? > 0)
+}
+
+/// Whether the filter names other keys, `where: { id: { eq: … } }`: a page
+/// that lists single rows by their key would ask the database about each
+/// changed one, once for every list.
+fn rules_out(m: &ModelMeta, filter: &Expr, keys: &[Vec<Value>]) -> bool {
+    let mut columns = m.key_columns();
+    let (Some(column), None) = (columns.next(), columns.next()) else { return false };
+    // other types can have several texts for one value, like `citext`
+    if column.wrapped > 0 || !(column.text || column.kind == ScalarKind::Int) {
+        return false;
+    }
+
+    let Some(named) = only_values(filter, column.index) else { return false };
+    let named: HashSet<String> = named.iter().map(|value| hkey(std::slice::from_ref(value))).collect();
+    !keys.iter().any(|key| named.contains(&hkey(key)))
 }
 
 fn single_key(

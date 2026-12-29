@@ -758,3 +758,149 @@ describe("query subscriptions", async () => {
     await pool.end();
   });
 });
+
+test("a query subscription reads once when it opens, and once for a change", async () => {
+  const own = await makeSeededDBInstanceForTest();
+  const r = await rumble({ db: own.db });
+  let asked = 0;
+  r.abilities.users.allow("read").when(() => {
+    asked++;
+    return "allow";
+  });
+
+  r.implementObject({ table: "users" });
+  r.implementQuery({ table: "users" });
+
+  const reads = () =>
+    own.statements.filter((sql) => sql.includes("json_agg")).length;
+
+  const before = reads();
+  const { id } = own.data.users[0]!;
+  const sub = r.subscribe(
+    { query: `subscription { user(id: "${id}") { firstName } }` },
+    {},
+  );
+
+  await sub.next();
+  // for the run it shares with equal ones from now on
+  await Bun.sleep(300);
+  expect(reads() - before).toBe(1);
+  expect(asked).toBe(1);
+
+  await own.db
+    .update(schema.users)
+    .set({ firstName: "Changed" })
+    .where(eq(schema.users.id, id));
+
+  r.updated("users", [id]);
+  expect((await sub.next()).value.data.user.firstName).toBe("Changed");
+  expect(reads() - before).toBe(2);
+  await sub.return!();
+});
+
+describe("changes that can't matter to a query subscription", () => {
+  test("a change of a row other than the ones a list names by id", async () => {
+    const { r, db, data, me, statements } = await setup();
+    const [named, other] = data.users;
+    const sub = r.subscribe(
+      {
+        query: `subscription { users(where: { id: { eq: "${named!.id}" } }) { firstName } }`,
+      },
+      { userId: me.id },
+    );
+
+    await sub.next();
+    await Bun.sleep(100);
+
+    const before = statements.length;
+    r.updated("users", [other!.id]);
+    await Bun.sleep(200);
+    expect(statements.slice(before)).toEqual([]);
+
+    await db
+      .update(schema.users)
+      .set({ firstName: "Changed" })
+      .where(eq(schema.users.id, named!.id));
+    r.updated("users", [named!.id]);
+    expect((await sub.next()).value.data.users[0].firstName).toBe("Changed");
+    await sub.return!();
+  });
+
+  test("a row a list names by id appears once it exists", async () => {
+    const { r, db, me } = await setup();
+    const id = crypto.randomUUID();
+    const sub = r.subscribe(
+      {
+        query: `subscription { users(where: { id: { eq: "${id}" } }) { firstName } }`,
+      },
+      { userId: me.id },
+    );
+
+    expect((await sub.next()).value.data.users).toEqual([]);
+    await db
+      .insert(schema.users)
+      .values({ id, firstName: "New", lastName: "User", email: "new@x.de" });
+    r.inserted("users", [id]);
+    expect((await sub.next()).value.data.users).toEqual([{ firstName: "New" }]);
+    await sub.return!();
+  });
+
+  test("what the rules of a relation read, while no row points there", async () => {
+    const own = await makeSeededDBInstanceForTest();
+    const r = await rumble({ db: own.db });
+    const post = own.data.posts[0]!;
+    const comment = own.data.comments[0]!;
+    const author = comment.ownerId!;
+    const point = async (ownerId: string | null) => {
+      await own.db
+        .update(schema.posts)
+        .set({ ownerId })
+        .where(eq(schema.posts.id, post.id));
+      r.updated("posts", [post.id]);
+    };
+    const publish = async (published: boolean) => {
+      await own.db
+        .update(schema.comments)
+        .set({ published })
+        .where(eq(schema.comments.ownerId, author));
+      r.updated("comments", [comment.id]);
+    };
+
+    r.abilities.posts.allow("read");
+    r.abilities.users
+      .allow("read")
+      .when({ where: { comments: { published: true } } });
+    r.implementObject({ table: "posts" });
+    r.implementObject({ table: "users" });
+    r.implementQuery({ table: "posts" });
+
+    await point(null);
+    const sub = r.subscribe(
+      { query: `subscription { post(id: "${post.id}") { author { id } } }` },
+      {},
+    );
+    const next = async () => (await sub.next()).value.data.post.author;
+
+    expect(await next()).toBeNull();
+    await Bun.sleep(100);
+
+    const before = own.statements.length;
+    await publish(false);
+    await Bun.sleep(200);
+    expect(
+      own.statements.slice(before).filter((sql) => sql.startsWith("SELECT")),
+    ).toEqual([]);
+
+    // hidden, but named by the post: from now on the rule matters
+    const shown = next();
+    await point(author);
+    await Bun.sleep(200);
+    await publish(true);
+    expect(await shown).toEqual({ id: author });
+
+    const hidden = next();
+    await publish(false);
+    expect(await hidden).toBeNull();
+    await sub.return!();
+  });
+});

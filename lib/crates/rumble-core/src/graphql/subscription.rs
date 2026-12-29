@@ -1,6 +1,7 @@
 //! Query subscriptions: run once, then again after each change that concerns
 //! the result.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,7 +17,7 @@ use tracing::Instrument;
 use super::watch::{Rows, Verdict, Watch, held};
 use super::{gql_err, is_not_found, session};
 use crate::loader::Row;
-use crate::multiplex::{Parked, Resume};
+use crate::multiplex::{Parked, Paused, Resume};
 use crate::pubsub::Change;
 use crate::session::Session;
 use crate::telemetry;
@@ -78,7 +79,7 @@ struct QuerySubscription<'a> {
     /// The number of the next result, over all executions.
     event_index: usize,
 
-    /// Where the changes wait for the next execution.
+    /// Where it leaves how far it is, between two results.
     parked: Parked,
 
     /// The rows of the last result.
@@ -101,7 +102,7 @@ impl<'a> QuerySubscription<'a> {
             Next::End => return None,
             Next::Run => self.next = Next::WaitForChange,
             Next::WaitForChange => {
-                if !self.next_change().await {
+                if !self.unpark() || !self.next_change().await {
                     return None;
                 }
 
@@ -126,13 +127,14 @@ impl<'a> QuerySubscription<'a> {
             Ok(Answer { value, rows }) => {
                 self.held.clear();
                 held(self.session.meta(), &rows, self.field, &mut self.held);
+                self.park(false);
                 Some(Ok(value))
             }
             Err(e) => {
                 telemetry::fail(&span, &e.message);
 
                 if self.watch.single.is_some() && is_not_found(&e) {
-                    self.park();
+                    self.park(true);
                 }
 
                 Some(Err(e))
@@ -140,11 +142,20 @@ impl<'a> QuerySubscription<'a> {
         }
     }
 
-    /// Hands the changes on to the next execution: this one ends with the
-    /// error it returns.
-    fn park(&mut self) {
+    /// Leaves how far it is, for itself or for another execution.
+    fn park(&mut self, is_missing: bool) {
         let unused = self.changes.resubscribe();
-        *self.parked.lock().unwrap() = Some(std::mem::replace(&mut self.changes, unused));
+        let changes = std::mem::replace(&mut self.changes, unused);
+        let paused = Paused { changes, held: std::mem::take(&mut self.held), is_missing };
+        *self.parked.lock().unwrap() = Some(paused);
+    }
+
+    /// Goes on from where it was; `false` when another execution does.
+    fn unpark(&mut self) -> bool {
+        let Some(Paused { changes, held, .. }) = self.parked.lock().unwrap().take() else { return false };
+        self.changes = changes;
+        self.held = held;
+        true
     }
 
     /// Waits for a change that concerns the result; `false` when the
@@ -153,7 +164,9 @@ impl<'a> QuerySubscription<'a> {
     /// go to Postgres as one query.
     async fn next_change(&mut self) -> bool {
         self.watch.used = self.session.take_reads();
-        self.session.models_of_rules(&mut self.watch.used).await;
+        let mut used = HashSet::new();
+        self.session.models_of_rules(|model| self.watch.minds_rules_of(&self.held, model), &mut used).await;
+        self.watch.used.extend(used);
 
         let mut probes = Vec::new();
         loop {
@@ -247,13 +260,13 @@ pub(super) fn subscription<'a>(
 
         let resume = ctx.ctx.data_opt::<Resume>();
         let parked = resume.map(|r| r.parked.clone()).unwrap_or_default();
-        let listening = parked.lock().unwrap().take();
+        let goes_on = parked.lock().unwrap().is_some();
 
         let state = QuerySubscription {
             // one that goes on after an earlier execution had its result
-            next: if listening.is_some() { Next::WaitForChange } else { Next::Run },
+            next: if goes_on { Next::WaitForChange } else { Next::Run },
             // subscribe before the first run so no change slips through
-            changes: listening.unwrap_or_else(|| session.shared.pubsub.subscribe()),
+            changes: session.shared.pubsub.subscribe(),
             session,
             event_index: resume.map_or(0, |r| r.earlier),
             parked,

@@ -227,10 +227,11 @@ describe("query subscriptions send the same statement on every change", () => {
 test("a new row costs subscribers of single rows no statement each", async () => {
   const { r, db, data, statements } = await setup();
   const post = data.posts[0]!;
+  // with `eq` nobody would even have to ask the database
   const subscribers = data.comments.slice(0, 60).map(({ id }) =>
     r.subscribe(
       {
-        query: `subscription { comments(where: { id: { eq: "${id}" } }) { id } }`,
+        query: `subscription { comments(where: { NOT: { id: { ne: "${id}" } } }) { id } }`,
       },
       { minimum: 1 },
     ),

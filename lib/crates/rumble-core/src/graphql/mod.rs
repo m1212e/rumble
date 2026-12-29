@@ -38,7 +38,7 @@ pub(crate) use inputs::{THEN, input_names, search_columns};
 pub use names::is_name;
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
-pub(crate) use watch::models_read;
+pub(crate) use watch::{Rows, models_read};
 pub use words::{camel_case, plural, singular, upper_first};
 
 /// A loaded row as a GraphQL parent value.

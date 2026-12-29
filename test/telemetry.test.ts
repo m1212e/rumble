@@ -1276,10 +1276,12 @@ describe("telemetry through the engine", () => {
       { code: 2, message: "rules changed" },
     ]);
 
-    // the subscription as a whole ends with that failure, logged once
+    // the subscription as a whole ends with that failure
     expect(op.status).toEqual({ code: 2, message: "rules changed" });
 
+    // logged for the shared run, and for the subscription, which then ran alone
     expect(logged("error").map(([f, m]) => [m, f.error])).toEqual([
+      ["graphql subscription failed", "rules changed"],
       ["graphql subscription failed", "rules changed"],
     ]);
   });
