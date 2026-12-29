@@ -132,10 +132,13 @@ describe("writes through abilities", () => {
           nothing: () => undefined,
         }[args.how as "missing" | "null" | "nothing"];
 
-        const write =
-          args.write === "delete" ? tools.posts.delete : tools.posts.update;
+        const posts: any = tools.posts;
+        const rows =
+          args.write === "delete"
+            ? await posts.delete({ where })
+            : await posts.update({ where, set: { title: "all" } });
 
-        return (await (write as any)({ where, set: { title: "all" } })).length;
+        return rows.length;
       },
     });
 

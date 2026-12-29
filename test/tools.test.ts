@@ -341,7 +341,10 @@ describe("updateOne and deleteOne", () => {
       ].flatMap((where) =>
         ["update", "updateOne", "updateOrThrow", "delete", "deleteOne"].map(
           (write): (typeof refused)[number] => [
-            (g) => g.posts[write]({ where, set }),
+            (g) =>
+              g.posts[write](
+                write.startsWith("update") ? { where, set } : { where },
+              ),
             "BAD_REQUEST",
             "rumble: ",
           ],
@@ -443,6 +446,10 @@ describe("options", () => {
         posts.findMany({ where: { nope: 1 } }),
         posts.update({ set: { title: "x" } }),
         posts.insert("x"),
+        posts.findMany({ orderBy: { id: "asc" } }),
+        posts.findFirst({ were: { id: "1" } }),
+        posts.insert({ title: "x" }, { where: {} }),
+        posts.delete({ where: { id: "1" }, limit: 1 }),
       ];
 
       return Promise.all(calls.map((c) => c.catch((e: Error) => e.message)));
@@ -453,6 +460,10 @@ describe("options", () => {
       'rumble: unknown filter field "nope" on "posts"',
       expect.stringContaining("update on `posts` needs `where`"),
       'rumble: expected the values of a `posts` row, got "x"',
+      "rumble: a read of `posts` has no option `orderBy`, only `action`, `limit`, `offset`, `where`",
+      expect.stringContaining("a read of `posts` has no option `were`"),
+      expect.stringContaining("insert into `posts` has no option `where`"),
+      expect.stringContaining("delete on `posts` has no option `limit`"),
     ]);
   });
 });

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use js_sys::{Array, Function, Reflect, Uint8Array};
+use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
     AiDetect, Builder, Cors, Error, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads,
@@ -22,7 +22,7 @@ use wasm_bindgen::prelude::*;
 use crate::call::{boxed, call_js, ctx_js, notify};
 use crate::columns::DrizzleColumn;
 use crate::convert::{js_to_json, to_js};
-use crate::errors::{err, error_text, js_error, thrown};
+use crate::errors::{err, error_text, js_error, setup_error, thrown};
 use crate::js::{self, Js};
 use crate::tracing_js::{self, LoggerOptions, OtelApi, OtelOptions, Sink};
 use crate::{host, pubsub};
@@ -278,7 +278,7 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
     for name in known::fields_of::<Options>() {
         let value = Reflect::get(options, &JsValue::from_str(name))?;
         if !value.is_undefined() {
-            data.insert((*name).into(), js_to_json(&value)?);
+            data.insert((*name).into(), option_json(name, &value)?);
         }
     }
 
@@ -289,10 +289,30 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
     serde_json::from_value(data.into()).map_err(err)
 }
 
+/// The option `name` as JSON. One of the wrong type is refused here, where its
+/// name is known.
+fn option_json(name: &str, value: &JsValue) -> Result<serde_json::Value, JsValue> {
+    let json = js_to_json(value)?;
+    let option = serde_json::json!({ name: &json });
+    match serde_json::from_value::<Options>(option) {
+        Ok(_) => Ok(json),
+        Err(e) => Err(setup_error(format!("the option `{name}`: {e}"))),
+    }
+}
+
+/// What `lib/ts` adds to the options for the engine. Apps don't set these.
+const FROM_TS: [&str; 2] = ["otelApi", "columns"];
+
 /// Refuses options rumble doesn't know, at every level.
 fn check_options(options: &JsValue) -> Result<(), JsValue> {
-    let from_ts = known::fields_of::<Options>().iter().copied().chain(["db", "context", "actions"]);
-    known::check::<JsOptions>(options, "rumble()", &from_ts.collect::<Vec<_>>())?;
+    let from_app = Object::assign(&Object::new(), options.unchecked_ref());
+    for name in FROM_TS {
+        Reflect::delete_property(&from_app, &name.into())?;
+    }
+
+    let callbacks = known::fields_of::<JsOptions>().iter().filter(|name| !FROM_TS.contains(name));
+    let known = known::fields_of::<Options>().iter().chain(callbacks).chain(&["db", "context", "actions"]);
+    known::check_names(&from_app, "rumble()", &known.copied().collect::<Vec<_>>())?;
 
     let rest = js::get(options, "rest")?;
     let of = |name: &str| js::get(options, name);

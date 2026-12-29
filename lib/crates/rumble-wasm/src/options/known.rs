@@ -1,6 +1,8 @@
 //! Refuses options rumble doesn't know: one that is ignored may have been
 //! there to restrict something.
 
+use std::collections::BTreeSet;
+
 use serde::de::value::Error;
 use serde::de::{Deserialize, Deserializer, Error as _, Visitor};
 use serde::forward_to_deserialize_any;
@@ -23,7 +25,9 @@ pub(crate) fn check_names(options: &JsValue, place: &str, known: &[&str]) -> Res
     });
 
     if let Some((name, _)) = unknown {
-        return Err(setup_error(format!("{place} has no option `{name}`, only `{}`", known.join("`, `"))));
+        let known: BTreeSet<_> = known.iter().copied().collect();
+        let known = known.into_iter().collect::<Vec<_>>().join("`, `");
+        return Err(setup_error(format!("{place} has no option `{name}`, only `{known}`")));
     }
 
     // JSON would make it null, which lifts a limit

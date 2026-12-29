@@ -12,6 +12,7 @@ use crate::columns::Column;
 use crate::errors::{rumble_err, setup_error};
 use crate::filters::Filter;
 use crate::js::{self, Js};
+use crate::options::known::check_names;
 
 /// The options of a read or write: `{ where, limit, offset, action }`.
 pub(super) struct Options {
@@ -21,6 +22,10 @@ pub(super) struct Options {
     pub offset: Option<i64>,
     pub action: String,
 }
+
+const OF_READS: [&str; 4] = ["where", "limit", "offset", "action"];
+const OF_INSERTS: [&str; 1] = ["action"];
+const OF_WRITES: [&str; 4] = ["where", "set", "returning", "action"];
 
 /// The options of an update.
 pub(super) struct UpdateOptions {
@@ -53,12 +58,20 @@ impl Options {
 }
 
 impl Session {
-    pub(super) fn read_options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
-        self.options(table, options, action, self.shared.read_filter(table, js::get(options, "where")?)?)
+    pub(super) fn read_options(&self, table: &str, options: &JsValue) -> Result<Options, JsValue> {
+        check_names(options, &format!("a read of `{table}`"), &OF_READS)?;
+        self.options(table, options, "read", self.shared.read_filter(table, js::get(options, "where")?)?)
+    }
+
+    pub(super) fn insert_options(&self, table: &str, options: &JsValue) -> Result<Options, JsValue> {
+        check_names(options, &format!("an insert into `{table}`"), &OF_INSERTS)?;
+        self.options(table, options, "create", None)
     }
 
     /// The options of an update or a delete.
     pub(super) fn write_options(&self, table: &str, options: &JsValue, action: &str) -> Result<Options, JsValue> {
+        let known = OF_WRITES.into_iter().filter(|name| *name != "set" || action == "update");
+        check_names(options, &format!("{action} on `{table}`"), &known.collect::<Vec<_>>())?;
         self.options(table, options, action, self.shared.read_written(table, js::get(options, "where")?)?)
     }
 

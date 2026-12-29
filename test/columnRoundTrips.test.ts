@@ -248,10 +248,9 @@ describe("awkward values", () => {
   });
 
   test("guarded reads what Drizzle reads", async () => {
-    const rows = await inResolver((guarded) =>
-      guarded.things.findMany({ orderBy: { id: "asc" } }),
-    );
+    const rows: any = await inResolver((guarded) => guarded.things.findMany());
 
+    rows.sort((a: any, b: any) => a.id - b.id);
     expect(rows).toEqual(await db.select().from(things).orderBy(things.id));
   });
 
@@ -663,9 +662,10 @@ describe("numbers", async () => {
     expect(reals(drizzle)).toEqual([36777448, 0.25]);
 
     const rows: any = await inResolver((guarded) =>
-      guarded.numbers.findMany({ where, orderBy }),
+      guarded.numbers.findMany({ where }),
     );
 
+    rows.sort((a: any, b: any) => a.id - b.id);
     expect(reals(rows)).toEqual([36777448, 0.25]);
   });
 

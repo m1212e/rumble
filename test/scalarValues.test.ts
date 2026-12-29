@@ -443,10 +443,10 @@ describe("columns of scalars that store something else than clients see", async 
     const rows: any = await inResolver((guarded) =>
       guarded.offers.findMany({
         where: { price: { gte: 250 } },
-        orderBy: { id: "asc" },
       }),
     );
 
+    rows.sort((a: any, b: any) => a.id - b.id);
     expect(rows.map((row: any) => [row.id, row.price, row.steps])).toEqual([
       [2, 250, [250]],
       [3, 1999, []],

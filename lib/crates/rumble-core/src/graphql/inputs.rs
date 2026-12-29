@@ -39,7 +39,9 @@ fn no_columns_named(meta: &Meta, config: &SchemaConfig) -> Result<(), Error> {
     let named = config.objects.iter().find(|object| matches!(object.search, SearchColumns::Only(_)));
     let Some(object) = named else { return Ok(()) };
     let name = &meta.model(object.model).name;
-    Err(Error::new(format!("search on `{name}` names columns, but search is off; turn it on for the API")))
+    Err(Error::new(format!(
+        "search on `{name}` names columns, but search is off; turn it on with `search: true` (Rust: `.search(true)`)"
+    )))
 }
 
 fn is_searchable(column: &ColumnMeta) -> bool {

@@ -218,7 +218,7 @@ impl Session {
         options: &JsValue,
         limit: Option<i64>,
     ) -> Result<impl Future<Output = Result<Rows<Row>, JsValue>> + use<>, JsValue> {
-        let options = self.read_options(table, options, "read")?;
+        let options = self.read_options(table, options)?;
         let session = self.session.clone();
 
         Ok(async move {
@@ -233,7 +233,7 @@ impl Session {
         table: &str,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<u64, JsValue>> + use<>, JsValue> {
-        let options = self.read_options(table, options, "read")?;
+        let options = self.read_options(table, options)?;
         let session = self.session.clone();
         Ok(async move { session.count_rows(options.model, options.rows(), &options.action).await.map_err(rumble_err) })
     }
@@ -244,7 +244,7 @@ impl Session {
         rows: &Array,
         options: &JsValue,
     ) -> Result<impl Future<Output = Result<Written, JsValue>> + use<>, JsValue> {
-        let Options { model, action, .. } = self.read_options(table, options, "create")?;
+        let Options { model, action, .. } = self.insert_options(table, options)?;
         let columns = &self.shared.tables.columns;
         let rows = rows.iter().map(|row| columns.assignments(model, table, &row)).collect::<Result<Vec<_>, _>>()?;
         let defaults = rows

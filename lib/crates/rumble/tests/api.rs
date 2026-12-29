@@ -775,7 +775,8 @@ async fn build_rejects_misconfigured_engines() {
     let b = setup!(&url).connect().await.unwrap();
     expose(&b);
     b.implement_object::<Post>().search(|p| p.title());
-    assert_eq!(build_err(b), "search on `post` names columns, but search is off; turn it on for the API");
+    let turn_on = "turn it on with `search: true` (Rust: `.search(true)`)";
+    assert_eq!(build_err(b), format!("search on `post` names columns, but search is off; {turn_on}"));
 
     let b = setup!(&url).search(true).connect().await.unwrap();
     expose(&b);

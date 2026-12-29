@@ -55,9 +55,7 @@ console.log(
   JSON.stringify({
     offset: new Date("2024-03-31T00:00:00Z").getTimezoneOffset(),
     drizzle: await db.select().from(times).orderBy(times.id),
-    guarded: await inResolver((guarded) =>
-      guarded.times.findMany({ orderBy: { id: "asc" } }),
-    ),
+    guarded: await inResolver((guarded) => guarded.times.findMany()),
     api,
   }),
 );

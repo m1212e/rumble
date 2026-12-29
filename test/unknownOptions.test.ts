@@ -37,6 +37,21 @@ describe("options rumble doesn't know are refused", () => {
     );
   });
 
+  test("which says those there are, each once", async () => {
+    const error = await rumble({ db, nope: 1 } as any).catch((e) => e.message);
+    const known = error.split("only ")[1].split(", ");
+    expect(known).toContain("`rest`");
+    expect(new Set(known).size).toBe(known.length);
+    expect(known).not.toContain("`otelApi`");
+  });
+
+  test("and one of the wrong type is named", async () => {
+    const options: any = { db, defaultLimit: "many" };
+    await expect(rumble(options)).rejects.toThrow(
+      "the option `defaultLimit`: invalid type",
+    );
+  });
+
   test.each<[string, (r: any) => void]>([
     [
       "implementObject",
