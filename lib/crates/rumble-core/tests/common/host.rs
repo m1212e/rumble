@@ -437,6 +437,11 @@ pub async fn blog(driver: impl Driver, runtime: Runtime) -> Builder {
 
     let db = db.build(rumble_core::sql_bridge::Bridge(driver)).await.unwrap();
     let mut b = Builder::new(db, runtime).unwrap();
+
+    // asks the database in the background, whenever it gets to run: a script
+    // would count that statement
+    b.missing_index_warnings = false;
+
     for (model, name) in [("user", "User"), ("post", "Post")] {
         let id = b.model(model).unwrap();
         b.abilities.allow(id, vec!["read".into()]);
