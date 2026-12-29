@@ -13,7 +13,7 @@ use tracing::Instrument;
 use crate::document::{self, Operation};
 use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
-use crate::subscriptions::{Subscriptions, without_repeats};
+use crate::subscriptions::Subscriptions;
 use crate::telemetry::Parent;
 use crate::{
     Ctx, Error, ErrorCode, HttpConfig, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex, rest,
@@ -198,8 +198,7 @@ impl Engine {
 
             let distinct = !prepared.root_fields().any(|field| this.subscriptions.own_fields.contains(field));
             let spec = multiplex::Spec::new(&request, operation, prepared);
-            let results = this.limited(this.multiplexed(session, spec));
-            if distinct { without_repeats(results).boxed() } else { results }
+            this.limited(this.multiplexed(session, spec, distinct))
         });
 
         let this = self.clone();

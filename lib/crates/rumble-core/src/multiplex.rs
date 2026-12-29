@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use crate::document::Prepared;
 use crate::graphql::server_error;
 use crate::session::{Session, Transport, UsedAbilities};
-use crate::subscriptions::clone_response;
+use crate::subscriptions::{Digest, clone_response};
 use crate::telemetry::{self, Parent};
 use crate::{Engine, Operation, errors_ext};
 
@@ -85,6 +85,7 @@ pub(crate) struct Group {
 /// member takes a result only when its own abilities still resolve alike.
 pub(crate) struct Run {
     response: Response,
+    digest: Digest,
 
     /// An error of the root field ended the group.
     failed: bool,
@@ -119,6 +120,12 @@ struct Subscriber {
 
     /// How many results it got.
     received: usize,
+
+    /// Whether to leave out results equal to the one before.
+    distinct: bool,
+
+    /// Of the last result.
+    last: Option<Digest>,
 }
 
 enum State {
@@ -141,7 +148,33 @@ struct Member {
     results: watch::Receiver<Option<Arc<Run>>>,
 }
 
+/// A result, and where the subscription goes on.
+struct Step {
+    response: Response,
+
+    /// The response's, when the group made it for all of its members.
+    digest: Option<Digest>,
+
+    state: State,
+}
+
+impl Step {
+    fn new(response: Response, state: State) -> Self {
+        Self { response, digest: None, state }
+    }
+}
+
 impl Subscriber {
+    /// Whether the client had this result last. Remembers it.
+    fn is_repeat(&mut self, step: &Step) -> bool {
+        if !self.distinct {
+            return false;
+        }
+
+        let digest = step.digest.unwrap_or_else(|| Digest::of(&step.response));
+        self.last.replace(digest) == Some(digest)
+    }
+
     /// Runs alone, after `earlier` results.
     fn alone(&self, earlier: usize, parked: Parked) -> State {
         let resume = Resume { earlier, parked: parked.clone() };
@@ -150,7 +183,7 @@ impl Subscriber {
     }
 
     /// The next result.
-    async fn step(&self, state: State) -> Option<(Response, State)> {
+    async fn step(&self, state: State) -> Option<Step> {
         match state {
             State::Alone(alone) => self.step_alone(alone).await,
             State::Member(member) => self.step_member(member).await,
@@ -158,10 +191,10 @@ impl Subscriber {
         }
     }
 
-    async fn step_alone(&self, mut alone: Alone) -> Option<(Response, State)> {
+    async fn step_alone(&self, mut alone: Alone) -> Option<Step> {
         let mut response = alone.stream.next().await?;
         if alone.parked.lock().unwrap().is_some() {
-            return Some((response, self.alone(self.received + 1, alone.parked)));
+            return Some(Step::new(response, self.alone(self.received + 1, alone.parked)));
         }
 
         // an error below the root doesn't end the subscription
@@ -177,13 +210,13 @@ impl Subscriber {
             // unseen: the member gets the group's latest result, unless its own
             // is newer (dropped later if they are equal)
             let results = group.results.clone();
-            return Some((response, State::Member(Member { _group: group, results })));
+            return Some(Step::new(response, State::Member(Member { _group: group, results })));
         }
 
-        Some((response, State::Alone(alone)))
+        Some(Step::new(response, State::Alone(alone)))
     }
 
-    async fn step_member(&self, mut member: Member) -> Option<(Response, State)> {
+    async fn step_member(&self, mut member: Member) -> Option<Step> {
         let run = loop {
             member.results.changed().await.ok()?;
 
@@ -196,7 +229,7 @@ impl Subscriber {
         };
 
         if let Err(e) = self.session.renew().await {
-            return Some((Response::from_errors(vec![server_error(e)]), State::Done));
+            return Some(Step::new(Response::from_errors(vec![server_error(e)]), State::Done));
         }
 
         // an error ended the group
@@ -207,7 +240,7 @@ impl Subscriber {
         }
 
         self.session.as_of.store(run.as_of, Ordering::SeqCst);
-        Some((clone_response(&run.response), State::Member(member)))
+        Some(Step { response: clone_response(&run.response), digest: Some(run.digest), state: State::Member(member) })
     }
 
     /// Whether `run` had the abilities this member has now: neither the
@@ -254,7 +287,9 @@ impl GroupRun {
                 self.engine.subscriptions.groups.0.lock().unwrap().remove(&self.key);
             }
 
-            if self.sender.send(Some(Arc::new(Run { response, failed, fingerprint, abilities, as_of }))).is_err() {
+            let digest = Digest::of(&response);
+            let run = Run { response, digest, failed, fingerprint, abilities, as_of };
+            if self.sender.send(Some(Arc::new(run))).is_err() {
                 break;
             }
         }
@@ -262,15 +297,27 @@ impl GroupRun {
 }
 
 impl Engine {
-    /// A subscription that shares its runs with equal ones where it can.
-    pub(crate) fn multiplexed(&self, session: Arc<Session>, spec: Spec) -> BoxStream<'static, Response> {
-        let subscriber = Subscriber { engine: self.clone(), session, spec, received: 0 };
+    /// A subscription that shares its runs with equal ones where it can. With
+    /// `distinct`, results equal to the one before are left out.
+    pub(crate) fn multiplexed(
+        &self,
+        session: Arc<Session>,
+        spec: Spec,
+        distinct: bool,
+    ) -> BoxStream<'static, Response> {
+        let subscriber = Subscriber { engine: self.clone(), session, spec, received: 0, distinct, last: None };
         let alone = subscriber.alone(0, Parked::default());
 
-        stream::unfold((subscriber, alone), |(mut subscriber, state)| async move {
-            let (response, state) = subscriber.step(state).await?;
-            subscriber.received += 1;
-            Some((response, (subscriber, state)))
+        stream::unfold((subscriber, alone), |(mut subscriber, mut state)| async move {
+            loop {
+                let step = subscriber.step(state).await?;
+                subscriber.received += 1;
+                if !subscriber.is_repeat(&step) {
+                    return Some((step.response, (subscriber, step.state)));
+                }
+
+                state = step.state;
+            }
         })
         .boxed()
     }

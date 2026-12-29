@@ -10,6 +10,7 @@ use async_graphql::Response;
 use futures_util::future::{Either, select};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
+use sha2::{Digest as _, Sha256};
 
 use crate::engine::failure;
 use crate::{Engine, multiplex};
@@ -92,18 +93,17 @@ impl Engine {
     }
 }
 
-/// Leaves out each response equal to the one before.
-pub(crate) fn without_repeats(responses: BoxStream<'static, Response>) -> impl Stream<Item = Response> + Send {
-    let mut last: Option<Response> = None;
+/// Tells whether two responses are the same to a client. A subscription keeps
+/// this of its last one, which may be long.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Digest([u8; 32]);
 
-    responses.filter(move |response| {
-        let same = last.as_ref().is_some_and(|l| l.data == response.data && l.errors == response.errors);
-        if !same {
-            last = Some(clone_response(response));
-        }
-
-        futures_util::future::ready(!same)
-    })
+impl Digest {
+    pub fn of(response: &Response) -> Self {
+        // nobody finds two texts with the same SHA-256, so no change gets lost
+        let text = serde_json::to_vec(&(&response.data, &response.errors)).expect("responses are JSON");
+        Self(Sha256::digest(text).into())
+    }
 }
 
 pub(crate) fn clone_response(r: &Response) -> Response {
