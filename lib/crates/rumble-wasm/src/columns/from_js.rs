@@ -53,14 +53,21 @@ impl Column {
             };
         }
 
+        // only JSON columns hold JSON, though others are read as such
+        let kind = if self.meta.kind == ScalarKind::Json { ScalarKind::String } else { self.meta.kind };
+
+        // before all others, as most values are texts: a rule may list hundreds
+        if let Some(text) = value.as_string() {
+            return match ty {
+                // what a custom type writes: Postgres' own text
+                Type::Bytes => from_hex(&text).map(Value::Bytes).ok_or_else(|| self.refused(value)),
+                _ => rumble_core::value::from_json_as(ty, kind, &text.into()).map_err(err),
+            };
+        }
+
         if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
             let bytes = bytes.to_vec();
             return Ok(if *ty == Type::Bytes { Value::Bytes(bytes) } else { Value::String(hex(&bytes)) });
-        }
-
-        // what a custom type writes: Postgres' own text
-        if let (Type::Bytes, Some(text)) = (ty, value.as_string()) {
-            return from_hex(&text).map(Value::Bytes).ok_or_else(|| self.refused(value));
         }
 
         if let Some(n) = value.as_f64() {
@@ -81,8 +88,6 @@ impl Column {
             return Err(self.refused(value));
         }
 
-        // only JSON columns hold JSON, though others are read as such
-        let kind = if self.meta.kind == ScalarKind::Json { ScalarKind::String } else { self.meta.kind };
         rumble_core::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
     }
 

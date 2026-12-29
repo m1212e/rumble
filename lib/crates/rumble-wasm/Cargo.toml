@@ -40,7 +40,7 @@ tracing-subscriber.workspace = true
 # which runs wasm-bindgen (the version in Cargo.lock) and then wasm-opt:
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = [
-  "-Oz",
+  "-O3",
   "--enable-bulk-memory",
   "--enable-nontrapping-float-to-int",
   "--enable-sign-ext",
