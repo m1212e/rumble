@@ -57,7 +57,7 @@ toasty-driver-postgresql = { workspace = true, features = ["jiff", "net", "rust_
 cidr = "0.3"
 jiff = "1.1"
 rust_decimal = "1"
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "time"] }
 futures-util = { workspace = true, features = ["std"] }
 futures-channel.workspace = true
 tokio-postgres = "0.7"
