@@ -13,5 +13,6 @@ toasty = { workspace = true, features = ["migration"] }
 toasty-driver-postgresql.workspace = true
 axum = "0.8"
 futures-util.workspace = true
+serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

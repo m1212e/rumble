@@ -2,10 +2,11 @@
 //! (`post(id: …)`), both also as subscriptions that send the result again
 //! whenever it changes.
 
-use rumble::{Resolve, Rumble};
+use rumble::{Error, Resolve, Rumble};
 
 use crate::context::Caller;
 use crate::models::{Comment, Post, User};
+use crate::scalars::Slug;
 
 /// How a user's posts do.
 #[derive(rumble::Output)]
@@ -13,6 +14,11 @@ struct Statistics {
     published: i32,
     drafts: i32,
     mood: Mood,
+}
+
+#[derive(rumble::Args)]
+struct Linked {
+    slug: Slug,
 }
 
 #[derive(rumble::Enum)]
@@ -32,6 +38,10 @@ pub fn expose(r: &Rumble) {
     r.query_field("myPosts").resolve(|r: Resolve<Caller>| async move {
         r.guarded.find_many(Post::filter_by_author_id(r.context.signed_in()?)).await
     });
+
+    // `linkTo(slug: "Hello World")` answers "/posts/hello-world"
+    r.query_field("linkTo")
+        .resolve(|r: Resolve<Caller, Linked>| async move { Ok::<_, Error>(format!("/posts/{}", r.args.slug)) });
 
     // a field may return types of your own instead of a model
     r.query_field("myStatistics").resolve(|r: Resolve<Caller>| async move {

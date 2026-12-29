@@ -1,9 +1,10 @@
 # rumble
 
-A GraphQL API with row and column level abilities, generated from your
-[Toasty](https://docs.rs/toasty) models. You say who may do what on which rows.
-rumble builds the schema from your models and runs every read and write through
-those rules, over HTTP, WebSockets, REST and MCP. It needs Postgres.
+rumble is a combined ability and GraphQL builder for your [Toasty](https://docs.rs/toasty) models. You define who may do what, and rumble gives you an api which applies this to everything it reads and writes. Besides GraphQL it speaks REST and MCP, and offers strong support for real time data via subscriptions. It only works with Postgres.
+
+The [example](https://github.com/m1212e/rumble/tree/main/example/rust) is a complete project with comments. Start it with `cargo run -p rumble-example`.
+
+## Getting started
 
 ```toml
 [dependencies]
@@ -23,7 +24,7 @@ struct Post {
     author_id: i32,
 }
 
-/// What your rules and resolvers know about the caller.
+/// What your abilities and resolvers know about the caller.
 struct Me {
     user_id: i32,
 }
@@ -36,16 +37,97 @@ let r = rumble::rumble()
     .await?;
 
 r.abilities::<Post>().allow("read");
-r.abilities::<Post>().allow("update").when(|me: &Me| Post::fields().author_id().eq(me.user_id));
 r.implement_object::<Post>();
 r.implement_query::<Post>();
 
 let app = axum::Router::new().merge(rumble::axum::router(r));
 ```
 
-Names in the API are camelCase: `author_id` is `authorId`.
+Configure everything before the first request, later changes panic. Call `r.build()?` to find mistakes at the start.
 
-The repository has a [complete example](https://github.com/m1212e/rumble/tree/main/example/rust).
+Names in the api are camelCase: `author_id` becomes `authorId`.
+
+## Abilities
+
+Nothing is allowed until an ability allows it. A condition which returns `None` allows nothing.
+
+```rust,ignore
+// everyone can read the names
+r.abilities::<User>().allow("read").columns(|u| (u.id(), u.name()));
+
+// only the author can update posts
+r.abilities::<Post>().allow("update").when(|me: &Me| Post::fields().author_id().eq(me.user_id));
+
+// checks the database can't do
+r.abilities::<Post>().filter("read").keep(|me: &Me, post| me.may_see(&post.title));
+```
+
+A field which an ability may hide has to be an `Option`.
+
+## Your own fields
+
+The arguments and the result are taken from your types. Derive `rumble::Args` for arguments, and `rumble::Output`, `rumble::Input`, `rumble::Enum` or `rumble::Scalar` for types of your own. Doc comments end up in the schema.
+
+```rust,ignore
+#[derive(rumble::Args)]
+struct GreetingArgs {
+    /// How often to greet.
+    times: Option<i32>,
+}
+
+r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingArgs, User>| async move {
+    Ok(format!("Hello {}", r.parent.name).repeat(r.args.times.unwrap_or(1) as usize))
+});
+```
+
+If you return a model, the caller only gets what they may read of it.
+
+## Reading and writing
+
+`r.guarded` reads and writes with the abilities of the caller, and notifies the subscriptions:
+
+```rust,ignore
+r.mutation_field("publish").resolve(|r: Resolve<Me, PublishArgs>| async move {
+    r.guarded.update_one(Post::filter_by_id(r.args.id), |post| post.published(true)).await
+});
+```
+
+- `update_one` and `delete_one` change exactly one row. If there is none the caller may change, they fail with `NOT_FOUND`.
+- `update_count` and `delete_count` only return the number of rows. Use them for many rows.
+- `r.transaction(|tx| ...)` gives you `tx.guarded` and `tx.toasty` for your own queries. An `Err` rolls everything back.
+- `include` and queries through a relation (`user.posts()`) are not supported, use the foreign key.
+
+Toasty does not create foreign keys yet, so add them to a migration yourself. Without them, deleting a user leaves their posts behind:
+
+```sql
+ALTER TABLE "posts"
+    ADD FOREIGN KEY ("author_id") REFERENCES "users" ("id") ON DELETE CASCADE;
+```
+
+Toasty's own `delete` ignores `ON DELETE`. It deletes the rows of a required relation and clears the key of an optional one.
+
+## Embedded types
+
+Types with `#[derive(toasty::Embed)]` come along with their model:
+
+| Type                               | In the api                                                                                         |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| a struct                           | an object. Filter and sort by its fields: `where: { address: { city: { eq: "Bonn" } } }`           |
+| a newtype (`struct Email(String)`) | the value inside, or a scalar of its own with `rumble::Scalar`                                     |
+| an enum                            | an enum                                                                                            |
+| an enum with data                  | an object with `variant` and a field for each variant with data. Can only be filtered by `variant` |
+
+Abilities can use their fields, too:
+
+```rust,ignore
+r.abilities::<User>().allow("read").when(|_: &Me| User::fields().address().city().eq("Bonn"));
+```
+
+To name an embedded struct in `columns`, wrap it: `rumble::column(u.address())`. You can't compare an enum with data as a whole, ask for one of its variants instead (`contact().is_none()`).
+
+`rumble::EmailAddress`, `PhoneNumber` and `PersonName` are built in and check their values.
+
+## Features
 
 | Feature        | What it adds                                          |
 | -------------- | ----------------------------------------------------- |
@@ -54,3 +136,5 @@ The repository has a [complete example](https://github.com/m1212e/rumble/tree/ma
 | `tower`        | A `tower::Service` over plain `http` types            |
 | `postgres`     | Shares changes between instances with `LISTEN/NOTIFY` |
 | `redis`        | Shares changes between instances through Redis        |
+
+REST, MCP and fuzzy search are options: `.rest(true)`, `.mcp(true)` and `.search(true)`.

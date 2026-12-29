@@ -1,7 +1,74 @@
 # Contributing
 
-How to build and test is in the [README](README.md#developing), with a table of
-where things live.
+## Building and testing
+
+```sh
+bun install
+bun run build:wasm                     # the engine as wasm into lib/wasm (needs rustup)
+bun run dev:docker                     # Postgres, which the tests need (or set DATABASE_URL)
+bun test
+bun run test:rust
+bun run typecheck && bun run test:workerd
+bun run test:pack                      # packs the package and uses it in plain Node
+bun run bench                          # request benchmarks against Postgres
+bun run lint                           # TypeScript style
+cargo fmt --all                        # Rust style, the pre-commit hook runs it
+bun run lint:rust                      # rustfmt and Clippy, as CI and the pre-push hook run them
+```
+
+Run `bun install` before `cargo build`, as the crate compiles in GraphiQL and
+Scalar from `node_modules`. To update them, bump their version in `package.json`
+and build again. The files they need are listed in
+`lib/crates/rumble/ui-assets.json`.
+
+To publish the Rust crates, set `publish = true` and the version in
+`Cargo.toml`, and run `bun run ui-assets:rust`, which puts the UI files into the
+`rumble-rs` package so it builds without npm.
+
+## Writing docs
+
+The README is for people who use rumble: what it can do and how to use it, as
+short as possible. Everything else a user may want to do goes into the
+[examples](example/typescript), with comments and as code that runs. How rumble
+works inside belongs here or into the comments of the code.
+
+## How it works
+
+One engine, written in Rust on [Toasty](https://github.com/tokio-rs/toasty),
+serves rumble for TypeScript (compiled to wasm) and for Rust. It builds the
+GraphQL schema, resolves abilities, runs the queries and speaks HTTP, SSE,
+WebSockets, REST and MCP.
+
+A read is one SQL statement per root field, with the abilities, column masks and
+limits inside of it. If an application level filter sits on a table between two
+others, it takes one query per relation level instead, and the trace has a
+`rumble.plan.fallback` span.
+
+| Path                       | What it is                                                         |
+| -------------------------- | ------------------------------------------------------------------ |
+| `lib/crates/rumble-core`   | The engine                                                         |
+| `lib/crates/rumble`        | The Rust API (crate `rumble-rs`, imported as `rumble`)             |
+| `lib/crates/rumble-derive` | The derives of the Rust API                                        |
+| `lib/crates/rumble-wasm`   | The engine for JavaScript, with a driver on top of a JS client     |
+| `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build |
+| `example`                  | The examples                                                       |
+
+Every Rust module starts with a comment saying what it does:
+
+| Part                  | Engine (`lib/crates/rumble-core/src`)                                                      | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
+| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------- |
+| Setup and options     | `builder.rs`, `engine.rs`                                                                  | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
+| Models                | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `heavy.rs`, `tx/`                 | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
+| Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook/`, `ui.rs`                        | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
+| Query subscriptions   | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
+
+Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
+mirror the TypeScript side. `catalog.rs` there turns the Drizzle schema into
+Toasty models. The other crates know nothing about wasm; only the tests of
+`rumble-core` use the catalog, to describe their models as JSON.
 
 ## Guidelines
 
@@ -42,3 +109,25 @@ where things live.
 10. **Mistakes show early**, when the schema is built if possible. What is
     ignored silently may have been meant as a restriction.
 11. **A fixed bug has a test** that fails without the fix.
+
+## Waiting on Toasty
+
+The engine works around these until they are fixed upstream:
+
+- A null in a list becomes a row of the items instead of an array: a marker stands
+  for it until the statement runs (`sql_bridge/null_items.rs`).
+- Quotes in the names of tables and columns are not escaped: the catalog doubles
+  them.
+- Text array parameters are typed by their element.
+- Deleting a row deletes its has-many rows too, and never ends when a table has
+  a relation to itself: `loader/write.rs` writes the `DELETE` itself.
+- Migrations create no foreign keys
+  ([toasty#366](https://github.com/tokio-rs/toasty/issues/366)): Rust apps write
+  them by hand.
+- Null checks in optional embedded values and paths to the variant of an enum
+  with data, where you put a rule into a Toasty query of your own:
+  `filter/fitting.rs` compares the columns behind embedded values instead.
+- Comparing an enum with data as a whole panics or matches the wrong rows:
+  `abilities/resolve.rs` refuses such rules.
+- Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
+  from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).
