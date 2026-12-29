@@ -82,6 +82,9 @@ export function createTransport<Ctx, Event>(
     },
     close(peer: WebSocketPeer) {
       connections.get(peer)?.close();
+
+      // the engine's side holds the peer, so neither would ever be collected
+      connections.delete(peer);
     },
   };
 

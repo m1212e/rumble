@@ -170,3 +170,23 @@ test("queries that are done leave nothing behind", async () => {
   await run(300);
   expect((await functions()) - before).toBeLessThan(150);
 });
+
+// each held its peer, and with it the request, for as long as the process ran
+test("a closed WebSocket is collected", async () => {
+  const { r } = await setup();
+  const peers = Array.from({ length: 50 }, () => {
+    const peer = { send: () => {}, close: () => {} };
+    openSocket(r, peer).close();
+    return new WeakRef(peer);
+  });
+
+  const left = () => peers.filter((peer) => peer.deref()).length;
+
+  for (let i = 0; i < 100 && left() > 5; i++) {
+    Bun.gc(true);
+    await tick(20);
+  }
+
+  // the collector may take one on the stack for a live one
+  expect(left()).toBeLessThanOrEqual(5);
+});
