@@ -63,7 +63,7 @@ futures-channel.workspace = true
 tokio-postgres = "0.7"
 tower = { version = "0.5", features = ["util"] }
 # the version axum uses
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tracing-subscriber.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 
