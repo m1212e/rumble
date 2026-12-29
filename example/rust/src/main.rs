@@ -50,7 +50,7 @@ async fn api(url: &str) -> Result<Rumble, AnyError> {
         .context(context::caller)
         .rest(true)
         .mcp(true)
-        // GraphiQL, introspection and real error messages: for development only
+        // GraphiQL, the REST explorer and introspection
         .api_docs(true)
         .connect()
         .await?;
