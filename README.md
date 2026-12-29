@@ -449,9 +449,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `db.query.text`), MCP requests (`tools/call user`), pubsub
   publish/receive, webhook deliveries and change feed reads. In TS,
   `otel: { tracer }` maps them to OpenTelemetry and `logger: { logger: pino() }`
-  logs operations. In Rust they go to your `tracing` subscriber (with
-  `tracing-opentelemetry` to OpenTelemetry), and operation spans become
-  children of your HTTP request span.
+  logs operations. The variables of a request may hold passwords and personal
+  data, so both leave them out unless `NODE_ENV === "development"` or you set
+  `includeVariables`: `true`, or a function that redacts them. In Rust they go
+  to your `tracing` subscriber (with `tracing-opentelemetry` to
+  OpenTelemetry), with variables if `TelemetryConfig` says so, and operation
+  spans become children of your HTTP request span.
 - **One source for the options:** the options that are data (`rest`, `mcp`,
   `cors`, `limits`, `search`, `apiDocs`, `defaultLimit`) are `rumble::Options`
   in Rust; their TypeScript types, docs included, are generated from it
@@ -523,6 +526,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `db.transaction(...)` beside rumble's writes     | `transaction(async ({ guarded, tx }) => ...)`, one transaction                           |
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                                    |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                                |
+| variables in spans and log lines                 | only with `includeVariables` or in development                                           |
 | `cors: { origin }`                               | `cors: { origins: [...] }`, as in Rust                                                   |
 | `implementObject({ adjust })`                    | `implementObject({ fields: (t) => ({ ... }) })`                                          |
 | `implementQuery({ findMany, findFirst })`        | `queryField` with a resolver of your own, or a rule in `abilities`                       |

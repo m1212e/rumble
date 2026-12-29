@@ -1380,7 +1380,7 @@ async fn operation_spans_follow_the_telemetry_config() {
     let span = &spans::find("graphql.execute", "rumble.instance", "telemetry-c")[0];
     assert!(!span.fields.contains_key("graphql.variables"), "{span:?}");
 
-    let d = engine(rumble::TelemetryConfig { include_variables: false, ..Default::default() }, "telemetry-d").await;
+    let d = engine(rumble::TelemetryConfig::default(), "telemetry-d").await;
     d.execute(d.session(Arc::new(())), request()).await;
 
     let span = &spans::find("graphql.execute", "rumble.instance", "telemetry-d")[0];

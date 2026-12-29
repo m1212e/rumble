@@ -8,7 +8,7 @@ use super::options::{Logger, LoggerOptions, OtelOptions};
 use super::otel::{OtelApi, OtelSpan, SpanContext, Tracer};
 use crate::errors::js_error;
 use crate::js::{self, Js};
-use crate::options::report_error;
+use crate::options::{in_development, report_error};
 
 /// Where the spans of an engine go.
 pub struct Sink {
@@ -39,7 +39,8 @@ pub(super) enum Variables {
 
 impl Variables {
     fn new(include: Option<Js<JsValue>>) -> Self {
-        let Some(include) = include else { return Self::All };
+        // they may hold passwords, so they are not written down by accident
+        let Some(include) = include else { return if in_development() { Self::All } else { Self::None } };
         if let Some(redact) = include.dyn_ref::<Function>() {
             return Self::Redacted(Js::new(redact.clone()));
         }

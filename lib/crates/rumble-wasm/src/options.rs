@@ -281,6 +281,11 @@ impl JsOptions {
     }
 }
 
+/// Whether options that the app leaves out are those of a developer's machine.
+pub(crate) fn in_development() -> bool {
+    js::env("NODE_ENV").as_deref() == Some("development")
+}
+
 /// The options that are data. Those that are `undefined` mean the default at
 /// every level, while `null` lifts a limit.
 pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
@@ -293,7 +298,7 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
         }
     }
 
-    if js::env("NODE_ENV").as_deref() == Some("development") {
+    if in_development() {
         data::add_development_defaults(&mut data);
     }
 

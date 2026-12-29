@@ -83,17 +83,18 @@ pub struct OtelOptions {
     #[tsify(optional, type = "typeof import('@opentelemetry/api')")]
     pub api: Option<Js<OtelApi>>,
 
-    /// Adds the GraphQL document to each span. Turn it off if documents may
-    /// hold user data.
+    /// Adds the GraphQL document to each span. Those of the generated client
+    /// hold no values; turn it off if clients write user data into theirs.
     ///
     /// @default true
     #[tsify(optional)]
     pub include_document: Option<bool>,
 
-    /// Adds the operation variables to each span. Pass a function to redact
-    /// them.
+    /// Adds the operation variables to each span. They may hold passwords and
+    /// personal data: pass a function to redact them. Without them, the message
+    /// of an error may still quote a value that was refused.
     ///
-    /// @default true
+    /// @default process.env.NODE_ENV === "development"
     #[tsify(optional, type = "IncludeVariables")]
     pub include_variables: Option<Js<JsValue>>,
 }
@@ -123,10 +124,11 @@ pub struct LoggerOptions {
     #[tsify(optional)]
     pub inject_trace_id: Option<bool>,
 
-    /// Adds the operation variables to each line. Pass a function to redact
-    /// them.
+    /// Adds the operation variables to each line. They may hold passwords and
+    /// personal data: pass a function to redact them. Without them, the message
+    /// of an error may still quote a value that was refused.
     ///
-    /// @default true
+    /// @default process.env.NODE_ENV === "development"
     #[tsify(optional, type = "IncludeVariables")]
     pub include_variables: Option<Js<JsValue>>,
 }

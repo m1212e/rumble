@@ -44,12 +44,14 @@ use crate::{Operation, sql_bridge};
 /// What operation spans carry.
 #[derive(Clone)]
 pub struct TelemetryConfig {
-    /// Attaches the operation source as `graphql.document`. It may hold
-    /// inline argument values, i.e. user data. Default on.
+    /// Attaches the operation source as `graphql.document`. Clients may write
+    /// values into it instead of sending variables, i.e. user data. Default on.
     pub include_document: bool,
 
-    /// Attaches the variables as `graphql.variables` (JSON); `redact` may
-    /// change or drop them first. Default on.
+    /// Attaches the variables as `graphql.variables` (JSON), which may hold
+    /// passwords and personal data; `redact` may change or drop them first.
+    /// Default off, but the message of an error may quote a value that was
+    /// refused.
     pub include_variables: bool,
 
     /// What changes or drops the variables before they are attached.
@@ -58,13 +60,14 @@ pub struct TelemetryConfig {
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
-        Self { include_document: true, include_variables: true, redact: None }
+        Self { include_document: true, include_variables: false, redact: None }
     }
 }
 
 impl TelemetryConfig {
-    /// Changes or drops the variables before they are attached.
+    /// Attaches the variables, changed or dropped by `f` before.
     pub fn redact(mut self, f: impl Fn(Json) -> Option<Json> + Send + Sync + 'static) -> Self {
+        self.include_variables = true;
         self.redact = Some(Arc::new(f));
         self
     }

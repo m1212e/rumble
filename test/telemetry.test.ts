@@ -34,13 +34,16 @@ async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   };
   const { db, data } = await makeSeededDBInstanceForTest();
   const tracer = provider.getTracer("test");
+  const includeVariables = true;
   const r = await rumble({
     db,
     rest: true,
     ...extra,
     otel:
-      "otel" in extra ? extra.otel && { tracer, ...extra.otel } : { tracer },
-    logger: "logger" in extra ? extra.logger : { logger },
+      "otel" in extra
+        ? extra.otel && { tracer, ...extra.otel }
+        : { tracer, includeVariables },
+    logger: "logger" in extra ? extra.logger : { logger, includeVariables },
   });
 
   r.abilities.users.allow("read");
@@ -359,7 +362,10 @@ describe("telemetry sinks", () => {
 
   test("spans get one flat attribute per variable, logs one object", async () => {
     const { tracer, logger, spans, logged } = sinks();
-    await runWith({ otel: { tracer }, logger: { logger } });
+    await runWith({
+      otel: { tracer, includeVariables: true },
+      logger: { logger, includeVariables: true },
+    });
 
     expect(spans()[0]!.attributes).toEqual({
       "rumble.transport": "direct",
@@ -722,8 +728,8 @@ async function engineSetup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
     db,
     rest: true,
     mcp: true,
-    otel: { tracer },
-    logger: { logger },
+    otel: { tracer, includeVariables: true },
+    logger: { logger, includeVariables: true },
     ...extra,
   });
 
@@ -1044,23 +1050,43 @@ describe("telemetry through the engine", () => {
     ]);
   });
 
-  test("both sinks off for variables: the engine leaves them out", async () => {
-    const { tracer, logger, spans, logged } = sinks();
-    const { r } = await engineSetup({
-      otel: { tracer, includeVariables: false },
-      logger: { logger, includeVariables: false },
-    });
+  test("development includes the variables", async () => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
+    try {
+      const { tracer, logger, spans, logged } = sinks();
+      await runWith({ otel: { tracer }, logger: { logger } });
+      expect(variablesOf(spans()[0]!)).toEqual({ id: 1, limit: 5 });
+      expect(logged()[0]![0]["graphql.variables"]).toEqual({ id: 1, limit: 5 });
 
-    await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
-
-    const op = spans().find((s) => s.name === "graphql.execute")!;
-    expect(
-      Object.keys(op.attributes).filter((k) => k.startsWith("graphql.var")),
-    ).toEqual([]);
-
-    expect(logged().length).toBe(1);
-    expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
+      await runWith({ logger: { logger, includeVariables: false } });
+      expect(logged()[1]![0]).not.toHaveProperty("graphql.variables");
+    } finally {
+      process.env.NODE_ENV = before;
+    }
   });
+
+  // They may hold passwords.
+  test.each([undefined, false])(
+    "elsewhere includeVariables %p leaves them out",
+    async (includeVariables) => {
+      const { tracer, logger, spans, logged } = sinks();
+      const { r } = await engineSetup({
+        otel: { tracer, includeVariables },
+        logger: { logger, includeVariables },
+      });
+
+      await r.execute({ query: usersQuery, variables: { limit: 1 } }, {});
+
+      const op = spans().find((s) => s.name === "graphql.execute")!;
+      expect(
+        Object.keys(op.attributes).filter((k) => k.startsWith("graphql.var")),
+      ).toEqual([]);
+
+      expect(logged().length).toBe(1);
+      expect(logged()[0]![0]).not.toHaveProperty("graphql.variables");
+    },
+  );
 
   test("a REST failure is reported once, with the real status", async () => {
     const { r, ops, logger, logged } = await engineSetup();
