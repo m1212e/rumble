@@ -22,6 +22,9 @@ use crate::meta::{ColumnMeta, Meta, RelationMeta};
 use crate::shared::Shared;
 use crate::sql_bridge::{self, quoted, unescaped};
 
+/// Postgres counts the parameters of a statement in 16 bits.
+const MOST_PARAMETERS: usize = u16::MAX as usize;
+
 /// A table in scope: its model and SQL alias.
 #[derive(Clone)]
 pub(super) struct Scope {
@@ -70,9 +73,18 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The statement with this SQL, and its parameters.
-    pub(super) fn finish(self, sql: String) -> (Text, Vec<TypedValue>) {
-        (Text { sql, heavy: self.count.is_heavy() }, self.params)
+    /// The statement with this SQL, and its parameters. More of them than
+    /// Postgres takes are the client's mistake, not an error of the database.
+    pub(super) fn finish(self, sql: String) -> Result<(Text, Vec<TypedValue>)> {
+        if self.params.len() > MOST_PARAMETERS {
+            let message = format!(
+                "the request compares with {} values, one statement takes at most {MOST_PARAMETERS}",
+                self.params.len()
+            );
+            return Err(crate::Error::bad_request(message).into());
+        }
+
+        Ok((Text { sql, heavy: self.count.is_heavy() }, self.params))
     }
 
     /// Compiles what stands where Postgres makes no joins of its subqueries.

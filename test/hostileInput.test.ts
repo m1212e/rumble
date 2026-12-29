@@ -307,3 +307,27 @@ test("a small variable that a short document names thousands of times is refused
     { message: "Query is too complex." },
   ]);
 });
+
+// Postgres refuses them with an error that reads like one of the server.
+test("more values than one statement takes are a bad request", async () => {
+  const { r, internalErrors } = await setup();
+  const OR = Array.from({ length: 66_000 }, (_, i) => ({ id: { ne: `${i}` } }));
+  const { errors } = await r.execute(
+    {
+      query: `query ($where: VisitWhereInputArgument) {
+        visits(where: $where) { id }
+      }`,
+      variables: { where: { OR } },
+    },
+    {},
+  );
+
+  expect(errors).toMatchObject([
+    {
+      message:
+        "the request compares with 66000 values, one statement takes at most 65535",
+      extensions: { code: "BAD_REQUEST" },
+    },
+  ]);
+  expect(internalErrors).toEqual([]);
+});

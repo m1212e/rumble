@@ -141,7 +141,7 @@ impl Session {
 
         let (rows_sql, layout) = Box::pin(self.level(&mut c, level, None)).await?;
         let sql = format!("SELECT coalesce(json_agg(t.r ORDER BY t.o), '[]'::json)::text FROM ({rows_sql}) t");
-        let (statement, params) = c.finish(sql);
+        let (statement, params) = c.finish(sql)?;
 
         let text = self.one(statement, params).await?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;

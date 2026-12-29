@@ -63,7 +63,7 @@ impl Session {
             json_array(&key)
         );
 
-        let (statement, params) = c.finish(sql);
+        let (statement, params) = c.finish(sql)?;
         let text = self.one(statement, params).await?;
         let (rows, lost): (u64, Option<Json>) =
             serde_json::from_str(&text).map_err(|e| PlanError::Failed(Error::internal(e.to_string())))?;

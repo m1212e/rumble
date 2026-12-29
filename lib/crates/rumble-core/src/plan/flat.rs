@@ -74,7 +74,7 @@ impl Session {
         let condition = c.filter(filter, &[scope])?;
         let sql = format!("SELECT count(*)::text FROM {from} WHERE {condition}");
 
-        let (statement, params) = c.finish(sql);
+        let (statement, params) = c.finish(sql)?;
         let count = self.one(statement, params).await?;
         count.parse().map_err(|_| PlanError::Failed(crate::Error::new(format!("unexpected count {count}"))))
     }
@@ -144,6 +144,6 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(T
         sql.push_str(&format!(" FOR NO KEY UPDATE OF {}", scope.alias));
     }
 
-    let (statement, params) = c.finish(sql);
+    let (statement, params) = c.finish(sql)?;
     Ok((statement, params, Layout { model, columns, mask: select.mask.clone(), relations: vec![] }))
 }
