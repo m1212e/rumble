@@ -1,11 +1,15 @@
 //! Models with embedded structs and enums, against Postgres: DATABASE_URL or
 //! the local dev database. Toasty creates the tables itself.
 
-use std::cell::Cell;
-use std::sync::{Arc, Once};
+#[path = "../../rumble-core/tests/common/by_levels.rs"]
+mod by_levels;
 
-use rumble::Rumble;
+use std::sync::Arc;
+
+use by_levels::ByLevels;
+use rumble::{Rumble, SharedReads};
 use serde_json::{Value as Json, json};
+use toasty_core::driver::Driver;
 use toasty_driver_postgresql::PostgreSQL;
 
 #[derive(Debug, Clone, PartialEq, toasty::Embed)]
@@ -156,9 +160,21 @@ async fn database(name: &str) -> String {
 struct Me(&'static str);
 
 async fn connect(name: &str) -> Rumble {
+    let driver = PostgreSQL::new(&database(name).await).unwrap();
+    connect_to(driver, SharedReads::default()).await
+}
+
+/// [`connect`], where every read goes level by level.
+async fn connect_by_levels(name: &str) -> Rumble {
+    let driver = PostgreSQL::new(&database(&format!("{name}_levels")).await).unwrap();
+    connect_to(ByLevels(driver), SharedReads { host_reads: false, ..Default::default() }).await
+}
+
+async fn connect_to(driver: impl Driver, shared: SharedReads) -> Rumble {
     rumble::rumble()
         .models(toasty::models!(User, Post))
-        .driver(PostgreSQL::new(&database(name).await).unwrap())
+        .driver(driver)
+        .shared_reads(shared)
         .rest(true)
         .mcp(true)
         .api_docs(true)
@@ -175,19 +191,17 @@ fn exposed(b: &Rumble) {
 }
 
 async fn open(name: &str) -> Rumble {
-    let b = connect(name).await;
-    b.abilities::<User>().allow("read");
-    b.abilities::<Post>().allow("read");
-    exposed(&b);
-    b
+    open_to_all(connect(name).await)
 }
 
-/// [`open`], where Toasty reads the users: they are open to all by a rule that
-/// only it can ask.
-async fn open_to_toasty(name: &str) -> Rumble {
-    let b = connect(name).await;
+/// The same rows and rules twice: read with one statement, and level by level.
+async fn open_both(name: &str) -> [Rumble; 2] {
+    [open_to_all(connect(name).await), open_to_all(connect_by_levels(name).await)]
+}
+
+fn open_to_all(b: Rumble) -> Rumble {
+    b.abilities::<User>().allow("read");
     b.abilities::<Post>().allow("read");
-    b.abilities::<User>().allow("read").when(|_: &Me| everyone());
     exposed(&b);
     b
 }
@@ -205,67 +219,10 @@ async fn refused(b: &Rumble, query: &str) -> String {
     res.errors.first().unwrap_or_else(|| panic!("{query} was answered")).message.clone()
 }
 
-/// Counts the reads the planner gives up on.
-struct Fallbacks;
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fallbacks {
-    fn on_new_span(
-        &self,
-        attrs: &tracing::span::Attributes<'_>,
-        _: &tracing::Id,
-        _: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        if attrs.metadata().name() == "rumble.plan.fallback" {
-            FALLBACKS.set(FALLBACKS.get() + 1);
-        }
-    }
-}
-
-thread_local! {
-    /// The reads the planner gave up on, on this thread: a test has one of its own.
-    static FALLBACKS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Counts from here on. One subscriber serves every test: `tracing` caches for
-/// the whole process whether anyone listens to a span, so with one per test,
-/// those that run at the same time lose spans.
-fn count_fallbacks() {
-    use tracing_subscriber::layer::SubscriberExt;
-
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Fallbacks)).unwrap();
-    });
-    FALLBACKS.set(0);
-}
-
-const NEVER: &str = "{ home: { isNull: true } }";
-
-/// The ids of the users matching a `where`, read with one statement and then
-/// level by level (a list of documents is something the planner can't read).
+/// The ids of the users matching a `where`.
 async fn matching(b: &Rumble, filter: &str) -> Vec<String> {
-    read(b, filter, true).await
-}
-
-/// [`matching`], where the planner takes the first of the reads or not.
-async fn read(b: &Rumble, filter: &str, is_planned: bool) -> Vec<String> {
-    count_fallbacks();
-    let ids = |out: Json| -> Vec<String> {
-        out["users"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap().to_string()).collect()
-    };
-
-    let planned = ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id }} }}")).await);
-    let given_up = usize::from(!is_planned && filter != NEVER);
-    assert_eq!(FALLBACKS.get(), given_up, "{filter}: planned is not {is_planned}");
-
-    let by_level =
-        ids(ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id notes {{ text }} }} }}")).await);
-
-    // a filter that holds for no row needs no read
-    assert_eq!(FALLBACKS.get(), given_up + usize::from(filter != NEVER), "{filter} was planned");
-
-    assert_eq!(planned, by_level, "{filter}");
-    planned
+    let users = ask(b, &format!("{{ users(where: {filter}, orderBy: {{ id: asc }}) {{ id }} }}")).await["users"].take();
+    users.as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap().to_string()).collect()
 }
 
 const EVERYTHING: &str = "id email nick role level
@@ -298,56 +255,33 @@ fn everything() -> Json {
 
 #[tokio::test]
 async fn embedded_values_are_read_with_one_statement_and_level_by_level() {
-    let b = open("read").await;
-    let planned = ask(&b, &format!("{{ users(orderBy: {{ id: asc }}) {{ {EVERYTHING} }} }}")).await;
-    assert_eq!(planned["users"], everything());
-
-    let mut by_level =
-        ask(&b, &format!("{{ users(orderBy: {{ id: asc }}) {{ {EVERYTHING} notes {{ text stars }} }} }}")).await;
-    let users = by_level["users"].as_array_mut().unwrap();
-    let notes: Vec<Json> = users.iter_mut().map(|u| u.as_object_mut().unwrap().remove("notes").unwrap()).collect();
-    assert_eq!(by_level["users"], everything());
-    assert_eq!(notes, [json!([{ "text": "hi", "stars": 3 }]), json!([]), json!([])]);
+    for b in open_both("read").await {
+        let read = format!("{{ users(orderBy: {{ id: asc }}) {{ {EVERYTHING} notes {{ text stars }} }} }}");
+        let mut out = ask(&b, &read).await;
+        let users = out["users"].as_array_mut().unwrap();
+        let notes: Vec<Json> = users.iter_mut().map(|u| u.as_object_mut().unwrap().remove("notes").unwrap()).collect();
+        assert_eq!(out["users"], everything());
+        assert_eq!(notes, [json!([{ "text": "hi", "stars": 3 }]), json!([]), json!([])]);
+    }
 }
 
 #[tokio::test]
 async fn newtype_keys_find_rows_and_join() {
-    let b = open("keys").await;
-    let one =
-        ask(&b, r#"{ user(id: "u1") { email posts(orderBy: { id: asc }) { id authorId author { id } } } }"#).await;
-    let post = |id| json!({ "id": id, "authorId": "u1", "author": { "id": "u1" } });
-    assert_eq!(one["user"], json!({ "email": "ada@example.org", "posts": [post("p1"), post("p2")] }));
+    for b in open_both("keys").await {
+        let one =
+            ask(&b, r#"{ user(id: "u1") { email posts(orderBy: { id: asc }) { id authorId author { id } } } }"#).await;
+        let post = |id| json!({ "id": id, "authorId": "u1", "author": { "id": "u1" } });
+        assert_eq!(one["user"], json!({ "email": "ada@example.org", "posts": [post("p1"), post("p2")] }));
 
-    // level by level
-    let one =
-        ask(&b, r#"{ user(id: "u1") { notes { stars } posts(orderBy: { id: asc }) { id author { id } } } }"#).await;
-    assert_eq!(one["user"]["posts"][1], json!({ "id": "p2", "author": { "id": "u1" } }));
-
-    let filtered = ask(&b, r#"{ posts(where: { author: { home: { city: { isNull: true } } } }) { id } }"#).await;
-    assert_eq!(filtered["posts"], json!([{ "id": "p3" }]));
-
-    for filter in [
-        "{ contact: { variant: { eq: PHONE } } }",
-        "{ contact: { variant: { ne: MAIL } } }",
-        r#"{ home: { geo: { lat: { lt: 45 } } }, role: { eq: MEMBER } }"#,
-        r#"{ work: { isNull: true } }"#,
-        r#"{ NOT: { nick: { isNotNull: true } } }"#,
-    ] {
-        for more in ["", "author { notes { text } }"] {
-            let query = format!("{{ posts(where: {{ author: {filter} }}) {{ id {more} }} }}");
-            let posts = &ask(&b, &query).await["posts"];
-            assert_eq!((posts.as_array().unwrap().len(), &posts[0]["id"]), (1, &json!("p3")), "{query}");
-        }
+        let filtered =
+            ask(&b, r#"{ posts(where: { authorId: { in: ["u2"] } }) { id author { notes { text } } } }"#).await;
+        assert_eq!(filtered["posts"], json!([{ "id": "p3", "author": { "notes": [] } }]));
     }
-
-    let filtered = ask(&b, r#"{ posts(where: { authorId: { in: ["u2"] } }) { id author { notes { text } } } }"#).await;
-    assert_eq!(filtered["posts"], json!([{ "id": "p3", "author": { "notes": [] } }]));
 }
 
 #[tokio::test]
 async fn clients_filter_by_embedded_values() {
-    let b = open("filters").await;
-    let by_toasty = open_to_toasty("filters_toasty").await;
+    let both = open_both("filters").await;
 
     for (filter, ids) in [
         (r#"{ email: { like: "%ada%" } }"#, &["u1"][..]),
@@ -361,7 +295,7 @@ async fn clients_filter_by_embedded_values() {
         ("{ home: { city: { isNull: true } } }", &["u2"]),
         ("{ home: { geo: { lat: { gt: 42 } }, NOT: { city: { eq: \"Kyiv\" } } } }", &["u1"]),
         (r#"{ home: { OR: [{ city: { eq: "Kyiv" } }, { streetName: { like: "Oak%" } }] } }"#, &["u2", "u3"]),
-        (NEVER, &[]),
+        ("{ home: { isNull: true } }", &[]),
         ("{ home: { isNotNull: true } }", &["u1", "u2", "u3"]),
         ("{ work: { isNull: true } }", &["u2", "u3"]),
         ("{ work: { isNotNull: true } }", &["u1"]),
@@ -377,22 +311,15 @@ async fn clients_filter_by_embedded_values() {
         ("{ contact: { variant: { in: [NONE, PHONE] } } }", &["u2", "u3"]),
         ("{ contact: { variant: { ne: NONE } } }", &["u1", "u2"]),
     ] {
-        assert_eq!(matching(&b, filter).await, ids, "{filter}");
-        assert_eq!(read(&by_toasty, filter, false).await, ids, "{filter}, read by Toasty");
+        for b in &both {
+            assert_eq!(matching(b, filter).await, ids, "{filter}");
+        }
     }
 }
 
 #[tokio::test]
 async fn clients_filter_by_embedded_values_of_related_rows() {
-    let b = open("related_filters").await;
-    let by_toasty = connect("related_filters_toasty").await;
-    by_toasty.abilities::<User>().allow("read");
-    by_toasty
-        .abilities::<Post>()
-        .allow("read")
-        .when(|_: &Me| Post::fields().author().home().ne(address("Nowhere", None, 0.0)));
-    exposed(&by_toasty);
-
+    let both = open_both("related_filters").await;
     for (filter, ids) in [
         ("{ contact: { variant: { eq: MAIL } } }", &["p1", "p2"][..]),
         ("{ contact: { variant: { ne: MAIL } } }", &["p3"]),
@@ -405,21 +332,23 @@ async fn clients_filter_by_embedded_values_of_related_rows() {
         (r#"{ work: { streetName: { eq: "High Street" } } }"#, &["p1", "p2"]),
         ("{ home: { geo: { lat: { lt: 42 } } } }", &["p3"]),
         (r#"{ nick: { like: "a%" } }"#, &["p1", "p2"]),
+        ("{ home: { city: { isNull: true } } }", &["p3"]),
+        (r#"{ home: { geo: { lat: { lt: 45 } } }, role: { eq: MEMBER } }"#, &["p3"]),
+        ("{ NOT: { nick: { isNotNull: true } } }", &["p3"]),
     ] {
-        for (how, b) in [("planned", &b), ("by Toasty", &by_toasty)] {
+        for b in &both {
             let out =
                 ask(b, &format!("{{ posts(where: {{ author: {filter} }}, orderBy: {{ id: asc }}) {{ id }} }}")).await;
             let got: Vec<_> = out["posts"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
-            assert_eq!(got, ids, "{filter}, {how}");
+            assert_eq!(got, ids, "{filter}");
         }
     }
 }
 
 #[tokio::test]
 async fn clients_sort_by_embedded_values() {
-    let b = open("order").await;
-    let by_toasty = open_to_toasty("order_toasty").await;
-    for (b, more) in [(&b, ""), (&b, "notes { text }"), (&by_toasty, "")] {
+    let both = open_both("order").await;
+    for b in &both {
         for (order, ids) in [
             ("{ email: desc }", ["u3", "u2", "u1"]),
             ("{ home: { streetName: asc } }", ["u3", "u1", "u2"]),
@@ -431,13 +360,13 @@ async fn clients_sort_by_embedded_values() {
             ("{ home: { THEN: { streetName: asc } } }", ["u3", "u1", "u2"]),
             ("{ THEN: { id: asc }, home: { geo: { THEN: { lat: desc } } } }", ["u1", "u3", "u2"]),
         ] {
-            let out = ask(b, &format!("{{ users(orderBy: {order}) {{ id {more} }} }}")).await;
+            let out = ask(b, &format!("{{ users(orderBy: {order}) {{ id }} }}")).await;
             let got: Vec<_> = out["users"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap()).collect();
-            assert_eq!(got, ids, "{order} {more}");
+            assert_eq!(got, ids, "{order}");
         }
     }
 
-    assert!(refused(&b, "{ users(orderBy: { contact: asc }) { id } }").await.contains("contact"));
+    assert!(refused(&both[0], "{ users(orderBy: { contact: asc }) { id } }").await.contains("contact"));
 }
 
 #[tokio::test]
@@ -548,11 +477,12 @@ struct Whom {
     id: String,
 }
 
-/// Rows are counted, updated and deleted by a rule only Toasty can ask, too.
+/// Rows are counted, updated and deleted by a comparison of a struct, too.
 #[tokio::test]
-async fn guarded_writes_follow_rules_only_toasty_can_ask() {
-    let not_ada = || User::fields().contact().is_mail().not().and(everyone());
-    let b = connect("toasty_writes").await;
+async fn guarded_writes_follow_rules_on_whole_structs() {
+    let not_ada =
+        || User::fields().contact().is_mail().not().and(User::fields().home().ne(address("Nowhere", None, 0.0)));
+    let b = connect("struct_writes").await;
     b.abilities::<User>().allow(["read", "update", "delete"]).when(move |_: &Me| not_ada());
     exposed(&b);
     b.implement_count::<User>();
@@ -676,6 +606,11 @@ async fn enums_hold_structs_and_structs_enums() {
         ("{ contacts: { second: { isNull: true } } }", "2"),
         ("{ contacts: { second: { variant: { eq: PHONE } } } }", "1"),
         ("{ place: { variant: { ne: ONLINE } } }", "1"),
+        // in a JSON column
+        (r#"{ main: { text: { eq: "b" } } }"#, "2"),
+        ("{ main: { stars: { gt: 1 } } }", "2"),
+        ("{ NOT: { main: { stars: { in: [2, 3] } } } }", "1"),
+        ("{ roles: { arrayContains: [\"member\"] } }", "1"),
     ] {
         for more in ["", "main { text }"] {
             let out = ask(&b, &format!("{{ shops(where: {filter}) {{ id {more} }} }}")).await;
@@ -705,6 +640,9 @@ async fn enums_hold_structs_and_structs_enums() {
         ("in a variant, not", shop().place().shop().floor().eq(2).not(), Some("2")),
         ("struct in a variant", shop().place().shop().at().street_name().eq("Mill Lane"), Some("1")),
         ("null in a variant", shop().place().shop().at().city().is_none(), Some("1")),
+        ("in a JSON column", shop().main().stars().gt(1), Some("2")),
+        ("a list contains", shop().roles().contains(Role::Member), Some("1")),
+        ("the length of a list", shop().roles().len().eq(2), Some("1")),
         ("whole enum in a struct", shop().contacts().first().eq(first.clone()), None),
         ("struct with an enum", shop().contacts().eq(Contacts { first, second: None }), None),
     ];
@@ -756,13 +694,8 @@ async fn rules_with_nulls_inside_of_embedded_values_hide_columns() {
     assert_eq!(refused(&b, own).await, "Not allowed to read `contact` of this User");
 }
 
-/// Holds for every user, and only Toasty can ask it.
-fn everyone() -> toasty::stmt::Expr<bool> {
-    User::fields().home().ne(address("Nowhere", None, 0.0))
-}
-
 /// Every way to compare embedded values in Rust, as a rule: which rows it
-/// grants, read both ways, and that a negated filter on what it hides tells
+/// grants, the same as Toasty's own statement finds, and that a negated filter on what it hides tells
 /// nothing about the other rows.
 #[tokio::test]
 async fn rules_compare_embedded_values_like_toasty() {
@@ -783,10 +716,33 @@ async fn rules_compare_embedded_values_like_toasty() {
         ("optional variant", u().level().eq(Level::Low), &["u3"]),
         ("whole struct", u().home().eq(address("Ash Way", Some("Kyiv"), 45.0)), &["u3"]),
         ("whole struct with a null", u().home().eq(address("Oak Road", None, 40.0)), &["u2"]),
+        ("whole struct, next to a null", u().home().eq(address("Oak Road", Some("X"), 40.0)), &[]),
         ("whole struct, unequal", u().home().ne(address("Oak Road", None, 40.0)), &["u1", "u3"]),
+        (
+            "whole struct, unequal in what may be null",
+            u().home().ne(address("Oak Road", Some("X"), 40.0)),
+            &["u1", "u3"],
+        ),
+        ("whole struct, not", u().home().eq(address("Oak Road", None, 40.0)).not(), &["u1", "u3"]),
+        (
+            "whole struct, list",
+            rumble::column(u().home())
+                .in_list([address("Oak Road", None, 40.0), address("Ash Way", Some("Kyiv"), 45.0)]),
+            &["u2", "u3"],
+        ),
+        ("struct in a struct", u().home().geo().eq(Geo { lat: 40.0, lon: 0.5 }), &["u2"]),
+        // null for who has no work address, also when negated
+        ("whole struct, optional, unequal", u().work().ne(address("x", Some("y"), 1.0)), &["u1"]),
+        ("whole struct, optional, equal to none", u().work().ne(address("High Street", None, 51.5)), &[]),
+        ("whole struct, optional, not", u().work().eq(address("x", Some("y"), 1.0)).not(), &["u1"]),
         ("whole struct, optional", u().work().eq(address("High Street", None, 51.5)), &["u1"]),
         ("optional struct, null", u().work().is_none(), &["u2", "u3"]),
         ("in a struct", u().home().geo().lat().gt(42.0), &["u1", "u3"]),
+        (
+            "among a column of other rows",
+            u().id().in_query(Post::all().select(Post::fields().author_id())),
+            &["u1", "u2"],
+        ),
         ("data variant", u().contact().is_phone(), &["u2"]),
         ("data variant, not", u().contact().is_mail().not(), &["u2", "u3"]),
         ("in a variant", u().contact().mail().verified().eq(true), &["u1"]),
@@ -805,14 +761,7 @@ async fn rules_compare_embedded_values_like_toasty() {
     let models = || toasty::models!(User, Post);
     let mut db = toasty::Db::builder().models(models()).build(PostgreSQL::new(&url).unwrap()).await.unwrap();
 
-    // the planner has no comparison of several columns at once, so next to one
-    // Toasty reads by every rule
-    let by_toasty = rules.iter().map(|(what, rule, ids)| (*what, rule.clone().and(everyone()), *ids, false));
-    let is_planned = |what: &str| !what.starts_with("whole struct");
-    let rules: Vec<_> =
-        rules.iter().map(|(what, rule, ids)| (*what, rule.clone(), *ids, is_planned(what))).chain(by_toasty).collect();
-
-    for (what, rule, ids, is_planned) in rules {
+    for (what, rule, ids) in rules {
         let mut rows = User::filter(rule.clone()).exec(&mut db).await.unwrap();
         rows.sort_by(|a, b| a.id.0.cmp(&b.id.0));
         assert_eq!(rows.iter().map(|u| u.id.0.as_str()).collect::<Vec<_>>(), ids, "{what}, read by Toasty");
@@ -825,7 +774,7 @@ async fn rules_compare_embedded_values_like_toasty() {
         exposed(&b);
 
         // the email shows on the rows of the rule only
-        assert_eq!(read(&b, r#"{ email: { like: "%" } }"#, is_planned).await, ids, "{what}");
+        assert_eq!(matching(&b, r#"{ email: { like: "%" } }"#).await, ids, "{what}");
 
         for id in ["ada", "bob", "cy"] {
             let not = format!(r#"{{ NOT: {{ email: {{ eq: "{id}@example.org" }} }} }}"#);
@@ -835,7 +784,7 @@ async fn rules_compare_embedded_values_like_toasty() {
                 .map(|(user, _)| user)
                 .collect();
 
-            assert_eq!(read(&b, &not, is_planned).await, hidden, "{what}: {not}");
+            assert_eq!(matching(&b, &not).await, hidden, "{what}: {not}");
         }
     }
 }
@@ -869,6 +818,13 @@ async fn rules_refuse_whole_enums_with_data() {
         assert_eq!(res.errors.len(), 1, "{who}: {res:?}");
         assert_eq!(res.data, rumble::async_graphql::Value::Null, "{who}");
     }
+
+    // a rule that asks for no caller is refused before any request
+    let b = connect("whole_enums").await;
+    b.abilities::<User>().allow("read").when(contact().ne(Contact::None));
+    exposed(&b);
+    let message = b.build().unwrap_err().message().to_string();
+    assert!(message.contains("compares a whole `Contact`, an enum with data"), "{message}");
 }
 
 #[tokio::test]
@@ -884,23 +840,16 @@ async fn rules_reach_embedded_values_of_related_rows() {
         ("struct, unequal", Post::fields().author().home().ne(address("Nowhere", None, 0.0)), &["p1", "p2", "p3"]),
     ];
 
-    // next to a comparison of a whole struct Toasty reads by every rule
-    let by_toasty = rules.iter().map(|(what, rule, ids)| {
-        let everywhere = Post::fields().author().home().ne(address("Nowhere", None, 0.0));
-        (*what, rule.clone().and(everywhere), *ids)
-    });
-    let rules: Vec<_> = rules.iter().cloned().chain(by_toasty).collect();
-
     for (what, rule, ids) in rules {
-        let b = connect("related").await;
-        b.abilities::<User>().allow("read");
-        b.abilities::<Post>().allow("read").when(move |_: &Me| rule.clone());
-        exposed(&b);
+        for b in [connect("related").await, connect_by_levels("related").await] {
+            let rule = rule.clone();
+            b.abilities::<User>().allow("read");
+            b.abilities::<Post>().allow("read").when(move |_: &Me| rule.clone());
+            exposed(&b);
 
-        for more in ["", "author { notes { text } }"] {
-            let out = ask(&b, &format!("{{ posts(orderBy: {{ id: asc }}) {{ id {more} }} }}")).await;
+            let out = ask(&b, "{ posts(orderBy: { id: asc }) { id } }").await;
             let got: Vec<_> = out["posts"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
-            assert_eq!(got, ids, "{what} {more}");
+            assert_eq!(got, ids, "{what}");
         }
     }
 }

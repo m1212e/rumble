@@ -65,7 +65,7 @@ fn related(e: &Expr) -> Option<(&Expr, &Expr)> {
     let Expr::InSubquery(ExprInSubquery { expr, query, negated: false, .. }) = e else { return None };
     let ExprSet::Select(select) = &query.body else { return None };
     let filter = select.filter.expr.as_ref()?;
-    let is_plain = query.limit.is_none() && query.order_by.is_none();
+    let is_plain = query.limit.is_none() && query.order_by.is_none() && select.returning.is_model();
     is_plain.then_some((expr, filter))
 }
 

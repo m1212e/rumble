@@ -136,10 +136,15 @@ impl EmbeddedMeta {
     }
 
     /// The value from what the planner's SQL returns for it: an array of the
-    /// fields, after the variant for an enum, or a variant without fields.
+    /// fields, after the variant for an enum, or a variant without fields. From
+    /// a JSON column it is an object.
     pub(super) fn read_planned(&self, meta: &Meta, json: Json) -> Result<Value, Error> {
         let mut parts = match (json, &self.shape) {
             (Json::Array(parts), _) => parts.into_iter(),
+            (Json::Object(mut document), EmbeddedShape::Struct(fields)) => {
+                let parts = fields.iter().map(|f| document.remove(&f.document_key).unwrap_or_default());
+                parts.collect::<Vec<_>>().into_iter()
+            }
             (stored, EmbeddedShape::Enum { variant, .. }) => return variant.read_planned(meta, stored),
             (other, EmbeddedShape::Struct(_)) => {
                 return Err(Error::new(format!("expected the fields of `{}`, got {other}", self.name)));
@@ -325,6 +330,7 @@ impl<'a> Reader<'a> {
         let variant = ColumnMeta {
             index: 0,
             name: VARIANT.into(),
+            document_key: String::new(),
             kind: self.variants(format!("{name}Variant"), e),
             scalar: None,
             list: false,

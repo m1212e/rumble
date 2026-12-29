@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use toasty_core::schema::app::ModelId;
+use toasty_core::stmt::Expr;
 
 use super::rule::{AppFilter, Placed, Rule};
 use crate::Error;
@@ -185,6 +186,24 @@ pub(crate) struct Compiled {
 
     /// What [`ListLimit::Default`](super::ListLimit::Default) stands for.
     pub default_limit: Option<i64>,
+}
+
+impl Compiled {
+    /// The conditions known before any request: the model, where the rule is and
+    /// which rows it grants.
+    pub fn known_filters(&self) -> impl Iterator<Item = (ModelId, &str, &Expr)> {
+        let conditional = self.access.iter().filter_map(|((model, _), access)| match access {
+            AccessRules::Conditional(rules) => Some((*model, rules)),
+            AccessRules::Unrestricted => None,
+        });
+
+        conditional.flat_map(|(model, rules)| {
+            rules.iter().filter_map(move |rule| match &rule.of {
+                Rule::Static(grant) => Some((model, &*rule.place, grant.filter.as_ref()?)),
+                _ => None,
+            })
+        })
+    }
 }
 
 /// The rules of a model and action.

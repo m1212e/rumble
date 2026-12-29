@@ -11,7 +11,6 @@ use tokio::sync::OnceCell;
 use super::ListArgs;
 use crate::session::Session;
 use crate::shared::Shared;
-use crate::sql_bridge::{trigram_distance, trigram_match};
 use crate::where_input::{self, Guard};
 use crate::{Error, filter, text_rows};
 
@@ -82,13 +81,13 @@ impl Session {
             .collect();
 
         // nothing the caller may search: no row matches, rather than every one
-        let matches = filter::or(columns.iter().map(|c| trigram_match(c.clone(), term)).collect());
+        let matches = filter::or(columns.iter().map(|c| filter::search::matches(c.clone(), term)).collect());
         out.filter = Some(match out.filter.take() {
             Some(f) => filter::and(vec![f, matches]),
             None => matches,
         });
 
-        if let Some(distance) = trigram_distance(columns, term) {
+        if let Some(distance) = filter::search::distance(columns, term) {
             out.order.push((distance, Direction::Asc));
         }
 

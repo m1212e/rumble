@@ -12,7 +12,7 @@ use crate::Error;
 use crate::abilities::Resolved;
 use crate::filter;
 use crate::meta::ModelMeta;
-use crate::plan::{PlanError, Select};
+use crate::plan::Select;
 use crate::pubsub::{Change, ChangeKind};
 use crate::session::Session;
 use crate::sql_bridge::marked;
@@ -265,30 +265,10 @@ impl Session {
     }
 
     /// Deletes the rows matching `filter`, without any checks; how many there
-    /// were. Toasty's own
-    /// delete changes related rows too, whatever the foreign keys say, and
-    /// never ends for a table with a relation to itself.
+    /// were. Toasty's own delete changes related rows too, whatever the foreign keys
+    /// say, and never ends for a table with a relation to itself.
     pub(super) async fn delete_matching(&self, model: ModelId, filter: Expr) -> Result<u64, Error> {
-        let failed = |e| match e {
-            PlanError::Failed(e) => e,
-            PlanError::Unsupported(why) => Error::new(format!("the rows to delete can't be written as SQL: {why}")),
-        };
-
-        let statement = match self.delete_statement(model, &filter) {
-            Ok(statement) => statement,
-            Err(PlanError::Failed(e)) => return Err(e),
-            // a condition SQL can't express: by key
-            Err(PlanError::Unsupported(_)) => {
-                let pk = &self.meta().model(model).primary_key;
-                let rows = self.select_all(model, filter).await?;
-                if rows.is_empty() {
-                    return Ok(0);
-                }
-
-                self.delete_statement(model, &key_filter(model, pk, keys_of(&rows, pk))).map_err(failed)?
-            }
-        };
-
+        let statement = self.delete_statement(model, &filter).map_err(|e| e.in_sql("the rows to delete"))?;
         Ok(statement.exec(&mut *self.db().await?).await?)
     }
 

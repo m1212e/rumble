@@ -40,10 +40,26 @@ pub(super) fn type_name(ty: &db::Type) -> Option<String> {
         db::Type::MacAddr => "macaddr".into(),
         db::Type::MacAddr8 => "macaddr8".into(),
         db::Type::Enum(e) => quoted(e.name.as_ref()?),
-        // `bit` alone means `bit(1)`
-        db::Type::Custom(name) if name != "bit" && !name.contains('(') => name.clone(),
+        db::Type::Custom(name) => without_length(name),
         _ => return None,
     })
+}
+
+/// The name of a type for values of any length: a cast to `char(3)` cuts what is
+/// longer, and `char` alone means `char(1)`.
+fn without_length(name: &str) -> String {
+    let (before, after) = name.split_once('(').unwrap_or((name, ""));
+    let after = after.split_once(')').map_or("", |(_, after)| after);
+    match (before.trim_end(), after) {
+        ("bit", "") => "varbit".into(),
+        ("char" | "character", "") => "bpchar".into(),
+        (before, after) => format!("{before}{after}"),
+    }
+}
+
+/// Text as SQL.
+pub(super) fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// A value a single column holds, taken out of its newtypes.

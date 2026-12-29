@@ -32,8 +32,7 @@ pub(crate) struct Select {
     /// is changing is waited for, and checked again as it is then.
     pub lock: bool,
 
-    /// Leaves out rows that go beyond this, instead of a page in `args`. Toasty
-    /// can't, and reads them all.
+    /// Leaves out rows that go beyond this, instead of a page in `args`.
     pub most_each: Option<MostEach>,
 }
 
@@ -43,39 +42,26 @@ pub(crate) struct MostEach {
     pub most: usize,
 }
 
-/// The rows of a [`Select`].
-pub(crate) struct Selected {
-    pub rows: Vec<Row>,
-
-    /// The columns whose type the statement can't read, by field index. They
-    /// are null in the rows.
-    pub missing: Vec<usize>,
-}
-
 impl Session {
     pub(super) fn compiler(&self) -> Compiler<'_> {
         Compiler::new(&self.shared)
     }
 
     /// Reads rows without their relations.
-    pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Selected> {
+    pub(crate) async fn select_flat(&self, model: ModelId, select: &Select) -> Result<Vec<Row>> {
         let (read, params, layout) = select_sql(self.compiler(), model, select)?;
         let batcher = self.shared.batcher.as_ref().filter(|b| b.options.host_reads && self.tx.is_none());
-        let rows = match (batcher, read) {
+        match (batcher, read) {
             (Some(batcher), Selecting::Shareable(read)) => {
                 let is_subscription = self.transport == Transport::Shared;
                 let text = batcher.read(&self.shared, read, params, is_subscription).await?;
-                decode::decode_flat(self.meta(), &layout, &text)?
+                decode::decode_flat(self.meta(), &layout, &text)
             }
             (_, read) => {
                 let texts = self.texts(&read.into_rows(), params).await?;
-                texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text)).collect::<Result<_>>()?
+                texts.iter().map(|text| decode::decode_row(self.meta(), &layout, text)).collect()
             }
-        };
-
-        let known = |index: &usize| layout.columns.contains(index);
-        let missing = self.meta().model(model).columns.iter().map(|c| c.index).filter(|index| !known(index)).collect();
-        Ok(Selected { rows, missing })
+        }
     }
 
     /// Counts the rows of `model` that match `filter`.
@@ -130,20 +116,7 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(S
     let scopes = [c.scope(model)];
     let [scope] = &scopes;
 
-    let mut columns = Vec::new();
-    let mut items = Vec::new();
-    for column in &m.columns {
-        match c.output(scope, column) {
-            Ok(item) => {
-                columns.push(column.index);
-                items.push(item);
-            }
-            // the others are read by the key
-            Err(PlanError::Unsupported(_)) if !m.primary_key.contains(&column.index) => {}
-            Err(e) => return Err(e),
-        }
-    }
-
+    let mut items = m.columns.iter().map(|column| c.output(scope, column)).collect::<Result<Vec<_>>>()?;
     if let Some(mask) = &select.mask {
         items.extend(c.mask_items(mask, &scopes)?);
     }
@@ -157,7 +130,12 @@ fn select_sql(mut c: Compiler<'_>, model: ModelId, select: &Select) -> Result<(S
         offset: *offset,
     };
 
-    let layout = Layout { model, columns, mask: select.mask.clone(), relations: vec![] };
+    let layout = Layout {
+        model,
+        columns: m.columns.iter().map(|column| column.index).collect(),
+        mask: select.mask.clone(),
+        relations: vec![],
+    };
     let rows = match &select.most_each {
         Some(most_each) => most_each_sql(&c, scope, &row, &page, most_each)?,
         // only a table's own rows can be locked, not those of a subquery

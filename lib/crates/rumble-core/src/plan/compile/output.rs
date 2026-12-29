@@ -5,6 +5,7 @@ use toasty_core::schema::mapping;
 use toasty_core::stmt::{Type, Value};
 
 use super::paths::{Part, column_in};
+use super::types::literal;
 use super::{Compiler, Scope};
 use crate::meta::{ColumnMeta, EmbeddedMeta, EmbeddedShape, ScalarKind};
 use crate::plan::{Result, unsupported};
@@ -86,21 +87,27 @@ impl Compiler<'_> {
                     };
 
                     let items = [vec![stored.clone()], outputs(&mapped.fields, &v.fields)?].concat();
-                    cases.push_str(&format!(" WHEN {stored} = {} THEN {}", literal(&v.stored)?, json_array(&items)));
+                    cases.push_str(&format!(
+                        " WHEN {stored} = {} THEN {}",
+                        stored_literal(&v.stored)?,
+                        json_array(&items)
+                    ));
                 }
 
                 Ok(format!("CASE{cases} ELSE to_json({stored}) END"))
             }
-            _ => unsupported("an embedded struct in a JSON column"),
+            // in a JSON column, as Toasty wrote it
+            (Some(mapping::Field::Primitive(p)), EmbeddedShape::Struct(_)) => Ok(named(p.column)),
+            _ => unsupported(format!("the embedded type `{}`", embedded.name)),
         }
     }
 }
 
 /// The stored value of an enum variant.
-fn literal(value: &Value) -> Result<String> {
+fn stored_literal(value: &Value) -> Result<String> {
     match value {
         Value::I64(n) => Ok(n.to_string()),
-        Value::String(s) => Ok(format!("'{}'", s.replace('\'', "''"))),
+        Value::String(s) => Ok(literal(s)),
         other => unsupported(format!("the enum variant {other:?}")),
     }
 }

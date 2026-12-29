@@ -15,9 +15,7 @@ pub(crate) fn null_as_false(meta: &Meta, model: ModelId, e: Expr) -> Expr {
 }
 
 /// True where `e` is `answer`, false where it is the other one or null. Asks
-/// the comparisons one by one, as Toasty 0.12 writes `a AND b IS NOT NULL`
-/// without parentheses, and their columns: it adds conditions to comparisons
-/// with an optional embedded value, which are then never null.
+/// the columns of the comparisons where that is enough, which an index can answer.
 fn known_to_be(answer: bool, e: Expr, never_null: &dyn Fn(&Expr) -> bool) -> Expr {
     let each = |operands: Vec<Expr>| operands.into_iter().map(|o| known_to_be(answer, o, never_null)).collect();
     let answered = |e: Expr| if answer { e } else { not(e) };
@@ -39,7 +37,8 @@ fn known_to_be(answer: bool, e: Expr, never_null: &dyn Fn(&Expr) -> bool) -> Exp
 }
 
 /// The null checks that tell whether a comparison of a column with a value is
-/// null; `None` for any other expression.
+/// null; `None` for any other expression, such as one that compares a struct,
+/// where any of its columns may be null.
 fn known_operands(e: &Expr) -> Option<Vec<Expr>> {
     let (column, value) = match e {
         Expr::BinaryOp(b) => (&b.lhs, &b.rhs),
@@ -51,6 +50,8 @@ fn known_operands(e: &Expr) -> Option<Vec<Expr>> {
 
     let known = match constant(value)? {
         Value::Null => false,
+        Value::Record(_) => return None,
+        Value::List(items) if items.iter().any(|item| matches!(item, Value::Record(_))) => return None,
         Value::List(items) => !items.iter().any(Value::is_null),
         _ => true,
     };

@@ -268,8 +268,7 @@ fn pattern(value: &Gql) -> Result<String, Error> {
 }
 
 /// The array column holds the elements of `value`, as many as it has.
-/// (Toasty 0.12 reads lists inside `IN` as records, so `in` on array columns
-/// compares this way instead of by equality.)
+/// `in` on array columns asks this, as `= ANY` would look into the lists.
 fn same_elements(path: Path, value: Value) -> Expr {
     let len = match &value {
         Value::List(items) => items.len() as i64,

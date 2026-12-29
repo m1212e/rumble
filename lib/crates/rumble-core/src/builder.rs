@@ -222,6 +222,7 @@ impl Builder {
             exchange::listen(backend, &shared, report.clone());
         }
 
+        shared.check_statements()?;
         shared.check_search();
         indexes::check(&shared, &self.schema.objects, self.missing_index_warnings);
 

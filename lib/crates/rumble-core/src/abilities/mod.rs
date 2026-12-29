@@ -13,7 +13,7 @@ mod rule;
 pub(crate) use missing::warnings as missing_rules;
 pub(crate) use registry::{AiHidden, Compiled};
 pub use registry::{Registry, RuleId};
-pub(crate) use resolve::RequestAbilities;
 pub use resolve::{ColumnAccess, Mask, MaskGroup, Resolved};
+pub(crate) use resolve::{RequestAbilities, refuse_whole_enum};
 pub(crate) use rule::Placed;
 pub use rule::{AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, ListLimit, Outcome, Rule};

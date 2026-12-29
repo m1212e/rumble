@@ -1,16 +1,14 @@
-//! A temporary bridge for SQL that Toasty cannot express yet: pg_trgm search
-//! and tables in a schema. The [`Bridge`] driver rewrites the SQL Toasty
-//! planned, right before it runs.
+//! A temporary bridge for what Toasty can't write yet: tables in a schema and
+//! lists with null in them. The [`Bridge`] driver changes the statements of
+//! Toasty right before they run, and reports all statements.
 
 mod null_items;
 mod table_name;
-mod trigram;
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use toasty_core::driver::operation::{RawSql, RawSqlRet};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse, Operation};
 use toasty_core::schema::Schema;
 use toasty_core::schema::db::AppliedMigration;
@@ -18,12 +16,9 @@ use toasty_core::stmt;
 
 pub(crate) use self::null_items::marked;
 pub use self::table_name::{escaped, quoted, split_table_name, table_name, unescaped};
-use self::trigram::has_marker;
-pub(crate) use self::trigram::{distance_term, match_term};
-pub use self::trigram::{rewrite, trigram_distance, trigram_match};
 use crate::telemetry;
 
-/// Wraps a driver to rewrite what this module bridges.
+/// Wraps a driver to change what this module bridges.
 #[derive(Debug)]
 pub struct Bridge<D>(pub D);
 
@@ -55,23 +50,15 @@ pub(crate) fn sql_of(schema: &Schema, statement: stmt::Statement) -> String {
     toasty_sql::Serializer::postgresql(&schema.db).serialize(&toasty_sql::Statement::from(statement))
 }
 
-/// The operation with what Toasty can't express written as SQL.
-fn bridged(schema: &Schema, mut op: Operation) -> Operation {
+/// The operation with the nulls in its lists.
+fn bridged(mut op: Operation) -> Operation {
     match &mut op {
         Operation::Insert(insert) => null_items::unmark(&mut insert.params),
         Operation::QuerySql(query) => null_items::unmark(&mut query.params),
         _ => {}
     }
 
-    match op {
-        Operation::QuerySql(q) if has_marker(&q.params) => {
-            let mut params = q.params;
-            let sql = rewrite(&sql_of(schema, q.stmt), &mut params);
-            let ret = q.ret.map_or(RawSqlRet::None, RawSqlRet::Types);
-            Operation::RawSql(RawSql { sql, params, ret })
-        }
-        op => op,
-    }
+    op
 }
 
 #[derive(Debug)]
@@ -86,7 +73,7 @@ impl Connection for BridgeConnection {
             return self.0.exec(schema, op).await;
         }
 
-        let op = bridged(schema, op);
+        let op = bridged(op);
         let span = telemetry::query_span(schema, &op);
         let result = tracing::Instrument::instrument(self.0.exec(schema, op), span.clone()).await;
         if let Err(e) = &result {

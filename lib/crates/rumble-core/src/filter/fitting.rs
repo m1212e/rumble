@@ -147,11 +147,6 @@ impl VisitMut for Fitting<'_> {
         self.within(model_of(query), |v| visit_mut::visit_stmt_query_mut(v, query));
     }
 
-    fn visit_stmt_delete_mut(&mut self, delete: &mut stmt::Delete) {
-        let model = delete.from.model_id();
-        self.within(model, |v| visit_mut::visit_stmt_delete_mut(v, delete));
-    }
-
     fn visit_stmt_update_mut(&mut self, update: &mut stmt::Update) {
         let model = update.target.model_id();
         self.within(model, |v| visit_mut::visit_stmt_update_mut(v, update));

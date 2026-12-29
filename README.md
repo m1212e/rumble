@@ -29,8 +29,10 @@ Postgres query (correlated subqueries with `jsonb_agg`, like Drizzle's
 relational queries). Ability filters, column masks (`CASE WHEN`), limits
 and ordering all run inside that statement, and one JSON string crosses the
 wasm boundary. Toasty keeps the schema, the writes and your own queries.
-Should the planner meet an expression it can't compile, that read falls back
-to one query per relation level and records a `rumble.plan.fallback` span.
+What one statement can't do (an application filter on a table between two
+others) is read with one query per relation level and records a
+`rumble.plan.fallback` span. A rule that can't be written as SQL is an error,
+when the API is built if the rule is known then.
 
 | Path                       | What it is                                                                                     |
 | -------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -798,10 +800,9 @@ r.abilities::<User>().allow("update").when(|_: &Me| {
 });
 ```
 
-Comparing a whole struct works too, but takes a statement per level of
-relations. A rule that compares a whole enum with data
-(`contact().eq(Contact::None)`) fails the request, as Toasty 0.12 answers it
-wrong: ask for `contact().is_none()`.
+Comparing a whole struct works too. A rule that compares a whole enum with data
+(`contact().eq(Contact::None)`) is an error, as Toasty 0.12 answers it wrong:
+ask for `contact().is_none()`.
 
 `r.guarded` reads and writes through the caller's abilities.
 `find_first_or_throw`, `update_or_throw` and `delete_or_throw` fail with
@@ -892,11 +893,6 @@ Toasty models. The other crates know nothing about wasm; only the tests of
 
 The engine works around these until they are fixed upstream:
 
-- `LIKE` or other binary operators in `ORDER BY` panic ("cannot resolve column
-  in free context"), and pg_trgm has no operators: search goes through
-  `sql_bridge`, which rewrites marked expressions into raw SQL.
-- A list value inside `IN` is read as a record: array columns compare with
-  `@>`/`<@` or with one list after the other instead.
 - A null in a list becomes a row of the items instead of an array: a marker stands
   for it until the statement runs (`sql_bridge/null_items.rs`).
 - Quotes in the names of tables and columns are not escaped: the catalog doubles
@@ -907,9 +903,9 @@ The engine works around these until they are fixed upstream:
 - Migrations create no foreign keys
   ([toasty#366](https://github.com/tokio-rs/toasty/issues/366)): Rust apps write
   them by hand.
-- Null checks in optional embedded values, paths to the variant of an enum with
-  data and `a AND b IS NULL` without parentheses: `filter/fitting.rs` compares
-  the columns behind embedded values instead.
+- Null checks in optional embedded values and paths to the variant of an enum
+  with data, where you put a rule into a Toasty query of your own:
+  `filter/fitting.rs` compares the columns behind embedded values instead.
 - Comparing an enum with data as a whole panics or matches the wrong rows:
   `abilities/resolve.rs` refuses such rules.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime

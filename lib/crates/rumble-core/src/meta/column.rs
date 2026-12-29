@@ -15,6 +15,10 @@ pub struct ColumnMeta {
     pub index: usize,
 
     pub name: String,
+
+    /// What it is called where a struct is a JSON document.
+    pub document_key: String,
+
     pub ty: Type,
     pub kind: ScalarKind,
 
@@ -50,6 +54,7 @@ impl ColumnMeta {
         Self {
             index: field.id.index,
             name,
+            document_key: field.name.app.clone().unwrap_or_default(),
             ty,
             kind,
             scalar: None,
@@ -205,7 +210,15 @@ impl ColumnMeta {
     pub(crate) fn read_planned(&self, meta: &Meta, json: serde_json::Value) -> Result<Value, Error> {
         let value = match self.kind {
             _ if json.is_null() => Value::Null,
-            ScalarKind::Embedded(i) => meta.embedded[i].read_planned(meta, json)?,
+            ScalarKind::Embedded(i) => match json {
+                serde_json::Value::Array(items) if self.list => Value::List(
+                    items
+                        .into_iter()
+                        .map(|item| meta.embedded[i].read_planned(meta, item))
+                        .collect::<Result<_, _>>()?,
+                ),
+                json => meta.embedded[i].read_planned(meta, json)?,
+            },
             _ => crate::value::from_json_owned(&self.ty, json)?,
         };
 

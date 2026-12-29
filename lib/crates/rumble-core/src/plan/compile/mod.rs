@@ -1,5 +1,6 @@
 //! Compiles Toasty expressions into the SQL of a plan.
 
+mod embedded;
 mod output;
 mod paths;
 mod types;
@@ -9,13 +10,14 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::schema::db;
 use toasty_core::stmt::{self, BinaryOp, Expr, ExprReference, Value};
 
+use self::embedded::Compare;
 pub(super) use self::output::json_array;
 pub(crate) use self::paths::{Part, column_in};
 use self::types::{cast_from_text, has_patterns, in_text, infer, is_json, scalar, type_name};
 use super::related::merged;
 use super::{Result, unsupported};
 use crate::abilities::Mask;
-use crate::filter::{FieldPath, constant};
+use crate::filter::{FieldPath, constant, search};
 use crate::heavy::{PlanCount, Text};
 use crate::loader::Trigrams;
 use crate::meta::{ColumnMeta, Meta, RelationMeta};
@@ -271,6 +273,9 @@ impl<'a> Compiler<'a> {
                 let sql = self.related_exists(&sub.expr, &sub.query, scopes)?;
                 if sub.negated { format!("(NOT {sql})") } else { sql }
             }
+            Expr::Between(b) => self.between(b, scopes)?,
+            Expr::AnyOp(e) => self.quantified((&e.lhs, e.op, &e.rhs), false, scopes)?,
+            Expr::AllOp(e) => self.quantified((&e.lhs, e.op, &e.rhs), true, scopes)?,
             Expr::Exists(e) => self.exists(&e.subquery, scopes)?,
             other => return unsupported(format!("expression {}", kind(other))),
         })
@@ -286,12 +291,6 @@ impl<'a> Compiler<'a> {
     }
 
     fn or(&mut self, operands: &[Expr], scopes: &[Scope]) -> Result<String> {
-        // the summed search distance, in ORDER BY
-        if !operands.is_empty() && operands.iter().all(is_distance) {
-            let parts = operands.iter().map(|o| self.expr(o, scopes)).collect::<Result<Vec<_>>>()?;
-            return Ok(format!("({})", parts.join(" + ")));
-        }
-
         match merged(operands).as_deref().unwrap_or(operands) {
             [one] => self.expr(one, scopes),
             operands => self.unjoinable(|c| c.joined(operands, " OR ", "FALSE", scopes)),
@@ -299,15 +298,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn binary_op(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<String> {
-        let op = match b.op {
-            BinaryOp::Eq => "=",
-            BinaryOp::Ne => "<>",
-            BinaryOp::Gt => ">",
-            BinaryOp::Ge => ">=",
-            BinaryOp::Lt => "<",
-            BinaryOp::Le => "<=",
-            other => return unsupported(format!("operator {other:?}")),
-        };
+        if let Some(term) = search::distance_term(b) {
+            let column = self.operand(&b.lhs, scopes, None)?.sql;
+            let term = self.param(Value::String(term.to_owned()), Some(&db::Type::Text))?;
+            return Ok(format!("COALESCE({column}::text {} {term}, 1)", self.trigram_operator("<->")));
+        }
+
+        let op = operator(b.op)?;
+        if let Some(sql) = self.compared_structs(b, scopes)? {
+            return Ok(sql);
+        }
 
         let is_value = |e| constant(e).is_some_and(|value| !value.is_null());
         match (b.lhs.as_ref(), b.rhs.as_ref()) {
@@ -324,6 +324,43 @@ impl<'a> Compiler<'a> {
         Ok(format!("({lhs} {op} {rhs})"))
     }
 
+    /// A struct of several columns next to a value, on either side.
+    fn compared_structs(&mut self, b: &stmt::ExprBinaryOp, scopes: &[Scope]) -> Result<Option<String>> {
+        let compare = match b.op {
+            BinaryOp::Eq => Compare::Equal,
+            BinaryOp::Ne => Compare::Unequal,
+            _ => return Ok(None),
+        };
+
+        for (path, value) in [(&b.lhs, &b.rhs), (&b.rhs, &b.lhs)] {
+            if let Some(value) = constant(value)
+                && let Some(sql) = self.compare_struct(path, compare, &value, scopes)?
+            {
+                return Ok(Some(sql));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// `value = ANY(list)`, or `ALL`.
+    fn quantified(
+        &mut self,
+        (value, op, list): (&Expr, BinaryOp, &Expr),
+        all: bool,
+        scopes: &[Scope],
+    ) -> Result<String> {
+        let list = self.operand(list, scopes, None)?;
+        let value = self.operand(value, scopes, list.ty.as_ref())?.sql;
+        Ok(format!("({value} {} {}({}))", operator(op)?, if all { "ALL" } else { "ANY" }, list.sql))
+    }
+
+    fn between(&mut self, b: &stmt::ExprBetween, scopes: &[Scope]) -> Result<String> {
+        let above = Expr::binary_op((*b.expr).clone(), BinaryOp::Ge, (*b.low).clone());
+        let below = Expr::binary_op((*b.expr).clone(), BinaryOp::Le, (*b.high).clone());
+        self.joined(&[above, below], " AND ", "TRUE", scopes)
+    }
+
     fn in_list(&mut self, i: &stmt::ExprInList, scopes: &[Scope]) -> Result<String> {
         let Some(Value::List(items)) = constant(&i.list) else {
             return unsupported("IN with something else than a list of values");
@@ -335,6 +372,11 @@ impl<'a> Compiler<'a> {
 
         if let Expr::Record(columns) = i.expr.as_ref() {
             return self.in_records(&columns.fields, items, scopes);
+        }
+
+        let structs = items.iter().map(|item| self.compare_struct(&i.expr, Compare::Equal, item, scopes));
+        if let Some(equal) = structs.collect::<Result<Option<Vec<_>>>>()? {
+            return Ok(format!("({})", equal.join(" OR ")));
         }
 
         let Operand { sql: lhs, ty } = self.compared(&i.expr, scopes, None)?;
@@ -400,9 +442,9 @@ impl<'a> Compiler<'a> {
         Ok(if name == "text" && !cast { param } else { format!("{param}{through}::{name}[]") })
     }
 
-    /// LIKE, or a fuzzy search match (`%`) when the pattern is the marker.
+    /// `LIKE`, or `%` for a match of the fuzzy search.
     fn like(&mut self, l: &stmt::ExprLike, scopes: &[Scope]) -> Result<String> {
-        if let Some(term) = text_of(&l.pattern).and_then(sql_bridge::match_term) {
+        if let Some(term) = search::match_term(l) {
             let lhs = self.operand(&l.expr, scopes, None)?.sql;
             let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
             return Ok(format!("({lhs} {} {p})", self.trigram_operator("%")));
@@ -423,14 +465,7 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    /// starts_with, or a search distance (`<->`) when the prefix is the marker.
     fn starts_with(&mut self, s: &stmt::ExprStartsWith, scopes: &[Scope]) -> Result<String> {
-        if let Some(term) = text_of(&s.prefix).and_then(sql_bridge::distance_term) {
-            let lhs = self.operand(&s.expr, scopes, None)?.sql;
-            let p = self.param(Value::String(term.to_string()), Some(&db::Type::Text))?;
-            return Ok(format!("COALESCE({lhs}::text {} {p}, 1)", self.trigram_operator("<->")));
-        }
-
         let Operand { sql: lhs, ty } = self.operand(&s.expr, scopes, None)?;
         let prefix = self.operand(&s.prefix, scopes, ty.as_ref())?.sql;
         Ok(format!("starts_with({lhs}, {prefix})"))
@@ -507,7 +542,7 @@ fn searches(e: &Expr) -> bool {
     match e {
         Expr::And(e) => e.operands.iter().any(searches),
         Expr::Or(e) => e.operands.iter().any(searches),
-        Expr::Like(l) => text_of(&l.pattern).and_then(sql_bridge::match_term).is_some(),
+        Expr::Like(l) => search::match_term(l).is_some(),
         _ => false,
     }
 }
@@ -537,16 +572,17 @@ fn variants_on(value: &Expr) -> Vec<&stmt::ExprVariant> {
     }
 }
 
-fn text_of(e: &Expr) -> Option<&str> {
-    match e {
-        Expr::Value(Value::String(s)) => Some(s),
-        _ => None,
-    }
-}
-
-/// Whether this is a search distance (see `sql_bridge`), a number.
-fn is_distance(e: &Expr) -> bool {
-    matches!(e, Expr::StartsWith(s) if text_of(&s.prefix).and_then(sql_bridge::distance_term).is_some())
+fn operator(op: BinaryOp) -> Result<&'static str> {
+    Ok(match op {
+        BinaryOp::Eq => "=",
+        BinaryOp::Ne => "<>",
+        BinaryOp::Gt => ">",
+        BinaryOp::Ge => ">=",
+        BinaryOp::Lt => "<",
+        BinaryOp::Le => "<=",
+        BinaryOp::Add => "+",
+        other => return unsupported(format!("operator {other:?}")),
+    })
 }
 
 fn kind(e: &Expr) -> String {

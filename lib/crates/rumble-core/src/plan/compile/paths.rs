@@ -29,6 +29,27 @@ struct Joined {
     on: String,
 }
 
+/// The row that a path leads to, through belongs-to relations or none.
+pub(super) struct Reached<'s> {
+    pub scope: Scope,
+
+    /// The tables on the way, see [`ColumnPath::related`].
+    related: Option<Joined>,
+
+    /// What is left of the path: a column of the row, and the way into it.
+    column: &'s [usize],
+}
+
+impl Reached<'_> {
+    /// Asks whether there is such a row that matches `condition`.
+    pub(super) fn asked(&self, condition: String) -> String {
+        match &self.related {
+            Some(Joined { from, on }) => format!("EXISTS (SELECT 1 FROM {from} WHERE {on} AND {condition})"),
+            None => condition,
+        }
+    }
+}
+
 /// What to know about a field that may be embedded.
 #[derive(Clone, Copy)]
 pub(crate) enum Part {
@@ -46,7 +67,7 @@ impl<'a> Compiler<'a> {
         let [index, inside @ ..] = steps else { return unsupported("a path that ends on a relation") };
         match column_in(&self.schema.mapping_for(model).fields[*index], inside, part) {
             Some(column) => Ok(self.schema.db.column(column)),
-            None => unsupported("a field that is not one column"),
+            None => unsupported("a struct or an enum with data where one value belongs"),
         }
     }
 
@@ -76,19 +97,15 @@ impl<'a> Compiler<'a> {
             return unsupported("a projection of something else than a field");
         };
 
-        let mut path = self.path(nesting, &steps, part, scopes)?;
-        if is_json(&path.ty) {
-            path.column.push_str("::jsonb");
-            path.ty = db::Type::Custom("jsonb".into());
+        let row = self.reach(nesting, &steps, scopes)?;
+        let (mut column, mut ty) = self.stored(&row.scope, row.column, part)?;
+        if is_json(&ty) {
+            column.push_str("::jsonb");
+            ty = db::Type::Custom("jsonb".into());
         }
 
-        let v = self.operand(value, scopes, Some(&path.ty))?.sql;
-        let condition = format!("{} {op} {v}", path.column);
-
-        Ok(match path.related {
-            Some(Joined { from, on }) => format!("EXISTS (SELECT 1 FROM {from} WHERE {on} AND {condition})"),
-            None => format!("({condition})"),
-        })
+        let v = self.operand(value, scopes, Some(&ty))?.sql;
+        Ok(row.asked(format!("({column} {op} {v})")))
     }
 
     /// The enum at the end of a path has a variant.
@@ -99,6 +116,26 @@ impl<'a> Compiler<'a> {
     }
 
     fn path(&mut self, nesting: usize, steps: &[usize], part: Part, scopes: &[Scope]) -> Result<ColumnPath> {
+        let Reached { scope, related, column } = self.reach(nesting, steps, scopes)?;
+        let (column, ty) = self.stored(&scope, column, part)?;
+        Ok(ColumnPath { related, column, ty })
+    }
+
+    /// The SQL and the type of the value at `steps`, which is a column or in one
+    /// with JSON.
+    fn stored(&self, scope: &Scope, steps: &[usize], part: Part) -> Result<(String, db::Type)> {
+        if let [index, inside @ ..] = steps
+            && let field = &self.schema.mapping_for(scope.model).fields[*index]
+            && let Some(stored) = self.in_document(scope, field, inside, part)?
+        {
+            return Ok(stored);
+        }
+
+        let column = self.column(scope.model, steps, part)?;
+        Ok((self.named(scope, column), column.storage_ty.clone()))
+    }
+
+    pub(super) fn reach<'s>(&mut self, nesting: usize, steps: &'s [usize], scopes: &[Scope]) -> Result<Reached<'s>> {
         let mut current = scope_at(scopes, nesting)?.clone();
         let mut from = Vec::new();
         let mut first_join = String::new();
@@ -124,13 +161,8 @@ impl<'a> Compiler<'a> {
             self.subquery(|_| Ok(()))?;
         }
 
-        let column = self.column(current.model, column, part)?;
-
-        Ok(ColumnPath {
-            related: (!from.is_empty()).then(|| Joined { from: from.join(" "), on: first_join }),
-            column: self.named(&current, column),
-            ty: column.storage_ty.clone(),
-        })
+        let related = (!from.is_empty()).then(|| Joined { from: from.join(" "), on: first_join });
+        Ok(Reached { scope: current, related, column })
     }
 
     /// `EXISTS` for "a related row matches": the relation field of the
@@ -144,7 +176,7 @@ impl<'a> Compiler<'a> {
 
         let mut current = scope_at(scopes, nesting)?.clone();
         let (relations, []) = self.meta.split_path(current.model, &steps) else {
-            return unsupported("IN with a subquery on a column");
+            return self.in_query(field, query, scopes);
         };
 
         let (last, before) = relations.split_last().expect("at least one relation");
@@ -178,6 +210,26 @@ impl<'a> Compiler<'a> {
         Ok(kept_apart(sql, exists))
     }
 
+    /// `column IN (SELECT ...)`: a value that rows of another table have.
+    fn in_query(&mut self, column: &Expr, query: &stmt::Query, scopes: &[Scope]) -> Result<String> {
+        let select = query.body.as_select();
+        let Some((model, stmt::Returning::Project(selected))) =
+            select.and_then(|select| Some((select.source.model_id()?, &select.returning)))
+        else {
+            return unsupported("a subquery that selects something else than a column");
+        };
+
+        let filter = filter_of(query, model)?;
+        let nested = [scopes, &[self.scope(model)]].concat();
+        let lhs = self.operand(column, scopes, None)?.sql;
+        let from = self.from(nested.last().expect("the scope just added"));
+        self.subquery(|c| {
+            let selected = c.operand(selected, &nested, None)?.sql;
+            let filter = filter.map_or(Ok("TRUE".into()), |e| c.expr(e, &nested))?;
+            Ok(format!("({lhs} IN (SELECT {selected} FROM {from} WHERE {filter}))"))
+        })
+    }
+
     /// `EXISTS` for "a row of another table matches", whose condition may name
     /// the rows of the queries around it.
     pub(super) fn exists(&mut self, query: &stmt::Query, scopes: &[Scope]) -> Result<String> {
@@ -204,12 +256,28 @@ fn kept_apart(sql: String, exists: Exists) -> String {
     }
 }
 
+/// Follows `steps` into structs and the data of variants (see
+/// [`FieldPath::to_value`]) as far as they have columns: what is there, and the
+/// steps that are left.
+pub(super) fn field_in<'f, 's>(
+    field: &'f mapping::Field,
+    steps: &'s [usize],
+) -> Option<(&'f mapping::Field, &'s [usize])> {
+    match (field, steps) {
+        (mapping::Field::Struct(s), [step, inside @ ..]) => field_in(s.fields.get(*step)?, inside),
+        (mapping::Field::Enum(e), [variant, field, inside @ ..]) => {
+            field_in(e.variants.get(variant.checked_sub(1)?)?.fields.get(*field)?, inside)
+        }
+        _ => Some((field, steps)),
+    }
+}
+
 /// The column behind `steps` in a field: an enum has one for its variant, and
 /// a struct of one field (`struct Email(String)`) is that field.
 pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> Option<db::ColumnId> {
+    let (field, steps) = field_in(field, steps)?;
     match (field, steps, part) {
         (mapping::Field::Primitive(p), [], _) => Some(p.column),
-        (mapping::Field::Struct(s), [step, inside @ ..], _) => column_in(s.fields.get(*step)?, inside, part),
         (mapping::Field::Struct(s), [], Part::Presence) if s.presence.is_some() => s.presence,
         (mapping::Field::Struct(s), [], _) => match &s.fields[..] {
             [field] => column_in(field, &[], part),
@@ -217,10 +285,6 @@ pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> 
         },
         (mapping::Field::Enum(e), [0], _) | (mapping::Field::Enum(e), [], Part::Presence) => {
             Some(e.discriminant.column)
-        }
-        // the data of a variant, see `FieldPath::to_value`
-        (mapping::Field::Enum(e), [variant, field, inside @ ..], _) => {
-            column_in(e.variants.get(variant.checked_sub(1)?)?.fields.get(*field)?, inside, part)
         }
         (mapping::Field::Enum(e), [], Part::Value) => {
             e.variants.iter().all(|v| v.fields.is_empty()).then_some(e.discriminant.column)
@@ -231,6 +295,13 @@ pub(crate) fn column_in(field: &mapping::Field, steps: &[usize], part: Part) -> 
 
 /// The filter of a subquery selecting rows of `model`, and nothing but that.
 fn rows_of(query: &stmt::Query, model: ModelId) -> Result<Option<&Expr>> {
+    match query.body.as_select() {
+        Some(select) if !select.returning.is_model() => unsupported("a subquery of rows that selects a column"),
+        _ => filter_of(query, model),
+    }
+}
+
+fn filter_of(query: &stmt::Query, model: ModelId) -> Result<Option<&Expr>> {
     let stmt::ExprSet::Select(select) = &query.body else {
         return unsupported("a subquery that is not a select");
     };
@@ -245,7 +316,7 @@ fn rows_of(query: &stmt::Query, model: ModelId) -> Result<Option<&Expr>> {
     }
 }
 
-fn scope_at(scopes: &[Scope], nesting: usize) -> Result<&Scope> {
+pub(super) fn scope_at(scopes: &[Scope], nesting: usize) -> Result<&Scope> {
     match scopes.len().checked_sub(nesting + 1) {
         Some(i) => Ok(&scopes[i]),
         None => unsupported("a reference to an outer query"),

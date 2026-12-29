@@ -174,6 +174,15 @@ impl Compiled {
     }
 }
 
+/// Toasty and the planner have no comparison of an enum with its data.
+pub(crate) fn refuse_whole_enum(meta: &Meta, model: ModelId, filter: &Expr) -> Result<(), Error> {
+    let Some(name) = filter::whole_enum(meta, model, filter) else { return Ok(()) };
+    Err(Error::new(format!(
+        "an ability of `{}` compares a whole `{name}`, an enum with data: check its variant and fields instead",
+        meta.model(model).name
+    )))
+}
+
 /// OR-merges grants: a row is readable if any grant covers it; a column of a
 /// row is readable if a grant covering the row exposes it.
 fn merge(
@@ -184,12 +193,7 @@ fn merge(
 ) -> Result<Resolved, Error> {
     let m = meta.model(model);
     let grants: Vec<&Grant> = placed.iter().map(|g| &g.of).collect();
-    if let Some(name) = grants.iter().find_map(|g| filter::whole_enum(meta, model, g.filter.as_ref()?)) {
-        return Err(Error::new(format!(
-            "an ability of `{}` compares a whole `{name}`, an enum with data: check its variant and fields instead",
-            m.name
-        )));
-    }
+    grants.iter().filter_map(|g| g.filter.as_ref()).try_for_each(|filter| refuse_whole_enum(meta, model, filter))?;
 
     let filter = if grants.iter().any(|g| g.filter.is_none()) {
         filter::always()

@@ -1,17 +1,20 @@
 //! Reads against Postgres: column types and their conversions, where filters
 //! for every operator, relations, column masks, limits, application filters
-//! and the single statement planner with its level by level fallback.
+//! and the one statement of the planner next to reading level by level.
 //! DATABASE_URL or the local dev database (dev.docker-compose.yml).
 
+#[path = "common/by_levels.rs"]
+mod by_levels;
 mod common;
 #[path = "common/json_rows.rs"]
 mod json_rows;
 
 use std::sync::Arc;
 
+use by_levels::ByLevels;
 use json_rows::JsonRows;
 use rumble_core::filter;
-use rumble_core::{Builder, Grant, ListLimit, ObjectConfig, QueryConfig, Rule, SearchColumns};
+use rumble_core::{Builder, Grant, ListLimit, ObjectConfig, QueryConfig, Rule, SearchColumns, SharedReads};
 use rumble_wasm::catalog::Catalog;
 use rumble_wasm::filter_path;
 use serde_json::{Value as Json, json};
@@ -56,10 +59,29 @@ fn database(name: &str, ddl: &str) -> String {
     url
 }
 
+/// How reads run: planned into one statement, or level by level because the
+/// answers to that statement can't be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Planned,
+    ByLevels,
+}
+
 async fn builder(name: &str, ddl: &str, catalog: &str) -> Builder {
-    let url = database(name, ddl);
+    builder_in(Mode::Planned, name, ddl, catalog).await
+}
+
+async fn builder_in(mode: Mode, name: &str, ddl: &str, catalog: &str) -> Builder {
+    let url = database(&format!("{name}_{mode:?}").to_lowercase(), ddl);
     let catalog = Catalog::from_json(catalog).unwrap();
-    catalog.connect(PostgreSQL::new(&url).unwrap(), common::runtime()).await.unwrap()
+    let driver = PostgreSQL::new(&url).unwrap();
+    if mode == Mode::Planned {
+        return catalog.connect(driver, common::runtime()).await.unwrap();
+    }
+
+    let mut b = catalog.connect(ByLevels(driver), common::runtime()).await.unwrap();
+    b.shared_reads = Some(SharedReads { host_reads: false, ..Default::default() });
+    b
 }
 
 /// An object type and the list and single queries for each model.
@@ -654,49 +676,31 @@ const BLOG: &str = r#"{"models":[
 const MODELS: [(&str, &str); 4] =
     [("users", "User"), ("profiles", "Profile"), ("posts", "Post"), ("comments", "Comment")];
 
-/// How reads run: planned into one statement, or level by level because an
-/// ability on every model is something the planner can't write as SQL.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Mode {
-    Planned,
-    Fallback,
-}
-
-async fn blog_builder(name: &str) -> Builder {
-    let mut b = builder(name, BLOG_DDL, BLOG).await;
+async fn blog_builder(name: &str, mode: Mode) -> Builder {
+    let mut b = builder_in(mode, name, BLOG_DDL, BLOG).await;
     expose(&mut b, &MODELS);
     b
 }
 
 /// The blog with every model readable, read in `mode`.
 async fn blog(name: &str, mode: Mode) -> rumble_core::Engine {
-    let mut b = blog_builder(&format!("{name}_{mode:?}").to_lowercase()).await;
-    allow_all(&mut b, mode);
+    let mut b = blog_builder(name, mode).await;
+    allow_all(&mut b);
     b.finish().unwrap()
 }
 
-/// Lets everyone read every model; in fallback mode through a `BETWEEN`
-/// filter matching every row, which the planner can't write as SQL.
-fn allow_all(b: &mut Builder, mode: Mode) {
+/// Lets everyone read every model.
+fn allow_all(b: &mut Builder) {
     for (model, _) in MODELS {
         let id = b.model(model).unwrap();
-        let rule = b.abilities.allow(id, vec!["read".into()]);
-        if mode == Mode::Fallback {
-            let (p, _) = filter_path::resolve(b.meta(), id, &["id"]).unwrap();
-            let every = toasty_core::stmt::Expr::between(
-                p.into_stmt(),
-                toasty_core::stmt::Value::from("a"),
-                toasty_core::stmt::Value::from("zzz"),
-            );
-            b.abilities.set(rule, Rule::Static(Grant { filter: Some(every), ..Default::default() }));
-        }
+        b.abilities.allow(id, vec!["read".into()]);
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fallback_mode_reads_level_by_level() {
-    // the premise of the fallback tests below: the planner gives up on them
-    for mode in [Mode::Planned, Mode::Fallback] {
+    // the premise of the tests of `Mode::ByLevels` below
+    for mode in [Mode::Planned, Mode::ByLevels] {
         let r = blog("mode", mode).await;
         let (data, sql, fallbacks) = traced(
             &r,
@@ -712,10 +716,10 @@ async fn fallback_mode_reads_level_by_level() {
                 assert!(fallbacks.is_empty(), "{fallbacks:?}");
                 assert_eq!(sql.len(), 1, "{sql:?}");
             }
-            Mode::Fallback => {
-                assert_eq!(fallbacks, ["expression ExprBetween"]);
-                assert!(sql.len() >= 2, "one statement per level: {sql:?}");
-                assert!(sql.iter().all(|s| !s.contains("json_agg")), "{sql:?}");
+            Mode::ByLevels => {
+                assert!(fallbacks[0].starts_with("decoding the planned result"), "{fallbacks:?}");
+                assert_eq!(sql.len(), 3, "the unreadable one, then one per level: {sql:?}");
+                assert!(sql[1..].iter().all(|s| !s.contains("json_agg")), "{sql:?}");
             }
         }
     }
@@ -815,7 +819,7 @@ async fn post_filters_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn post_filters_level_by_level() {
-    check_filters(&blog("post_filters", Mode::Fallback).await, "posts", POST_FILTERS).await;
+    check_filters(&blog("post_filters", Mode::ByLevels).await, "posts", POST_FILTERS).await;
 }
 
 const OTHER_FILTERS: &[(&str, &str, &[&str])] = &[
@@ -854,7 +858,7 @@ async fn relation_filters_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn relation_filters_level_by_level() {
-    check_other_filters(Mode::Fallback).await;
+    check_other_filters(Mode::ByLevels).await;
 }
 
 /// A filter on users with an `OR` over their posts and comments, and the same in
@@ -993,7 +997,7 @@ async fn reads_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_level_by_level() {
-    check_reads(Mode::Fallback).await;
+    check_reads(Mode::ByLevels).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1028,8 +1032,8 @@ async fn a_planned_read_selects_what_it_needs() {
     assert!(sql[0].contains("json_agg(t.r ORDER BY t.o)"), "{}", sql[0]);
 
     // a custom field sees the whole row: every column is read
-    let mut b = blog_builder("plan_custom").await;
-    allow_all(&mut b, Mode::Planned);
+    let mut b = blog_builder("plan_custom", Mode::Planned).await;
+    allow_all(&mut b);
     object_field(&mut b, "posts", "shout", |parent| json!(parent["title"].as_str().unwrap().to_uppercase()));
 
     let r = b.finish().unwrap();
@@ -1043,9 +1047,9 @@ async fn a_planned_read_selects_what_it_needs() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_default_limit_caps_every_list() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("default_limit_{mode:?}").to_lowercase()).await;
-        allow_all(&mut b, mode);
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("default_limit", mode).await;
+        allow_all(&mut b);
         b.default_limit = Some(2);
         let comments = b.model("comments").unwrap();
         b.schema.counts.push(rumble_core::CountConfig::new(comments));
@@ -1069,18 +1073,13 @@ async fn the_default_limit_caps_every_list() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_change_the_default_limit() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("rule_limits_{mode:?}").to_lowercase()).await;
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("rule_limits", mode).await;
         b.default_limit = Some(2);
 
-        let every = match mode {
-            Mode::Planned => None,
-            Mode::Fallback => Some(rank_between(&b, "posts", 0, 100)),
-        };
-
         // the default counts for a rule without a limit, and the larger one wins
-        grant(&mut b, "posts", Grant { filter: every.clone(), limit: ListLimit::Rows(1), ..Default::default() });
-        grant(&mut b, "posts", Grant { filter: every, ..Default::default() });
+        grant(&mut b, "posts", Grant { limit: ListLimit::Rows(1), ..Default::default() });
+        grant(&mut b, "posts", Grant::default());
         grant(&mut b, "comments", Grant::all().unlimited());
         grant(&mut b, "users", Grant::all().limit(1));
 
@@ -1108,8 +1107,7 @@ fn eq(
     rumble_core::filter::compare(path(b, model, segments), rumble_core::filter::Op::Eq, value.into())
 }
 
-/// `rank BETWEEN low AND high`: the planner can't write it, so a rule using
-/// it reads level by level.
+/// `rank BETWEEN low AND high`
 fn rank_between(b: &Builder, model: &str, low: i32, high: i32) -> toasty_core::stmt::Expr {
     toasty_core::stmt::Expr::between(
         path(b, model, &["rank"]).into_stmt(),
@@ -1132,14 +1130,10 @@ fn columns(names: &[&str]) -> Option<Vec<String>> {
 /// first two (u1, u2) their email. Posts: id, title and rank on every post,
 /// everything on published ones (p1, p3, p4). Comments and profiles: all.
 async fn masked_blog(mode: Mode) -> rumble_core::Engine {
-    let mut b = blog_builder(&format!("masked_{mode:?}").to_lowercase()).await;
+    let mut b = blog_builder("masked", mode).await;
     grant(&mut b, "users", Grant { columns: columns(&["id", "name", "rank"]), ..Default::default() });
 
-    let admins = match mode {
-        Mode::Planned => eq(&b, "users", &["admin"], true),
-        Mode::Fallback => rank_between(&b, "users", 1, 1),
-    };
-
+    let admins = eq(&b, "users", &["admin"], true);
     grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
 
     let first = rumble_core::filter::compare(
@@ -1150,13 +1144,7 @@ async fn masked_blog(mode: Mode) -> rumble_core::Engine {
     grant(&mut b, "users", Grant { filter: Some(first), columns: columns(&["email"]), ..Default::default() });
     grant(&mut b, "posts", Grant { columns: columns(&["id", "title", "rank"]), ..Default::default() });
 
-    let published = match mode {
-        Mode::Planned => eq(&b, "posts", &["published"], true),
-        Mode::Fallback => {
-            rumble_core::filter::or(vec![rank_between(&b, "posts", 1, 1), rank_between(&b, "posts", 3, 4)])
-        }
-    };
-
+    let published = eq(&b, "posts", &["published"], true);
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
 
     for model in ["comments", "profiles"] {
@@ -1239,21 +1227,16 @@ async fn column_masks_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn column_masks_level_by_level() {
-    check_masks(Mode::Fallback).await;
+    check_masks(Mode::ByLevels).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ability_limits_cap_reads() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("limits_{mode:?}").to_lowercase()).await;
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("limits", mode).await;
         // two grants: the larger limit wins
-        let every = match mode {
-            Mode::Planned => None,
-            Mode::Fallback => Some(rank_between(&b, "posts", 0, 100)),
-        };
-
-        grant(&mut b, "posts", Grant { filter: every.clone(), limit: ListLimit::Rows(1), ..Default::default() });
-        grant(&mut b, "posts", Grant { filter: every, limit: ListLimit::Rows(3), ..Default::default() });
+        grant(&mut b, "posts", Grant { limit: ListLimit::Rows(1), ..Default::default() });
+        grant(&mut b, "posts", Grant { limit: ListLimit::Rows(3), ..Default::default() });
         // one grant without a limit lifts it
         grant(&mut b, "comments", Grant { limit: ListLimit::Rows(1), ..Default::default() });
         grant(&mut b, "comments", Grant::default());
@@ -1318,7 +1301,7 @@ fn the_default_binds_the_host_only_when_it_names_no_number() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn asking_for_exactly_the_ability_limit_reads_it() {
-    let mut b = blog_builder("limit_equal").await;
+    let mut b = blog_builder("limit_equal", Mode::Planned).await;
     b.default_limit = Some(1);
     grant(&mut b, "posts", Grant { limit: ListLimit::Rows(2), ..Default::default() });
 
@@ -1333,7 +1316,7 @@ async fn ids(r: &rumble_core::Engine, query: &str, key: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rules_count_for_their_model_and_action() {
-    let mut b = blog_builder("rule_scope").await;
+    let mut b = blog_builder("rule_scope", Mode::Planned).await;
     // the same unrestricted rule twice is fine
     let users = b.model("users").unwrap();
     b.abilities.allow(users, vec!["read".into(), "delete".into()]);
@@ -1365,7 +1348,7 @@ async fn rules_count_for_their_model_and_action() {
 #[tokio::test(flavor = "multi_thread")]
 async fn restricted_rules_next_to_an_unrestricted_one_are_refused() {
     for unrestricted_first in [true, false] {
-        let mut b = blog_builder(&format!("rule_conflict_{unrestricted_first}")).await;
+        let mut b = blog_builder(&format!("rule_conflict_{unrestricted_first}"), Mode::Planned).await;
         let users = b.model("users").unwrap();
         let admins = Grant { filter: Some(eq(&b, "users", &["admin"], true)), ..Default::default() };
         if unrestricted_first {
@@ -1389,7 +1372,7 @@ async fn dynamic_rules_answer_per_request() {
     #[derive(Clone)]
     struct Me(Option<&'static str>);
 
-    let mut b = blog_builder("dynamic").await;
+    let mut b = blog_builder("dynamic", Mode::Planned).await;
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
     let comments = b.model("comments").unwrap();
@@ -1469,7 +1452,7 @@ async fn dynamic_rules_answer_per_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ability_naming_an_unknown_column_fails_reads() {
-    let mut b = blog_builder("unknown_column").await;
+    let mut b = blog_builder("unknown_column", Mode::Planned).await;
     grant(&mut b, "users", Grant { columns: columns(&["id", "nickname"]), ..Default::default() });
 
     let r = b.finish().unwrap();
@@ -1495,9 +1478,9 @@ fn app_filter(b: &mut Builder, model: &str, seen: Arc<std::sync::Mutex<Vec<Json>
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_have_to_pass_every_application_filter() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("app_filters_all_{mode:?}").to_lowercase()).await;
-        allow_all(&mut b, mode);
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("app_filters_all", mode).await;
+        allow_all(&mut b);
 
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         app_filter(&mut b, "comments", Default::default(), |c| c["text"] != "nice");
@@ -1514,9 +1497,9 @@ async fn rows_have_to_pass_every_application_filter() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn application_filters_see_whole_rows_of_a_page() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("app_filters_{mode:?}").to_lowercase()).await;
-        allow_all(&mut b, mode);
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("app_filters", mode).await;
+        allow_all(&mut b);
 
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         app_filter(&mut b, "comments", seen.clone(), |c| c["text"] != "nice");
@@ -1563,9 +1546,9 @@ async fn application_filters_see_whole_rows_of_a_page() {
 /// Rows that application filters drop keep their place in pages and counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn root_pages_and_counts_include_what_application_filters_drop() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("app_filter_pages_{mode:?}").to_lowercase()).await;
-        allow_all(&mut b, mode);
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("app_filter_pages", mode).await;
+        allow_all(&mut b);
 
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         app_filter(&mut b, "comments", seen.clone(), |c| c["text"] != "nice");
@@ -1589,8 +1572,8 @@ async fn root_pages_and_counts_include_what_application_filters_drop() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_application_filter_fails_the_read() {
-    let mut b = blog_builder("app_filter_fails").await;
-    allow_all(&mut b, Mode::Planned);
+    let mut b = blog_builder("app_filter_fails", Mode::Planned).await;
+    allow_all(&mut b);
 
     let users = b.model("users").unwrap();
     b.abilities.app_filter(
@@ -1609,8 +1592,8 @@ async fn what_is_hidden_from_ai_callers() {
     #[derive(Clone)]
     struct Ai(bool);
 
-    let mut b = blog_builder("ai_hidden").await;
-    allow_all(&mut b, Mode::Planned);
+    let mut b = blog_builder("ai_hidden", Mode::Planned).await;
+    allow_all(&mut b);
 
     let users = b.model("users").unwrap();
     let profiles = b.model("profiles").unwrap();
@@ -1661,7 +1644,7 @@ async fn hiding_keys_or_unknown_columns_from_ai_is_refused() {
         ("id", "`id` is the primary key of `users`: hide the whole model from AI instead"),
         ("nickname", "unknown column `nickname` hidden from AI on `users`"),
     ] {
-        let mut b = blog_builder(&format!("ai_refused_{hidden}")).await;
+        let mut b = blog_builder(&format!("ai_refused_{hidden}"), Mode::Planned).await;
         let users = b.model("users").unwrap();
         b.abilities.hide_from_ai(users, columns(&[hidden]));
         assert_eq!(b.finish().err().expect("refused").message(), message);
@@ -1673,7 +1656,7 @@ async fn hiding_keys_or_unknown_columns_from_ai_is_refused() {
 
 /// Rules reaching through relations, as Rust users write them with
 /// `Post::fields().author().admin().eq(true)`.
-fn relational_rules(b: &mut Builder, mode: Mode) {
+fn relational_rules(b: &mut Builder) {
     use rumble_core::filter::{self, Op};
 
     // posts of admins, through a belongs-to
@@ -1703,17 +1686,11 @@ fn relational_rules(b: &mut Builder, mode: Mode) {
     let none_high = filter::not(filter::any(path(b, "profiles", &["user", "posts"]), posts, high));
     let bob = filter::compare(path(b, "profiles", &["user", "name"]), Op::Ge, toasty_core::stmt::Value::from("Bob"));
     grant(b, "profiles", Grant { filter: Some(filter::and(vec![none_high, bob])), ..Default::default() });
-
-    if mode == Mode::Fallback {
-        // matches no post, but makes the planner give up
-        let none = rank_between(b, "posts", 100, 200);
-        grant(b, "posts", Grant { filter: Some(none), ..Default::default() });
-    }
 }
 
 async fn check_relational_rules(mode: Mode) {
-    let mut b = blog_builder(&format!("relational_{mode:?}").to_lowercase()).await;
-    relational_rules(&mut b, mode);
+    let mut b = blog_builder("relational", mode).await;
+    relational_rules(&mut b);
 
     let r = b.finish().unwrap();
     let (data, sql, fallbacks) = traced(
@@ -1728,13 +1705,13 @@ async fn check_relational_rules(mode: Mode) {
     if mode == Mode::Planned {
         let posts = sql.iter().find(|s| s.contains(r#""posts" r1"#)).unwrap();
         assert!(
-            posts.contains(r#"EXISTS (SELECT 1 FROM "users" r2 WHERE r2."id" = r1."owner_id" AND r2."admin" = $1)"#),
+            posts.contains(r#"EXISTS (SELECT 1 FROM "users" r2 WHERE r2."id" = r1."owner_id" AND (r2."admin" = $1))"#),
             "{posts}"
         );
 
         let comments = sql.iter().find(|s| s.contains(r#""comments" r1"#)).unwrap();
         assert!(
-            comments.contains(r#"EXISTS (SELECT 1 FROM "posts" r2 JOIN "users" r3 ON r3."id" = r2."owner_id" WHERE r2."id" = r1."post_id" AND r3."name" = $1)"#),
+            comments.contains(r#"EXISTS (SELECT 1 FROM "posts" r2 JOIN "users" r3 ON r3."id" = r2."owner_id" WHERE r2."id" = r1."post_id" AND (r3."name" = $1))"#),
             "{comments}"
         );
     }
@@ -1759,7 +1736,7 @@ async fn relational_rules_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn relational_rules_level_by_level() {
-    check_relational_rules(Mode::Fallback).await;
+    check_relational_rules(Mode::ByLevels).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1767,7 +1744,7 @@ async fn abilities_as_sql_for_host_queries() {
     use rumble_core::filter::{self, Op};
     use toasty_core::schema::db::Type as Db;
 
-    let mut b = blog_builder("ability_sql").await;
+    let mut b = blog_builder("ability_sql", Mode::Planned).await;
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
     let comments = b.model("comments").unwrap();
@@ -1818,7 +1795,7 @@ async fn abilities_as_sql_for_host_queries() {
             r#" OR (NOT (p."body" IS NULL)) OR (p."owner_id" IS NOT NULL) OR (p."title" LIKE $5)"#,
             r#" OR (p."title" ILIKE $6) OR starts_with(p."title", $7) OR (p."labels" @> $8)"#,
             r#" OR (p."labels" && $9) OR (cardinality(p."labels") = $10)"#,
-            r#" OR EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = p."owner_id" AND r1."age" < $11)"#,
+            r#" OR EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = p."owner_id" AND (r1."age" < $11))"#,
             r#" OR EXISTS (SELECT 1 FROM "comments" r2 WHERE r2."post_id" = p."id" AND (r2."author_id" IS NULL)))"#,
         )
     );
@@ -1834,12 +1811,12 @@ async fn abilities_as_sql_for_host_queries() {
     assert!(matches!(params[8].ty, Db::Text), "an element compared with an array: {types:?}");
     assert!(matches!(params[10].ty, Db::Integer(4)), "{types:?}");
 
-    // no rule: nothing; a rule the planner can't write: an error
+    // no rule: nothing
     let (sql, params) = s.ability_sql(comments, "read", "c").await.unwrap();
     assert_eq!((sql.as_str(), params.len()), ("FALSE", 0));
 
-    let e = s.ability_sql(users, "read", "u").await.unwrap_err();
-    assert_eq!(e.message(), "this ability can't be written as SQL: expression ExprBetween");
+    let (sql, _) = s.ability_sql(users, "read", "u").await.unwrap();
+    assert_eq!(sql, r#"((u."rank" >= $1) AND (u."rank" <= $2))"#);
 }
 
 // ---------------------------------------------------------------------------
@@ -1854,7 +1831,7 @@ async fn sessions_read_find_and_count_through_abilities() {
     use rumble_core::filter::{self, Op};
     use rumble_core::loader::ListArgs;
 
-    let mut b = blog_builder("session_reads").await;
+    let mut b = blog_builder("session_reads", Mode::Planned).await;
     let published = eq(&b, "posts", &["published"], true);
     grant(&mut b, "posts", Grant { columns: columns(&["id", "title", "rank", "published"]), ..Default::default() });
     grant(&mut b, "posts", Grant { filter: Some(published), ..Default::default() });
@@ -2000,7 +1977,7 @@ fn path_in(r: &rumble_core::Engine, model: &str, segments: &[&str]) -> toasty_co
 async fn sessions_write_what_they_may_and_return_it_as_readable() {
     use rumble_core::filter::{self, Op};
 
-    let mut b = blog_builder("session_writes").await;
+    let mut b = blog_builder("session_writes", Mode::Planned).await;
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();
     b.abilities.allow(users, vec!["read".into()]);
@@ -2069,8 +2046,8 @@ async fn sessions_write_what_they_may_and_return_it_as_readable() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_inside_a_transaction_see_its_writes() {
-    let mut b = blog_builder("tx_reads").await;
-    allow_all(&mut b, Mode::Planned);
+    let mut b = blog_builder("tx_reads", Mode::Planned).await;
+    allow_all(&mut b);
 
     let posts = b.model("posts").unwrap();
     b.abilities.allow(posts, vec!["create".into()]);
@@ -2097,7 +2074,7 @@ async fn reads_inside_a_transaction_see_its_writes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn count_queries_count_what_the_caller_may_read() {
-    let mut b = blog_builder("counts").await;
+    let mut b = blog_builder("counts", Mode::Planned).await;
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
     let published = eq(&b, "posts", &["published"], true);
@@ -2125,8 +2102,8 @@ async fn count_queries_count_what_the_caller_may_read() {
 
 /// An engine whose `posts` and `users` read rule is the `Expr` in the
 /// request context, to see how the planner writes expressions.
-async fn rule_from_context(name: &str) -> rumble_core::Engine {
-    let mut b = blog_builder(name).await;
+async fn rule_from_context(name: &str, mode: Mode) -> rumble_core::Engine {
+    let mut b = blog_builder(name, mode).await;
     for model in ["posts", "users"] {
         let id = b.model(model).unwrap();
         let rule = b.abilities.allow(id, vec!["read".into()]);
@@ -2163,7 +2140,7 @@ async fn the_planner_writes_expressions_as_sql() {
     use toasty_core::stmt::Value as V;
     use toasty_core::stmt::{BinaryOp, ExprAnd, ExprLike};
 
-    let r = rule_from_context("planner_sql").await;
+    let r = rule_from_context("planner_sql", Mode::Planned).await;
     let p = |segments: &[&str]| path_in(&r, "posts", segments);
     let ok = |res: Result<(String, Vec<String>), String>| res.unwrap();
     let cant = |res: Result<(String, Vec<String>), String>| {
@@ -2266,7 +2243,7 @@ async fn the_planner_writes_expressions_as_sql() {
     assert_eq!(sql, r#"((SELECT r1."email" FROM "users" r1 WHERE r1."id" = t."owner_id" LIMIT 1) IS NULL)"#);
 
     let (sql, params) = ok(sql_of(&r, "posts", filter::compare(p(&["author", "age"]), Op::Ge, V::I32(18))).await);
-    assert_eq!(sql, r#"EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = t."owner_id" AND r1."age" >= $1)"#);
+    assert_eq!(sql, r#"EXISTS (SELECT 1 FROM "users" r1 WHERE r1."id" = t."owner_id" AND (r1."age" >= $1))"#);
     assert_eq!(params, ["Integer(4) I32(18)"]);
 
     // a value first only reads as EXISTS for = and <>
@@ -2278,11 +2255,9 @@ async fn the_planner_writes_expressions_as_sql() {
     // what it can't write
     let u = |segments: &[&str]| path_in(&r, "users", segments);
     assert_eq!(
-        cant(sql_of(&r, "posts", Expr::binary_op(p(&["views"]).into_stmt(), BinaryOp::Add, V::I64(1))).await),
-        "operator +"
+        cant(sql_of(&r, "posts", Expr::binary_op(p(&["views"]).into_stmt(), BinaryOp::Sub, V::I64(1))).await),
+        "operator -"
     );
-
-    assert_eq!(cant(sql_of(&r, "posts", rank_between_in(&r, "posts")).await), "expression ExprBetween");
 
     assert_eq!(
         cant(sql_of(&r, "users", filter::compare(u(&["posts", "title"]), Op::Eq, V::from("x"))).await),
@@ -2298,7 +2273,7 @@ async fn the_planner_writes_expressions_as_sql() {
 
     assert_eq!(
         cant(sql_of(&r, "users", filter::any(u(&["name"]), posts, filter::always())).await),
-        "IN with a subquery on a column"
+        "a subquery that selects something else than a column"
     );
 
     assert_eq!(
@@ -2344,25 +2319,13 @@ async fn the_planner_writes_expressions_as_sql() {
     );
 }
 
-/// `rank BETWEEN 0 AND 1` on a finished engine.
-fn rank_between_in(r: &rumble_core::Engine, model: &str) -> toasty_core::stmt::Expr {
-    toasty_core::stmt::Expr::between(
-        path_in(r, model, &["rank"]).into_stmt(),
-        toasty_core::stmt::Value::I32(0),
-        toasty_core::stmt::Value::I32(1),
-    )
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn expressions_the_planner_writes_select_the_same_rows() {
     use rumble_core::filter::{self, Op};
     use toasty_core::stmt::{Expr, Value as V};
 
-    // the same rules, planned and level by level (one more rule the planner
-    // can't write, matching nothing, makes it give up)
-    let r = rule_from_context("planner_rows").await;
+    let r = rule_from_context("planner_rows", Mode::Planned).await;
     let p = |segments: &[&str]| path_in(&r, "posts", segments);
-    let posts = r.meta().by_name("posts").unwrap().id;
     let comments = r.meta().by_name("comments").unwrap().id;
     let rules: Vec<(Expr, &[&str])> = vec![
         (filter::compare(p(&["author", "age"]), Op::Ge, V::I32(18)), &["p1", "p2"]),
@@ -2386,36 +2349,45 @@ async fn expressions_the_planner_writes_select_the_same_rows() {
         (filter::not(filter::any(p(&["comments"]), comments, filter::always())), &["p4"]),
     ];
 
-    let _ = posts;
-    let mut failed = vec![];
+    let by_levels = rule_from_context("planner_rows", Mode::ByLevels).await;
     for (rule, want) in rules {
-        for fallback in [false, true] {
-            let rule =
-                if fallback { filter::or(vec![rule.clone(), rank_between_in(&r, "posts")]) } else { rule.clone() };
-
-            let rule =
-                if fallback { filter::and(vec![rule, filter::compare(p(&["rank"]), Op::Gt, V::I32(1))]) } else { rule };
-
-            let want: Vec<&str> =
-                if fallback { want.iter().copied().filter(|id| *id != "p1").collect() } else { want.to_vec() };
-
+        for r in [&r, &by_levels] {
             let res = r.execute(r.session(Arc::new(rule.clone())), "{ posts(orderBy: {rank: asc}) { id } }").await;
-            let data = serde_json::to_value(&res.data).unwrap();
-            let got: Vec<String> =
-                data["posts"].as_array().into_iter().flatten().map(|v| v["id"].as_str().unwrap().to_string()).collect();
-
-            if got != want || !res.errors.is_empty() {
-                failed.push(format!("fallback {fallback}: {rule:?}\n  got {got:?} want {want:?} {:?}", res.errors));
-            }
+            assert!(res.errors.is_empty(), "{rule:?}: {:?}", res.errors);
+            assert_eq!(column(&serde_json::to_value(&res.data).unwrap(), "posts", "id"), want, "{rule:?}");
         }
     }
+}
 
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
+/// A rule known when the engine starts that no statement can say is refused
+/// then, a rule of a request when it is asked for. Neither widens a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_no_statement_can_say_is_refused() {
+    let titled = |path: toasty_core::stmt::Path| filter::compare(path, filter::Op::Eq, "x".into());
+    let mut b = blog_builder("unwritable", Mode::Planned).await;
+    let rule = titled(path(&b, "users", &["posts", "title"]));
+    grant(&mut b, "users", Grant { filter: Some(rule), ..Default::default() });
+
+    let message = b.finish().err().unwrap().message().to_string();
+    assert!(message.starts_with("the ability of `users` at "), "{message}");
+    assert!(message.ends_with(" can't be written as SQL: a path through a has-many relation"), "{message}");
+
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let r = rule_from_context("unwritable_later", mode).await;
+        let rule = titled(path_in(&r, "users", &["posts", "title"]));
+        let session = r.session(Arc::new(rule));
+        let res = r.execute(session.clone(), "{ users { id } }").await;
+        assert_eq!(res.errors.len(), 1, "{:?}", res.data);
+
+        let users = r.meta().by_name("users").unwrap().id;
+        let e = session.count(users, None, None).await.unwrap_err();
+        assert!(e.message().ends_with("can't be written as SQL: a path through a has-many relation"), "{e:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_or_is_false() {
-    let r = rule_from_context("empty_or").await;
+    let r = rule_from_context("empty_or", Mode::Planned).await;
     let empty = toasty_core::stmt::Expr::Or(toasty_core::stmt::ExprOr { operands: vec![] });
     let (sql, _) = sql_of(&r, "posts", empty).await.unwrap();
     assert_eq!(sql, "FALSE", "an empty OR");
@@ -2426,18 +2398,15 @@ async fn a_rule_on_a_related_null_grants_the_same_rows_level_by_level() {
     use rumble_core::filter;
     use toasty_core::stmt::Expr;
 
-    let r = rule_from_context("related_null").await;
-    let rule =
-        filter::or(vec![filter::is_null(path_in(&r, "posts", &["author", "email"])), rank_between_in(&r, "posts")]);
-
+    let r = rule_from_context("related_null", Mode::ByLevels).await;
+    let rule = filter::is_null(path_in(&r, "posts", &["author", "email"]));
     let res = r.execute(r.session(Arc::new(rule)), "{ posts(orderBy: {rank: asc}) { id } }").await;
     assert!(res.errors.is_empty(), "{:?}", res.errors);
 
     let data = serde_json::to_value(&res.data).unwrap();
-    // p1 by the rank rule, p4 by the missing author
-    assert_eq!(column(&data, "posts", "id"), [json!("p1"), json!("p4")], "grants more level by level");
+    assert_eq!(column(&data, "posts", "id"), [json!("p4")], "the post without an author");
 
-    // statements besides reads take the rule through Toasty, too
+    // counts take the rule too
     let posts = r.meta().by_name("posts").unwrap().id;
     let null = |segments: &[&str]| filter::is_null(path_in(&r, "posts", segments));
     for (rule, count) in [(null(&["author", "email"]), 1), (Expr::not(null(&["author", "email"])), 3)] {
@@ -2825,7 +2794,7 @@ mod filters {
 async fn paths_resolve_names_to_fields() {
     use rumble_core::filter::{self, Op};
 
-    let b = blog_builder("paths").await;
+    let b = blog_builder("paths", Mode::Planned).await;
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
@@ -3177,8 +3146,8 @@ async fn guarded_filters_see_only_what_the_caller_may_read() {
     use rumble_core::where_input::{Guard, models_used};
     use std::collections::HashMap;
 
-    let b = blog_builder("guard").await;
-    let open = blog_builder("guard_session").await.finish().unwrap();
+    let b = blog_builder("guard", Mode::Planned).await;
+    let open = blog_builder("guard_session", Mode::Planned).await.finish().unwrap();
     let meta = b.meta();
     let posts = b.model("posts").unwrap();
     let users = b.model("users").unwrap();
@@ -3247,14 +3216,10 @@ fn owner_rules(b: &Builder) -> Vec<toasty_core::stmt::Expr> {
 }
 
 async fn check_negated_filters(mode: Mode) {
-    let rules = owner_rules(&blog_builder(&format!("negated_rules_{mode:?}").to_lowercase()).await).len();
+    let rules = owner_rules(&blog_builder("negated_rules", mode).await).len();
     for i in 0..rules {
-        let mut b = blog_builder(&format!("negated_{mode:?}_{i}").to_lowercase()).await;
-        let mut rule = owner_rules(&b).remove(i);
-        if mode == Mode::Fallback {
-            rule = rumble_core::filter::and(vec![rule, rank_between(&b, "posts", 0, 100)]);
-        }
-
+        let mut b = blog_builder(&format!("negated_{i}"), mode).await;
+        let rule = owner_rules(&b).remove(i);
         let rule_text = format!("{mode:?} {rule:?}");
         grant(&mut b, "posts", Grant { columns: columns(&["id", "title", "rank"]), ..Default::default() });
         grant(&mut b, "posts", Grant { filter: Some(rule), ..Default::default() });
@@ -3290,7 +3255,7 @@ async fn negated_filters_do_not_tell_hidden_values_planned() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn negated_filters_do_not_tell_hidden_values_level_by_level() {
-    check_negated_filters(Mode::Fallback).await;
+    check_negated_filters(Mode::ByLevels).await;
 }
 
 /// The columns a client asks to search are found by name, also after a relation.
@@ -3350,17 +3315,11 @@ async fn relations_join_integers_of_different_widths() {
        {"name":"customerId","column":"customer_id","type":"i32"}]}
     ]}"#;
 
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = builder(&format!("widths_{mode:?}").to_lowercase(), ddl, catalog).await;
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = builder_in(mode, "widths", ddl, catalog).await;
         expose(&mut b, &[("customers", "Customer"), ("orders", "Order")]);
         for model in ["customers", "orders"] {
-            let every = toasty_core::stmt::Expr::between(
-                path(&b, model, &[if model == "orders" { "note" } else { "name" }]).into_stmt(),
-                toasty_core::stmt::Value::from("A"),
-                toasty_core::stmt::Value::from("zzz"),
-            );
-
-            grant(&mut b, model, Grant { filter: (mode == Mode::Fallback).then_some(every), ..Default::default() });
+            grant(&mut b, model, Grant::default());
         }
 
         let r = b.finish().unwrap();
@@ -3520,28 +3479,20 @@ async fn a_has_many_must_pair_with_a_belongs_to() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn search_matches_similar_text_closest_first() {
-    for mode in [Mode::Planned, Mode::Fallback] {
-        let mut b = blog_builder(&format!("search_{mode:?}").to_lowercase()).await;
+    for mode in [Mode::Planned, Mode::ByLevels] {
+        let mut b = blog_builder("search", mode).await;
         b.schema.search = Some(rumble_core::Search { threshold: Some(0.2) });
 
         // emails show on Ada's row only: not searched, it would tell hidden values apart
         let users = b.model("users").unwrap();
         grant(&mut b, "users", Grant { columns: columns(&["id", "name", "rank", "admin"]), ..Default::default() });
 
-        let admins = match mode {
-            Mode::Planned => eq(&b, "users", &["admin"], true),
-            Mode::Fallback => rank_between(&b, "users", 1, 1),
-        };
-
+        let admins = eq(&b, "users", &["admin"], true);
         grant(&mut b, "users", Grant { filter: Some(admins), ..Default::default() });
 
         for model in ["posts", "comments", "profiles"] {
             let id = b.model(model).unwrap();
-            let rule = b.abilities.allow(id, vec!["read".into()]);
-            if mode == Mode::Fallback {
-                let every = rank_between_any(&b, model);
-                b.abilities.set(rule, Rule::Static(Grant { filter: every, ..Default::default() }));
-            }
+            b.abilities.allow(id, vec!["read".into()]);
         }
 
         let (comments, posts) = (b.model("comments").unwrap(), b.model("posts").unwrap());
@@ -3612,26 +3563,6 @@ async fn search_matches_similar_text_closest_first() {
     }
 }
 
-/// A rule matching every row of `model` the planner can't write.
-fn rank_between_any(b: &Builder, model: &str) -> Option<toasty_core::stmt::Expr> {
-    let id = b.model(model).unwrap();
-    let column = if b.meta().model(id).column("rank").is_some() { "rank" } else { "id" };
-    let p = path(b, model, &[column]).into_stmt();
-
-    Some(match column {
-        "rank" => toasty_core::stmt::Expr::between(
-            p,
-            toasty_core::stmt::Value::I32(-1000),
-            toasty_core::stmt::Value::I32(1000),
-        ),
-        _ => toasty_core::stmt::Expr::between(
-            p,
-            toasty_core::stmt::Value::from("a"),
-            toasty_core::stmt::Value::from("zzz"),
-        ),
-    })
-}
-
 #[test]
 fn a_grant_becomes_an_outcome() {
     use rumble_core::abilities::Outcome;
@@ -3645,7 +3576,7 @@ fn a_grant_becomes_an_outcome() {
 async fn abilities_resolve_once_per_request_until_refreshed() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let mut b = blog_builder("refresh").await;
+    let mut b = blog_builder("refresh", Mode::Planned).await;
     let users = b.model("users").unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
@@ -3708,7 +3639,7 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
 /// A table without rules looks empty: the developer hears why.
 #[tokio::test(flavor = "multi_thread")]
 async fn tables_nobody_may_read_give_a_warning() {
-    let mut b = blog_builder("missing_rules").await;
+    let mut b = blog_builder("missing_rules", Mode::Planned).await;
     b.missing_index_warnings = false;
     let heard: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let hear = heard.clone();
@@ -3738,7 +3669,7 @@ async fn tables_nobody_may_read_give_a_warning() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_builder_starts_with_the_defaults_for_production() {
-    let b = blog_builder("options").await;
+    let b = blog_builder("options", Mode::Planned).await;
     assert_eq!(b.subscription_debounce, Some(std::time::Duration::from_millis(100)));
     assert!(b.multiplex_subscriptions && b.http.compression && !b.schema.api_docs);
     assert!(b.schema.errors.mask, "production masks internal errors");
@@ -3839,8 +3770,8 @@ async fn null_in_a_nullable_array_column_reads_as_null() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_fields_returning_rows_take_lenient_shapes() {
-    let mut b = blog_builder("lenient_rows").await;
-    allow_all(&mut b, Mode::Planned);
+    let mut b = blog_builder("lenient_rows", Mode::Planned).await;
+    allow_all(&mut b);
 
     let posts = b.model("posts").unwrap();
     // null for a list, a single key where a list is expected

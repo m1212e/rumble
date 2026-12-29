@@ -1,8 +1,7 @@
 //! Names in the schema and in SQL: plurals, type references, tables of a
-//! Postgres schema, and what the search bridge makes of its markers.
+//! Postgres schema.
 
 use rumble_core::async_graphql;
-use toasty_core::stmt::Value;
 use toasty_driver_postgresql::PostgreSQL;
 
 #[test]
@@ -24,48 +23,8 @@ fn names_and_type_references() {
 }
 
 #[test]
-fn trigram_markers_and_table_names() {
-    use rumble_core::sql_bridge::{rewrite, split_table_name, table_name, trigram_distance, trigram_match};
-    use toasty_core::driver::operation::TypedValue;
-    use toasty_core::schema::app::ModelId;
-    use toasty_core::schema::db::Type;
-    use toasty_core::stmt::{Expr, Path};
-
-    let text = |s: &str| TypedValue { value: Value::String(s.into()), ty: Type::Text };
-    let as_param = |e: Expr| match e {
-        Expr::Value(value) => TypedValue { value, ty: Type::Text },
-        other => panic!("{other:?} is no value"),
-    };
-
-    // twelve parameters: the marker in $1 must not take $12's place
-    let mut params: Vec<TypedValue> = (0..12).map(|i| text(&format!("v{i}"))).collect();
-    let Expr::Like(marker) = trigram_match(Path::field(ModelId(0), 0), "ada") else { panic!("not a LIKE") };
-    params[0] = as_param(*marker.pattern);
-
-    let sql = r#"SELECT 1 FROM t WHERE t."note" LIKE $12 AND t."name" LIKE $1"#;
-    assert_eq!(rewrite(sql, &mut params), r#"SELECT 1 FROM t WHERE t."note" LIKE $12 AND t."name" % $1"#);
-    assert!(matches!(&params[0].value, Value::String(s) if s == "ada"), "the plain term is bound");
-    assert!(matches!(&params[11].value, Value::String(s) if s == "v11"), "other parameters stay");
-
-    // a single distance marker is no sum
-    let Some(Expr::StartsWith(marker)) = trigram_distance(vec![Path::field(ModelId(0), 0)], "ada") else {
-        panic!("not a prefix")
-    };
-
-    let mut params = vec![as_param(*marker.prefix)];
-    assert_eq!(
-        rewrite(r#"ORDER BY (t."name" ^@ $1) ASC"#, &mut params),
-        r#"ORDER BY (COALESCE(t."name"::text <-> $1, 1)) ASC"#
-    );
-
-    // nothing to rewrite, also when a client sends what looks like a marker
-    for value in ["plain", "\u{1}trgm-match:ada", "\u{1}-match:ada"] {
-        let mut params = vec![text(value)];
-        assert_eq!(rewrite("t.a LIKE $1", &mut params), "t.a LIKE $1");
-        assert!(matches!(&params[0].value, Value::String(s) if s == value), "{value:?} stays");
-    }
-
-    assert!(trigram_distance(vec![], "x").is_none(), "no columns, no distance");
+fn table_names_hold_their_schema() {
+    use rumble_core::sql_bridge::{split_table_name, table_name};
 
     assert_eq!(table_name(Some("app"), "posts"), "app\".\"posts");
     assert_eq!(table_name(None, "posts"), "posts");

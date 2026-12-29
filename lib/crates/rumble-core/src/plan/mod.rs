@@ -9,12 +9,14 @@
 //! rows, and limits, offsets and order apply per parent inside the
 //! subqueries.
 //!
-//! What the compiler cannot express (an expression shape it does not know, a
-//! column type it cannot decode) makes the plan [`Unsupported`]; the caller
-//! then reads level by level instead (see `loader/read.rs`), with the same result.
+//! What one statement can't do (an application filter on the table between two
+//! others) makes the plan [`Unsupported`]; the caller then reads level by level
+//! instead (see `loader/read.rs`), with the same result. A condition that can't
+//! be written as SQL is an error there, or when the schema is built.
 //!
 //! [`Unsupported`]: PlanError::Unsupported
 
+mod check;
 mod children;
 mod compile;
 mod decode;
@@ -45,10 +47,21 @@ use crate::{Error, filter};
 /// Why a selection was not read with one statement.
 #[derive(Debug)]
 pub(crate) enum PlanError {
-    /// The planner cannot express this read; read it level by level.
+    /// This is not one statement: read it level by level.
     Unsupported(String),
 
     Failed(Error),
+}
+
+impl PlanError {
+    /// The error of a statement that nothing else can run. `what` can't be
+    /// written as SQL.
+    pub(crate) fn in_sql(self, what: &str) -> Error {
+        match self {
+            Self::Unsupported(why) => Error::new(format!("{what} can't be written as SQL: {why}")),
+            Self::Failed(e) => e,
+        }
+    }
 }
 
 impl From<Error> for PlanError {
@@ -104,10 +117,7 @@ impl Session {
 
         let mut c = self.compiler();
         let scope = Scope { model, alias: table.to_string() };
-        let sql = c.expr(&ability.filter, &[scope]).map_err(|e| match e {
-            PlanError::Unsupported(what) => Error::new(format!("this ability can't be written as SQL: {what}")),
-            PlanError::Failed(e) => e,
-        })?;
+        let sql = c.expr(&ability.filter, &[scope]).map_err(|e| e.in_sql("this ability"))?;
 
         Ok((sql, c.params))
     }
