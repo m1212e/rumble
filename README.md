@@ -13,9 +13,12 @@ WebSockets and REST. Hosts supply the database driver, the request context
 and their own resolvers. Postgres only.
 
 ```sh
-bun add @m1212e/rumble drizzle-orm graphql
-npm i @m1212e/rumble drizzle-orm graphql
+bun add @m1212e/rumble drizzle-orm@1.0.0-rc.6 graphql
+npm i @m1212e/rumble drizzle-orm@1.0.0-rc.6 graphql
 ```
+
+Drizzle is named with its version, as rumble needs the release candidate and
+package managers would install the older stable one.
 
 Commented example projects are in [example/typescript](./example/typescript)
 and [example/rust](./example/rust).
@@ -40,6 +43,9 @@ to one query per relation level and records a `rumble.plan.fallback` span.
 
 ## TypeScript
 
+Next to the packages above, this server needs `pg`, `crossws` and `srvx`. Start it
+with `NODE_ENV=development` to get GraphiQL at `/graphql`.
+
 ```ts
 import { drizzle } from "drizzle-orm/node-postgres";
 import { serve } from "crossws/server";
@@ -53,6 +59,9 @@ const r = await rumble({
 });
 
 r.abilities.users.allow("read");
+r.abilities.users
+  .allow("update")
+  .when(({ context }) => ({ where: { id: context.userId } }));
 r.abilities.posts.allow("read").when(({ context }) => ({
   where: { OR: [{ published: true }, { ownerId: context.userId }] }, // drizzle's filter object
   columns: ["id", "title", "ownerId"],
@@ -71,7 +80,7 @@ const User = r.implementObject({
 });
 r.implementObject({ table: "posts" });
 r.implementQuery({ table: "users" }); // users, user(id), and their twins: subscription { users }
-r.implementCount({ table: "posts" });
+r.implementCount({ table: "posts", isAllowed: () => true }); // counts what `filter` drops, too
 r.mutationField("rename", {
   type: User,
   args: { id: "String", name: "String" },
@@ -489,11 +498,15 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | rules that are `{}` or `{ where: {} }`           | an error: answer `"allow"` to grant every row                                            |
 | several `filter("read")` on a table              | a row has to pass all of them; one was enough before                                     |
 | a count of a table with `filter("read")`         | needs `isAllowed`, as it includes the rows the filter drops                              |
+| `search: { enabled: true }`                      | `search: true`, or `search: { ... }` with settings                                       |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
 | `createSofa()`                                   | `rest: true`                                                                             |
 | `pubsub({ table }).updated(id)` after writes     | nothing; `updated(table, ids)` etc. only after raw SQL                                   |
 | `ctx.abilities.posts.filter("read").query.many`  | `where: { RAW: await guarded.posts.sql("read") }`                                        |
+| `.then(assertFindFirstExists)`                   | `guarded.posts.findFirstOrThrow(...)`                                                    |
+| `.then(assertFirstEntryExists)` after a write    | `guarded.posts.updateOne(...)`, `deleteOne(...)`                                         |
+| `mapNullFieldsToUndefined(args)`                 | gone: only leave out what a client left out                                              |
 | `db.transaction(...)` beside rumble's writes     | `transaction(async ({ guarded, tx }) => ...)`, one transaction                           |
 | `resolveRelationalRules`, statement size options | gone: a read is one SQL statement, whatever its depth                                    |
 | `otel: { enabled: true }`                        | `otel: { tracer }` (or the global tracer)                                                |
@@ -508,6 +521,15 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `clientCreator({ outputPath, apiUrl })`          | same, on the engine's schema; runtime from `@m1212e/rumble/client`                       |
 | `client.liveQuery.x(...)`                        | `client.subscribe.x(...)`: the query's subscription twin                                 |
 | `nativeDateExchange` in your own urql client     | nothing: remove it and generate again, the client reads dates by the schema              |
+
+Clients see some changes as well. Generate yours again, and look out for these in
+queries written by hand:
+
+| Before                                   | Now                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `where: { status: DRAFT }` on an enum    | `where: { status: { eq: DRAFT } }`                                                   |
+| `ID` for texts whose name ends with "id" | `ID` for primary keys, `String` for other texts                                      |
+| one client per module, also on servers   | `createClient` for each request on servers, `client.reset()` after a login or logout |
 
 ### Using the generated client
 

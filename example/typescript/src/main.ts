@@ -11,7 +11,7 @@ import { databaseUrl } from "./db/url";
   its relations. If you are unfamiliar with this, please follow the getting started guide
   in the drizzle docs: https://orm.drizzle.team/docs/get-started
 
-  For this example there is a simple data seed at ./db/seed.ts (see the README).
+  For this example there is a simple data seed at ./db/seed.ts (`bun run setup` creates the tables and runs it).
 
 */
 
