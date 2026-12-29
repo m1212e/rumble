@@ -9,6 +9,7 @@ use std::fmt::Display;
 
 use js_sys::{Array, Function, Object, Reflect};
 use rumble_core::{Error, ErrorCode};
+use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
 use crate::js;
@@ -57,11 +58,28 @@ pub(crate) fn rumble_err(e: Error) -> JsValue {
     client_error.unwrap_or_else(|| err(e))
 }
 
+/// What the app's code threw, kept for the log.
+#[derive(Debug)]
+struct Thrown(SendWrapper<JsValue>);
+
+impl Display for Thrown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&error_text(&self.0))
+    }
+}
+
+impl std::error::Error for Thrown {}
+
+/// What the app's code threw to cause `e`, with its stack.
+pub(crate) fn thrown(e: &Error) -> Option<JsValue> {
+    Some((*std::error::Error::source(e)?.downcast_ref::<Thrown>()?.0).clone())
+}
+
 /// What JS threw as a rumble error, see the [module docs](self).
 pub(crate) fn js_error(e: JsValue) -> Error {
     let message = error_text(&e);
     if !is_rumble_error(&e) {
-        return Error::internal(message);
+        return Error::internal(message).with_cause(Thrown(SendWrapper::new(e)));
     }
 
     let code = js::text(&e, "code").ok().flatten().and_then(|code| ErrorCode::from_name(&code));

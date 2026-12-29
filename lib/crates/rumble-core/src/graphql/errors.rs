@@ -1,12 +1,14 @@
 //! Errors as GraphQL has them.
 
+use std::sync::Arc;
+
 use async_graphql::{ErrorExtensionValues, ErrorExtensions, ServerError, Value as Gql};
 
 use crate::error::INTERNAL_SERVER_ERROR;
 use crate::{Error, ErrorCode};
 
 /// Marks internal errors so [`crate::Engine::execute`] can mask them.
-pub(crate) const INTERNAL: &str = "rumbleInternal";
+const INTERNAL: &str = "rumbleInternal";
 
 /// The `code` among the extensions of an error.
 pub(crate) fn code_of(extensions: Option<&ErrorExtensionValues>) -> Option<&str> {
@@ -39,7 +41,30 @@ pub(crate) fn gql_err(e: Error) -> async_graphql::Error {
         err = err.extend_with(|_, ext| ext.set("columns", columns));
     }
 
+    // for the reports, see [`take_internal`]
+    err.source = Some(Arc::new(e));
     err
+}
+
+/// The error to report when `error` is an internal one: ours, which it has as
+/// its source, or one async-graphql found in a value of the host.
+pub(crate) fn take_internal(error: &mut ServerError) -> Option<Error> {
+    let source = error.source.as_ref().and_then(|source| source.downcast_ref::<Error>()).cloned();
+    let is_foreign = source.is_none() && error.message.starts_with("internal: ");
+    let extensions = error.extensions.get_or_insert_default();
+    let is_marked = extensions.get(INTERNAL).is_some();
+    extensions.unset(INTERNAL);
+
+    let has_code = extensions.get("code").is_some();
+    if !is_marked && (!is_foreign || has_code) {
+        return None;
+    }
+
+    if !has_code {
+        extensions.set("code", INTERNAL_SERVER_ERROR);
+    }
+
+    Some(source.unwrap_or_else(|| Error::internal(&*error.message)).at(&error.path))
 }
 
 /// The error as one of a whole response, which no field caused.

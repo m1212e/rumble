@@ -12,8 +12,8 @@ use std::sync::Arc;
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use rumble_core::change_feed::ChangeFeed;
 use rumble_core::{
-    AiDetect, Builder, Cors, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads, Termination,
-    Warn, WebhookConfig, ui, webhook,
+    AiDetect, Builder, Cors, Error, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads,
+    Termination, Warn, WebhookConfig, ui, webhook,
 };
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
@@ -22,7 +22,7 @@ use wasm_bindgen::prelude::*;
 use crate::call::{boxed, call_js, ctx_js, notify};
 use crate::columns::DrizzleColumn;
 use crate::convert::{js_to_json, to_js};
-use crate::errors::{err, error_text, js_error};
+use crate::errors::{err, error_text, js_error, thrown};
 use crate::js::{self, Js};
 use crate::tracing_js::{self, LoggerOptions, OtelApi, OtelOptions, Sink};
 use crate::{host, pubsub};
@@ -331,7 +331,7 @@ fn termination_message(value: Js<JsValue>) -> Option<Termination> {
 
             // the webhook still has to hear that its subscription ended
             message.unwrap_or_else(|e| {
-                log(&format!("`terminationMessage` failed: {}", error_text(&e)), None);
+                log(&Error::internal(format!("`terminationMessage` failed: {}", error_text(&e))), None);
                 serde_json::json!({ "reason": reason })
             })
         })));
@@ -358,11 +358,12 @@ fn custom_send(f: Js<Function>) -> webhook::Deliver {
 /// Reports errors to `on_error`, or logs them.
 fn report(on_error: Option<Js<Function>>) -> ErrorReport {
     // reports run inside the operation's span
-    Arc::new(move |e| report_message(on_error.as_ref(), e.message(), tracing_js::current_trace_id()))
+    Arc::new(move |e| report_error(on_error.as_ref(), e, tracing_js::current_trace_id()))
 }
 
-pub(crate) fn report_message(on_error: Option<&Js<Function>>, message: &str, trace_id: Option<String>) {
-    let Some(f) = on_error else { return log(message, trace_id) };
+pub(crate) fn report_error(on_error: Option<&Js<Function>>, e: &Error, trace_id: Option<String>) {
+    let Some(f) = on_error else { return log(e, trace_id) };
+    let message = e.message();
     let info = to_js(&ErrorInfo { trace_id }).unwrap_or_default();
     notify(f, &Array::of2(&message.into(), &info), format!("`onError` for \"{message}\""));
 }
@@ -376,8 +377,18 @@ fn warn(sink: Option<Arc<Sink>>) -> Warn {
     })
 }
 
-fn log(message: &str, trace_id: Option<String>) {
-    let args = Array::of2(&"rumble:".into(), &message.into());
+/// Writes an error to the console: the field that failed, and what the app's
+/// code threw, as the console shows its stack.
+fn log(e: &Error, trace_id: Option<String>) {
+    let args = Array::of1(&"rumble:".into());
+    if let Some(field) = e.path() {
+        args.push(&format!("`{field}` failed:").into());
+    }
+
+    // our own messages say it all, the stack of those is in the engine
+    let is_ours = e.message().starts_with("rumble: ");
+    let thrown = thrown(e).filter(|_| !is_ours);
+    args.push(&thrown.unwrap_or_else(|| e.message().trim_start_matches("rumble: ").into()));
     if let Some(id) = trace_id {
         args.push(&format!("(trace {id})").into());
     }

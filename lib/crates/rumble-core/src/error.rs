@@ -3,6 +3,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use async_graphql::PathSegment;
+
 /// Tells clients what kind of error it is. GraphQL sends it as
 /// `extensions.code`; REST and MCP answer with the matching HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +78,11 @@ pub struct Error {
     /// The columns it is about.
     columns: Vec<String>,
 
-    /// What the database said. Clients never see it.
-    cause: Option<Arc<toasty_core::Error>>,
+    /// What the database said, or the host's code threw. Clients never see it.
+    cause: Option<Arc<dyn std::error::Error + Send + Sync>>,
+
+    /// The field of the answer that failed, see [`Error::path`].
+    path: Option<String>,
 }
 
 /// An error of Postgres, by the fields it sends. The driver's own error type is
@@ -101,7 +106,7 @@ pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
 impl Error {
     /// An error meant for the client, e.g. a denied ability or invalid input.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: false, code: None, columns: vec![], cause: None }
+        Self { message: msg.into(), internal: false, code: None, columns: vec![], cause: None, path: None }
     }
 
     /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).
@@ -152,6 +157,28 @@ impl Error {
 
     pub fn columns(&self) -> &[String] {
         &self.columns
+    }
+
+    /// Keeps what it comes from, for [`source`](std::error::Error::source).
+    pub fn with_cause(mut self, cause: impl std::error::Error + Send + Sync + 'static) -> Self {
+        self.cause = Some(Arc::new(cause));
+        self
+    }
+
+    /// The field of the answer that failed, e.g. `users.posts`, for the reports
+    /// of internal errors.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    pub(crate) fn at(mut self, path: &[PathSegment]) -> Self {
+        let fields = path.iter().filter_map(|segment| match segment {
+            PathSegment::Field(name) => Some(name.as_str()),
+            PathSegment::Index(_) => None,
+        });
+
+        self.path = (!path.is_empty()).then(|| fields.collect::<Vec<_>>().join("."));
+        self
     }
 
     /// Takes over what the database said from `e`.
@@ -206,8 +233,7 @@ impl std::error::Error for Error {
 
 impl From<toasty_core::Error> for Error {
     fn from(e: toasty_core::Error) -> Self {
-        let internal = Self::internal(e.to_string());
-        Self { cause: Some(Arc::new(e)), ..internal }
+        Self::internal(e.to_string()).with_cause(e)
     }
 }
 

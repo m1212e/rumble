@@ -225,6 +225,6 @@ describe("own types", async () => {
 
   test("unknown enum values from resolvers are errors", async () => {
     const res = await run(`{ badMood }`);
-    expect(res.errors[0].message).toContain("is not a value of `Mood`");
+    expect(res.errors[0].message).toBe("Unexpected error.");
   });
 });

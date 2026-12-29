@@ -232,17 +232,9 @@ impl Engine {
         errors_ext::propagate(trace, &mut response.data, &mut response.errors);
 
         for e in &mut response.errors {
-            let internal = match e.extensions.as_mut() {
-                Some(ext) if ext.get(graphql::INTERNAL).is_some() => {
-                    ext.unset(graphql::INTERNAL);
-                    true
-                }
-                _ => false,
-            };
-
-            if internal {
-                tracing::error!(error = %e.message, "internal error");
-                e.message = self.conceal(&Error::internal(e.message.clone()));
+            if let Some(internal) = graphql::take_internal(e) {
+                tracing::error!(error = %internal, field = internal.path(), "internal error");
+                e.message = self.conceal(&internal);
             }
         }
     }

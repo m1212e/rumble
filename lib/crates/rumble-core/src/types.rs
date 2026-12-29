@@ -184,16 +184,18 @@ impl Types {
         }
     }
 
-    /// The field value of a resolver's JSON result of type `ty`.
+    /// The field value of a resolver's JSON result of type `ty`. One that doesn't
+    /// fit is a mistake of the host, so its error is internal.
     pub fn output(&self, ty: &str, value: Json) -> Result<Option<FieldValue<'static>>, Error> {
         if value.is_null() {
-            return Ok(None);
+            let is_required = ty.trim_end().ends_with('!');
+            return if is_required { Err(Error::internal(format!("expected `{ty}`, got nothing"))) } else { Ok(None) };
         }
 
         match nullable(ty) {
             MetaTypeName::List(inner) => {
                 let Json::Array(items) = value else {
-                    return Err(Error::new(format!("expected a list for `{ty}`")));
+                    return Err(Error::internal(format!("expected a list for `{ty}`")));
                 };
 
                 let items = items
@@ -218,13 +220,14 @@ impl Types {
         if let Some(e) = self.enums.get(name) {
             return match value {
                 Json::String(v) if e.values.contains(&v) => Ok(Gql::Enum(async_graphql::Name::new(v))),
-                other => Err(Error::new(format!("`{other}` is not a value of `{name}`"))),
+                other => Err(Error::internal(format!("`{other}` is not a value of `{name}`"))),
             };
         }
 
         let value = match self.scalars.get(name).and_then(|s| s.serialize.as_ref()) {
             Some(serialize) => serialize(value)?,
-            None => built_in(name, value),
+            None => built_in(name, &value)
+                .ok_or_else(|| Error::internal(format!("expected a value of `{name}`, got `{value}`")))?,
         };
 
         json_to_gql(value)
@@ -312,16 +315,29 @@ fn json_field(field: &TypedName, types: &Arc<Types>) -> Field {
 pub(crate) struct ObjectValue(pub Json);
 
 /// A host's value as the scalar `name` writes it: ids as text, and days
-/// without a time.
-fn built_in(name: &str, value: Json) -> Json {
+/// without a time. Numbers may come as text, as databases send the large ones,
+/// and text as another value. `None` when the scalar can't hold it.
+fn built_in(name: &str, value: &Json) -> Option<Json> {
     match (name, value) {
-        ("ID", Json::Number(id)) => Json::String(id.to_string()),
-        ("Date", Json::String(mut day)) => {
-            // `Date` objects arrive as `2024-05-01T00:00:00.000Z`
-            day.truncate(day.find('T').unwrap_or(day.len()));
-            Json::String(day)
+        ("ID" | "String", Json::Number(_)) | ("String", Json::Bool(_)) => Some(value.to_string().into()),
+        ("ID" | "String", _) => value.is_string().then(|| value.clone()),
+        // `Date` objects arrive as `2024-05-01T00:00:00.000Z`
+        ("Date", Json::String(date)) => Some(date.split('T').next()?.into()),
+        ("Int", _) => i32::try_from(whole(value)?).ok().map(Json::from),
+        ("BigInt", Json::String(digits)) if whole(value).is_none() => {
+            digits.parse::<i128>().ok().map(|_| value.clone())
         }
-        ("BigInt", number) => crate::value::big_int(number),
-        (_, value) => value,
+        ("BigInt", _) => Some(crate::value::big_int(whole(value)?.into())),
+        ("Float", Json::String(number)) => number.parse::<f64>().ok().filter(|n| n.is_finite()).map(Json::from),
+        ("Float", _) => value.is_number().then(|| value.clone()),
+        ("Boolean", _) => value.is_boolean().then(|| value.clone()),
+        _ => Some(value.clone()),
+    }
+}
+
+fn whole(value: &Json) -> Option<i64> {
+    match value {
+        Json::String(digits) => digits.parse().ok(),
+        _ => value.as_i64(),
     }
 }

@@ -8,7 +8,7 @@ use super::options::{Logger, LoggerOptions, OtelOptions};
 use super::otel::{OtelApi, OtelSpan, SpanContext, Tracer};
 use crate::errors::js_error;
 use crate::js::{self, Js};
-use crate::options::report_message;
+use crate::options::report_error;
 
 /// Where the spans of an engine go.
 pub struct Sink {
@@ -114,7 +114,7 @@ impl Sink {
 
     /// A redactor threw: its sink goes without variables.
     pub(super) fn report_redactor(&self, span: Option<&OtelSpan>, e: JsValue) {
-        report_message(self.on_error.as_ref(), js_error(e).message(), self.trace_id(span));
+        report_error(self.on_error.as_ref(), &js_error(e), self.trace_id(span));
     }
 
     /// Writes a warning to the logger; `false` when there is none.
