@@ -14,6 +14,7 @@ pre-commit:
       run: cargo fmt --all
       stage_fixed: true
 
+# The tests need Postgres, so they only run in CI (test.yml).
 pre-push:
   parallel: true
   commands:
@@ -21,11 +22,9 @@ pre-push:
       # same as code_quality.yml
       run: bunx biome ci . --colors=off
     typecheck:
+      # needs the types of the wasm engine: run build:wasm after changing its API
       run: bun run typecheck
     rust:
       run: bun run lint:rust
-    test:
-      # needs the wasm engine (bun run build:wasm) and Postgres
-      run: bun test
     fallow:
       run: bunx fallow audit
