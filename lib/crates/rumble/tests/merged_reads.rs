@@ -19,14 +19,15 @@ struct Moment {
     #[key]
     id: i64,
 
-    /// When the transaction of the statement started.
-    read_at: String,
+    /// The connection of the statement, and when it started there: two
+    /// connections can start one in the same microsecond.
+    read_by: String,
 }
 
 /// Reads five rows, one at a time but at once. How many statements it took.
 async fn statements(name: &str, shared_reads: impl Into<Toggle<SharedReads>>) -> usize {
     let view = "create view moments as
-        select n::bigint as id, now()::text as read_at from generate_series(1, 5) n;";
+        select n::bigint as id, pg_backend_pid() || ' ' || now() as read_by from generate_series(1, 5) n;";
     let database = Database::new(name, view);
 
     let r = rumble::rumble()
@@ -46,7 +47,7 @@ async fn statements(name: &str, shared_reads: impl Into<Toggle<SharedReads>>) ->
         let found: Vec<Moment> = try_join_all(reads).await?.into_iter().flatten().collect();
 
         assert_eq!(found.iter().map(|moment| moment.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
-        Ok(json!(found.into_iter().map(|moment| moment.read_at).collect::<BTreeSet<_>>()))
+        Ok(json!(found.into_iter().map(|moment| moment.read_by).collect::<BTreeSet<_>>()))
     });
 
     data(&r, Arc::new(()), "{ run }").await["run"].as_array().unwrap().len()
