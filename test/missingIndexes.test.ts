@@ -62,18 +62,24 @@ async function warnings(
   return warned;
 }
 
-const AUTHOR = "no index of the table `posts` starts with `author_id`";
-const LIKED = "no index of the table `likes` starts with `post_id`";
+const AUTHOR = "`posts`: `author_id`, for `users.posts`";
+const LIKED = "`likes`: `post_id`, for `posts.likedBy`";
+
+/**
+ * The lines of the one warning that name a missing index.
+ */
+const missing = (warned: string[]) => {
+  expect(warned.length).toBeLessThan(2);
+  return (warned[0] ?? "")
+    .split("\n")
+    .slice(1, -1)
+    .map((line) => line.trim());
+};
 
 describe("a missing index", () => {
-  test("is told for each table and column a relation is found by", async () => {
-    const warned = await warnings();
-    expect(warned).toHaveLength(2);
+  test("is told once, with each table and column a relation is found by", async () => {
     // the primary key of `likes` starts with the user
-    expect(warned.join("\n")).toContain(AUTHOR);
-    expect(warned.join("\n")).toContain(LIKED);
-    expect(warned.join("\n")).toContain("`users.posts`");
-    expect(warned.join("\n")).not.toContain("`users.liked`");
+    expect(missing(await warnings())).toEqual([LIKED, AUTHOR]);
   });
 
   test.each<[string, string, number]>([
@@ -89,7 +95,7 @@ describe("a missing index", () => {
     ],
     ["not one on an expression", "create index on posts (lower(author_id))", 2],
   ])("is not missing with %s", async (_, index, left) => {
-    expect(await warnings(index)).toHaveLength(left);
+    expect(missing(await warnings(index))).toHaveLength(left);
   });
 
   test("concerns only relations of the API", async () => {

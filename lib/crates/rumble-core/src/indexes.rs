@@ -76,10 +76,8 @@ pub(crate) fn check(shared: &Arc<Shared>, objects: &[ObjectConfig], is_wanted: b
     shared.runtime.spawn(async move {
         match checked.indexed_tables().await {
             Ok(tables) => {
-                let mut warnings = checked.unindexed(&tables, lookups);
-                warnings.extend(checked.unsearched(&tables));
-                warnings.sort();
-                warnings.iter().for_each(|warning| checked.warnings.say(warning));
+                checked.warn_of(NO_INDEX, checked.unindexed(&tables, lookups));
+                checked.warn_of(NO_TRIGRAM_INDEX, checked.unsearched(&tables));
             }
             // reads tell when the database can't be reached
             Err(e) => tracing::debug!(error = %e, "the indexes can't be read, so no missing one is reported"),
@@ -105,24 +103,32 @@ impl Shared {
         serde_json::from_str(&tables).map_err(|e| Error::new(e.to_string()))
     }
 
-    /// A warning for each table with columns that a search reads without an index.
+    /// One warning for all `missing` indexes: large schemas may lack dozens.
+    fn warn_of(&self, problem: &str, mut missing: Vec<String>) {
+        if !missing.is_empty() {
+            missing.sort();
+            self.warnings.say(&format!("{problem}\n  {}\n{TURN_OFF}", missing.join("\n  ")));
+        }
+    }
+
+    /// The columns of each table that a search reads without an index.
     fn unsearched(&self, tables: &[Indexed]) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let mut unsearched = Vec::new();
         for (model, fields) in &self.search.columns {
             let Some(found) = tables.iter().find(|t| t.table.is_of(self, *model)) else { continue };
             let columns = fields.iter().filter_map(|field| self.column_name(*model, *field));
             let missing: Vec<_> = columns.filter(|column| !found.searched.contains(column)).collect();
             if !missing.is_empty() {
-                warnings.push(search_warning(&found.table.name, &missing.join("`, `")));
+                unsearched.push(format!("`{}`: `{}`", found.table.name, missing.join("`, `")));
             }
         }
 
-        warnings
+        unsearched
     }
 
-    /// A warning for each lookup without an index.
+    /// The lookups without an index.
     fn unindexed(&self, tables: &[Indexed], lookups: Lookups) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let mut unindexed = Vec::new();
         for ((model, fields), relations) in lookups {
             // a view has no indexes
             let Some(found) = tables.iter().find(|t| t.table.is_of(self, model)) else { continue };
@@ -133,11 +139,12 @@ impl Shared {
             };
 
             if !columns.iter().any(|column| found.indexed.contains(column)) {
-                warnings.push(warning(&found.table.name, &columns.join(", "), &relations.join(", ")));
+                let (table, columns) = (&found.table.name, columns.join("`, `"));
+                unindexed.push(format!("`{table}`: `{columns}`, for {}", relations.join(", ")));
             }
         }
 
-        warnings
+        unindexed
     }
 
     /// The name of a field's column in the database.
@@ -148,19 +155,11 @@ impl Shared {
     }
 }
 
-fn search_warning(table: &str, columns: &str) -> String {
-    format!(
-        "no trigram index (`gin_trgm_ops` or `gist_trgm_ops`) of the table `{table}` covers `{columns}`, so Postgres \
-         reads all of it for each search. {TURN_OFF}"
-    )
-}
+const NO_INDEX: &str =
+    "Postgres reads the whole table for each row whose relation is asked for, as no index starts with these columns:";
+
+const NO_TRIGRAM_INDEX: &str = "Postgres reads the whole table for each search, as no trigram index (`gin_trgm_ops` or \
+                                `gist_trgm_ops`) covers these columns:";
 
 /// How to go without these warnings.
 const TURN_OFF: &str = "`missingIndexWarnings: false` (Rust: `missing_index_warnings(false)`) turns this warning off.";
-
-fn warning(table: &str, columns: &str, relations: &str) -> String {
-    format!(
-        "no index of the table `{table}` starts with `{columns}`, so Postgres reads all of it for each row whose \
-         {relations} is asked for. {TURN_OFF}"
-    )
-}

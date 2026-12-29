@@ -66,7 +66,7 @@ describe("a missing trigram index", () => {
 
     await until(() => warned.length > 0);
     expect(warned).toHaveLength(1);
-    expect(warned[0]).toContain("of the table `books` covers `blurb`,");
+    expect(warned[0]).toContain("\n  `books`: `blurb`\n");
   });
 
   test.each<[string, string, number]>([
