@@ -1,6 +1,6 @@
 // Writes the files of a typed client.
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   getIntrospectedSchema,
@@ -37,6 +37,16 @@ function serializeSchema(schema: GraphQLSchema, minify: boolean) {
   );
 
   return JSON.stringify(introspection, null, minify ? undefined : 2);
+}
+
+/**
+ * Empties `folder`, but for the files in `kept`.
+ */
+async function removeOthers(folder: string, kept: string[]) {
+  const others = (await readdir(folder)).filter((name) => !kept.includes(name));
+  await Promise.all(
+    others.map((name) => rm(join(folder, name), { recursive: true })),
+  );
 }
 
 /**
@@ -93,7 +103,7 @@ export type GenerateOptions = {
   useExternalUrqlClient?: boolean | string;
 
   /**
-   * Clears `outputPath` before writing.
+   * Deletes everything else in `outputPath`.
    *
    * @default true
    */
@@ -159,10 +169,6 @@ export async function generateFromSchema({
   primaryKeys = {},
   importExtension = ".js",
 }: GenerateOptions) {
-  if (removeExisting) {
-    await rm(outputPath, { recursive: true, force: true });
-  }
-
   await mkdir(outputPath, { recursive: true });
 
   const roots: unknown[] = [
@@ -176,6 +182,9 @@ export async function generateFromSchema({
   );
 
   const schemaFileName = "schema";
+  if (removeExisting) {
+    await removeOthers(outputPath, ["client.ts", `${schemaFileName}.ts`]);
+  }
 
   const client = generateClient({
     apiUrl,

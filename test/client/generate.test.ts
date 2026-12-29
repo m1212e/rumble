@@ -423,11 +423,7 @@ describe("generateFromSchema", () => {
       const before = (await stat(join(out, "client.ts"))).mtimeMs;
       await new Promise((r) => setTimeout(r, 20));
 
-      await generateFromSchema({
-        outputPath: out,
-        schema,
-        removeExisting: false,
-      });
+      await generateFromSchema({ outputPath: out, schema });
 
       expect((await stat(join(out, "client.ts"))).mtimeMs).toBe(before);
 
