@@ -11,9 +11,14 @@ use super::Result;
 use super::limits::MAX_NESTING;
 
 /// Bytes all arguments may have once fragments and variables are written out:
-/// a short document can name a large variable thousands of times. Eight times
-/// the variables are always fine.
-const MAX_VALUES: usize = 64 * 1024 * 1024;
+/// a short document can name a large variable thousands of times. This many
+/// keep the engine busy for a quarter of a second, less than a request body
+/// of the largest size may.
+const MAX_VALUES: usize = 8 * 1024 * 1024;
+
+/// How often the variables may be written out whatever their size, e.g. for a
+/// list and for its count.
+const USES_OF_VARIABLES: usize = 2;
 
 /// What a value takes besides its text, roughly.
 const VALUE_BYTES: usize = 32;
@@ -57,7 +62,7 @@ impl<'d> Values<'d> {
             variables.insert(name, variable);
         }
 
-        Ok(Self { variables, left: MAX_VALUES.max(bytes.saturating_mul(8)) })
+        Ok(Self { variables, left: MAX_VALUES.max(bytes.saturating_mul(USES_OF_VARIABLES)) })
     }
 
     /// Whether the document writes out more than it may.

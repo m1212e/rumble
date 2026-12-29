@@ -285,3 +285,25 @@ test("a large variable that fragments use a thousand times is refused", async ()
     { message: "Query is too complex." },
   ]);
 });
+
+// 16 KB of text were a gigabyte of values, and two seconds in which nobody
+// else got an answer.
+test("a small variable that a short document names thousands of times is refused", async () => {
+  const { r } = await setup();
+  const ids = Array.from({ length: 100 }, (_, i) => `visit ${i}`);
+  const run = (uses: number) =>
+    r.execute(
+      {
+        query: `query ($v: VisitWhereInputArgument!) {
+          visits(where: { OR: [${"$v,".repeat(uses)}] }) { id }
+        }`,
+        variables: { v: { id: { in: ids } } },
+      },
+      {},
+    );
+
+  expect((await run(10)).errors).toBeUndefined();
+  expect((await run(4000)).errors).toMatchObject([
+    { message: "Query is too complex." },
+  ]);
+});
