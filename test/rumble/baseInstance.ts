@@ -11,6 +11,8 @@ export async function makeRumbleSeedInstance(
     db,
     context: () => ({ userId: userId ?? "123" }),
     defaultLimit,
+    // tests look at the statements sent
+    missingIndexWarnings: false,
   });
 
   const UserRef = r.implementObject({

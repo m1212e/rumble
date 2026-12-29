@@ -7,6 +7,7 @@ use toasty_core::schema::app::ModelId;
 
 use super::Compiled;
 use crate::SchemaConfig;
+use crate::graphql::exposed_relations;
 use crate::meta::Meta;
 
 /// A warning for each table and action that the API reads by without a rule.
@@ -40,15 +41,13 @@ fn reads<'a>(meta: &'a Meta, schema: &'a SchemaConfig, read_action: &'a str) -> 
     reads.extend(schema.counts.iter().map(|count| (count.model, or_read(&count.list_action))));
 
     // the others show through relations and in the results of custom fields
-    let is_object = |model: ModelId| schema.objects.iter().any(|object| object.model == model);
     for object in &schema.objects {
         if !reads.iter().any(|(model, _)| *model == object.model) {
             reads.push((object.model, read_action));
         }
-
-        let relations = meta.model(object.model).relations.iter().filter(|relation| is_object(relation.target));
-        reads.extend(relations.filter_map(|relation| Some((relation.junction.as_ref()?.model, read_action))));
     }
 
+    let junctions = exposed_relations(meta, &schema.objects).filter_map(|(_, relation)| relation.junction.as_ref());
+    reads.extend(junctions.map(|junction| (junction.model, read_action)));
     reads
 }

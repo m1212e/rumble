@@ -91,7 +91,12 @@ async function setup({
 
   const { statements } = recordStatements(pool);
   const db = drizzle({ client: pool, relations });
-  const r: any = await rumble({ db, limits });
+  const r: any = await rumble({
+    db,
+    limits,
+    // tests look at every statement sent
+    missingIndexWarnings: false,
+  });
   for (const table of ["users", "posts", "comments"] as const) {
     const allowed = r.abilities[table].allow(["read", "update"]);
     if (table === "posts" && readablePosts) {

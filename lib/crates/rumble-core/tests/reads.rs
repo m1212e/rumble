@@ -3708,6 +3708,7 @@ async fn abilities_resolve_once_per_request_until_refreshed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn tables_nobody_may_read_give_a_warning() {
     let mut b = blog_builder("missing_rules").await;
+    b.missing_index_warnings = false;
     let heard: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let hear = heard.clone();
     b.warn = Arc::new(move |message| hear.lock().unwrap().push(message.into()));

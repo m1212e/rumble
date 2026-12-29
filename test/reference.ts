@@ -441,6 +441,8 @@ export async function makeBlog() {
       defaultLimit,
       db: isByLevels ? byLevels(db) : db,
       context: () => ({ me: "" }),
+      // tests count the statements sent
+      missingIndexWarnings: false,
       limits: {
         maxDepth: null,
         maxAliases: null,

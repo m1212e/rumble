@@ -93,6 +93,13 @@ pub struct Options {
     #[tsify(optional)]
     pub multiplex_subscriptions: Option<bool>,
 
+    /// Warns when a table has no index to find the rows of a relation by.
+    /// Postgres makes none for a foreign key by itself, and then reads the
+    /// whole table for each row whose related ones are asked for. Asks the
+    /// database once, after the schema is built (default true).
+    #[tsify(optional)]
+    pub missing_index_warnings: Option<bool>,
+
     /// Follows writes made outside rumble (other services, migrations,
     /// psql) through Postgres logical decoding, so query subscriptions see them
     /// without announcing them by hand. Needs `wal_level = logical`. Off by
@@ -125,6 +132,7 @@ impl Options {
         }
 
         b.multiplex_subscriptions = self.multiplex_subscriptions.unwrap_or(true);
+        b.missing_index_warnings = self.missing_index_warnings.unwrap_or(true);
         b.change_feed = self.change_feed.and_then(Toggle::options);
 
         if self.api_docs == Some(true) {

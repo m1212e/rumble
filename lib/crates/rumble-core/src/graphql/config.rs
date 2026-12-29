@@ -6,6 +6,7 @@ use std::time::Duration;
 use toasty_core::schema::app::ModelId;
 
 use crate::abilities::{BoxFuture, Caller};
+use crate::meta::{Meta, ModelMeta, RelationMeta};
 use crate::session::Session;
 use crate::types::TypedName;
 use crate::{Error, ErrorReport};
@@ -145,6 +146,17 @@ impl QueryConfig {
     pub fn new(model: ModelId) -> Self {
         Self { model, list_name: None, single_name: None, list_action: None, read_action: None }
     }
+}
+
+/// The relations the API shows: those between tables with an object.
+pub(crate) fn exposed_relations<'a>(
+    meta: &'a Meta,
+    objects: &'a [ObjectConfig],
+) -> impl Iterator<Item = (&'a ModelMeta, &'a RelationMeta)> {
+    let is_object = |model: ModelId| objects.iter().any(|object| object.model == model);
+    let models = objects.iter().map(|object| meta.model(object.model));
+    let relations = models.flat_map(|model| model.relations.iter().map(move |relation| (model, relation)));
+    relations.filter(move |(_, relation)| is_object(relation.target))
 }
 
 #[derive(Clone)]

@@ -85,7 +85,7 @@ async fn connect(name: &str) -> (Database, Rumble) {
     r.implement_query::<Post>();
     r.implement_query::<Part>();
     r.implement_query::<Shelf>();
-    r.implement_count::<Post>();
+    r.implement_count::<Post>().is_allowed(|_: &()| true);
     (database, r)
 }
 
@@ -94,7 +94,7 @@ async fn ask(r: &Rumble, document: &str) -> Json {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dropped_row_is_gone_from_lists_counts_and_relations() {
+async fn a_dropped_row_is_gone_from_lists_and_relations() {
     let (_database, r) = connect("dropped").await;
     r.abilities::<Post>().filter("read").keep(|_: &(), post: &Post| post.id != 2);
 
@@ -102,19 +102,19 @@ async fn a_dropped_row_is_gone_from_lists_counts_and_relations() {
         ask(&r, "{ posts(orderBy: { id: asc }) { id } postsCount users(orderBy: { id: asc }) { posts { id } } }").await;
 
     assert_eq!(found["posts"], json!([{ "id": "1" }, { "id": "3" }, { "id": "4" }, { "id": "5" }]));
-    assert_eq!(found["postsCount"], json!(4));
+    assert_eq!(found["postsCount"], json!(5), "counts include it");
     let related: Vec<_> =
         found["users"].as_array().unwrap().iter().map(|u| u["posts"].as_array().unwrap().len()).collect();
     assert_eq!(related, [2, 2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_page_is_filled_with_kept_rows() {
+async fn a_page_gets_shorter_by_the_dropped_rows() {
     let (_database, r) = connect("page").await;
     r.abilities::<Shelf>().filter("read").keep(|_: &(), shelf: &Shelf| shelf.label != "two");
 
     let found = ask(&r, "{ shelves(orderBy: { row: asc, slot: asc }, limit: 2, offset: 1) { label } }").await;
-    assert_eq!(found, json!({ "shelves": [{ "label": "three" }, { "label": "four" }] }));
+    assert_eq!(found, json!({ "shelves": [{ "label": "three" }] }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -18,7 +18,7 @@ use crate::subscriptions::Subscriptions;
 use crate::tx::Transactions;
 use crate::{
     Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
-    TelemetryConfig, change_feed, graphql, pubsub, random_id, rest, scalars, ui,
+    TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
 };
 
 /// Decides from the request context whether the caller is an AI.
@@ -98,6 +98,10 @@ pub struct Builder {
     /// (default: `tracing::warn!`).
     pub warn: Warn,
 
+    /// Warns of relations whose tables have no index to find the related rows
+    /// by (default on).
+    pub missing_index_warnings: bool,
+
     /// Runs what ends the reads that take longer than the query timeout
     /// (default: over a new connection of the driver). Without it, Postgres
     /// goes on with them after the caller got the error.
@@ -142,6 +146,7 @@ impl Builder {
             on_mcp_call: None,
             atomic_writes: true,
             callers: None,
+            missing_index_warnings: true,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -175,19 +180,16 @@ impl Builder {
         self.settle_type_names()?;
 
         let schema = graphql::build(self.meta.clone(), &self.schema)?;
-        let search = graphql::search_columns(&self.meta, &self.schema)?;
+        let search = self.fuzzy_search()?;
         let abilities = self.compile_abilities()?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
         let forward = self.forward();
+        let overdue = self.overdue();
         let errors = self.schema.errors;
         let report = errors.report.clone();
 
         // members of a group may be callers of different databases
         let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
-
-        let timeout = self.schema.limits.query_timeout.filter(|timeout| !timeout.is_zero());
-        let overdue =
-            timeout.zip(self.run_apart).map(|(timeout, run)| Overdue::new(timeout, run, self.runtime.clone()));
 
         let shared = Arc::new(Shared {
             overdue,
@@ -197,11 +199,7 @@ impl Builder {
             meta: self.meta,
             abilities: Arc::new(abilities),
             read_action: self.read_action,
-            search: FuzzySearch {
-                columns: search,
-                threshold: self.schema.search.and_then(|s| s.threshold),
-                trigrams: Default::default(),
-            },
+            search,
             custom_fields: custom_fields(&self.schema.objects),
             pubsub: pubsub::PubSub::new(forward),
             followers: Default::default(),
@@ -216,6 +214,10 @@ impl Builder {
 
         if let Some(backend) = self.pubsub {
             exchange::listen(backend, &shared, report.clone());
+        }
+
+        if self.missing_index_warnings {
+            indexes::check(&shared, &self.schema.objects, self.warn);
         }
 
         if let Some(feed) = self.change_feed {
@@ -260,6 +262,20 @@ impl Builder {
         }
 
         Ok(abilities)
+    }
+
+    fn fuzzy_search(&self) -> Result<FuzzySearch, Error> {
+        Ok(FuzzySearch {
+            columns: graphql::search_columns(&self.meta, &self.schema)?,
+            threshold: self.schema.search.as_ref().and_then(|s| s.threshold),
+            trigrams: Default::default(),
+        })
+    }
+
+    /// Ends the reads that take longer than the query timeout.
+    fn overdue(&self) -> Option<Overdue> {
+        let timeout = self.schema.limits.query_timeout.filter(|timeout| !timeout.is_zero())?;
+        Some(Overdue::new(timeout, self.run_apart.clone()?, self.runtime.clone()))
     }
 
     /// Decides between types of the same name.

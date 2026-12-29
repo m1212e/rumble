@@ -432,9 +432,31 @@ async fn app_filters_keep_subscriptions_apart() {
     psql(&url, "insert into posts values ('n1', 'new', true, 'u2')");
     rumble.inserted("posts", ["n1"]);
     assert_eq!(expect(&mut bob, "bob's new post").await["data"]["posts"], json!([{ "id": "n1" }, { "id": "p3" }]));
+    assert!(quiet(&mut ada).await, "ada's result is the same");
+}
 
-    // the new row may take a place in ada's page, though the filter drops it there
-    assert_eq!(expect(&mut ada, "the same").await["data"]["posts"], json!([{ "id": "p1" }, { "id": "p2" }]));
+/// A row that a filter drops has a place in the page all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropped_rows_move_the_page_of_a_subscription() {
+    let url = database("live_dropped_rows");
+    let rumble = engine_with(&url, true, |b| {
+        b.abilities::<User>().allow("read");
+        b.abilities::<Post>().allow("read");
+        b.abilities::<Post>().filter("read").keep(|_: &(), post| post.id != "n1");
+    })
+    .await;
+
+    let mut page = subscribe(&rumble, "subscription { posts(orderBy: {id: asc}, limit: 2) { id } }");
+    let both = json!([{ "id": "p1" }, { "id": "p2" }]);
+    assert_eq!(expect(&mut page, "first").await["data"]["posts"], both);
+
+    psql(&url, "insert into posts values ('n1', 'new', true, 'u2')");
+    rumble.inserted("posts", ["n1"]);
+    assert_eq!(expect(&mut page, "a row pushed off").await["data"]["posts"], json!([{ "id": "p1" }]));
+
+    psql(&url, "delete from posts where id = 'n1'");
+    rumble.deleted("posts", ["n1"]);
+    assert_eq!(expect(&mut page, "the row is back").await["data"]["posts"], both);
 }
 
 /// The instance with its schema built (configuration errors fail the test).

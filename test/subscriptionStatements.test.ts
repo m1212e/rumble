@@ -74,7 +74,11 @@ async function setup() {
     .set({ postId: post.id, published: true, someNumber: 5 })
     .where(inArray(schema.comments.id, mine));
 
-  const r = await rumble<typeof db, { minimum: number }>({ db });
+  const r = await rumble<typeof db, { minimum: number }>({
+    db,
+    // tests look at the statements sent
+    missingIndexWarnings: false,
+  });
   // a relation filter is guarded with the related table's read rules, a
   // column filter with the rules exposing the column: both add to the where
   r.abilities.posts.allow("read").when({

@@ -875,6 +875,8 @@ async fn compresses_large_responses() {
 async fn sse_pings_and_completes() {
     let mut b = open("sse").await;
     b.runtime.sleep = quick_pings();
+    // the first read has the connection for itself, so it comes before a ping
+    b.missing_index_warnings = false;
     b.max_subscription_lifetime = Some(Duration::from_millis(400));
 
     let r = b.finish().unwrap();

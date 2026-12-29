@@ -16,9 +16,9 @@ use crate::text_rows;
 
 /// A table as the connection sees it.
 #[derive(Deserialize)]
-struct Table {
+pub(crate) struct Table {
     schema: String,
-    name: String,
+    pub name: String,
 
     /// On the search path: found without its schema.
     visible: bool,
@@ -97,9 +97,12 @@ impl Shared {
 
 impl Table {
     fn models(&self, shared: &Shared) -> impl Iterator<Item = ModelId> {
-        shared.meta.models().map(|m| m.id).filter(|id| {
-            let (schema, name) = split_table_name(&shared.db.schema().table_for(*id).name);
-            unescaped(name) == self.name && schema.map_or(self.visible, |schema| unescaped(schema) == self.schema)
-        })
+        shared.meta.models().map(|m| m.id).filter(|id| self.is_of(shared, *id))
+    }
+
+    /// Whether the rows of `model` are in it.
+    pub fn is_of(&self, shared: &Shared, model: ModelId) -> bool {
+        let (schema, name) = split_table_name(&shared.db.schema().table_for(model).name);
+        unescaped(name) == self.name && schema.map_or(self.visible, |schema| unescaped(schema) == self.schema)
     }
 }

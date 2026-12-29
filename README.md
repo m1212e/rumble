@@ -231,6 +231,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   `new Pool({ options: "-c jit=off" })`.
 - **Tables without rules are blocked:** when the schema is built, rumble warns for each table
   of the API that no rule allows to read (through `logger`, or else the console; `tracing::warn!` in Rust).
+- **Relations need indexes:** related rows are looked up for each row of a list, and Postgres makes
+  no index for a foreign key by itself. After the schema is built, rumble asks the database
+  once and warns of each table that has none for a relation of the API. `missingIndexWarnings: false`
+  turns that off, e.g. for tables that stay small.
 - **Mistakes grant nothing:** `allow(...)` without `when`, or a rule that answers `"allow"`,
   grants every row; one that answers `undefined` or `null` grants none. A rule that may have
   lost its restriction is refused: an empty one (`{}`, `{ where: {} }`, as in

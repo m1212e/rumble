@@ -104,6 +104,12 @@ pub async fn rumble<D: Driver>(
     /// Lets equal query subscriptions share their runs (default true).
     #[builder(default = true)]
     multiplex_subscriptions: bool,
+    /// Warns, as `tracing::warn!`, when a table has no index to find the rows
+    /// of a relation by. Postgres makes none for a foreign key by itself, and
+    /// then reads the whole table for each row whose related ones are asked for.
+    /// Asks the database once, after the schema is built (default true).
+    #[builder(default = true)]
+    missing_index_warnings: bool,
     /// Follows writes made outside rumble through Postgres logical
     /// decoding (needs `wal_level = logical`). Off by default; pass `true`
     /// or a [`ChangeFeed`].
@@ -134,6 +140,7 @@ pub async fn rumble<D: Driver>(
     b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
     b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
     b.multiplex_subscriptions = multiplex_subscriptions;
+    b.missing_index_warnings = missing_index_warnings;
     b.change_feed = change_feed.0;
     b.ai_detect = is_ai;
     b.ui_assets = ui::assets();
