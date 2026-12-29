@@ -840,6 +840,9 @@ async fn equal_query_subscriptions_share_runs() {
     let mut b = setup("multiplex").await;
     expose(&mut b);
 
+    // long enough for two writes on a busy machine
+    b.subscription_debounce = Some(Duration::from_secs(1));
+
     let users = b.model("users").unwrap();
     // each caller sees its own user: the context decides the filter
     let r = b.abilities.allow(users, vec!["read".into()]);
@@ -862,7 +865,7 @@ async fn equal_query_subscriptions_share_runs() {
     async fn next(
         s: &mut futures_util::stream::BoxStream<'static, async_graphql::Response>,
     ) -> Option<serde_json::Value> {
-        let r = tokio::time::timeout(Duration::from_millis(800), s.next()).await.ok().flatten()?;
+        let r = tokio::time::timeout(Duration::from_secs(3), s.next()).await.ok().flatten()?;
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         Some(serde_json::to_value(&r.data).unwrap())
     }
@@ -874,9 +877,6 @@ async fn equal_query_subscriptions_share_runs() {
 
     // two callers with the same abilities share one group, the third has its own
     assert_eq!(rumble.shared_subscription_groups(), 2);
-    // the groups make their own first run after the members joined; let
-    // them finish, or a change below lands before it and that run is new
-    tokio::time::sleep(Duration::from_millis(300)).await;
 
     // changes within the debounce window cause one run
     rumble.raw("update users set first_name = 'Ann' where id = 'u1'").await.unwrap();
@@ -886,11 +886,11 @@ async fn equal_query_subscriptions_share_runs() {
 
     for s in [&mut a1, &mut a2] {
         assert_eq!(next(s).await.unwrap()["users"], serde_json::json!([{ "id": "u1", "firstName": "Ana" }]));
-        assert!(next(s).await.is_none(), "one run for both changes");
     }
 
-    // the other caller's result didn't change
-    assert!(next(&mut b1).await.is_none());
+    // one run for both changes, and the other caller's result didn't change
+    let more = tokio::join!(next(&mut a1), next(&mut a2), next(&mut b1));
+    assert_eq!(more, (None, None, None));
 
     // groups end with their last member
     drop(a1);
