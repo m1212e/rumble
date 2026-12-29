@@ -168,29 +168,19 @@ function condition(r: Random, table: TableName, column: string) {
 }
 
 /**
- * A client's `where`. Counts leave belongs-to relations out: some conditions
- * on them crash the engine there.
+ * A client's `where`.
  */
-function where(
-  r: Random,
-  table: TableName,
-  depth: number,
-  belongsTo = true,
-): object {
+function where(r: Random, table: TableName, depth: number): object {
   const { columns, relations } = model[table];
-  const reachable = Object.entries(relations).filter(
-    ([, relation]) => belongsTo || relation.many,
-  );
-
-  const inner = () => where(r, table, depth - 1, belongsTo);
+  const inner = () => where(r, table, depth - 1);
   const onColumn = () => {
     const column = r.pick(Object.keys(columns));
     return { [column]: condition(r, table, column) };
   };
 
   const onRelation = () => {
-    const [name, relation] = r.pick(reachable);
-    return { [name]: where(r, relation.to, depth - 1, belongsTo) };
+    const [name, relation] = r.pick(Object.entries(relations));
+    return { [name]: where(r, relation.to, depth - 1) };
   };
 
   if (depth === 0) {
@@ -200,7 +190,8 @@ function where(
   return r.pick([
     onColumn,
     onColumn,
-    ...(reachable.length > 0 ? [onRelation, onRelation] : []),
+    onRelation,
+    onRelation,
     () => ({ ...onColumn(), ...onColumn() }),
     () => ({ NOT: inner() }),
     () => ({ OR: [inner(), inner()] }),
@@ -406,7 +397,7 @@ describe("hidden data changes no answer", () => {
   test("counts", async () => {
     const queries = generate(150, (r) => {
       const table = r.pick(roots);
-      const args = { where: where(r, table, 2, false) };
+      const args = { where: where(r, table, 2) };
       return `{ ${call(`${model[table].list}Count`, args)} }`;
     });
 
