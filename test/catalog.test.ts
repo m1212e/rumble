@@ -317,7 +317,7 @@ describe("rumble() setup checks", () => {
     const { db } = await makeSeededDBInstanceForTest();
     const bare = { ...db, _: { ...db._, relations: undefined } };
     await expect(rumble({ db: bare as any })).rejects.toThrow(
-      "rumble: create your drizzle instance with `relations` (drizzle(..., { relations }))",
+      "rumble: `db` has to be a drizzle instance with `relations` (drizzle(..., { relations }))",
     );
   });
 

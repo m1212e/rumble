@@ -266,11 +266,15 @@ impl Setup {
     /// An object with what `make` returns for each table, which throws for
     /// names that are no table.
     fn by_table(&self, make: impl Fn(&str) -> JsValue) -> Result<JsValue, JsValue> {
-        let unknown = |target: JsValue, name: JsValue, _object: JsValue| -> Result<JsValue, JsValue> {
+        // Drizzle doesn't tell whether it was given none
+        let has_tables = self.meta()?.models().next().is_some();
+        let hint =
+            if has_tables { "" } else { ": the Drizzle instance has no `relations` (drizzle(..., { relations }))" };
+        let unknown = move |target: JsValue, name: JsValue, _object: JsValue| -> Result<JsValue, JsValue> {
             match name.as_string() {
                 // `then` is what `await` looks for
                 Some(table) if table != "then" && !Reflect::has(&target, &name)? => {
-                    Err(setup_error(format!("unknown table \"{table}\"")))
+                    Err(setup_error(format!("unknown table \"{table}\"{hint}")))
                 }
                 _ => Reflect::get(&target, &name),
             }

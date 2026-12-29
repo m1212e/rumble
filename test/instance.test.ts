@@ -19,11 +19,19 @@ const notesDB = () =>
   );
 
 describe("rumble()", () => {
-  test("a Drizzle instance without relations is refused, with how to add them", async () => {
-    const db: any = drizzle.mock();
-    db._.relations = undefined;
+  test.each<[string, any]>([
+    ["no Drizzle instance", undefined],
+    ["the pool instead of a Drizzle instance", { query() {} }],
+  ])("%s is refused, with how to add them", async (_, db) => {
     await expect(rumble({ db })).rejects.toThrow(
-      "create your drizzle instance with `relations`",
+      "`db` has to be a drizzle instance with `relations`",
+    );
+  });
+
+  test("a Drizzle instance without relations is named as the reason for unknown tables", async () => {
+    const r: any = await rumble({ db: drizzle("postgres://localhost") });
+    expect(() => r.abilities.notes.allow("read")).toThrow(
+      'unknown table "notes": the Drizzle instance has no `relations`',
     );
   });
 

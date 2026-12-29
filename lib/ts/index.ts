@@ -81,6 +81,20 @@ export type * from "./types/tables";
 provideErrorClass(RumbleError);
 
 /**
+ * The tables and relations `db` was created with.
+ */
+function relationsOf(db: unknown): Record<string, any> {
+  const relations = (db as any)?._?.relations;
+  if (!relations) {
+    throw new RumbleError(
+      "rumble: `db` has to be a drizzle instance with `relations` (drizzle(..., { relations }))",
+    );
+  }
+
+  return relations;
+}
+
+/**
  * Creates a GraphQL API (plus optional REST and MCP) for your Drizzle schema.
  *
  * @example
@@ -96,12 +110,7 @@ export async function rumble<
 >(options: RumbleOptions<DB, Ctx, Action, Event>) {
   type Tables = TableKeys<DB>;
   type App = { db: DB; context: Ctx; action: Action };
-  const relations = options.db._.relations;
-  if (!relations) {
-    throw new RumbleError(
-      "rumble: create your drizzle instance with `relations` (drizzle(..., { relations }))",
-    );
-  }
+  const relations = relationsOf(options.db);
 
   const tracing = (options.otel?.enabled ?? true) && options.otel;
   const setup = await createSetup(catalogFromDrizzle(relations), options.db, {
