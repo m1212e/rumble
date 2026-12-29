@@ -55,28 +55,42 @@ impl Session {
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
         let related = self.related_keys(relation, rows).await?;
-        let mut children = self.related_rows(relation, &related, &args, &ability).await?;
-        Box::pin(self.attach(relation.target, &mut children, child)).await?;
-
-        let mut grouped: HashMap<String, Vec<Arc<Row>>> = HashMap::new();
-        for c in children {
-            grouped.entry(c.hkey(&relation.target_fields)).or_default().push(Arc::new(c));
-        }
-
+        let children = self.related_rows(relation, &related, &args, &ability).await?;
         let limit = ability.limit.for_client(args.limit, self.default_limit());
-        let page = Page::new(limit, args.offset);
-        for row in rows.iter_mut() {
-            let keys = related.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));
-            let keys = keys.into_iter().flatten().map(|key| hkey(key));
-            let mut group = keys.filter_map(|key| grouped.get(&key)).flatten().cloned();
-
-            let related =
-                if relation.many { Related::Many(page.of(group).collect()) } else { Related::One(group.next()) };
-
+        let page = if relation.many { Page::new(limit, args.offset) } else { Page::new(Some(1), None) };
+        let pages = pages(relation, rows, &related, &children, page);
+        let readable = self.readable_rows(relation, children, &pages, &ability, child).await?;
+        for (row, page) in rows.iter_mut().zip(pages) {
+            let mut page = page.iter().filter_map(|at| readable.get(at).cloned());
+            let related = if relation.many { Related::Many(page.collect()) } else { Related::One(page.next()) };
             row.related.insert(response_name(child).to_string(), related);
         }
 
         Ok(())
+    }
+
+    /// Those of `children` that are on one of the `pages`, by their position,
+    /// as the caller may read them: filtered, masked and with the relations
+    /// `child` asks for.
+    async fn readable_rows(
+        &self,
+        relation: &RelationMeta,
+        children: Vec<Row>,
+        pages: &[Vec<usize>],
+        ability: &Resolved,
+        child: &SelectionField<'_>,
+    ) -> Result<HashMap<usize, Arc<Row>>, Error> {
+        let shown: HashSet<usize> = pages.iter().flatten().copied().collect();
+        let children = children.into_iter().enumerate().filter(|(at, _)| shown.contains(at));
+        let (positions, children): (Vec<usize>, Vec<Row>) = children.unzip();
+
+        let keep = self.kept(relation.target, &self.shared.read_action, &children).await?;
+        let kept = positions.into_iter().zip(children).zip(keep).filter_map(|(row, keep)| keep.then_some(row));
+        let (positions, mut children): (Vec<usize>, Vec<Row>) = kept.unzip();
+
+        self.mask(relation.target, ability, &mut children).await?;
+        Box::pin(self.attach(relation.target, &mut children, child)).await?;
+        Ok(positions.into_iter().zip(children.into_iter().map(Arc::new)).collect())
     }
 
     /// The values of the target fields that the relation leads to, by those of
@@ -109,7 +123,8 @@ impl Session {
         Ok(related)
     }
 
-    /// The rows of `relation` with one of the `related` keys, not paged yet.
+    /// The rows of `relation` with one of the `related` keys, neither paged nor
+    /// seen by the application filters yet.
     async fn related_rows(
         &self,
         relation: &RelationMeta,
@@ -129,11 +144,34 @@ impl Session {
         ]);
 
         let args = ListArgs { filter: Some(filter), order: args.order.clone(), ..Default::default() };
-        let children = self.select(relation.target, Select { args, mask: ability.mask(), lock: false }).await?;
-        let mut children = self.app_filter_unmasked(relation.target, &self.shared.read_action, children).await?;
-        self.mask(relation.target, ability, &mut children).await?;
-        Ok(children)
+        self.select(relation.target, Select { args, mask: ability.mask(), lock: false }).await
     }
+}
+
+/// The positions in `children` of the related rows each of `rows` shows.
+fn pages(
+    relation: &RelationMeta,
+    rows: &[Row],
+    related: &HashMap<String, Vec<Keys>>,
+    children: &[Row],
+    page: Page,
+) -> Vec<Vec<usize>> {
+    let mut grouped: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, child) in children.iter().enumerate() {
+        grouped.entry(child.hkey(&relation.target_fields)).or_default().push(at);
+    }
+
+    let page_of = |row: &Row| {
+        let keys = related.get(&row.hkey(&relation.source_fields)).filter(|_| shows_relation(row, relation));
+        let groups = keys.into_iter().flatten().filter_map(|key| grouped.get(&hkey(key)));
+        let mut all: Vec<usize> = groups.flatten().copied().collect();
+
+        // back in the order the database gave them
+        all.sort_unstable();
+        page.of(all).collect()
+    };
+
+    rows.iter().map(page_of).collect()
 }
 
 /// The name of a field in the response: its alias, if it has one.

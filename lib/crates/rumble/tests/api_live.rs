@@ -432,7 +432,9 @@ async fn app_filters_keep_subscriptions_apart() {
     psql(&url, "insert into posts values ('n1', 'new', true, 'u2')");
     rumble.inserted("posts", ["n1"]);
     assert_eq!(expect(&mut bob, "bob's new post").await["data"]["posts"], json!([{ "id": "n1" }, { "id": "p3" }]));
-    assert!(quiet(&mut ada).await, "ada's result is the same");
+
+    // the new row may take a place in ada's page, though the filter drops it there
+    assert_eq!(expect(&mut ada, "the same").await["data"]["posts"], json!([{ "id": "p1" }, { "id": "p2" }]));
 }
 
 /// The instance with its schema built (configuration errors fail the test).

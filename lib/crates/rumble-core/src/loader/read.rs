@@ -8,47 +8,16 @@ use async_graphql::SelectionField;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr, Value};
 
-use super::{ListArgs, Page, Row, hkey, key_filter};
+use super::{ListArgs, Row, hkey, key_filter};
 use crate::Error;
 use crate::abilities::{ColumnAccess, Resolved};
 use crate::filter;
 use crate::plan::{PlanError, Select};
 use crate::session::Session;
 
-/// The rows of a list that one statement returned.
-pub(crate) struct Stretch {
-    /// What the application filters kept.
-    pub rows: Vec<Row>,
-
-    /// How many rows there were before.
-    pub found: usize,
-}
-
-/// Goes through a list whose application filters run after the statement: the
-/// database can't tell how many rows they keep, so rows are read in stretches.
-/// The first is as long as the page, which is enough when all rows are kept,
-/// and later ones grow.
-struct Stretches {
-    offset: i64,
-    size: i64,
-}
-
-impl Stretches {
-    const SMALLEST_LATER: i64 = 100;
-    const LARGEST: i64 = 5000;
-
-    fn new(wanted: i64) -> Self {
-        Self { offset: 0, size: wanted.min(Self::LARGEST) }
-    }
-
-    /// Moves on to the next stretch; `false` when this one was the last.
-    fn advance(&mut self, found: usize) -> bool {
-        let more = found as i64 >= self.size;
-        self.offset += self.size;
-        self.size = (self.size * 4).clamp(Self::SMALLEST_LATER, Self::LARGEST);
-        more
-    }
-}
+/// How many rows are read at once where application filters have to judge all
+/// that match.
+const CHUNK: i64 = 5000;
 
 impl Session {
     /// Reads the rows of `model` the caller may read, with the relations
@@ -90,77 +59,37 @@ impl Session {
         Ok(rows.into_iter().next().map(Arc::new))
     }
 
-    /// Reads the page of `args`, whose limit and offset count only rows the
-    /// application filters keep.
+    /// Reads the page of `args` with one statement if the planner can, else
+    /// level by level. The application filters run afterwards, so the page gets
+    /// shorter by the rows they drop.
     async fn read_page(
         &self,
         model: ModelId,
-        mut args: ListArgs,
+        args: ListArgs,
         selection: Option<&SelectionField<'_>>,
         action: &str,
     ) -> Result<Vec<Row>, Error> {
         self.note_reads(crate::graphql::models_read(self.meta(), model, args.filter.as_ref(), selection));
 
-        if !self.shared.filters_reads(model, action) {
-            return Ok(self.read_stretch(model, &args, selection, action).await?.rows);
-        }
-
-        let offset = args.offset.take().unwrap_or(0).max(0);
-        let page = Page::new(args.limit, Some(offset));
-        let Some(limit) = args.limit else {
-            let all = self.read_stretch(model, &args, selection, action).await?;
-            return Ok(page.of(all.rows).collect());
-        };
-
-        if limit <= 0 {
-            return Ok(vec![]);
-        }
-
-        args.order.extend(self.key_order(model));
-        let wanted = offset.saturating_add(limit);
-        let mut stretches = Stretches::new(wanted);
-        let mut rows = Vec::new();
-        loop {
-            (args.limit, args.offset) = (Some(stretches.size), Some(stretches.offset));
-            let read = self.read_stretch(model, &args, selection, action).await?;
-            rows.extend(read.rows);
-
-            if rows.len() as i64 >= wanted || !stretches.advance(read.found) {
-                break;
-            }
-        }
-
-        Ok(page.of(rows).collect())
-    }
-
-    /// Reads rows with one statement if the planner can, else level by level.
-    /// The limit and offset count the rows before the application filters.
-    async fn read_stretch(
-        &self,
-        model: ModelId,
-        args: &ListArgs,
-        selection: Option<&SelectionField<'_>>,
-        action: &str,
-    ) -> Result<Stretch, Error> {
         let Some(selection) = selection else {
             return self.read_level(model, args, action).await;
         };
 
-        let unsupported = match self.read_planned(model, args, selection, action).await {
-            Ok(read) => return Ok(read),
+        let unsupported = match self.read_planned(model, &args, selection, action).await {
+            Ok(rows) => return Ok(rows),
             Err(PlanError::Failed(e)) => return Err(e),
             Err(PlanError::Unsupported(why)) => why,
         };
 
         // covers the level by level read
         let _fallback = crate::telemetry::span!("rumble.plan.fallback", rumble.plan.reason = %unsupported);
-        let mut read = self.read_level(model, args, action).await?;
-        Box::pin(self.attach(model, &mut read.rows, selection)).await?;
-        Ok(read)
+        let mut rows = self.read_level(model, args, action).await?;
+        Box::pin(self.attach(model, &mut rows, selection)).await?;
+        Ok(rows)
     }
 
-    /// Orders by primary key, so that rows equal in the caller's order can't
-    /// show up in two stretches of a list, or in none.
+    /// Orders by primary key, so that rows read or locked one after the other
+    /// always come in the same order.
     pub(super) fn key_order(&self, model: ModelId) -> impl Iterator<Item = (Expr, Direction)> {
         self.meta().model(model).key_columns().map(move |column| (column.path(model).into_stmt(), Direction::Asc))
     }
@@ -175,15 +104,13 @@ impl Session {
     }
 
     /// Rows of one model, filtered and masked, without their relations.
-    async fn read_level(&self, model: ModelId, args: &ListArgs, action: &str) -> Result<Stretch, Error> {
+    async fn read_level(&self, model: ModelId, args: ListArgs, action: &str) -> Result<Vec<Row>, Error> {
         let ability = self.ability(model, action).await?;
-        let filter = Some(ability.narrow(args.filter.clone()));
-        let args = ListArgs { filter, ..args.clone() };
+        let args = ListArgs { filter: Some(ability.narrow(args.filter)), ..args };
         let rows = self.select(model, Select { args, mask: ability.mask(), lock: false }).await?;
-        let found = rows.len();
         let mut rows = self.app_filter_unmasked(model, action, rows).await?;
         self.mask(model, &ability, &mut rows).await?;
-        Ok(Stretch { rows, found })
+        Ok(rows)
     }
 
     /// Reads rows by primary key, e.g. the rows a mutation returned. No limit
@@ -247,7 +174,9 @@ impl Session {
             .collect()
     }
 
-    /// Counts the rows matching `filter` that the caller may read.
+    /// Counts the rows matching `filter` that the rules let the caller
+    /// `action`. Application filters have no say, as they would have to read
+    /// all of these rows.
     pub async fn count(&self, model: ModelId, filter: Option<Expr>, action: Option<&str>) -> Result<u64, Error> {
         let action = action.unwrap_or(&self.shared.read_action);
         self.note_reads(crate::graphql::models_read(self.meta(), model, filter.as_ref(), None));
@@ -255,10 +184,6 @@ impl Session {
         let filter = self.ability(model, action).await?.narrow(filter);
         if filter::is_never(&filter) {
             return Ok(0);
-        }
-
-        if self.shared.filters_reads(model, action) {
-            return Ok(self.kept_keys(model, filter, action).await?.len() as u64);
         }
 
         self.count_matching(model, filter).await
@@ -280,19 +205,19 @@ impl Session {
 
         let pk = &self.meta().model(model).primary_key;
         let order = self.key_order(model).collect();
-        let mut args = ListArgs { filter: Some(filter), order, ..Default::default() };
-        let mut stretches = Stretches::new(Stretches::LARGEST);
+        let mut args = ListArgs { filter: Some(filter), order, limit: Some(CHUNK), offset: Some(0) };
         let mut keys = Vec::new();
         loop {
-            (args.limit, args.offset) = (Some(stretches.size), Some(stretches.offset));
             let rows = self.select(model, Select { args: args.clone(), ..Default::default() }).await?;
             let found = rows.len();
             let kept = self.app_filter_unmasked(model, action, rows).await?;
             keys.extend(kept.iter().map(|row| row.key(pk)));
 
-            if !stretches.advance(found) {
+            if (found as i64) < CHUNK {
                 return Ok(keys);
             }
+
+            args.offset = args.offset.map(|offset| offset + CHUNK);
         }
     }
 

@@ -167,7 +167,8 @@ impl CountBuilder<'_> {
         self.set("list_action()", |count| count.list_action = Some(action.name().into()))
     }
 
-    /// Lets only callers `allowed` approves count at all. It gets the context
+    /// Lets only callers `allowed` approves count at all. Needed for tables
+    /// with an app level filter, as counts include the rows it drops. It gets the context
     /// and, if it takes a second argument, whether an AI agent is calling.
     ///
     /// ```ignore

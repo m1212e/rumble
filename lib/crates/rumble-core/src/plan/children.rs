@@ -10,7 +10,7 @@ use crate::session::Session;
 
 impl Session {
     /// Runs the application filters of related rows, one call per relation
-    /// for all parents, and pages what is left.
+    /// for all parents.
     pub(super) async fn filter_children(&self, layout: &Layout, mut rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         for child in &layout.relations {
             if !self.is_filtered(child) {
@@ -57,7 +57,7 @@ fn take_children(rows: &mut [Row], key: &str) -> (Vec<Row>, Vec<usize>) {
     (children, owners)
 }
 
-/// The reverse of [`take_children`], after paging.
+/// The reverse of [`take_children`].
 fn put_children(rows: &mut [Row], child: &Child, children: Vec<Row>, owners: Vec<usize>) {
     let mut grouped: Vec<Vec<Arc<Row>>> = vec![vec![]; rows.len()];
     for (row, owner) in children.into_iter().zip(owners) {
@@ -66,11 +66,7 @@ fn put_children(rows: &mut [Row], child: &Child, children: Vec<Row>, owners: Vec
 
     for (row, group) in rows.iter_mut().zip(grouped) {
         let mut group = group.into_iter();
-        let related = match &child.page {
-            _ if !child.relation.many => Related::One(group.next()),
-            Some(page) => Related::Many(page.of(group).collect()),
-            None => Related::Many(group.collect()),
-        };
+        let related = if child.relation.many { Related::Many(group.collect()) } else { Related::One(group.next()) };
 
         row.related.insert(child.key.clone(), related);
     }

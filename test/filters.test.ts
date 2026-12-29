@@ -114,8 +114,10 @@ describe("test rumble abilities and filters", async () => {
     expect((r as any).data.users.length).toEqual(197);
   });
 
-  test("limits and counts follow application level filters", async () => {
+  test("limits and counts include what application level filters drop", async () => {
     const hidden = new Set(data.users.slice(0, 150).map((u) => u.id));
+    const page = data.users.map((u) => u.id).sort();
+    const shown = (ids: string[]) => ids.filter((id) => !hidden.has(id));
     rumble.abilities.users.allow(["read"]);
 
     rumble.abilities.users
@@ -127,10 +129,10 @@ describe("test rumble abilities and filters", async () => {
       document: parse(/* GraphQL */ `
         query {
           usersCount
-          users(limit: 30) {
+          users(orderBy: { id: asc }, limit: 100) {
             id
           }
-          rest: users(limit: 30, offset: 30) {
+          rest: users(orderBy: { id: asc }, limit: 100, offset: 100) {
             id
           }
         }
@@ -138,13 +140,9 @@ describe("test rumble abilities and filters", async () => {
     });
 
     const { usersCount, users, rest } = (r as any).data;
-    expect(usersCount).toBe(50);
-    expect(users.length).toBe(30);
-    expect(rest.length).toBe(20);
-
-    const ids = [...users, ...rest].map((u) => u.id);
-    expect(new Set(ids).size).toBe(50);
-    expect(ids.some((id) => hidden.has(id))).toBe(false);
+    expect(usersCount).toBe(200);
+    expect(users.map((u: any) => u.id)).toEqual(shown(page.slice(0, 100)));
+    expect(rest.map((u: any) => u.id)).toEqual(shown(page.slice(100)));
   });
 
   test("filter out related on application level filters", async () => {

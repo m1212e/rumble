@@ -71,7 +71,8 @@ export type GuardedTable<DB, T extends string, Action extends string> = {
   findFirstOrThrow(options?: Matching<DB, T, Action>): Promise<RowOf<DB, T>>;
 
   /**
-   * Counts the matching rows the caller may read, no more than `limit`.
+   * Counts the matching rows the rules let the caller read, no more than
+   * `limit`. Rows that an app level filter drops count as well.
    */
   count(
     options?: Matching<DB, T, Action> & { limit?: number; offset?: number },

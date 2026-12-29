@@ -561,6 +561,8 @@ async fn reports_spans() {
     let recorder = recorder::global();
     let mut b = setup("telemetry").await;
     expose(&mut b);
+    // a count next to an application filter needs `is_allowed`
+    b.schema.counts.clear();
 
     let users = b.model("users").unwrap();
     let posts = b.model("posts").unwrap();

@@ -166,7 +166,7 @@ type View = {
   granted?: (row: Row) => boolean;
 
   /**
-   * The rows the application filter keeps of them.
+   * The rows the application filter keeps of a page.
    */
   kept?: (row: Row) => boolean;
 
@@ -294,7 +294,7 @@ export function makeReference(
     const { granted, kept, limit: most = defaultLimit } = views[table] ?? {};
 
     const found = from
-      .filter((row) => (granted?.(row) ?? true) && (kept?.(row) ?? true))
+      .filter((row) => granted?.(row) ?? true)
       .filter((row) => matches(table, row, args.where) === true)
       .sort(byKeys(args.orderBy));
 
@@ -302,7 +302,7 @@ export function makeReference(
     const limit = Math.min(args.limit ?? most, most);
     const page = found.slice(offset, offset + limit);
     stats.partial += page.length > 0 && page.length < from.length ? 1 : 0;
-    return page;
+    return page.filter((row) => kept?.(row) ?? true);
   };
 
   const fieldResolver = (source: any, args: any, _: unknown, info: any) => {
@@ -452,7 +452,9 @@ export async function makeBlog() {
     for (const table of Object.keys(TABLES) as TableName[]) {
       r.implementObject({ table });
       r.implementQuery({ table });
-      r.implementCount({ table });
+
+      // a count next to an app level filter needs it
+      r.implementCount({ table, isAllowed: () => true });
     }
 
     return r;

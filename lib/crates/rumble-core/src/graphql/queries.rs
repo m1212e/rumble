@@ -119,7 +119,7 @@ fn list_subscription(q: &QueryConfig, name: &str, type_name: &str) -> Subscripti
             })
         });
 
-        subscription(ctx, model, Root::List(ask), run)
+        subscription(ctx, model, action.as_deref(), Root::List(ask), run)
     })
 }
 
@@ -162,7 +162,7 @@ fn single_subscription(
             })
         });
 
-        subscription(ctx, model, Root::Row(watched), run)
+        subscription(ctx, model, None, Root::Row(watched), run)
     })
 }
 
@@ -170,7 +170,8 @@ pub(crate) fn count_name(meta: &Meta, c: &CountConfig) -> String {
     c.name.clone().unwrap_or_else(|| format!("{}Count", plural(&meta.model(c.model).name)))
 }
 
-/// `postsCount(where)`: how many rows the caller may see.
+/// `postsCount(where)`: how many rows the rules grant the caller, if they may
+/// count at all.
 pub(super) fn count_query(meta: &Meta, c: &CountConfig, names: &Names) -> Field {
     let model = c.model;
     let (guard, action) = (c.is_allowed.clone(), c.list_action.clone());

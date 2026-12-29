@@ -211,9 +211,9 @@ impl<'r, M: Model + IntoExpr<M> + Send + 'static> ModelAbilities<'r, M> {
     }
 
     /// Filters rows in your own code after they are read, for checks the
-    /// database can't do. A page is read until enough rows are kept, and a
-    /// count reads every row, so prefer [`allow`](Self::allow) for tables with
-    /// many rows. Finish it with [`keep`](FilterBuilder::keep) or
+    /// database can't do. Pages get shorter by the rows it drops, and counts
+    /// include them, so prefer [`allow`](Self::allow) where the database can
+    /// decide. Finish it with [`keep`](FilterBuilder::keep) or
     /// [`by`](FilterBuilder::by). With several filters, a row has to pass all
     /// of them.
     ///

@@ -49,12 +49,16 @@ async function setup(action: string | string[], listAction?: string) {
   r.implementQuery({ table: "users" });
   r.implementQuery({ table: "posts", ...(listAction && { listAction }) });
   r.implementCount({ table: "users" });
-  r.implementCount({ table: "posts" });
+  r.implementCount({
+    table: "posts",
+    isAllowed: ({ context }: any) => context.mayCount ?? false,
+  });
 
   const inResolver = insideResolver(r);
   return {
     inResolver,
     ask: async (query: string) => (await r.execute({ query }, {})).data,
+    count: (context: object) => r.execute({ query: "{ postsCount }" }, context),
     stored: async () =>
       (await db.select().from(posts).orderBy(posts.id)).map((p) => p.title),
   };
@@ -63,15 +67,14 @@ async function setup(action: string | string[], listAction?: string) {
 const secret = '{ title: { eq: "secret" } }';
 
 describe("a post the read filter drops", () => {
-  test("is in no list, count, relation or guarded read", async () => {
+  test("is in no list, relation or guarded read", async () => {
     const { ask, inResolver } = await setup("read");
     expect(
       await ask(
-        "{ posts { title } postsCount users(orderBy: { id: asc }) { posts { title } } }",
+        "{ posts { title } users(orderBy: { id: asc }) { posts { title } } }",
       ),
     ).toEqual({
       posts: [{ title: "open" }],
-      postsCount: 1,
       users: [{ posts: [{ title: "open" }] }, { posts: [] }],
     });
 
@@ -93,6 +96,59 @@ describe("a post the read filter drops", () => {
     expect(await ask("{ posts { title } }")).toEqual({
       posts: [{ title: "open" }],
     });
+  });
+});
+
+describe("a filter runs once, on the page the database returned", () => {
+  const page = async (args: string) => {
+    const { ask } = await setup("read");
+    return ask(`{ posts(orderBy: { id: desc }, ${args}) { title } }`);
+  };
+
+  test("so the page is shorter", async () => {
+    expect(await page("limit: 2")).toEqual({ posts: [{ title: "open" }] });
+    expect(await page("limit: 1")).toEqual({ posts: [] });
+  });
+
+  test("and an offset counts the dropped rows", async () => {
+    expect(await page("limit: 1, offset: 1")).toEqual({
+      posts: [{ title: "open" }],
+    });
+  });
+});
+
+describe("a count", () => {
+  test("is up to `isAllowed`, and includes what the filter drops", async () => {
+    const { count, inResolver } = await setup("read");
+    const refused = await count({ mayCount: false });
+    expect(refused.errors[0].extensions.code).toBe("FORBIDDEN");
+
+    const { data } = await count({ mayCount: true });
+    expect(data).toEqual({ postsCount: 2 });
+    expect(await inResolver((guarded) => guarded.posts.count())).toBe(2);
+  });
+
+  test("without `isAllowed` is refused next to a filter", async () => {
+    const db = await makeDBForTest(
+      `create table users (id text primary key);
+       create table posts (id integer primary key, title text not null, owner_id text not null);`,
+      relations,
+    );
+
+    const build = async (options: object) => {
+      const r: any = await rumble({ db, actions: ["read", "list"] });
+      r.abilities.posts.allow(["read", "list"]);
+      r.abilities.posts.filter("read").by(({ entities }: any) => entities);
+      r.implementObject({ table: "posts" });
+      r.implementCount({ table: "posts", ...options });
+      return r.sdl();
+    };
+
+    for (const options of [{}, { listAction: "list" }]) {
+      expect(build(options)).rejects.toThrow("say with `isAllowed`");
+    }
+
+    expect(await build({ isAllowed: () => true })).toContain("postsCount");
   });
 });
 

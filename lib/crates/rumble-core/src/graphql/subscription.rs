@@ -221,9 +221,11 @@ impl<'a> QuerySubscription<'a> {
 pub(super) fn subscription<'a>(
     ctx: ResolverContext<'a>,
     model: ModelId,
+    list_action: Option<&str>,
     root: Root<'a>,
     run: Run<'a>,
 ) -> SubscriptionFieldFuture<'a> {
+    let list_action = list_action.map(str::to_owned);
     SubscriptionFieldFuture::new(async move {
         let session = session(&ctx)?.clone();
         let field = ctx.ctx.field();
@@ -238,6 +240,10 @@ pub(super) fn subscription<'a>(
                 Some(ask)
             }
         };
+
+        let shared = &session.shared;
+        let action = list_action.as_ref().unwrap_or(&shared.read_action);
+        watch.note_filtered(|model| shared.filters_reads(model, action));
 
         let resume = ctx.ctx.data_opt::<Resume>();
         let parked = resume.map(|r| r.parked.clone()).unwrap_or_default();

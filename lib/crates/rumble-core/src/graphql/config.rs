@@ -152,7 +152,8 @@ pub struct CountConfig {
     pub model: ModelId,
     pub name: Option<String>,
 
-    /// Who may count at all.
+    /// Who may count at all. Needed where an application filter applies:
+    /// counts include the rows it drops.
     pub is_allowed: Option<Guard>,
 
     /// The action whose abilities say what counts; the read action without.

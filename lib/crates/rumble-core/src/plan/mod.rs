@@ -34,7 +34,7 @@ pub(crate) use self::flat::Select;
 use self::level::Level;
 use crate::abilities::Mask;
 use crate::heavy::Text;
-use crate::loader::{ListArgs, Page, Stretch};
+use crate::loader::{ListArgs, Row};
 use crate::meta::RelationMeta;
 use crate::session::{Session, Transport};
 use crate::{Error, filter};
@@ -79,10 +79,6 @@ struct Child {
 
     relation: RelationMeta,
     layout: Layout,
-
-    /// Paging done after the application filters ran, because they can drop
-    /// rows the database already counted.
-    page: Option<Page>,
 }
 
 impl Session {
@@ -114,19 +110,18 @@ impl Session {
     }
 
     /// Reads `model` with the relations `selection` asks for in one
-    /// statement. See the module docs. The limit and offset count the rows
-    /// before the application filters.
+    /// statement. See the module docs.
     pub(crate) async fn read_planned(
         &self,
         model: ModelId,
         args: &ListArgs,
         selection: &SelectionField<'_>,
         action: &str,
-    ) -> Result<Stretch> {
+    ) -> Result<Vec<Row>> {
         let ability = self.ability(model, action).await?;
         let filter = ability.narrow(args.filter.clone());
         if filter::is_never(&filter) || args.limit == Some(0) {
-            return Ok(Stretch { rows: vec![], found: 0 });
+            return Ok(vec![]);
         }
 
         let mut c = self.compiler();
@@ -148,10 +143,8 @@ impl Session {
 
         let text = self.one(statement, params).await?;
         let rows = decode::decode(&self.shared.meta, &layout, &text)?;
-        let found = rows.len();
         let rows = self.app_filter_unmasked(model, action, rows).await?;
-        let rows = Box::pin(self.filter_children(&layout, rows)).await?;
-        Ok(Stretch { rows, found })
+        Ok(Box::pin(self.filter_children(&layout, rows)).await?)
     }
 
     /// Runs a statement returning one row with one text column. Outside

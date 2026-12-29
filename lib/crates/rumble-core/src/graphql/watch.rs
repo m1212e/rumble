@@ -26,7 +26,8 @@ pub(super) struct Watch {
     /// there may join.
     joinable: HashSet<ModelId>,
 
-    /// Models read from an offset on: rows before the page move it.
+    /// Models read from an offset on, or whose pages lack the rows that
+    /// application filters dropped: rows the result doesn't hold move them.
     paged: HashSet<ModelId>,
 
     /// Models whose rows decide what a client's filters match.
@@ -86,6 +87,12 @@ impl Watch {
         }
     }
 
+    /// Notes the lists whose rows go through application filters.
+    pub fn note_filtered(&mut self, is_filtered: impl Fn(ModelId) -> bool) {
+        let lists = self.joinable.iter().copied().chain(self.list);
+        self.paged.extend(lists.filter(|model| is_filtered(*model)));
+    }
+
     pub fn verdict(&self, held: &Rows, change: &Change, model: ModelId) -> Verdict {
         if self.filtered_by.contains(&model) || self.used.contains(&model) {
             return Verdict::Run("a filter, a rule or host code reads the model");
@@ -101,7 +108,7 @@ impl Watch {
         }
 
         if self.paged.contains(&model) && *kind != ChangeKind::Insert {
-            return Verdict::Run("the row may have been before the page");
+            return Verdict::Run("the row may have had a place in or before the page");
         }
 
         if *kind == ChangeKind::Delete {
@@ -257,6 +264,20 @@ mod tests {
         assert_eq!(v(USERS, ChangeKind::Insert), "ask", "the database knows whether a new row belongs to the list");
         assert_eq!(v(POSTS, ChangeKind::Delete), "run");
         assert_eq!(v(ORGS, ChangeKind::Delete), "skip");
+    }
+
+    /// A dropped row has a place in the page, which another may take.
+    #[test]
+    fn rows_that_application_filters_dropped() {
+        let v = |filtered: ModelId, model| {
+            let mut watch = list();
+            watch.note_filtered(|model| model == filtered);
+            name(watch.verdict(&rows(&[(USERS, "u1")]), &change(ChangeKind::Delete, &["x"]), model))
+        };
+
+        assert_eq!((v(USERS, USERS), v(USERS, POSTS)), ("run", "skip"));
+        assert_eq!((v(POSTS, USERS), v(POSTS, POSTS)), ("skip", "run"));
+        assert_eq!(v(ORGS, ORGS), "skip", "one row, not a page");
     }
 
     #[test]

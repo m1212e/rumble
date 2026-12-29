@@ -31,7 +31,8 @@ export async function makeRumbleSeedInstance(
   });
 
   r.implementQuery({ table: "users" });
-  r.implementCount({ table: "users" });
+  // tests add app level filters, next to which a count needs `isAllowed`
+  r.implementCount({ table: "users", isAllowed: () => true });
 
   r.implementObject({ refName: "Post", table: "posts" });
   r.implementQuery({ table: "posts" });

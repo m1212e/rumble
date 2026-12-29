@@ -176,10 +176,9 @@ fn sort_keys(
     }
 }
 
-/// A page in code, for rows the application filters thin out only after the
-/// database counted them.
+/// A page in code, for rows that the database can't page.
 #[derive(Clone, Copy)]
-pub(crate) struct Page {
+pub(super) struct Page {
     offset: usize,
     limit: usize,
 }

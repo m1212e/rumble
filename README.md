@@ -196,10 +196,12 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   mutations and subscriptions, so it gives its connection back. Another connection
   besides the pool cancels it. With a single `Client` or a driver of your own that doesn't happen:
   set `statement_timeout` there. Reads in a transaction last as long as you let them.
-- **App level filters:** `abilities.posts.filter("read").by(...)` runs after
-  the database, and limits, offsets and counts still only count the rows it
-  keeps. That has a price: a page reads on until it is full, and a count reads
-  every row. A client's filter through a relation reads all matching related
+- **App level filters:** `abilities.posts.filter("read").by(...)` runs once per list, on the
+  rows the database returned for it. So a page gets shorter by the rows it drops, or even
+  empty, while more may follow: clients page on by `offset`, not by how many rows came back.
+  `findFirst` finds nothing when the filter drops the first match. Counts don't ask the filter
+  and include the rows it drops, so `implementCount` for such a table needs `isAllowed`,
+  which decides who may count. A client's filter through a relation reads all matching related
   rows first, as only the filter knows which of them it may find. Use `allow`
   conditions where the database can decide, and filters for
   the rest. With several filters, a row has to pass all of them. A filter for an
@@ -450,6 +452,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 | `allow("read")` next to `allow("read").when()`   | an error: keep the one you mean                                                          |
 | rules that are `{}` or `{ where: {} }`           | an error: answer `"allow"` to grant every row                                            |
 | several `filter("read")` on a table              | a row has to pass all of them; one was enough before                                     |
+| a count of a table with `filter("read")`         | needs `isAllowed`, as it includes the rows the filter drops                              |
 | `schemaBuilder.queryFields(...)` with Pothos     | `queryField(name, { type, args, resolve: ({ parent, args, context, guarded }) => ... })` |
 | `createServer(createYoga())`                     | `serve({ fetch: r.handle })` with srvx, or any server that takes a fetch handler         |
 | `createSofa()`                                   | `rest: true`                                                                             |

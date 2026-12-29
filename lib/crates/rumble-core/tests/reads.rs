@@ -1502,13 +1502,9 @@ async fn rows_have_to_pass_every_application_filter() {
         app_filter(&mut b, "comments", Default::default(), |c| c["text"] != "nice");
         app_filter(&mut b, "comments", seen.clone(), |c| c["postId"] == "p1");
 
-        let comments = b.model("comments").unwrap();
-        b.schema.counts.push(rumble_core::CountConfig::new(comments));
-
         let r = b.finish().unwrap();
         assert_eq!(ids(&r, "{ comments(orderBy: {rank: asc}) { id } }", "comments").await, ["c2", "c5"], "{mode:?}");
         assert!(seen.lock().unwrap().iter().any(|c| c["text"] == "nice"), "each filter gets every row: {mode:?}");
-        assert_eq!(run(&r, "{ commentsCount }").await["commentsCount"], 2, "{mode:?}");
 
         let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}) { id } } }"#).await;
         assert_eq!(data["post"]["comments"], json!([{ "id": "c2" }, { "id": "c5" }]), "{mode:?}");
@@ -1516,7 +1512,7 @@ async fn rows_have_to_pass_every_application_filter() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn application_filters_see_whole_rows_and_page_after_filtering() {
+async fn application_filters_see_whole_rows_of_a_page() {
     for mode in [Mode::Planned, Mode::Fallback] {
         let mut b = blog_builder(&format!("app_filters_{mode:?}").to_lowercase()).await;
         allow_all(&mut b, mode);
@@ -1538,12 +1534,12 @@ async fn application_filters_see_whole_rows_and_page_after_filtering() {
             "{mode:?}"
         );
 
-        // relation pages count the rows the filters kept
-        let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}, limit: 1) { id } } }"#).await;
+        // relation pages count the rows the filters drop
+        let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}, limit: 2) { id } } }"#).await;
         assert_eq!(data["post"]["comments"], json!([{ "id": "c2" }]), "{mode:?}");
 
         let data = run(&r, r#"{ post(id: "p1") { comments(orderBy: {rank: asc}, offset: 1) { id } } }"#).await;
-        assert_eq!(data["post"]["comments"], json!([{ "id": "c5" }]), "{mode:?}");
+        assert_eq!(data["post"]["comments"], json!([{ "id": "c2" }, { "id": "c5" }]), "{mode:?}");
 
         // deeper levels are filtered too
         let data =
@@ -1559,54 +1555,34 @@ async fn application_filters_see_whole_rows_and_page_after_filtering() {
         let res = r.execute(r.session(Arc::new(())), r#"{ user(id: "u1") { comments { post { id } } } }"#).await;
         assert_eq!(res.errors.len(), 1, "{mode:?}");
         assert_eq!(serde_json::to_value(&res.errors[0].path).unwrap(), json!(["user", "comments", 0, "post"]));
-        // the root list is filtered before it is paged
         assert_eq!(ids(&r, "{ posts(orderBy: {rank: asc}) { id } }", "posts").await, ["p1", "p2", "p4"], "{mode:?}");
     }
 }
 
-/// Limits, offsets and counts only count the rows application filters keep.
+/// Rows that application filters drop keep their place in pages and counts.
 #[tokio::test(flavor = "multi_thread")]
-async fn root_pages_and_counts_follow_application_filters() {
+async fn root_pages_and_counts_include_what_application_filters_drop() {
     for mode in [Mode::Planned, Mode::Fallback] {
         let mut b = blog_builder(&format!("app_filter_pages_{mode:?}").to_lowercase()).await;
         allow_all(&mut b, mode);
-        app_filter(&mut b, "comments", Default::default(), |c| c["text"] != "nice");
-        // keeps one row in 100 of those inserted below, all with the same rank
-        app_filter(&mut b, "posts", Default::default(), |p| {
-            p["id"].as_str().unwrap().strip_prefix("post").is_some_and(|n| n.ends_with("00"))
-        });
 
-        let comments = b.model("comments").unwrap();
-        let posts = b.model("posts").unwrap();
-        b.schema.counts.push(rumble_core::CountConfig::new(comments));
-        b.schema.counts.push(rumble_core::CountConfig::new(posts));
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        app_filter(&mut b, "comments", seen.clone(), |c| c["text"] != "nice");
+
+        let mut count = rumble_core::CountConfig::new(b.model("comments").unwrap());
+        count.is_allowed = Some(Arc::new(|_| Box::pin(async { Ok(true) })));
+        b.schema.counts.push(count);
 
         let r = b.finish().unwrap();
         let page = |args: &str| format!("{{ comments(orderBy: {{rank: asc}}, {args}) {{ id }} }}");
-        assert_eq!(ids(&r, &page("limit: 1"), "comments").await, ["c2"], "{mode:?}");
-        assert_eq!(ids(&r, &page("limit: 2, offset: 1"), "comments").await, ["c3", "c4"], "{mode:?}");
-        assert_eq!(ids(&r, &page("offset: 3"), "comments").await, ["c5"], "{mode:?}");
-        assert_eq!(ids(&r, &page("limit: 5, offset: 9"), "comments").await, Vec::<String>::new(), "{mode:?}");
-        assert_eq!(run(&r, "{ commentsCount }").await["commentsCount"], 4, "{mode:?}");
+        assert_eq!(ids(&r, &page("limit: 1"), "comments").await, Vec::<String>::new(), "{mode:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no more rows than the page has: {mode:?}");
+        assert_eq!(ids(&r, &page("limit: 2, offset: 1"), "comments").await, ["c2", "c3"], "{mode:?}");
+        assert_eq!(ids(&r, &page("offset: 3"), "comments").await, ["c4", "c5"], "{mode:?}");
 
-        r.raw(
-            "insert into posts (id, title, views, published, rank)
-             select 'post' || n, 'many', 0, true, 7 from generate_series(10000, 21999) n",
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(run(&r, "{ postsCount }").await["postsCount"], 120, "{mode:?}");
-
-        // pages far apart fit together, though the order leaves ties
-        let mut seen = vec![];
-        for offset in (0..130).step_by(50) {
-            let query = format!("{{ posts(orderBy: {{rank: asc}}, limit: 50, offset: {offset}) {{ id }} }}");
-            seen.extend(ids(&r, &query, "posts").await);
-        }
-
-        let expected: Vec<String> = (100..220).map(|n| format!("post{n}00")).collect();
-        assert_eq!(seen, expected, "{mode:?}");
+        seen.lock().unwrap().clear();
+        assert_eq!(run(&r, "{ commentsCount }").await["commentsCount"], 5, "{mode:?}");
+        assert!(seen.lock().unwrap().is_empty(), "a count reads no rows: {mode:?}");
     }
 }
 

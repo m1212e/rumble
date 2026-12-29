@@ -218,7 +218,8 @@ pub struct CountOptions {
     #[tsify(optional)]
     pub name: Option<String>,
 
-    /// Decides per request whether the caller may count at all.
+    /// Decides per request whether the caller may count at all. Needed for
+    /// tables with an app level filter, as counts include the rows it drops.
     #[tsify(optional, type = "(params: { context: any; isAI: boolean }) => boolean | Promise<boolean>")]
     pub is_allowed: Option<Js<Function>>,
 

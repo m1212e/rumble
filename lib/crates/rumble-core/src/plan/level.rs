@@ -8,7 +8,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr};
 
 use super::compile::{Compiler, Scope, json_array};
-use super::{Child, Layout, Page, Result, unsupported};
+use super::{Child, Layout, Result, unsupported};
 use crate::abilities::Resolved;
 use crate::loader::response_name;
 use crate::meta::{ColumnMeta, ModelMeta, RelationMeta};
@@ -161,7 +161,6 @@ impl Session {
         };
 
         let limit = ability.limit.for_client(args.limit, self.default_limit());
-        let offset = args.offset.filter(|o| *o > 0);
         let filter = filter::and(vec![
             args.filter.unwrap_or_else(filter::always),
             ability.filter.clone(),
@@ -170,18 +169,14 @@ impl Session {
             connected,
         ]);
 
-        let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {
-            (false, _) => (Some(1), None, None),
-            (true, false) => (limit, offset, None),
-            (true, true) => (None, None, Some(Page::new(limit, offset))),
-        };
+        let (limit, offset) = if relation.many { (limit, args.offset.filter(|o| *o > 0)) } else { (Some(1), None) };
 
         let child_level = Level {
             model: relation.target,
             filter,
             order: args.order,
-            limit: sql_limit,
-            offset: sql_offset,
+            limit,
+            offset,
             ability,
             selection: child,
             unmasked: app_filtered,
@@ -195,7 +190,7 @@ impl Session {
             format!("(SELECT t.r FROM ({rows_sql}) t)")
         };
 
-        Ok((item, Child { key, relation: relation.clone(), layout, page }))
+        Ok((item, Child { key, relation: relation.clone(), layout }))
     }
 }
 

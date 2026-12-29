@@ -120,7 +120,9 @@ r.implementObject({ table: "comments" });
 r.implementQuery({ table: "users" });
 r.implementQuery({ table: "posts" });
 r.implementQuery({ table: "comments" });
-r.implementCount({ table: "posts" });
+
+// counts include the rows an application level filter drops, so say who may count
+r.implementCount({ table: "posts", isAllowed: () => true });
 
 // `guarded` reads and writes with the caller's abilities: use it wherever it can express
 // what you need, and your own drizzle instance for the rest

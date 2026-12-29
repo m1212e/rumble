@@ -13,9 +13,8 @@ mod search;
 mod statements;
 mod write;
 
-pub(crate) use list_args::Page;
+use list_args::Page;
 pub use list_args::{ListArgs, column_value};
-pub(crate) use read::Stretch;
 pub(crate) use relations::response_name;
 use row::key_chunks;
 pub(crate) use row::parse_key;

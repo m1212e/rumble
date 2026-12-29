@@ -128,6 +128,26 @@ const idsOf = (rows: any[], field: string) =>
   );
 
 describe("relations through a third table", async () => {
+  test("keep their order and pages next to a filter in code", async () => {
+    const { run } = await setup({
+      readLikes: (likes) => {
+        likes.allow("read");
+        likes.filter("read").by(({ entities }: any) => entities);
+      },
+    });
+
+    const liked = async (args: string) =>
+      (await run(`{ user(id: "bob") { liked(${args}) { id } } }`)).user.liked;
+
+    const descending = "orderBy: { id: desc }";
+    expect(await liked(descending)).toEqual([
+      { id: "b1" },
+      { id: "a2" },
+      { id: "a1" },
+    ]);
+    expect(await liked(`${descending}, limit: 1`)).toEqual([{ id: "b1" }]);
+  });
+
   const { db, r, run } = await setup();
 
   // `users` is read with one statement, `resolvedUsers` after the resolver

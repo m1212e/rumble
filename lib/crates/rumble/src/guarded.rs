@@ -92,8 +92,8 @@ impl Guarded {
         self.find_first(query).then(|row| row.ok_or_else(|| not_found::<M>("read")))
     }
 
-    /// Counts the rows of a query the caller may read, no more than its
-    /// `limit`.
+    /// Counts the rows of a query the rules let the caller read, no more than
+    /// its `limit`. Rows that an app level filter drops count as well.
     ///
     /// ```ignore
     /// let n = r.guarded.count(Post::all()).await?;

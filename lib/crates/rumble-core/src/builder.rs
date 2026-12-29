@@ -241,11 +241,24 @@ impl Builder {
         })
     }
 
-    /// The rules, ready to resolve. Warns of the tables they leave out.
+    /// The rules, ready to resolve. Warns of the tables they leave out, and
+    /// refuses counts that would silently go past an application filter.
     fn compile_abilities(&self) -> Result<Compiled, Error> {
         let abilities = self.abilities.compile(&self.meta, self.default_limit)?;
         let warnings = missing_rules(&self.meta, &self.schema, &self.read_action, &abilities);
         warnings.iter().for_each(|warning| (self.warn)(warning));
+
+        for count in self.schema.counts.iter().filter(|count| count.is_allowed.is_none()) {
+            let action = count.list_action.as_ref().unwrap_or(&self.read_action);
+            if [action, &self.read_action].iter().any(|action| abilities.has_app_filter(count.model, action)) {
+                let table = &self.meta.model(count.model).name;
+                return Err(Error::new(format!(
+                    "a count of `{table}` includes the rows its app level filter drops: \
+                     say with `isAllowed` (Rust: `is_allowed`) who may count them"
+                )));
+            }
+        }
+
         Ok(abilities)
     }
 
