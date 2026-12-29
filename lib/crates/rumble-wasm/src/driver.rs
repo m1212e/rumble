@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use js_sys::Array;
+use rumble_core::DatabaseError;
 use send_wrapper::SendWrapper;
 use toasty_core::driver::operation::{Operation, RawSqlRet, Transaction, TypedValue};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse};
@@ -22,6 +23,7 @@ use toasty_sql as sql;
 use wasm_bindgen::prelude::*;
 
 use crate::errors::error_text;
+use crate::js;
 use crate::scope::Scope;
 
 pub(crate) use client::Client;
@@ -96,8 +98,37 @@ enum Ret {
     Infer,
 }
 
+/// What a client failed with.
+#[derive(Debug)]
+struct ClientError {
+    message: String,
+    database: Option<DatabaseError>,
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientError {}
+
 fn js_err(e: JsValue) -> toasty_core::Error {
-    toasty_core::Error::driver_operation_failed(std::io::Error::other(error_text(&e)))
+    // as node-postgres has them, or Postgres.js
+    let text = |names: [&str; 2]| names.iter().find_map(|name| js::text(&e, name).ok().flatten());
+    let database = text(["code", "errno"]).map(|code| DatabaseError {
+        code,
+        table: text(["table", "table_name"]),
+        constraint: text(["constraint", "constraint_name"]),
+        column: text(["column", "column_name"]),
+    });
+
+    toasty_core::Error::driver_operation_failed(ClientError { message: error_text(&e), database })
+}
+
+/// See [`rumble_core::Builder::read_database_error`].
+pub(crate) fn read_database_error(e: &(dyn std::error::Error + 'static)) -> Option<DatabaseError> {
+    e.downcast_ref::<ClientError>()?.database.clone()
 }
 
 impl JsConnection {

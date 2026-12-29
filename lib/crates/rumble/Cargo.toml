@@ -33,7 +33,7 @@ futures-channel = { workspace = true, optional = true }
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 redis = { version = "1.8", optional = true, default-features = false, features = ["aio", "tokio-comp"] }
-tokio-postgres = { version = "0.7", optional = true }
+tokio-postgres = { version = "0.7", default-features = false }
 tower-service = { version = "0.3", optional = true }
 
 [build-dependencies]
@@ -47,7 +47,7 @@ ui = []
 # a tower::Service over plain http types
 tower = ["dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"]
 axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
-postgres = ["dep:tokio-postgres", "dep:async-trait"]
+postgres = ["tokio-postgres/runtime", "dep:async-trait"]
 redis = ["dep:redis", "dep:async-trait"]
 
 [dev-dependencies]

@@ -90,6 +90,8 @@ export class ResettableClient implements ClientSource {
     });
   }
 
+  // generated clients call it
+  // fallow-ignore-next-line unused-class-member
   reset(): void {
     const requests = [...this.#restarts];
     for (const request of requests) {
@@ -110,7 +112,9 @@ export class ResettableClient implements ClientSource {
  * What a request runs on, for an urql client of the app's as well.
  */
 export function sourceFor(client: Client | ResettableClient): ClientSource {
-  return client instanceof ResettableClient
-    ? client.forRequest()
-    : { current: client, follow: (run) => run(client) };
+  if (client instanceof ResettableClient) {
+    return client.forRequest();
+  }
+
+  return { current: client, follow: (run) => run(client) };
 }

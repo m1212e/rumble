@@ -62,7 +62,7 @@ async fn connect(name: &str) -> Rumble {
     rumble::rumble()
         .models(toasty::models!(User, Post))
         .driver(PostgreSQL::new(&url).unwrap())
-        .api_docs(true)
+        .expose_errors(true)
         .search(true)
         .connect()
         .await

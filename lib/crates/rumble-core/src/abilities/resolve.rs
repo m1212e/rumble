@@ -98,6 +98,18 @@ impl Resolved {
         filter::and(vec![self.filter.clone(), filter.unwrap_or_else(filter::always)])
     }
 
+    /// Whether any row may show column `index`.
+    pub(crate) fn shows(&self, index: usize) -> bool {
+        let shown = match &self.columns {
+            ColumnAccess::All => true,
+            ColumnAccess::Masked(mask) => {
+                mask.guaranteed[index] || mask.groups.iter().any(|group| group.columns.contains(&index))
+            }
+        };
+
+        shown && !self.blocked
+    }
+
     /// The rows exposing column `index`.
     pub fn exposing(&self, index: usize) -> Expr {
         let ColumnAccess::Masked(mask) = &self.columns else { return filter::always() };

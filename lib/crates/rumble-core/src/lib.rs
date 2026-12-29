@@ -67,7 +67,7 @@ pub use builder::{AiDetect, Builder, DEFAULT_LIMIT, Warn};
 pub use callers::{Callers, marked_caller};
 pub(crate) use document::Operation;
 pub use engine::Engine;
-pub use error::{Error, ErrorCode, ErrorReport};
+pub use error::{DatabaseError, Error, ErrorCode, ErrorReport, ReadDatabaseError};
 pub use graphql::{
     CountConfig, CustomField, ErrorConfig, Limits, ObjectConfig, Output, QueryConfig, ResolveParams, Resolver,
     SchemaConfig, Search, SearchColumns, Subscriber, SubscriptionDef,

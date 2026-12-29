@@ -19,8 +19,8 @@ use crate::subscriptions::Subscriptions;
 use crate::tx::Transactions;
 use crate::warnings::Warnings;
 use crate::{
-    Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, Registry, Runtime, SchemaConfig,
-    TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
+    Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, ReadDatabaseError, Registry, Runtime,
+    SchemaConfig, TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
 };
 
 /// Decides from the request context whether the caller is an AI.
@@ -111,6 +111,10 @@ pub struct Builder {
     /// (default: over a new connection of the driver). Without it, Postgres
     /// goes on with them after the caller got the error.
     pub run_apart: Option<RunApart>,
+
+    /// Reads the errors of the driver (default: none). Without it, writes that
+    /// break a constraint fail with an internal error.
+    pub read_database_error: ReadDatabaseError,
 }
 
 impl Builder {
@@ -153,6 +157,7 @@ impl Builder {
             atomic_writes: true,
             callers: None,
             missing_index_warnings: true,
+            read_database_error: |_| None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -210,6 +215,7 @@ impl Builder {
             debounce: self.subscription_debounce,
             batcher: Batcher::new(self.shared_reads),
             warnings: Warnings::new(self.warn),
+            read_database_error: self.read_database_error,
         });
 
         if let Some(backend) = self.pubsub {

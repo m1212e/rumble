@@ -12,9 +12,22 @@ import type { ErrorCode } from "#wasm";
 export class RumbleError extends Error {
   readonly code?: ErrorCode;
 
-  constructor(message: string, options?: { code?: ErrorCode }) {
-    super(message);
+  /**
+   * The columns it is about, which clients get as well. A write through
+   * `guarded` that breaks a constraint of the database names them.
+   */
+  readonly columns?: string[];
+
+  /**
+   * `cause` stays on the server.
+   */
+  constructor(
+    message: string,
+    options?: { code?: ErrorCode; columns?: string[]; cause?: unknown },
+  ) {
+    super(message, options);
     this.name = "RumbleError";
     this.code = options?.code;
+    this.columns = options?.columns;
   }
 }

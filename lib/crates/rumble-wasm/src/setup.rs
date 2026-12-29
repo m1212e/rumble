@@ -95,6 +95,7 @@ pub fn create_setup(
         builder.atomic_writes = atomic;
         builder.callers = callers;
         builder.run_apart = run_apart;
+        builder.read_database_error = crate::driver::read_database_error;
         if let Some(scalar) = builder.schema.types.scalars.get_mut("BigInt") {
             scalar.parse = Some(Arc::new(codecs::parse_js_big_int));
         }

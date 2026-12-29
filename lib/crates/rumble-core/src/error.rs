@@ -20,6 +20,10 @@ pub enum ErrorCode {
     /// The thing asked for does not exist, or the caller may not see it (404).
     NotFound,
 
+    /// It doesn't go with what is there already, like a second account with the
+    /// same name (409).
+    Conflict,
+
     /// It took too long (504).
     Timeout,
 }
@@ -35,13 +39,14 @@ impl ErrorCode {
             Self::Unauthenticated => "UNAUTHENTICATED",
             Self::Forbidden => "FORBIDDEN",
             Self::NotFound => "NOT_FOUND",
+            Self::Conflict => "CONFLICT",
             Self::Timeout => "TIMEOUT",
         }
     }
 
     /// The code of this name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::BadRequest, Self::Unauthenticated, Self::Forbidden, Self::NotFound, Self::Timeout]
+        [Self::BadRequest, Self::Unauthenticated, Self::Forbidden, Self::NotFound, Self::Conflict, Self::Timeout]
             .into_iter()
             .find(|code| code.name() == name)
     }
@@ -53,6 +58,7 @@ impl ErrorCode {
             Self::Unauthenticated => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
+            Self::Conflict => 409,
             Self::Timeout => 504,
         }
     }
@@ -66,7 +72,28 @@ pub struct Error {
     message: String,
     internal: bool,
     code: Option<ErrorCode>,
+
+    /// The columns it is about.
+    columns: Vec<String>,
+
+    /// What the database said. Clients never see it.
+    cause: Option<Arc<toasty_core::Error>>,
 }
+
+/// An error of Postgres, by the fields it sends. The driver's own error type is
+/// the host's, so the host reads it.
+#[derive(Debug, Clone, Default)]
+pub struct DatabaseError {
+    /// The SQLSTATE, e.g. `23505`.
+    pub code: String,
+
+    pub table: Option<String>,
+    pub constraint: Option<String>,
+    pub column: Option<String>,
+}
+
+/// Finds an error of Postgres in what a driver failed with.
+pub type ReadDatabaseError = fn(&(dyn std::error::Error + 'static)) -> Option<DatabaseError>;
 
 /// Sees internal errors, which clients don't.
 pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
@@ -74,7 +101,7 @@ pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
 impl Error {
     /// An error meant for the client, e.g. a denied ability or invalid input.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: false, code: None }
+        Self { message: msg.into(), internal: false, code: None, columns: vec![], cause: None }
     }
 
     /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).
@@ -117,13 +144,43 @@ impl Error {
         self
     }
 
+    /// Names the columns it is about, as `extensions.columns` of the GraphQL error.
+    pub fn with_columns(mut self, columns: Vec<String>) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// Takes over what the database said from `e`.
+    pub(crate) fn caused_by(mut self, e: Error) -> Self {
+        self.cause = e.cause;
+        self
+    }
+
+    /// The error of Postgres it comes from.
+    pub(crate) fn database(&self, read: ReadDatabaseError) -> Option<DatabaseError> {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = self.cause.as_deref().map(|e| e as _);
+        while let Some(e) = cause {
+            if let Some(found) = read(e) {
+                return Some(found);
+            }
+
+            cause = e.source();
+        }
+
+        None
+    }
+
     pub fn code(&self) -> Option<ErrorCode> {
         self.code
     }
 
     /// An error the client should not see the details of.
     pub fn internal(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: true, code: None }
+        Self { internal: true, ..Self::new(msg) }
     }
 
     pub fn message(&self) -> &str {
@@ -141,11 +198,16 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause.as_deref().map(|e| e as _)
+    }
+}
 
 impl From<toasty_core::Error> for Error {
     fn from(e: toasty_core::Error) -> Self {
-        Self::internal(e.to_string())
+        let internal = Self::internal(e.to_string());
+        Self { cause: Some(Arc::new(e)), ..internal }
     }
 }
 

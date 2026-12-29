@@ -43,6 +43,14 @@ pub(crate) fn rumble_err(e: Error) -> JsValue {
             js::set(&options, "code", &code.name().into());
         }
 
+        if !e.columns().is_empty() {
+            js::set(&options, "columns", &e.columns().iter().map(JsValue::from).collect::<Array>());
+        }
+
+        if let Some(cause) = std::error::Error::source(&e) {
+            js::set(&options, "cause", &err(cause));
+        }
+
         Reflect::construct(&class, &Array::of2(&e.message().into(), &options)).ok()
     });
 
@@ -57,9 +65,12 @@ pub(crate) fn js_error(e: JsValue) -> Error {
     }
 
     let code = js::text(&e, "code").ok().flatten().and_then(|code| ErrorCode::from_name(&code));
+    let columns = js::get(&e, "columns").ok().filter(Array::is_array);
+    let columns = columns.map(|columns| Array::from(&columns).iter().filter_map(|c| c.as_string()).collect());
+    let error = Error::new(message).with_columns(columns.unwrap_or_default());
     match code {
-        Some(code) => Error::new(message).with_code(code),
-        None => Error::new(message),
+        Some(code) => error.with_code(code),
+        None => error,
     }
 }
 

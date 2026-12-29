@@ -34,6 +34,11 @@ pub(crate) fn gql_err(e: Error) -> async_graphql::Error {
         err = err.extend_with(|_, ext| ext.set("code", code.name()));
     }
 
+    if !e.columns().is_empty() {
+        let columns: Vec<Gql> = e.columns().iter().map(Gql::from).collect();
+        err = err.extend_with(|_, ext| ext.set("columns", columns));
+    }
+
     err
 }
 

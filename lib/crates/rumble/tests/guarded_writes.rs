@@ -185,6 +185,35 @@ async fn a_counted_write_changes_what_the_caller_may() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_broken_constraint_says_what_is_wrong() {
+    let (_database, r) = connect("constraints").await;
+    r.abilities::<Account>().allow("create");
+    r.abilities::<Task>().allow("create");
+    r.abilities::<Owner>().allow("delete");
+
+    let out = run(r, |r| async move {
+        let told = |e: Error| json!([e.message(), e.code().map(|code| code.name()), e.columns()]);
+        let taken = r.guarded.insert(Account::create().id(1).name("Eve").pin("0")).await.unwrap_err();
+        let said = std::error::Error::source(&taken).map(ToString::to_string).unwrap_or_default();
+        assert!(said.contains("accounts_pkey"), "{said}");
+
+        let dangling = r.guarded.insert(Task::create().id(2).title("x").owner_id(9)).await.unwrap_err();
+        let referred = r.guarded.delete(Owner::filter(Owner::fields().id().eq(1))).await.unwrap_err();
+        Ok(Raw(json!([told(taken), told(dangling), told(referred)])))
+    })
+    .await;
+
+    assert_eq!(
+        out,
+        json!([
+            ["Another `account` has the same values.", "CONFLICT", ["id"]],
+            ["This `task` refers to a row that does not exist.", "BAD_REQUEST", ["ownerId"]],
+            ["Other rows still refer to this `owner`.", "CONFLICT", []],
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_update_or_delete_changes_nothing() {
     let (database, r) = connect("failed_update").await;
     r.abilities::<Account>().allow("read").columns(|a| (a.id(), a.name()));

@@ -146,8 +146,10 @@ impl Session {
             return Ok(vec![]);
         }
 
-        let write = Allowed::new(m, ability, action, Matches::Any, accept);
-        self.atomically(move |s| Box::pin(async move { s.run_insert(records, &write).await })).await
+        let write = Arc::new(Allowed::new(m, ability, action, Matches::Any, accept));
+        let running = write.clone();
+        let inserted = self.atomically(move |s| Box::pin(async move { s.run_insert(records, &running).await })).await;
+        self.explained(inserted, &write, ChangeKind::Insert).await
     }
 
     async fn run_insert(&self, records: Vec<Expr>, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
@@ -227,13 +229,15 @@ impl Session {
     ) -> Result<T, Error> {
         let Delete { rows, action, matches, accept } = delete;
         let ability = self.write_ability(model, action).await?;
-        let write = Allowed::new(self.meta().model(model).clone(), ability, action, matches, accept);
+        let write = Arc::new(Allowed::new(self.meta().model(model).clone(), ability, action, matches, accept));
         // known when the delete is announced
         if self.shared.pubsub.has_listeners() {
             self.shared.followers().await;
         }
 
-        self.atomically(move |s| Box::pin(async move { run(s, rows, &write).await })).await
+        let running = write.clone();
+        let deleted = self.atomically(move |s| Box::pin(async move { run(s, rows, &running).await })).await;
+        self.explained(deleted, &write, ChangeKind::Delete).await
     }
 
     async fn run_delete(&self, rows: ListArgs, write: &Allowed) -> Result<Vec<Arc<Row>>, Error> {
@@ -317,7 +321,7 @@ impl Session {
         let updated = self.atomically(move |s| Box::pin(async move { run(s, rows, &running, &values).await })).await;
 
         self.tell_lost(&write).await;
-        updated
+        self.explained(updated, &write, ChangeKind::Update).await
     }
 
     async fn run_update(&self, rows: ListArgs, write: &Allowed, values: &NewValues) -> Result<Vec<Arc<Row>>, Error> {

@@ -323,12 +323,21 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Status codes:** errors carry a code that REST and MCP answer with:
   `NOT_FOUND` 404 (a single row that isn't there or isn't visible),
   `FORBIDDEN` 403 (denied writes), `UNAUTHENTICATED` 401, `BAD_REQUEST`
-  400, `TIMEOUT` 504. From resolvers, throw
+  400, `CONFLICT` 409, `TIMEOUT` 504. From resolvers, throw
   `new RumbleError("Admins only.", { code: "FORBIDDEN" })` or a class that
   extends `RumbleError` (Rust: `Error::forbidden(...)`, `Error::not_found`, or
   any code with `Error::new(...).with_code(ErrorCode::Timeout)`). A `context`
   that throws a `RumbleError` answers 401 unless it has another code; any
   other error is 500.
+- **Broken constraints:** a `guarded` write that a constraint of the database refuses
+  tells the client why. `CONFLICT`: a unique value is taken, or other rows still refer
+  to the row to delete. `BAD_REQUEST`: the row refers to one that doesn't exist, lacks a
+  value, or fails a `check`. `extensions.columns` names the columns, as far as the caller
+  may read or write them. What Postgres said is the error's `cause` (Rust: `source()`), which
+  only your code sees. A conflict tells callers that a row exists, even one they can't read:
+  catch it where that is a secret, as with the e-mail addresses of a sign-up. Statements of
+  your own stay "Unexpected error."; throw `new RumbleError("...", { code: "CONFLICT" })`
+  for those.
 - **MCP for AI agents** (`mcp: true` or `mcp: { path, mutations, relationDepth, instructions }`):
   `/mcp` speaks the Model Context Protocol over Streamable HTTP (2026-07-28 and
   the `initialize` based versions). Every query is a tool; mutations one by

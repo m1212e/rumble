@@ -110,9 +110,8 @@ test("a write on its own whose commit fails changes nothing and tells nobody", a
     outcomeOf(ada(({ guarded }) => update(guarded, 1, { place })));
 
   expect(await move(3)).toEqual({
-    code: undefined,
-    message:
-      'duplicate key value violates unique constraint "accounts_place_key"',
+    code: "CONFLICT",
+    message: "Another `accounts` has the same values.",
   });
 
   expect(await stored()).toEqual(START);

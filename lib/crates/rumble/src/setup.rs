@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rumble_core::sql_bridge::Bridge;
-use rumble_core::{AiDetect, Builder, Runtime};
+use rumble_core::{AiDetect, Builder, DatabaseError, Runtime};
 use toasty_core::driver::Driver;
 use tokio::runtime::Handle;
 
@@ -156,8 +156,22 @@ pub async fn rumble<D: Driver>(
     b.change_feed = change_feed.0;
     b.ai_detect = is_ai;
     b.ui_assets = ui::assets();
+    b.read_database_error = read_database_error;
 
     Ok(Rumble::new(b, context))
+}
+
+/// See [`Builder::read_database_error`].
+fn read_database_error(e: &(dyn std::error::Error + 'static)) -> Option<DatabaseError> {
+    let e = e.downcast_ref::<tokio_postgres::Error>()?.as_db_error()?;
+    let text = |text: Option<&str>| text.map(str::to_owned);
+
+    Some(DatabaseError {
+        code: e.code().code().to_owned(),
+        table: text(e.table()),
+        constraint: text(e.constraint()),
+        column: text(e.column()),
+    })
 }
 
 /// Turns a part of rumble on with `true`, off with `false`, or on with its own

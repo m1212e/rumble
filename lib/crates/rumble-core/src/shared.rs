@@ -50,6 +50,9 @@ pub(crate) struct Shared {
     /// Whether the API shows how it is built (see [`crate::graphql::SchemaConfig::api_docs`]).
     pub api_docs: bool,
 
+    /// See [`crate::Builder::read_database_error`].
+    pub read_database_error: crate::ReadDatabaseError,
+
     /// This instance's id (see [`crate::Builder::instance`]).
     pub instance: String,
 

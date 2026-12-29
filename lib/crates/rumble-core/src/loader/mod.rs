@@ -5,6 +5,7 @@
 //! level by level otherwise, one query per relation (see `relations`).
 
 mod app_filters;
+mod constraints;
 mod list_args;
 mod lost_rows;
 mod mass_writes;

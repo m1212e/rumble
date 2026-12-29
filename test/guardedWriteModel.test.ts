@@ -629,7 +629,7 @@ async function make(guarded: any, write: Write) {
   );
 
   if (!("value" in outcome)) {
-    const byDatabase = /violates (unique|foreign key) constraint/;
+    const byDatabase = /has the same values|still refer to|does not exist/;
     return {
       error: byDatabase.test(outcome.message)
         ? BY_DATABASE
