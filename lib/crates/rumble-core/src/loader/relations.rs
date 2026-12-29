@@ -90,9 +90,13 @@ impl Session {
             return Ok(sources.into_iter().map(|(text, key)| (text, vec![key])).collect());
         };
 
+        let action = &self.shared.read_action;
+        let ability = self.ability(junction.model, action).await?;
         let these = key_filter(junction.model, &junction.source_fields, sources.into_values().collect());
-        let args = ListArgs { filter: Some(these), ..Default::default() };
+        let filter = filter::and(vec![these, junction.connecting(&ability)]);
+        let args = ListArgs { filter: Some(filter), ..Default::default() };
         let pairs = self.select(junction.model, Select { args, mask: None, lock: false }).await?;
+        let pairs = self.app_filter_unmasked(junction.model, action, pairs).await?;
         let mut related: HashMap<String, Vec<Keys>> = HashMap::new();
         for pair in pairs {
             let target = pair.key(&junction.target_fields);

@@ -235,6 +235,7 @@ impl<'a> Compiler<'a> {
                 let sql = self.related_exists(&sub.expr, &sub.query, scopes)?;
                 if sub.negated { format!("(NOT {sql})") } else { sql }
             }
+            Expr::Exists(e) => self.exists(&e.subquery, scopes)?,
             other => return unsupported(format!("expression {}", kind(other))),
         })
     }
@@ -243,7 +244,7 @@ impl<'a> Compiler<'a> {
     /// an `OR` may become.
     fn negated(&mut self, e: &Expr, scopes: &[Scope]) -> Result<String> {
         match e {
-            Expr::InSubquery(_) | Expr::Or(_) => self.expr(e, scopes),
+            Expr::InSubquery(_) | Expr::Exists(_) | Expr::Or(_) => self.expr(e, scopes),
             e => self.unjoinable(|c| c.expr(e, scopes)),
         }
     }

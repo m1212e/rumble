@@ -53,8 +53,7 @@ pub struct RelationMeta {
     pub target_fields: Vec<usize>,
 
     /// Where the pairs of source and target fields are; they equal each other
-    /// without. Its rules don't matter: those of the target decide who may
-    /// read the related rows.
+    /// without. Only rows of it that the caller may read connect the two.
     pub junction: Option<Junction>,
 
     /// Which of those rows count as related, e.g. only published posts.

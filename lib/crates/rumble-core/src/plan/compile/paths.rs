@@ -175,11 +175,32 @@ impl<'a> Compiler<'a> {
         self.count.leave(before);
 
         let sql = format!("EXISTS (SELECT 1 FROM {} WHERE {} AND {})", from.join(", "), joins.join(" AND "), filter?);
-        Ok(match exists {
-            Exists::AsWritten => sql,
-            // Postgres makes joins of a bare `EXISTS` only
-            Exists::KeptApart => format!("({sql} IS TRUE)"),
-        })
+        Ok(kept_apart(sql, exists))
+    }
+
+    /// `EXISTS` for "a row of another table matches", whose condition may name
+    /// the rows of the queries around it.
+    pub(super) fn exists(&mut self, query: &stmt::Query, scopes: &[Scope]) -> Result<String> {
+        let Some(model) = query.body.as_select().and_then(|select| select.source.model_id()) else {
+            return unsupported("a subquery of something else than a model");
+        };
+
+        let filter = rows_of(query, model)?;
+        let nested = [scopes, &[self.scope(model)]].concat();
+        let (exists, before) = self.count.enter_exists(1);
+        let filter = filter.map_or(Ok("TRUE".into()), |e| self.expr(e, &nested));
+        self.count.leave(before);
+
+        let from = self.from(nested.last().expect("the scope just added"));
+        Ok(kept_apart(format!("EXISTS (SELECT 1 FROM {from} WHERE {})", filter?), exists))
+    }
+}
+
+/// Postgres makes joins of a bare `EXISTS` only.
+fn kept_apart(sql: String, exists: Exists) -> String {
+    match exists {
+        Exists::AsWritten => sql,
+        Exists::KeptApart => format!("({sql} IS TRUE)"),
     }
 }
 

@@ -8,7 +8,7 @@ use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr};
 
 use super::compile::{Compiler, Scope, json_array};
-use super::{Child, Layout, Page, Result};
+use super::{Child, Layout, Page, Result, unsupported};
 use crate::abilities::Resolved;
 use crate::loader::{resolve_limit, response_name};
 use crate::meta::{ColumnMeta, ModelMeta, RelationMeta};
@@ -148,6 +148,18 @@ impl Session {
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
         let app_filtered = self.shared.filters_reads(relation.target, &self.shared.read_action);
+        let connected = match &relation.junction {
+            None => filter::always(),
+            // reading level by level asks them about these rows only
+            Some(junction) if self.shared.filters_reads(junction.model, &self.shared.read_action) => {
+                return unsupported("an application filter on the table between");
+            }
+            Some(junction) => {
+                let ability = self.ability(junction.model, &self.shared.read_action).await?;
+                self.connected(relation, Some(&ability)).await?
+            }
+        };
+
         let limit = resolve_limit(ability.limit, args.limit, self.shared.default_limit);
         let offset = args.offset.filter(|o| *o > 0);
         let filter = filter::and(vec![
@@ -155,6 +167,7 @@ impl Session {
             ability.filter.clone(),
             ability.exposing_all(&relation.target_fields),
             relation.rows(),
+            connected,
         ]);
 
         let (sql_limit, sql_offset, page) = match (relation.many, app_filtered) {

@@ -53,7 +53,10 @@ const relations = defineRelations({ users, posts, likes, comments }, (r) => ({
   },
 }));
 
-async function setup({ ruled = false } = {}) {
+async function setup({
+  ruled = false,
+  readLikes = (likes: any) => likes.allow("read"),
+} = {}) {
   const db = await makeDBForTest(
     `create table users (id text primary key);
      create table posts (id text primary key, author_id text not null, hidden boolean not null);
@@ -69,13 +72,14 @@ async function setup({ ruled = false } = {}) {
   const r = await rumble({ db });
   r.abilities.users.allow("read");
   r.abilities.comments.allow("read");
+  readLikes(r.abilities.likes);
   if (ruled) {
     r.abilities.posts.allow("read").when({ where: { likedBy: { id: "ada" } } });
   } else {
     r.abilities.posts.allow("read");
   }
 
-  // `likes` has no rules and is not in the API
+  // `likes` is not in the API
   const User = r.implementObject({ table: "users" });
   r.implementObject({ table: "posts" });
   r.implementObject({ table: "comments" });
@@ -232,6 +236,97 @@ describe("relations through a third table", async () => {
     expect(idsOf(data.resolvedUsers, "liked")).toEqual(visible);
     expect(data.sqlPosts).toEqual(["b1"]);
     expect(data.byHidden).toEqual([]);
+  });
+
+  describe("connect over the rows between that the caller may read", () => {
+    const nothing = {
+      liked: { ada: [], bob: [], cleo: [] },
+      likedBy: { a1: [], a2: [], b1: [] },
+      likers: [],
+    };
+
+    const bobs = {
+      liked: { ada: [], bob: ["a1", "a2", "b1"], cleo: [] },
+      likedBy: { a1: ["bob"], a2: ["bob"], b1: ["bob"] },
+      likers: ["bob"],
+    };
+
+    test.each([
+      ["none without a rule", () => {}, nothing],
+      [
+        "those of a rule",
+        (likes: any) => likes.allow("read").when({ where: { userId: "bob" } }),
+        bobs,
+      ],
+      [
+        "those of a filter in code",
+        (likes: any) => {
+          likes.allow("read");
+          likes
+            .filter("read")
+            .by(({ entities }: any) =>
+              entities.filter((like: any) => like.userId === "bob"),
+            );
+        },
+        bobs,
+      ],
+      [
+        "none that hide what they join on",
+        (likes: any) => likes.allow("read").when({ columns: { userId: true } }),
+        nothing,
+      ],
+      [
+        "those that show what they join on",
+        (likes: any) => {
+          likes.allow("read").when({ columns: { userId: true } });
+          likes.allow("read").when({ where: { userId: "bob" } });
+        },
+        bobs,
+      ],
+    ])("%s", async (_, readLikes, { liked, likedBy, likers }) => {
+      const locked = await setup({ readLikes });
+      const data = await locked.run(
+        `{ users { id liked { id } } resolvedUsers { id liked { id } } posts { id likedBy { id } }
+           likers: users(where: { liked: { id: { eq: "b1" } } }) { id }
+           others: users(where: { NOT: { liked: { id: { eq: "b1" } } } }) { id } }`,
+      );
+
+      const ids = (rows: any[]) => rows.map((row) => row.id).sort();
+      expect(idsOf(data.users, "liked")).toEqual(liked);
+      expect(idsOf(data.resolvedUsers, "liked")).toEqual(liked);
+      expect(idsOf(data.posts, "likedBy")).toEqual(likedBy);
+      expect(ids(data.likers)).toEqual(likers);
+      expect(ids(data.others)).toEqual(
+        ["ada", "bob", "cleo"].filter((id) => !likers.includes(id)),
+      );
+    });
+
+    test("but rules and code see all of them", async () => {
+      const locked = await setup({ ruled: true, readLikes: () => {} });
+      expect(await locked.run('{ posts { id } likers(post: "b1") }')).toEqual({
+        posts: [{ id: "b1" }],
+        likers: ["ada", "bob"],
+      });
+    });
+
+    test("and live queries that filter by them hear of new ones", async () => {
+      const own = await setup();
+      const sub = own.r.subscribe(
+        {
+          query:
+            'subscription { users(where: { liked: { id: { eq: "a1" } } }) { id } }',
+        },
+        {},
+      );
+
+      const next = async () => (await sub.next()).value.data.users;
+      expect(await next()).toEqual([{ id: "bob" }]);
+
+      await own.db.delete(likes).where(eq(likes.postId, "a1"));
+      own.r.changed("likes");
+      expect(await next()).toEqual([]);
+      await sub.return!();
+    });
   });
 
   test("subscriptions hear of new pairs", async () => {

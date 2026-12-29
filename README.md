@@ -231,9 +231,10 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   one name are refused when the schema is built: pick another with `refName`,
   `listName` or `singleName`. A database enum with values GraphQL can't write
   (`in-progress`) becomes a scalar, whose values stay as they are.
-- **Relations `through` a third table** work like all others. The rules of the
-  table they lead to decide what is shown, those of the table between don't
-  count; `r.changed` with the table between updates live queries.
+- **Relations `through` a third table** need rules for both tables: a related
+  row shows if the caller may read it and a row of the table between that leads
+  to it. Rules and `guarded` conditions that follow the relation see all rows
+  between. `r.changed` with the table between updates live queries.
 - **Relations to one row** are nullable, as the row may be hidden from the
   caller. Drizzle's `optional: false` promises that it never is.
 - **HTTP:** `r.handle` is a fetch handler (`Request` in, `Response` out).

@@ -85,6 +85,7 @@ pub(crate) fn related_models(meta: &Meta, model: ModelId, input: &Gql, out: &mut
             k => {
                 if let Some(r) = m.relation(k) {
                     models_used(meta, r.target, value, out);
+                    out.extend(r.junction.as_ref().map(|junction| junction.model));
                 }
             }
         }
@@ -209,6 +210,8 @@ impl Session {
             rows = key_filter(r.target, key, self.kept_keys(r.target, rows, action).await?);
         }
 
+        let between = r.junction.as_ref().and_then(|junction| guard.ability(junction.model));
+        let rows = filter::and(vec![rows, self.connected(r, between).await?]);
         Ok(filter::any(Path::field(model, r.index), r.target, rows))
     }
 }

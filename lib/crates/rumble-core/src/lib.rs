@@ -26,6 +26,7 @@ pub mod graphql;
 mod heavy;
 pub mod http;
 mod id;
+mod junctions;
 pub mod loader;
 pub mod mcp;
 pub mod meta;
