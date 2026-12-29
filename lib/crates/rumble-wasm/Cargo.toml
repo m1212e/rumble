@@ -30,7 +30,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "console", "Headers", "ReadableStream", "ReadableStreamDefaultController", "ReadableStreamDefaultReader", "Request", "RequestInit", "RequestRedirect", "Response", "ResponseInit", "Url"] }
 # nanoid's randomness, from the host's `crypto`
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 send_wrapper = { version = "0.6", features = ["futures"] }
 console_error_panic_hook = "0.1"
 futures-util.workspace = true

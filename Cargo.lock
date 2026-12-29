@@ -3586,7 +3586,7 @@ dependencies = [
  "console_error_panic_hook",
  "futures-channel",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "http",
  "jiff",
  "js-sys",
