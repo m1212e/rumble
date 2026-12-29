@@ -3,8 +3,9 @@
 use async_graphql::parser::types::OperationType;
 use async_graphql::registry::MetaTypeName;
 use async_graphql::{Response, ServerError};
-use futures_util::StreamExt;
+use futures_util::future::{BoxFuture, join_all};
 use futures_util::stream::{self, BoxStream};
+use futures_util::{FutureExt, StreamExt};
 use rmcp::model::{
     CacheScope, ErrorCode, NotificationMetaObject, ReadResourceRequestParams, ReadResourceResult, RequestId,
     ResourceContents, ResourceTemplate, ResourceUpdatedNotification, ResourceUpdatedNotificationParam,
@@ -122,40 +123,50 @@ impl Engine {
 
         let ack = SubscriptionsAcknowledgedNotificationParams::new(accepted).with_meta(tag.clone());
         let ack = ServerJsonRpcMessage::notification(SubscriptionsAcknowledgedNotification::new(ack).into());
-        let updates = followed.into_iter().map(|uri| {
+        let updates = join_all(followed.into_iter().map(|uri| {
             let mut updated = ResourceUpdatedNotificationParam::new(uri);
             updated.meta = Some(tag.clone());
             self.resource_updates(config, updated, &ctx, &context)
-        });
+        }));
 
         let closed = ServerJsonRpcMessage::response(SubscriptionsListenResult::complete(id.clone()).into(), id.clone());
-        let messages = stream::once(async move { ack })
-            .chain(stream::select_all(updates))
+        // acknowledged once all are followed, so that no later change is missed
+        let messages = updates
+            .map(|updates| stream::once(async move { ack }).chain(stream::select_all(updates)))
+            .flatten_stream()
             .chain(stream::once(async move { closed }));
 
         Ok(HttpResponse::event_stream(messages.map(|message| format!("data: {}\n\n", to_json(&message)).into_bytes())))
     }
 
-    /// The notification `updated` for each change of the resource it names.
+    /// The notification `updated` for each change of the resource it names,
+    /// from when the future is ready on.
     fn resource_updates(
         &self,
         config: &McpConfig,
         updated: ResourceUpdatedNotificationParam,
         ctx: &Ctx,
         context: &Refresh,
-    ) -> BoxStream<'static, ServerJsonRpcMessage> {
-        let Some((route, args)) = self.resource(&updated.uri) else { return stream::empty().boxed() };
+    ) -> BoxFuture<'static, BoxStream<'static, ServerJsonRpcMessage>> {
+        let Some((route, args)) = self.resource(&updated.uri) else {
+            return std::future::ready(stream::empty().boxed()).boxed();
+        };
+
         let request = route.request(OperationType::Subscription, self.ai_view(config), args);
 
-        // the first result is the row as it is now: only later ones are updates
         let session = self.session_refreshing(ctx.clone(), Transport::Mcp, context.clone());
-        let results = self.execute_stream(session, request).skip(1);
+        let mut results = self.execute_stream(session, request).fuse();
         let notification = move |response: Response| {
             let notification = ResourceUpdatedNotification::new(updated.clone());
             is_update(&response).then(|| ServerJsonRpcMessage::notification(notification.into()))
         };
 
-        results.filter_map(move |response| std::future::ready(notification(response))).boxed()
+        async move {
+            // the row as it is now: only later results are updates
+            results.next().await;
+            results.filter_map(move |response| std::future::ready(notification(response))).boxed()
+        }
+        .boxed()
     }
 }
 

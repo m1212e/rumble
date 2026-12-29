@@ -2491,8 +2491,7 @@ async fn mcp_listens_to_resources() {
             "params": { "notifications": { "resourceSubscriptions": ["rumble://post/p1", "rumble://user/u2"] }, "_meta": tag } })
     );
 
-    // the subscriptions start with the stream: nothing to say yet
-    assert!(tokio::time::timeout(Duration::from_millis(300), events.next()).await.is_err());
+    // once acknowledged, no change is missed
     r.raw("update posts set title = 'A1 new' where id = 'p1'").await.unwrap();
     r.changed("posts");
 
