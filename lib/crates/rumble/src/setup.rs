@@ -53,15 +53,19 @@ pub async fn rumble<D: Driver>(
     /// first search installs the Postgres extension if it is missing.
     #[builder(into, default)]
     search: Toggle<Search>,
-    /// Discloses the API's structure: introspection, the OpenAPI
-    /// document, GraphiQL, unmasked internal errors, and no `limits`. Off by default.
+    /// Shows how the API is built: GraphiQL, the OpenAPI document and its
+    /// explorer, introspection, and name suggestions in errors. Off by default.
     #[builder(default)]
     api_docs: bool,
-    /// Request limits while `api_docs` is off. Defaults: depth 6, complexity
-    /// 5000, 50 directives.
+    /// Shows clients the messages of internal errors, which can hold SQL and
+    /// secrets, in place of "Unexpected error.". For development; off by default.
+    #[builder(default)]
+    expose_errors: bool,
+    /// What requests may ask for, e.g. depth 6 and complexity 5000 by default.
+    /// [`Limits::development`] has none on documents.
     limits: Option<Limits>,
     /// Sees every internal error, inside the operation's span; clients get
-    /// "Unexpected error." unless `api_docs` is on. Internal errors are also
+    /// "Unexpected error." unless `expose_errors` is on. Internal errors are also
     /// logged as `tracing` error events.
     #[builder(with = |f: impl Fn(&Error) + Send + Sync + 'static| Arc::new(f) as ErrorReport)]
     on_error: Option<ErrorReport>,
@@ -133,6 +137,8 @@ pub async fn rumble<D: Driver>(
     b.schema.search = search.0;
     b.schema.limits = limits.unwrap_or_default();
     b.schema.errors.report = on_error;
+    b.schema.errors.mask = !expose_errors;
+    b.schema.api_docs = api_docs;
     b.http.cors = cors;
     b.http.compression = compression;
     b.http.rest = rest.0;
@@ -149,10 +155,6 @@ pub async fn rumble<D: Driver>(
     b.change_feed = change_feed.0;
     b.ai_detect = is_ai;
     b.ui_assets = ui::assets();
-
-    if api_docs {
-        b.disclose_api();
-    }
 
     Ok(Rumble::new(b, context))
 }

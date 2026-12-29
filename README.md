@@ -306,7 +306,7 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   can make your server `POST` to any address it reaches: if clients you don't
   trust may subscribe, pass a `send` that refuses `localhost` and private
   networks. OpenAPI 3.2 comes from `r.openapi()`
-  and, where introspection is on, from `/api/openapi.json`. It is grouped by
+  and, with `apiDocs`, from `/api/openapi.json`. It is grouped by
   entity (one tag per object type, described by its docs; counts and other
   scalar fields join the query their name starts with). With `apiDocs`
   (development by default, like GraphiQL) `GET /api` in a browser serves a
@@ -430,9 +430,13 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   the types of the catalog, addresses and MCP calls. TypeScript only holds
   the options that depend on your own types (`db`, `context`, `isAI`,
   `actions`, `onMcpCall`).
-- **Production defaults:** introspection, GraphiQL and unlimited queries are
-  only on with `apiDocs` (default: `NODE_ENV === "development"`); unexpected
-  errors reach clients as "Unexpected error." and `onError`. With `otel`
+- **Production defaults:** three things are open with
+  `NODE_ENV === "development"` and closed otherwise, each with an option of its
+  own. `apiDocs` shows how the API is built: GraphiQL, OpenAPI and its explorer,
+  introspection and "did you mean" hints. `exposeErrors` shows clients the
+  messages of unexpected errors, which otherwise only `onError` sees while
+  clients get "Unexpected error.". `limits` bounds documents. So
+  `apiDocs: true` is fine for a public API: the limits and the masked errors stay. With `otel`
   on, `onError(message, { traceId })` names the failed operation's trace,
   and the operation span keeps the real message, so log lines and traces
   find each other. In Rust, internal errors are `tracing` error events, and
@@ -440,8 +444,8 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
   In TypeScript `otel` loads the package `@opentelemetry/api`; an app bundled
   without its packages passes it in: `otel: { api }`.
 - **Secure by default:** lists of at most 100 rows, document limits like graphql-armor's (depth 6,
-  complexity 5000, 50 directives, 15 aliases, 16 KiB per document, no introspection
-  and no "did you mean" hints; `apiDocs` lifts them; a document that is too long or
+  complexity 5000, 50 directives, 15 aliases, 16 KiB per document; introspection has a
+  bound of its own; a document that is too long or
   deep or has too many aliases is refused before your `context` runs), request bodies and
   WebSocket messages up to 1 MiB (413), queries cut after 30 s (`TIMEOUT`,
   504 over REST), POSTs only as JSON (a cross-site form can't run a

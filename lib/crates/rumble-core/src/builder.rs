@@ -165,14 +165,6 @@ impl Builder {
         Ok(self.meta.by_name(name)?.id)
     }
 
-    /// Discloses the API's structure: answers introspection, serves the
-    /// OpenAPI document and GraphiQL, shows internal error messages and lifts the document limits.
-    pub fn disclose_api(&mut self) {
-        self.schema.limits = std::mem::take(&mut self.schema.limits).lift_document_limits();
-        self.schema.errors.mask = false;
-        self.http.graphiql = true;
-    }
-
     /// Limits a relation to the related rows `filter` matches, wherever it is
     /// read or filtered by.
     pub fn filter_relation(&mut self, model: ModelId, relation: &str, filter: Expr) -> Result<(), Error> {
@@ -212,6 +204,7 @@ impl Builder {
             telemetry: self.telemetry,
             instance: self.instance,
             limits: self.schema.limits,
+            api_docs: self.schema.api_docs,
             ai_detect: self.ai_detect,
             runtime: self.runtime,
             debounce: self.subscription_debounce,

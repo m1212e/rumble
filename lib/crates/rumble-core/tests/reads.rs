@@ -3737,22 +3737,14 @@ async fn tables_nobody_may_read_give_a_warning() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_builder_starts_with_the_defaults_for_production() {
-    let mut b = blog_builder("options").await;
+    let b = blog_builder("options").await;
     assert_eq!(b.subscription_debounce, Some(std::time::Duration::from_millis(100)));
-    assert!(b.multiplex_subscriptions && b.http.compression && !b.http.graphiql);
+    assert!(b.multiplex_subscriptions && b.http.compression && !b.schema.api_docs);
     assert!(b.schema.errors.mask, "production masks internal errors");
     assert_eq!(b.schema.limits.max_depth, Some(6));
-    assert!(!b.schema.limits.introspection);
     assert!(b.change_feed.is_none() && b.http.rest.is_none() && b.http.mcp.is_none());
     assert!(b.schema.search.is_none(), "apps ask for search");
     assert_eq!(b.default_limit, Some(100));
-
-    // lifts the document limits, not the request limits
-    b.schema.limits.query_timeout = Some(std::time::Duration::from_secs(1));
-    b.disclose_api();
-    assert_eq!(b.schema.limits.max_depth, None);
-    assert_eq!(b.schema.limits.query_timeout, Some(std::time::Duration::from_secs(1)));
-    assert!(b.schema.limits.introspection && b.http.graphiql && !b.schema.errors.mask);
 }
 
 /// The whole response to `query`, errors included.

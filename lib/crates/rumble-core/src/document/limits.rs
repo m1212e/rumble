@@ -19,6 +19,14 @@ pub(super) const MAX_NESTING: usize = 64;
 /// the complexity limit allows more. Holds with all limits lifted, too.
 const MAX_SELECTIONS: usize = 10_000;
 
+/// The lists within a type of the schema. Each leads to types again.
+const TYPE_LISTS: [&str; 4] = ["fields", "interfaces", "possibleTypes", "inputFields"];
+
+/// How many [`TYPE_LISTS`] introspection may open inside of each other. Three
+/// would multiply all fields of the schema with each other twice; GraphiQL
+/// needs one. graphql-js has the same rule.
+const MAX_TYPE_LISTS: usize = 2;
+
 /// Goes through the tokens of a document without using the stack.
 pub(super) fn check_nesting(text: &str) -> Result<()> {
     let bytes = text.as_bytes();
@@ -69,7 +77,9 @@ fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
     (!block).then_some(bytes.len())
 }
 
-/// Refuses a document that asks for too much. `limits` are those for clients;
+/// Refuses a document that asks for too much. Introspection has a bound of its
+/// own in place of the depth and the complexity, as the query of every explorer
+/// nests deeper than an API should allow for its data. `limits` are those for clients;
 /// `None` for a document rumble wrote itself.
 pub(crate) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>) -> Result<()> {
     let max_complexity = limits.map_or(Some(usize::MAX), |limits| limits.max_complexity);
@@ -85,14 +95,14 @@ pub(crate) fn check_size(document: &ExecutableDocument, limits: Option<&Limits>)
     };
 
     for (_, operation) in document.operations.iter() {
-        size.visit(&operation.node.selection_set, 0, 0)?;
+        size.visit(&operation.node.selection_set, Place::default())?;
     }
 
     let (fields, aliases, depth) = (size.fields, size.aliases, size.depth);
 
     // unused ones are only refused later, by checks that follow them
     for fragment in document.fragments.values() {
-        size.visit(&fragment.node.selection_set, 0, 0)?;
+        size.visit(&fragment.node.selection_set, Place::default())?;
     }
 
     if let Some(max) = limits.and_then(|limits| limits.max_aliases).filter(|max| aliases > *max) {
@@ -127,10 +137,37 @@ struct Size<'d> {
     spreading: Vec<&'d str>,
 }
 
+/// What is around a selection.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    /// The fields.
+    depth: usize,
+
+    /// The fields and fragments.
+    nesting: usize,
+
+    /// Within introspection: the [`TYPE_LISTS`].
+    type_lists: Option<usize>,
+}
+
+impl Place {
+    fn in_fragment(self) -> Self {
+        Self { nesting: self.nesting + 1, ..self }
+    }
+
+    fn in_field(self, name: &str) -> Self {
+        let type_lists = match self.type_lists {
+            Some(lists) => Some(lists + usize::from(TYPE_LISTS.contains(&name))),
+            None => ["__schema", "__type"].contains(&name).then_some(0),
+        };
+
+        Self { depth: self.depth + 1, nesting: self.nesting + 1, type_lists }
+    }
+}
+
 impl<'d> Size<'d> {
-    /// `depth` counts the fields around `set`, and `nesting` the fragments, too.
-    fn visit(&mut self, set: &'d Positioned<SelectionSet>, depth: usize, nesting: usize) -> Result<()> {
-        if nesting > MAX_NESTING {
+    fn visit(&mut self, set: &'d Positioned<SelectionSet>, place: Place) -> Result<()> {
+        if place.nesting > MAX_NESTING {
             return Err(refusal(format!("the document is nested deeper than {MAX_NESTING} levels")));
         }
 
@@ -142,13 +179,11 @@ impl<'d> Size<'d> {
 
             match &selection.node {
                 Selection::Field(field) => {
-                    self.check_directives(field)?;
-                    self.fields += 1;
-                    self.aliases += usize::from(field.node.alias.is_some());
-                    self.depth = self.depth.max(depth + 1);
-                    self.visit(&field.node.selection_set, depth + 1, nesting + 1)?;
+                    let within = place.in_field(&field.node.name.node);
+                    self.count(field, within)?;
+                    self.visit(&field.node.selection_set, within)?;
                 }
-                Selection::InlineFragment(fragment) => self.visit(&fragment.node.selection_set, depth, nesting + 1)?,
+                Selection::InlineFragment(fragment) => self.visit(&fragment.node.selection_set, place.in_fragment())?,
                 Selection::FragmentSpread(spread) => {
                     let name = spread.node.fragment_name.node.as_str();
                     // an unknown one is refused by the checks
@@ -158,9 +193,25 @@ impl<'d> Size<'d> {
                     }
 
                     self.spreading.push(name);
-                    self.visit(&fragment.node.selection_set, depth, nesting + 1)?;
+                    self.visit(&fragment.node.selection_set, place.in_fragment())?;
                     self.spreading.pop();
                 }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Counts a field; `within` is the place of its selections.
+    fn count(&mut self, field: &Positioned<Field>, within: Place) -> Result<()> {
+        self.check_directives(field)?;
+        self.aliases += usize::from(field.node.alias.is_some());
+        match within.type_lists {
+            Some(lists) if lists > MAX_TYPE_LISTS => return Err(refusal("Introspection is nested too deep.")),
+            Some(_) => {}
+            None => {
+                self.fields += 1;
+                self.depth = self.depth.max(within.depth);
             }
         }
 

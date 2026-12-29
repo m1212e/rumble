@@ -180,14 +180,14 @@ fn errors_carry_codes_and_http_statuses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn internal_errors_are_masked_and_reported() {
     let url = database("masking");
-    let engine = |api_docs: bool| {
+    let engine = |expose_errors: bool| {
         let url = url.clone();
 
         async move {
             let reported: Arc<Mutex<Vec<String>>> = Default::default();
             let r = reported.clone();
             let b = setup!(&url)
-                .api_docs(api_docs)
+                .expose_errors(expose_errors)
                 .on_error(move |e: &Error| {
                     assert!(e.is_internal(), "only internal errors are reported: {}", e.message());
                     r.lock().unwrap().push(e.message().to_string());
@@ -234,7 +234,7 @@ async fn internal_errors_are_masked_and_reported() {
     assert!(res["errors"][0]["extensions"].is_null(), "{res}");
     assert_eq!(reported.lock().unwrap().len(), 1);
 
-    // API docs mode shows the message, and still reports it
+    // on request they are shown, and still reports it
     let (dev, reported) = engine(true).await;
     let res = run(&dev, Arc::new(()), "{ boom }").await;
     assert_eq!(res["errors"][0]["message"], "password=hunter2 in the connection string");
@@ -984,7 +984,6 @@ fn limits_for_development_lift_document_limits_only() {
         (None, None, None, None, None)
     );
 
-    assert!(dev.introspection && !prod.introspection);
     assert_eq!(dev.max_body_bytes, prod.max_body_bytes);
     assert_eq!(dev.query_timeout, Some(Duration::from_secs(30)));
     assert_eq!(dev.connection_init_timeout, Some(Duration::from_secs(3)));
@@ -1118,9 +1117,9 @@ async fn document_limits_count_aliases_length_and_depth() {
     // introspection is off without API docs
     assert_eq!(errors("{ __schema { queryType { name } } }").await.len(), 1);
 
-    // API docs lift them
+    // API docs bring introspection, however deep, and leave the limits
     let b = setup!(&url)
-        .limits(rumble::Limits { max_aliases: Some(0), ..Default::default() })
+        .limits(rumble::Limits { max_aliases: Some(2), max_depth: Some(2), ..Default::default() })
         .api_docs(true)
         .connect()
         .await
@@ -1132,10 +1131,15 @@ async fn document_limits_count_aliases_length_and_depth() {
 
     let dev = built(b);
     let res = run(&dev, Arc::new(()), three).await;
-    assert!(res["errors"].is_null(), "{res}");
+    assert_eq!(res["errors"][0]["message"], "the document has more than 2 aliases");
 
-    let res = run(&dev, Arc::new(()), "{ __schema { queryType { name } } }").await;
-    assert_eq!(res["data"]["__schema"]["queryType"]["name"], "Query");
+    let explorer = "{ __schema { types { ...T } } } fragment T on __Type { fields { args { type { ofType { ofType { name } } } } } }";
+    let res = run(&dev, Arc::new(()), explorer).await;
+    assert!(res["errors"].is_null() && res["data"]["__schema"]["types"].is_array(), "{res}");
+
+    let all_by_all = "{ __type(name: \"User\") { fields { type { fields { type { fields { name } } } } } } }";
+    let res = run(&dev, Arc::new(()), all_by_all).await;
+    assert_eq!(res["errors"][0]["message"], "Introspection is nested too deep.");
 }
 
 #[tokio::test(flavor = "multi_thread")]

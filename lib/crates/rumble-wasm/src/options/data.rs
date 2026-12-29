@@ -33,14 +33,25 @@ pub struct Options {
     #[tsify(optional)]
     pub search: Option<Toggle<Search>>,
 
-    /// Discloses the API's structure: answers introspection, serves the
-    /// OpenAPI document and GraphiQL to browsers, shows internal error
-    /// messages and lifts the document limits (depth, complexity, ...). The
-    /// TS package defaults it to `NODE_ENV === "development"`.
+    /// Shows how the API is built: serves GraphiQL, the OpenAPI document and
+    /// its explorer to browsers, answers introspection, and suggests names in
+    /// errors.
+    ///
+    /// @default process.env.NODE_ENV === "development"
     #[tsify(optional)]
     pub api_docs: Option<bool>,
 
-    /// Request and document limits (see `apiDocs`).
+    /// Shows clients the messages of internal errors, which can hold SQL and
+    /// secrets, in place of "Unexpected error.".
+    ///
+    /// @default process.env.NODE_ENV === "development"
+    #[tsify(optional)]
+    pub expose_errors: Option<bool>,
+
+    /// What requests may ask for, and how long they may take. With
+    /// `NODE_ENV === "development"` those on documents (`maxDepth`,
+    /// `maxComplexity`, `maxDirectives`, `maxAliases`, `maxDocumentBytes`)
+    /// only apply if you set them.
     #[tsify(optional)]
     pub limits: Option<Limits>,
 
@@ -117,6 +128,21 @@ fn default_limit() -> Option<i64> {
     Some(DEFAULT_LIMIT)
 }
 
+/// What the options leave out is open in development: the docs, the messages of
+/// internal errors, and how much a document may ask for.
+pub(super) fn add_development_defaults(options: &mut serde_json::Map<String, serde_json::Value>) {
+    for name in ["apiDocs", "exposeErrors"] {
+        options.entry(name).or_insert(true.into());
+    }
+
+    let limits = options.entry("limits").or_insert_with(|| serde_json::json!({}));
+    if let Some(limits) = limits.as_object_mut() {
+        for name in ["maxDepth", "maxComplexity", "maxDirectives", "maxAliases", "maxDocumentBytes"] {
+            limits.entry(name).or_insert_with(Default::default);
+        }
+    }
+}
+
 impl Options {
     pub fn apply(self, b: &mut Builder) {
         b.default_limit = self.default_limit;
@@ -141,9 +167,8 @@ impl Options {
         b.missing_index_warnings = self.missing_index_warnings.unwrap_or(true);
         b.change_feed = self.change_feed.and_then(Toggle::options);
 
-        if self.api_docs == Some(true) {
-            b.disclose_api();
-        }
+        b.schema.api_docs = self.api_docs == Some(true);
+        b.schema.errors.mask = self.expose_errors != Some(true);
     }
 }
 
@@ -255,6 +280,24 @@ mod tests {
         let feed = options(json!({ "changeFeed": { "slot": "mine" } })).change_feed.and_then(Toggle::options);
         let feed = feed.unwrap();
         assert_eq!((feed.slot.as_str(), feed.interval), ("mine", Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn development_opens_what_is_not_set() {
+        let read = |mut given: serde_json::Value| {
+            add_development_defaults(given.as_object_mut().unwrap());
+            options(given)
+        };
+
+        let open = read(json!({}));
+        let limits = open.limits.unwrap();
+        assert_eq!((open.api_docs, open.expose_errors), (Some(true), Some(true)));
+        assert_eq!(format!("{limits:?}"), format!("{:?}", Limits::development()), "the same as Rust's");
+
+        let set = read(json!({ "apiDocs": false, "limits": { "maxDepth": 3 } }));
+        let limits = set.limits.unwrap();
+        assert_eq!((set.api_docs, set.expose_errors), (Some(false), Some(true)));
+        assert_eq!((limits.max_depth, limits.max_aliases), (Some(3), None));
     }
 
     #[test]

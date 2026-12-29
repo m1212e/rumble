@@ -121,7 +121,7 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     let types = add_shared_types(types, &meta, config, &names)?;
     let types = add_model_types(types, &meta, config, &names)?;
     let mut builder = add_roots(types, &meta, config, &names)?;
-    if !config.limits.introspection {
+    if !config.api_docs {
         builder = builder.disable_introspection().disable_suggestions();
     }
 

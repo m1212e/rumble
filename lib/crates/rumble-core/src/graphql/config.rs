@@ -193,6 +193,10 @@ pub struct SchemaConfig {
 
     pub limits: Limits,
 
+    /// Shows how the API is built: answers introspection, suggests names in
+    /// errors, and serves GraphiQL and the OpenAPI document.
+    pub api_docs: bool,
+
     /// `None` turns search off.
     pub search: Option<Search>,
 }
@@ -217,9 +221,7 @@ impl Default for ErrorConfig {
 /// Protects the API from expensive or abusive requests; `None` (`null` in
 /// TypeScript) lifts a limit. The defaults suit production, like graphql-armor's: depth 6
 /// (counting every field), complexity 5000, 50 directives, 15 aliases,
-/// 16 KiB per document, no introspection and no "did you mean" hints.
-/// API docs mode lifts these; the request limits (body size, timeout,
-/// WebSocket initialisation) always apply.
+/// 16 KiB per document. Introspection counts for neither depth nor complexity.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     feature = "typescript",
@@ -282,8 +284,7 @@ pub struct Limits {
     /// tries the joins in many orders to find the fastest, which takes about
     /// 10 ms for ten tables, twice as long with every two or three more, and
     /// minutes for a hundred. Filters on relations beyond that find the same
-    /// rows, but one by one: slower where only few rows match. Default 10;
-    /// `apiDocs` doesn't lift it.
+    /// rows, but one by one: slower where only few rows match. Default 10.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_filter_joins: Option<usize>,
 
@@ -293,7 +294,7 @@ pub struct Limits {
     /// subqueries of this kind runs without JIT, which costs three more round
     /// trips. One counts 2, one within it 4, then 8, and so on, as each adds
     /// about 10 ms. Default 32. With 0 every `OR` over a relation runs without
-    /// JIT, with `null` none. `apiDocs` doesn't lift it.
+    /// JIT, with `null` none.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_jit_subqueries: Option<u64>,
 
@@ -308,14 +309,9 @@ pub struct Limits {
 
     /// How many operations, subscriptions above all, one WebSocket connection
     /// may run at once. One more fails with an error and the others go on.
-    /// Default 100; `apiDocs` doesn't lift it.
+    /// Default 100.
     #[cfg_attr(feature = "typescript", tsify(optional, type = "number | null"))]
     pub max_connection_operations: Option<usize>,
-
-    /// Answers introspection queries (the schema, for tools and explorers)
-    /// and suggests field names in errors.
-    #[cfg_attr(feature = "typescript", serde(skip))]
-    pub introspection: bool,
 }
 
 impl Default for Limits {
@@ -333,28 +329,21 @@ impl Default for Limits {
             max_jit_subqueries: Some(32),
             connection_init_timeout: Some(Duration::from_secs(3)),
             max_connection_operations: Some(100),
-            introspection: false,
         }
     }
 }
 
 impl Limits {
-    /// No limits on what a document may ask for, introspection on; the
-    /// request limits stay.
+    /// No limits on what a document may ask for, for development; those on
+    /// requests and the database stay.
     pub fn development() -> Self {
-        Self::default().lift_document_limits()
-    }
-
-    /// Lifts the limits on documents and turns introspection on.
-    pub fn lift_document_limits(self) -> Self {
         Self {
             max_depth: None,
             max_complexity: None,
             max_directives: None,
             max_aliases: None,
             max_document_bytes: None,
-            introspection: true,
-            ..self
+            ..Self::default()
         }
     }
 }

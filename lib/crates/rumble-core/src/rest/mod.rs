@@ -17,8 +17,8 @@
 //! (`"author": { "id": "a1" }`, `"books": [{ "id": "b1" }]`), as SOFA does.
 //! [`RestConfig::relation_depth`] expands that many levels of relations in
 //! full first. What the caller can't read of a row is null, or left out where
-//! the column can't be null. `GET {base}/openapi.json` describes all routes where
-//! introspection is on; elsewhere [`Engine::openapi`](crate::Engine::openapi)
+//! the column can't be null. `GET {base}/openapi.json` describes all routes with
+//! `api_docs`; elsewhere [`Engine::openapi`](crate::Engine::openapi)
 //! still has the description.
 
 mod openapi;
@@ -174,11 +174,11 @@ impl Engine {
     /// is served along with it, and the page showing it with the API docs.
     async fn rest_docs(&self, config: &RestConfig, segments: &[String], request: &HttpRequest) -> Option<HttpResponse> {
         let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-        if segments == ["openapi.json"] && self.shared.limits.introspection {
+        if segments == ["openapi.json"] && self.shared.api_docs {
             return Some(HttpResponse::json(200, &self.openapi_for(config)));
         }
 
-        let assets = self.ui.as_ref().filter(|_| self.http.graphiql)?;
+        let assets = self.ui.as_ref().filter(|_| self.shared.api_docs)?;
         match segments.as_slice() {
             [] | ["docs"] if request.accepts("text/html") => Some(HttpResponse::html(ui::explorer(&config.base_path))),
             ["_assets", name] => Some(ui::serve(assets, name).await),

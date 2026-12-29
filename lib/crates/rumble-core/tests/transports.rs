@@ -709,13 +709,13 @@ fn gzipped_names() -> rumble_core::ui::Assets {
 #[tokio::test(flavor = "multi_thread")]
 async fn graphiql_and_api_reference() {
     let url = fresh("graphiql");
-    let engine = |graphiql: bool, assets: Option<rumble_core::ui::Assets>| {
+    let engine = |api_docs: bool, assets: Option<rumble_core::ui::Assets>| {
         let url = url.clone();
 
         async move {
             let mut b = builder(&url).await;
             read_all(&mut b);
-            b.http.graphiql = graphiql;
+            b.schema.api_docs = api_docs;
             b.http.rest = Some(RestConfig::default());
             b.ui_assets = assets;
 
@@ -1129,7 +1129,7 @@ async fn openapi_describes_every_route() {
 
     let mut b = builder(&url).await;
     b.http.rest = Some(RestConfig::default());
-    b.disclose_api();
+    b.schema.api_docs = true;
     let disclosing = b.finish().unwrap();
     let res = send(&disclosing, request("GET", "/api/openapi.json", &[], "")).await;
     assert_eq!((res.status, body(&res)), (200, disclosing.openapi()));

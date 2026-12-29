@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { getIntrospectionQuery } from "graphql";
 import { RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
@@ -97,10 +98,39 @@ describe("limits", () => {
     expect(result.errors).toBeUndefined();
   });
 
-  test("api docs lift the limits", async () => {
-    const { r } = await instance({ apiDocs: true });
-    const result = await r.execute({ query: DEEP_QUERY }, {});
-    expect(result.errors).toBeUndefined();
+  test("api docs leave the limits, but the query of explorers passes", async () => {
+    const { r } = await instance({ apiDocs: true, limits: { maxDepth: 2 } });
+    const deep = await r.execute({ query: DEEP_QUERY }, {});
+    expect(deep.errors?.[0]?.message).toContain("nested too deep");
+
+    const query = getIntrospectionQuery({ inputValueDeprecation: false });
+    const schema = await r.execute({ query }, {});
+    expect(schema.errors).toBeUndefined();
+    expect(schema.data).toHaveProperty("__schema.types");
+  });
+
+  test("introspection can't multiply the schema with itself", async () => {
+    const { r } = await instance({ apiDocs: true, limits: { maxDepth: null } });
+    const query =
+      "{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }";
+    const { errors } = await r.execute({ query }, {});
+    expect(errors?.[0]?.message).toContain("Introspection is nested too deep");
+  });
+
+  test("development opens what is not set", async () => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
+    try {
+      const { r } = await instance();
+      const { errors } = await r.execute({ query: DEEP_QUERY }, {});
+      expect(errors).toBeUndefined();
+
+      const strict = await instance({ limits: { maxDepth: 6 } });
+      const deep = await strict.r.execute({ query: DEEP_QUERY }, {});
+      expect(deep.errors?.[0]?.message).toContain("nested too deep");
+    } finally {
+      process.env.NODE_ENV = before;
+    }
   });
 
   test("introspection only with api docs", async () => {
@@ -213,9 +243,12 @@ describe("graphql over http", () => {
 });
 
 describe("error masking", () => {
-  const make = async (apiDocs: boolean) => {
+  const make = async (exposeErrors: boolean) => {
     const seen: string[] = [];
-    const { r } = await instance({ apiDocs, onError: (m) => seen.push(m) });
+    const { r } = await instance({
+      exposeErrors,
+      onError: (m) => seen.push(m),
+    });
     r.queryField("boom", {
       type: "String",
       nullable: true,
@@ -286,7 +319,7 @@ describe("error masking", () => {
     expect(logged).toEqual([failure, failure]);
   });
 
-  test("api docs show them", async () => {
+  test("`exposeErrors` shows them", async () => {
     const { r } = await make(true);
     const result = await r.execute({ query: "{ boom }" }, {});
     expect(result.errors?.[0]?.message).toBe("db password is hunter2");
@@ -314,7 +347,8 @@ describe("secure defaults", () => {
     const typo = await sizes(r, "{ usrs { id } }");
     expect(typo.errors?.[0]?.message).not.toContain("Did you mean");
 
-    const dev = await (await instance({ apiDocs: true })).r.execute(
+    const lifted = { apiDocs: true, limits: { maxAliases: null } };
+    const dev = await (await instance(lifted)).r.execute(
       { query: `{ ${aliases.join(" ")} }` },
       {},
     );

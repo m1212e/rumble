@@ -241,9 +241,8 @@ pub struct Kept {
 }
 
 impl JsOptions {
-    pub fn apply(self, mut data: Options, b: &mut Builder) -> Kept {
-        let in_development = || js::env("NODE_ENV").as_deref() == Some("development");
-        let api_docs = *data.api_docs.get_or_insert_with(in_development);
+    pub fn apply(self, data: Options, b: &mut Builder) -> Kept {
+        let api_docs = data.api_docs == Some(true);
         data.apply(b);
 
         if let Some(webhooks) = self.rest.and_then(Toggle::options).and_then(|r| r.webhooks).and_then(Toggle::options)
@@ -281,6 +280,10 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
         if !value.is_undefined() {
             data.insert((*name).into(), js_to_json(&value)?);
         }
+    }
+
+    if js::env("NODE_ENV").as_deref() == Some("development") {
+        data::add_development_defaults(&mut data);
     }
 
     serde_json::from_value(data.into()).map_err(err)

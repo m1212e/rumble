@@ -56,8 +56,15 @@ const DDL = `
 async function setup() {
   const db = await makeDBForTest(DDL, relations);
 
-  // with the limits on size, depth and introspection lifted
-  const r = await rumble({ db, apiDocs: true });
+  // with introspection, and without the limits on size and depth
+  const limits = {
+    maxDepth: null,
+    maxComplexity: null,
+    maxAliases: null,
+    maxDocumentBytes: null,
+  };
+
+  const r = await rumble({ db, apiDocs: true, exposeErrors: true, limits });
   r.abilities.author.allow("read");
   r.abilities.book.allow(["read", "update"]);
   r.implementObject({ table: "author" });

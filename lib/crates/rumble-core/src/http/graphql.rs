@@ -61,7 +61,7 @@ impl Engine {
 
     /// GraphiQL for browsers that GET the endpoint without a query, and its files.
     async fn graphiql(&self, request: &HttpRequest) -> Option<HttpResponse> {
-        let assets = self.ui.as_ref().filter(|_| self.http.graphiql)?;
+        let assets = self.ui.as_ref().filter(|_| self.shared.api_docs)?;
         if let Some(name) = ui::asset_name(&request.url) {
             return Some(ui::serve(assets, name).await);
         }

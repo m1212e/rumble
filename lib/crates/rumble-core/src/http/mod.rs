@@ -2,7 +2,7 @@
 //! request into an [`HttpRequest`] and send back the [`HttpResponse`].
 //!
 //! Handles GET and POST (JSON) requests, CORS (off unless configured, so a
-//! cookie session is never usable cross-site) and, with `graphiql`, serves
+//! cookie session is never usable cross-site) and, with `api_docs`, serves
 //! the GraphiQL explorer to browsers.
 
 mod compression;
@@ -33,9 +33,6 @@ pub struct HttpConfig {
     /// `None` sends no CORS headers at all.
     pub cors: Option<Cors>,
 
-    /// Serves GraphiQL to browsers that GET the endpoint without a query.
-    pub graphiql: bool,
-
     /// Serves REST routes (see [`crate::rest`]) next to GraphQL.
     pub rest: Option<RestConfig>,
 
@@ -48,7 +45,7 @@ pub struct HttpConfig {
 
 impl Default for HttpConfig {
     fn default() -> Self {
-        Self { cors: None, graphiql: false, rest: None, mcp: None, compression: true }
+        Self { cors: None, rest: None, mcp: None, compression: true }
     }
 }
 
