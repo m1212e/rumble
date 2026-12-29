@@ -62,18 +62,16 @@ impl Session {
             self.search(model, value, &guard, &mut out).await?;
         }
 
-        // a list that is neither sorted nor paged stays as Postgres returns it
-        let is_paged = out.limit.is_some() || out.offset.is_some();
-        if is_paged || !out.order.is_empty() {
+        if !out.order.is_empty() {
             self.order_ties(model, &guard, &mut out.order);
         }
 
         Ok(out)
     }
 
-    /// Sorts rows that are equal so far by their key, which without an order are
-    /// all of them. Postgres would return them in any order, another one for each
-    /// page, so rows would be on two pages or on none.
+    /// Sorts rows that are equal so far by their key. Postgres would return them
+    /// in any order, another one for each page, so rows would be on two pages or
+    /// on none.
     fn order_ties(&self, model: ModelId, guard: &Guard, order: &mut Vec<(Expr, Direction)>) {
         let meta = self.meta();
         let keys: Vec<&ColumnMeta> = meta.model(model).key_columns().collect();
@@ -106,7 +104,7 @@ impl Session {
             match (name.as_str(), value) {
                 (_, Gql::Null) => {}
                 ("where", _) => where_input::models_used(self.meta(), model, value, &mut models),
-                ("orderBy" | "search" | "limit" | "offset", _) => {
+                ("orderBy" | "search", _) => {
                     models.insert(model);
                 }
                 _ => {}

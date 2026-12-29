@@ -208,8 +208,9 @@ describe("graphql over http", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
 
-    const [first] = data.users.map((user) => user.id).sort();
-    expect(await response.json()).toEqual({ data: { users: [{ id: first }] } });
+    expect(await response.json()).toEqual({
+      data: { users: [{ id: data.users[0]!.id }] },
+    });
   });
 
   test("GET runs queries but no mutations", async () => {
