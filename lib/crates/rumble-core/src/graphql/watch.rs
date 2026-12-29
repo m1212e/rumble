@@ -41,8 +41,9 @@ pub(super) struct Watch {
     /// database (see `queries::may_enter`).
     pub list: Option<ModelId>,
 
-    /// The row a single query asks for, even while it does not exist.
-    pub single: Option<(ModelId, String)>,
+    /// The row a single query asks for, even while it does not exist: its key,
+    /// or `None` when that names several.
+    pub single: Option<(ModelId, Option<String>)>,
 }
 
 impl Watch {
@@ -131,7 +132,7 @@ impl Watch {
             return Verdict::Run("reaches the model through a relation");
         }
 
-        if self.single.as_ref().is_some_and(|(m, k)| *m == model && keys.contains(k)) {
+        if self.single.as_ref().is_some_and(|(m, k)| *m == model && k.as_ref().is_none_or(|k| keys.contains(k))) {
             return Verdict::Run("concerns the row it reads");
         }
 
@@ -315,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_row_that_does_not_exist_yet() {
-        let watch = Watch { models: [USERS].into(), single: Some((USERS, "u5".into())), ..Default::default() };
+        let watch = Watch { models: [USERS].into(), single: Some((USERS, Some("u5".into()))), ..Default::default() };
         let v = |key| name(watch.verdict(&Rows::new(), &change(ChangeKind::Insert, &[key]), USERS));
         assert_eq!((v("u5"), v("u6")), ("run", "skip"));
     }

@@ -273,10 +273,16 @@ serve({ port: 3000, fetch: r.handle, websocket: r.websocketHooks });
 - **Rules add up:** several `allow(...).when(...)` for one action grant the rows
   of each. Next to an `allow` without `when` they would have no effect, so
   rumble refuses that combination when it builds the schema.
-- **Keys:** every table needs a primary key. Clients see times in milliseconds
-  while Postgres keeps microseconds, so a row whose key holds a `timestamp`
-  written by `now()` isn't found by the key they see: declare the column with
-  `precision: 3`. The same goes for `eq` filters.
+- **Keys:** every table needs a primary key.
+- **Times:** clients see milliseconds while Postgres keeps microseconds, so
+  their filters compare by the millisecond: `eq` finds the row a time was read
+  from, and `gt` doesn't return it again. A time they send with microseconds is
+  compared exactly. A key with a time works the same way, and is an error when
+  it fits several rows. Two rows of one millisecond look the same to clients;
+  `precision: 3` lets the database refuse a second one. Lists of times are
+  compared exactly, and so is what your code passes to `guarded` and rules:
+  a `Date` holds milliseconds only, so declare columns you compare for
+  equality with `precision: 3`.
 - **Names:** types and fields are called like your tables and columns. Two of
   one name are refused when the schema is built: pick another with `refName`,
   `listName` or `singleName`. A database enum with values GraphQL can't write

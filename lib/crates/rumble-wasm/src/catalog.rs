@@ -109,6 +109,11 @@ pub struct CatalogField {
     #[tsify(optional)]
     pub mode: Option<NumericMode>,
 
+    /// How many digits of a second a timestamp keeps; six without.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub precision: Option<u8>,
+
     /// A database enum; `type` names the enum type in the database.
     #[serde(default, rename = "enum")]
     #[tsify(optional)]

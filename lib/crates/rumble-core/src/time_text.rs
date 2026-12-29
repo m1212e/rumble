@@ -1,8 +1,9 @@
 //! Dates and times as clients write them.
 
 use async_graphql::Value as Gql;
-use jiff::Timestamp;
+use jiff::civil::DateTime;
 use jiff::fmt::temporal::Pieces;
+use jiff::{Timestamp, ToSpan};
 
 /// The last year of a `timestamp` in Postgres.
 const LAST_TIME: i64 = 294_276;
@@ -75,6 +76,22 @@ pub(crate) fn in_utc(text: &str) -> Option<String> {
     text.parse::<Timestamp>().ok().map(|at| at.to_string())
 }
 
+/// The millisecond that `text` names, as its start and that of the next one.
+/// `None` for a time with microseconds, and for one that only Postgres knows:
+/// `infinity`, or a year after 9999.
+pub(crate) fn millisecond_of(text: &str) -> Option<(String, String)> {
+    let (micros, end) = match text.parse::<Timestamp>() {
+        Ok(at) => (at.subsec_microsecond(), at.checked_add(1.millisecond()).ok()?.to_string()),
+        // without an offset, and so is its end
+        Err(_) => {
+            let at = text.parse::<DateTime>().ok()?;
+            (at.microsecond().into(), at.checked_add(1.millisecond()).ok()?.to_string())
+        }
+    };
+
+    (micros % 1000 == 0).then(|| (text.to_owned(), end))
+}
+
 /// `text` with its year as Postgres reads it, which knows no signs.
 pub(crate) fn for_postgres(text: String) -> String {
     match split_year(&text) {
@@ -94,6 +111,26 @@ mod tests {
         assert_eq!(in_utc("2024-03-01T12:30:00Z").as_deref(), Some("2024-03-01T12:30:00Z"));
         assert_eq!(in_utc("2024-03-01T12:30:00"), None);
         assert_eq!(in_utc("2024-03-01"), None);
+    }
+
+    #[test]
+    fn milliseconds_end_where_the_next_starts() {
+        for (text, end) in [
+            ("2024-03-01T12:30:00.123Z", "2024-03-01T12:30:00.124Z"),
+            ("2024-12-31T23:59:59.999Z", "2025-01-01T00:00:00Z"),
+            ("2024-03-01T12:30:00+02:00", "2024-03-01T10:30:00.001Z"),
+            ("2024-03-01T12:30:00.5", "2024-03-01T12:30:00.501"),
+            ("2024-03-01", "2024-03-01T00:00:00.001"),
+            ("1969-12-31T23:59:59.999Z", "1970-01-01T00:00:00Z"),
+        ] {
+            assert_eq!(millisecond_of(text), Some((text.into(), end.into())));
+        }
+
+        for text in
+            ["2024-03-01T12:30:00.123456Z", "2024-03-01T12:30:00.123456", "1969-01-01T00:00:00.000001Z", "infinity"]
+        {
+            assert_eq!(millisecond_of(text), None, "{text}");
+        }
     }
 
     #[test]

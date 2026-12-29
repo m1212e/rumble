@@ -12,10 +12,11 @@ use super::inputs::{list_inputs, where_name};
 use super::subscription::{Answer, Ask, Root, Run, subscription};
 use super::{CountConfig, Names, QueryConfig, RowRef, gql_err, plural, rows_value, session, singular};
 use crate::Error;
-use crate::filter::only_values;
+use crate::filter::{self, only_values};
 use crate::loader::{ListArgs, Row, column_value, hkey, key_filter, key_text, parse_key};
 use crate::meta::{Meta, ModelMeta, ScalarKind};
 use crate::session::Session;
+use crate::where_input::column_filter;
 
 /// The fields one `query()` adds: the list and single query, and both
 /// again as query subscriptions.
@@ -133,7 +134,7 @@ fn single_query(q: &QueryConfig, name: &str, type_name: &str, pk: Vec<String>, n
 
         FieldFuture::new(async move {
             let session = session(&ctx)?;
-            let key = single_key(session, model, &pk, &ctx)?;
+            let key = sent_key(session, model, &pk, &ctx)?;
             let row = read_single(session, model, key, ctx.field(), action.as_deref()).await?;
             let row = row.ok_or_else(|| gql_err(Error::not_found(&*not_found)))?;
             Ok(Some(FieldValue::owned_any(RowRef(row))))
@@ -152,8 +153,8 @@ fn single_subscription(
 
     SubscriptionField::new(name, TypeRef::named_nn(type_name), move |ctx| {
         let (not_found, action) = (not_found.clone(), action.clone());
-        let key = session(&ctx).and_then(|s| single_key(s, model, &pk, &ctx));
-        let watched = key.as_ref().ok().map(|key| key_text(key)).unwrap_or_default();
+        let key = session(&ctx).and_then(|s| sent_key(s, model, &pk, &ctx));
+        let watched = key.as_ref().ok().and_then(SentKey::text);
         let run: Run = Arc::new(move |session, field| {
             let (key, not_found, action) = (key.clone(), not_found.clone(), action.clone());
 
@@ -232,10 +233,7 @@ async fn may_enter(
         return Ok(false);
     }
 
-    let filter = crate::filter::and(vec![
-        args.filter.unwrap_or_else(crate::filter::always),
-        key_filter(model, &m.primary_key, keys),
-    ]);
+    let filter = filter::and(vec![args.filter.unwrap_or_else(filter::always), key_filter(model, &m.primary_key, keys)]);
 
     Ok(session.count(model, Some(filter), Some(action)).await? > 0)
 }
@@ -256,30 +254,69 @@ fn rules_out(m: &ModelMeta, filter: &Expr, keys: &[Vec<Value>]) -> bool {
     !keys.iter().any(|key| named.contains(&hkey(key)))
 }
 
-fn single_key(
+/// The key a client asks for a row by.
+#[derive(Clone)]
+enum SentKey {
+    Exact(Vec<Value>),
+
+    /// Rows it may be the key of: it has a time, of which clients see the
+    /// milliseconds only.
+    Rounded(Expr),
+}
+
+impl SentKey {
+    /// The key as changes name it, see [`key_text`].
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Exact(key) => Some(key_text(key)),
+            Self::Rounded(_) => None,
+        }
+    }
+}
+
+fn sent_key(
     session: &Session,
     model: ModelId,
     pk: &[String],
     ctx: &ResolverContext<'_>,
-) -> Result<Vec<Value>, async_graphql::Error> {
-    let mut key = Vec::new();
-    for name in pk {
-        let v = ctx.args.try_get(name)?;
-        key.push(column_value(session.meta(), model, name, v.as_value()).map_err(gql_err)?);
+) -> Result<SentKey, async_graphql::Error> {
+    let meta = session.meta();
+    let columns = || meta.model(model).key_columns().zip(pk);
+    if columns().any(|(column, _)| column.finer_than_clients_see) {
+        let mut conditions = Vec::new();
+        for (column, name) in columns() {
+            let sent = ctx.args.try_get(name)?;
+            conditions.extend(column_filter(meta, &column.path(model), column, sent.as_value()).map_err(gql_err)?);
+        }
+
+        return Ok(SentKey::Rounded(filter::and(conditions)));
     }
 
-    Ok(key)
+    let mut key = Vec::new();
+    for name in pk {
+        let sent = ctx.args.try_get(name)?;
+        key.push(column_value(meta, model, name, sent.as_value()).map_err(gql_err)?);
+    }
+
+    Ok(SentKey::Exact(key))
 }
 
 async fn read_single<'a>(
     session: &Session,
     model: ModelId,
-    key: Vec<Value>,
+    key: SentKey,
     field: SelectionField<'a>,
     action: Option<&str>,
 ) -> Result<Option<Arc<Row>>, async_graphql::Error> {
     let action = action.unwrap_or(&session.shared.read_action);
-    let filter = key_filter(model, &session.meta().model(model).primary_key, vec![key]);
-    let args = ListArgs { filter: Some(filter), ..Default::default() };
-    session.read_first(model, args, Some(&field), action).await.map_err(gql_err)
+    let row = match key {
+        SentKey::Exact(key) => {
+            let filter = key_filter(model, &session.meta().model(model).primary_key, vec![key]);
+            let args = ListArgs { filter: Some(filter), ..Default::default() };
+            session.read_first(model, args, Some(&field), action).await
+        }
+        SentKey::Rounded(filter) => session.read_only_one(model, filter, Some(&field), action).await,
+    };
+
+    row.map_err(gql_err)
 }

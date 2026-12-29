@@ -15,6 +15,7 @@ use super::column::item_type;
 use super::{ColumnMeta, EnumMeta, Junction, Meta, ModelHints, ScalarKind};
 use crate::Error;
 use crate::graphql::camel_case;
+use crate::value::text::TextType;
 
 /// An embedded type that is an object in the API. Two kinds are plain values
 /// there instead: a newtype (`struct Email(String)`) is what it wraps, and an
@@ -171,6 +172,18 @@ fn object(meta: &Meta, fields: &[ColumnMeta], values: &[Value]) -> Result<Map<St
     fields.iter().map(|f| Ok((f.name.clone(), f.to_json(meta, &values[f.index])?))).collect()
 }
 
+/// Whether a column holds single times with microseconds, in a type of Postgres
+/// that compares them as such.
+fn holds_microseconds(column: &FieldPrimitive) -> bool {
+    match (&column.ty, &column.storage_ty) {
+        (Type::List(_), _) => false,
+        (_, Some(db::Type::Timestamp(digits) | db::Type::DateTime(digits))) => *digits > 3,
+        (ty, Some(db::Type::Custom(_))) => *ty == Type::String,
+        (ty, None) => matches!(TextType::of(ty), Some(TextType::Timestamp | TextType::DateTime)),
+        _ => false,
+    }
+}
+
 /// Reads the columns of the models, and the embedded types they use.
 pub(super) struct Reader<'a> {
     schema: &'a Schema,
@@ -228,6 +241,10 @@ impl<'a> Reader<'a> {
             list: matches!(column.ty, Type::List(_)),
             text: column.ty == Type::String && kind == ScalarKind::String && column.storage_ty.is_none(),
             uuid: matches!(&column.storage_ty, Some(db::Type::Custom(name)) if name == "uuid"),
+            finer_than_clients_see: kind == ScalarKind::DateTime
+                && holds_microseconds(column)
+                && !self.hints.milliseconds.contains(&field.id)
+                && !self.hints.scalars.contains_key(&field.id),
             ..ColumnMeta::new(field, self.name(field), column.ty.clone(), kind)
         })
     }
@@ -313,6 +330,7 @@ impl<'a> Reader<'a> {
             list: false,
             text: false,
             uuid: false,
+            finer_than_clients_see: false,
             ty: e.discriminant.ty.clone(),
             wrapped: 0,
             nullable: false,

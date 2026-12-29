@@ -46,8 +46,9 @@ pub(super) type Ask<'a> =
 pub(super) enum Root<'a> {
     List(Ask<'a>),
 
-    /// The row with this key (see [`key_text`](crate::loader::key_text)).
-    Row(String),
+    /// The row with this key (see [`key_text`](crate::loader::key_text)), or
+    /// `None` when what the client sent may be the key of several.
+    Row(Option<String>),
 }
 
 /// What a query subscription does next.

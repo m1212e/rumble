@@ -59,6 +59,25 @@ impl Session {
         Ok(rows.into_iter().next().map(Arc::new))
     }
 
+    /// The row that `filter` finds. An error when there are several.
+    pub(crate) async fn read_only_one(
+        &self,
+        model: ModelId,
+        filter: Expr,
+        selection: Option<&SelectionField<'_>>,
+        action: &str,
+    ) -> Result<Option<Arc<Row>>, Error> {
+        let args = ListArgs { filter: Some(filter), limit: Some(2), ..Default::default() };
+        let mut rows = self.read_page(model, args, selection, action).await?;
+        if rows.len() > 1 {
+            return Err(Error::bad_request(
+                "several rows have this key: their times differ by less than a millisecond",
+            ));
+        }
+
+        Ok(rows.pop().map(Arc::new))
+    }
+
     /// Reads the page of `args` with one statement if the planner can, else
     /// level by level. The application filters run afterwards, so the page gets
     /// shorter by the rows they drop.

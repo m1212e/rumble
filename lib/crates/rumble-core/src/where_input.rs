@@ -1,5 +1,7 @@
 //! The `where` argument of generated fields, turned into Toasty filters.
 
+mod milliseconds;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -339,6 +341,11 @@ fn operator(meta: &Meta, path: &Path, c: &ColumnMeta, name: &str, arg: &Gql) -> 
     let list = || list_operand(meta, c, arg);
     let compare = |op| Ok::<_, Error>(filter::compare(p(), op, one()?));
     let null = |wanted| if wanted { filter::is_null(p()) } else { filter::is_not_null(p()) };
+    if c.finer_than_clients_see
+        && let Some(condition) = milliseconds::operator(meta, path, c, name, arg)?
+    {
+        return Ok(condition);
+    }
 
     Ok(match name {
         "eq" => compare(Op::Eq)?,

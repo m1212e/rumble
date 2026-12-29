@@ -37,6 +37,9 @@ pub struct ColumnMeta {
     /// A `uuid` in the database, whose values are text here.
     pub uuid: bool,
 
+    /// Holds times with microseconds, of which clients see the milliseconds.
+    pub finer_than_clients_see: bool,
+
     pub nullable: bool,
     pub primary_key: bool,
 }
@@ -54,6 +57,7 @@ impl ColumnMeta {
             list: false,
             text: false,
             uuid: false,
+            finer_than_clients_see: false,
             nullable: field.nullable,
             primary_key: field.primary_key,
         }

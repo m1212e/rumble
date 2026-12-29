@@ -22,9 +22,11 @@ import { scalarOf } from "./scalar";
 
 /**
  * Turns a drizzle column into its SQL type as text, like `varchar` or `text[]`,
- * plus the allowed values if it is an enum.
+ * plus the allowed values if it is an enum, and the digits of a timestamp.
  */
-function columnType(column: any): Pick<CatalogField, "type" | "enum"> {
+function columnType(
+  column: any,
+): Pick<CatalogField, "type" | "enum" | "precision"> {
   const array = "[]".repeat(column.dimensions ?? 0);
   if (column.enum?.enumName) {
     const { schema, enumName } = column.enum;
@@ -35,12 +37,17 @@ function columnType(column: any): Pick<CatalogField, "type" | "enum"> {
     };
   }
 
-  const sql = String(column.getSQLType())
+  const declared = String(column.getSQLType());
+  const digits = /^timestamp[^(]*\((\d)\)/i.exec(declared)?.[1];
+  const sql = declared
     .replace(/\s*\([^)]*\)/, "")
     .trim()
     .toLowerCase();
 
-  return { type: sql + array };
+  return {
+    type: sql + array,
+    precision: digits ? Number(digits) : undefined,
+  };
 }
 
 /**

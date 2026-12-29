@@ -185,6 +185,10 @@ pub struct ModelHints {
     /// field in a newtype is for all columns of the newtype.
     pub scalars: HashMap<FieldId, Arc<ScalarType>>,
 
+    /// Columns of times that end at the millisecond or before; others hold
+    /// microseconds unless their Toasty type says how much.
+    pub milliseconds: HashSet<FieldId>,
+
     /// Relations of one row that the host says is always there.
     pub required: HashSet<FieldId>,
 

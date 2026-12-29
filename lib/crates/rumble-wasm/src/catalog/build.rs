@@ -195,6 +195,10 @@ impl CatalogModel {
             None => column.kind,
         };
 
+        if field.precision.is_some_and(|digits| digits <= 3) {
+            hints.milliseconds.insert(id);
+        }
+
         hints.kinds.insert(id, kind);
         Ok(FieldPrimitive { ty: column.ty, storage_ty: column.storage, serialize: None })
     }
