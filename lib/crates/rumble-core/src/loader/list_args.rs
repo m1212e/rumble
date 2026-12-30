@@ -228,7 +228,11 @@ impl Page {
 /// `limit` or `offset`.
 fn page_number(name: &str, value: &Gql) -> Result<i64, Error> {
     let number = if let Gql::Number(n) = value { n.as_i64() } else { None };
-    number.ok_or_else(|| Error::bad_request(format!("`{name}` needs a whole number, got {value}")))
+    match number {
+        Some(number) if number >= 0 => Ok(number),
+        Some(_) => Err(Error::bad_request(format!("`{name}` can't be negative, got {value}"))),
+        None => Err(Error::bad_request(format!("`{name}` needs a whole number, got {value}"))),
+    }
 }
 
 /// Reads a GraphQL input value for a column.
