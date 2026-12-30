@@ -39,6 +39,28 @@ describe("rumble()", () => {
     const r = await rumble({ db: await notesDB() });
     r.queryField("broken", { type: "Nope" as any, resolve: () => 1 as any });
     expect(() => r.build()).toThrow("Nope");
+
+    // every request after it names the mistake as well
+    await expect(r.execute({ query: "{ broken }" }, {})).rejects.toThrow(
+      "Nope",
+    );
+    expect(() => r.changed("notes")).toThrow("Nope");
+  });
+
+  test("announcing changes and counting subscriptions doesn't build the API", async () => {
+    const r = await rumble({ db: await notesDB() });
+    r.changed("notes");
+    r.inserted("notes", ["3"]);
+    r.updated("notes", ["1"]);
+    r.deleted("notes", ["2"]);
+    expect(r.activeSubscriptions()).toBe(0);
+    expect(r.sharedSubscriptionGroups()).toBe(0);
+
+    r.abilities.notes.allow("read");
+    r.implementObject({ table: "notes" });
+    r.implementQuery({ table: "notes" });
+    const { data } = await r.execute({ query: "{ notes { id } }" }, {});
+    expect(data!.notes).toHaveLength(2);
   });
 });
 

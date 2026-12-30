@@ -28,6 +28,7 @@ const distPackage = {
 export default defineConfig({
   entry: {
     index: "lib/ts/index.ts",
+    error: "lib/ts/error.ts",
     client: "lib/ts/client/index.ts",
     "client/generate": "lib/ts/client/generate/index.ts",
     wasm: "lib/ts/wasm.ts",

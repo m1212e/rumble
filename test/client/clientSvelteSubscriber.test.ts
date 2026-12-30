@@ -59,7 +59,18 @@ const schema = {
       {
         kind: "OBJECT",
         name: "Subscription",
-        fields: [{ name: "items", args: [], type: itemType }],
+        fields: [
+          {
+            name: "items",
+            args: [],
+            type: { kind: "NON_NULL", ofType: itemType },
+          },
+          {
+            name: "item",
+            args: [],
+            type: { kind: "OBJECT", name: "Item" },
+          },
+        ],
         interfaces: [],
       },
     ],
@@ -114,5 +125,36 @@ describe("svelte subscriber of a subscription", () => {
     expect(running).toBe(1);
     endEffect();
     expect(running).toBe(0);
+  });
+  test("changes from and to null are announced, too", async () => {
+    const subject = makeSubject<any>();
+    const client = {
+      subscription: () =>
+        merge([fromValue({ data: { item: null } }), subject.source]),
+    } as any;
+
+    const result: any = await makeGraphQLQueryRequest({
+      queryName: "item",
+      schema,
+      input: { id: true, name: true },
+      client,
+      operationVerb: "subscription",
+    });
+
+    updates = 0;
+    expect(result.current).toBeNull();
+    await tick();
+    expect(updates).toBe(0);
+
+    subject.next({ data: { item: { id: "1", name: "a" } } });
+    await tick();
+    expect(updates).toBe(1);
+    expect(result.current.name).toBe("a");
+
+    subject.next({ data: { item: null } });
+    await tick();
+    expect(updates).toBe(2);
+    expect(result.current).toBeNull();
+    endEffect();
   });
 });

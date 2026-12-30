@@ -4,7 +4,7 @@ import { integer, pgTable, pgView, text } from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
 
-// Ported from primaryKeyDbName.test.ts and viewsWithoutPrimaryKey.test.ts.
+// Primary keys named differently in the database, and views without one.
 
 describe("primary keys with a differing database name", () => {
   const accounts = pgTable("accounts_pk_name_test", {

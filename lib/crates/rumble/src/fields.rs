@@ -262,7 +262,8 @@ impl SubscriptionBuilder<'_> {
 
     /// Streams the field's events. Rows of a model are read through the
     /// caller's abilities as they are at each event; an error ends the
-    /// subscription.
+    /// subscription. `guarded` goes by the abilities at the time of each call,
+    /// while `context` stays the one the subscription started with.
     ///
     /// ```ignore
     /// r.subscription_field("ticks").stream(|_: Resolve<Me>| {

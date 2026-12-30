@@ -4,8 +4,6 @@ import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
 import { makeDBForTest } from "./db/db";
 
-// Ported from search.postgres.test.ts and searchColumns.test.ts.
-
 const author = pg.pgTable("author", {
   id: pg.text().primaryKey(),
   name: pg.text().notNull(),

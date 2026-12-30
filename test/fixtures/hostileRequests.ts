@@ -402,8 +402,13 @@ async function problem({ method, url }: Request, response: Response) {
   let text: string;
   if (type.startsWith("text/event-stream")) {
     const reader = response.body!.getReader();
+    const opening = new TextDecoder().decode((await reader.read()).value);
     text = new TextDecoder().decode((await reader.read()).value);
     await reader.cancel();
+    if (opening !== ":\n\n") {
+      return "no comment first";
+    }
+
     if (!/^(event: (next|complete)\n)?data:/.test(text)) {
       return "no event";
     }

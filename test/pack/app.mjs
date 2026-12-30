@@ -1,5 +1,5 @@
 // A plain Node consumer of the packed package.
-import { rumble, WEBSOCKET_PROTOCOL } from "@m1212e/rumble";
+import { RumbleError, rumble, WEBSOCKET_PROTOCOL } from "@m1212e/rumble";
 import { serve } from "crossws/server";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -76,7 +76,10 @@ const events = await post('subscription { person(id: "p1") { name } }', {
   signal: abort.signal,
 });
 
-await events.body.getReader().read();
+const reader = events.body.getReader();
+for (let read = ""; !read.includes("Ada"); ) {
+  read += new TextDecoder().decode((await reader.read()).value);
+}
 
 if (r.activeSubscriptions() !== 1) {
   throw new Error("no subscription");
@@ -148,6 +151,12 @@ await r.clientCreator({
   outputPath: "./generated",
   apiUrl: "http://localhost/graphql",
 });
+
+// one class, whichever way it is imported
+const { RumbleError: AloneError } = await import("@m1212e/rumble/error");
+if (AloneError !== RumbleError) {
+  throw new Error("two error classes");
+}
 
 const runtime = await import("@m1212e/rumble/client");
 if (typeof runtime.makeSubscription !== "function") {

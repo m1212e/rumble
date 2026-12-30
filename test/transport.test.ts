@@ -80,7 +80,12 @@ describe("server-sent events", () => {
       .filter(Boolean)
       .map((e) => e.split("\n")[0]);
 
-    expect(events).toEqual(["event: next", "event: next", "event: complete"]);
+    expect(events).toEqual([
+      ":", // opens the stream
+      "event: next",
+      "event: next",
+      "event: complete",
+    ]);
     expect(text).toContain(`data: {"data":{"countdown":2}}`);
     expect(text).toContain(`data: {"data":{"countdown":1}}`);
     expect(r.activeSubscriptions()).toBe(0);
@@ -97,6 +102,7 @@ describe("server-sent events", () => {
     );
 
     const reader = res.body!.getReader();
+    await reader.read(); // the comment that opens the stream
     const first = new TextDecoder().decode((await reader.read()).value);
     expect(first).toStartWith("event: next\n");
     expect(r.activeSubscriptions()).toBe(1);

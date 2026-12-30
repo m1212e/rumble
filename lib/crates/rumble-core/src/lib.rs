@@ -1,11 +1,11 @@
-//! The engine behind [`rumble-rs`](https://docs.rs/rumble-rs) and the rumble
+//! The engine behind [`rumble-graphql`](https://docs.rs/rumble-graphql) and the rumble
 //! TypeScript package.
 //!
 //! It knows neither Rust model types nor JavaScript: a host fills a
 //! [`Builder`] with rules, objects and resolvers, and gets an [`Engine`] that
 //! serves GraphQL, REST, MCP, WebSockets and webhooks from plain requests.
 //!
-//! **Applications use `rumble-rs`.** This crate is public because its hosts
+//! **Applications use `rumble-graphql`.** This crate is public because its hosts
 //! are crates of their own; its API changes in any release.
 
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]

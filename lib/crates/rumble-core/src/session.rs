@@ -78,6 +78,10 @@ pub struct Session {
     /// Builds the context again; with `None` it stays the same.
     refresh: Option<Refresh>,
 
+    /// Each call of the host asks who the caller is by then (see
+    /// [`for_source`](Self::for_source)).
+    stays_current: bool,
+
     /// The fields that failed, to complete the errors of the response.
     pub(crate) errors: Arc<Mutex<ErrorTrace>>,
 
@@ -161,6 +165,7 @@ impl Session {
             shared,
             identity,
             refresh,
+            stays_current: false,
             errors: Arc::new(Mutex::new(ErrorTrace::new(transport.selects_itself()))),
             transport,
             touched: Default::default(),
@@ -182,6 +187,7 @@ impl Session {
             shared: self.shared.clone(),
             identity: RwLock::new(Identity { ctx, abilities: Arc::new(abilities.copied()) }),
             refresh: None,
+            stays_current: false,
             errors: Arc::new(Mutex::new(errors)),
             answer: Arc::new(AnswerSize::new(self.answer.most)),
             transport: Transport::Shared,
@@ -199,6 +205,7 @@ impl Session {
             shared: self.shared.clone(),
             identity: RwLock::new(self.identity()),
             refresh: None,
+            stays_current: false,
             errors: self.errors.clone(),
             answer: self.answer.clone(),
             transport: self.transport,
@@ -208,6 +215,32 @@ impl Session {
             deleted: self.deleted.clone(),
             tx: Some(tx),
         }
+    }
+
+    /// The session for the source of a subscription field. It may wait for hours
+    /// before it reads for its next event, so each of its calls goes by the
+    /// rights the caller has by then.
+    pub(crate) fn for_source(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            identity: RwLock::new(self.identity()),
+            refresh: self.refresh.clone(),
+            stays_current: true,
+            errors: self.errors.clone(),
+            answer: self.answer.clone(),
+            transport: self.transport,
+            touched: Default::default(),
+            reads: Default::default(),
+            as_of: Default::default(),
+            deleted: self.deleted.clone(),
+            tx: None,
+        }
+    }
+
+    /// Comes before what the host asks of its session, and before a transaction
+    /// takes a connection: the context may need one.
+    pub async fn keep_current(&self) -> Result<(), Error> {
+        if self.stays_current { self.renew().await } else { Ok(()) }
     }
 
     /// See [`crate::Builder::default_limit`].
@@ -287,6 +320,7 @@ impl Session {
     /// of the host's own. Column masks and application filters are not part
     /// of it.
     pub async fn row_filter(&self, model: ModelId, action: &str) -> Result<Expr, Error> {
+        self.keep_current().await?;
         self.note_reads([model]);
 
         let ability = self.ability(model, action).await?;

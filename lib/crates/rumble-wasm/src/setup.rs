@@ -32,7 +32,7 @@ use crate::options::{self, CountOptions, JsOptions, Kept, ObjectOptions, QueryOp
 use crate::{abilities, config, crash, runtime, scope, tracing_js};
 use results::Results;
 pub(crate) use scalars::Scalars;
-pub(crate) use tables::{Schema, Shared, Tables};
+pub(crate) use tables::{Announced, Schema, Shared, Tables};
 
 /// Everything the app configures before the first request: tables, abilities,
 /// types and fields. `build` turns it into the [`Engine`].
@@ -41,6 +41,9 @@ pub(crate) use tables::{Schema, Shared, Tables};
 pub struct Setup {
     pub(crate) shared: Rc<Shared>,
     options: Kept,
+
+    /// Why the build failed, once it did: there is no second one.
+    failure: Rc<OnceCell<JsValue>>,
 }
 
 impl Setup {
@@ -112,6 +115,7 @@ pub fn create_setup(
                 unfinished_filters: RefCell::default(),
             }),
             options,
+            failure: Rc::default(),
         }
         .into())
     })
@@ -238,6 +242,21 @@ impl Setup {
         add(&mut b.schema.mutation_fields, field, &call, |a, b| a.name == b.name)
     }
 
+    /// See [`Engine::changed`], for the time before there is one.
+    pub fn changed(&self, table: &str) -> Result<(), JsValue> {
+        self.announce(|builder| builder.changed(table))
+    }
+
+    /// See [`Engine::changed_rows`].
+    #[wasm_bindgen(js_name = changedRows)]
+    pub fn changed_rows(&self, table: &str, kind: &str, keys: JsValue) -> Result<(), JsValue> {
+        let change = self.shared.tables.announced(table, kind, keys)?;
+        self.announce(|builder| match change {
+            Announced::Rows(kind, keys) => builder.changed_rows(table, kind, keys),
+            Announced::Any => builder.changed(table),
+        })
+    }
+
     pub fn build(&self) -> Result<Engine, JsValue> {
         if let Some(table) = self.shared.unfinished_filters.borrow().first() {
             return Err(setup_error(format!(
@@ -245,8 +264,16 @@ impl Setup {
             )));
         }
 
-        let mut builder =
-            self.shared.tables.builder.borrow_mut().take().ok_or_else(|| err("the engine is already built"))?;
+        let builder = self.shared.tables.builder.borrow_mut().take();
+        let builder = builder.ok_or_else(|| self.failure.get().cloned().unwrap_or_else(already_built))?;
+        self.engine_of(builder).inspect_err(|e| {
+            let _ = self.failure.set(e.clone());
+        })
+    }
+}
+
+impl Setup {
+    fn engine_of(&self, mut builder: Builder) -> Result<Engine, JsValue> {
         let _ = self.shared.tables.built.set(builder.meta().clone());
 
         builder.schema.types.scalars.extend(self.shared.scalars.types_of_fields());
@@ -267,6 +294,16 @@ impl Setup {
 }
 
 impl Setup {
+    fn announce(&self, tell: impl FnOnce(&mut Builder)) -> Result<(), JsValue> {
+        match self.shared.tables.builder.borrow_mut().as_mut() {
+            Some(builder) => tell(builder),
+            None => return Err(self.failure.get().cloned().unwrap_or_else(already_built)),
+        }
+
+        runtime::pump();
+        Ok(())
+    }
+
     /// An object with what `make` returns for each table, which throws for
     /// names that are no table.
     fn by_table(&self, make: impl Fn(&str) -> JsValue) -> Result<JsValue, JsValue> {
@@ -298,6 +335,10 @@ impl Setup {
         let id = b.model(table).map_err(err)?;
         Ok((b, id))
     }
+}
+
+fn already_built() -> JsValue {
+    err("the engine is already built")
 }
 
 /// What the user wrote, for errors.

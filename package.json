@@ -1,6 +1,6 @@
 {
   "name": "@m1212e/rumble",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.4",
   "description": "GraphQL, REST and MCP APIs with abilities from your Drizzle schema, on a Rust engine (wasm)",
   "type": "module",
   "license": "Apache-2.0",
@@ -18,6 +18,10 @@
     ".": {
       "types": "./lib/dist/index.d.ts",
       "default": "./lib/dist/index.js"
+    },
+    "./error": {
+      "types": "./lib/dist/error.d.ts",
+      "default": "./lib/dist/error.js"
     },
     "./client": {
       "types": "./lib/dist/client.d.ts",
@@ -52,6 +56,8 @@
     "ui-assets:rust": "bun scripts/ui-assets.ts lib/crates/rumble/ui-assets",
     "test:workerd": "test/workerd/run.sh",
     "test:pack": "test/pack/run.sh",
+    "test:crates": "bun run ui-assets:rust && cargo publish --workspace --all-features --locked --allow-dirty --dry-run",
+    "version": "bun scripts/crate-version.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p example/typescript",
     "lint": "biome check --write .",
     "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo clippy -p rumble-wasm --target wasm32-unknown-unknown -- -D warnings",

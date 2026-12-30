@@ -394,7 +394,7 @@ describe("mcp", () => {
 
     const reader = res.body!.getReader();
     let buffer = "";
-    const next = async () => {
+    const next = async (): Promise<any> => {
       while (!buffer.includes("\n\n")) {
         const { value, done } = await reader.read();
         if (done) {
@@ -406,6 +406,10 @@ describe("mcp", () => {
 
       const [event, ...rest] = buffer.split("\n\n");
       buffer = rest.join("\n\n");
+      if (event!.startsWith(":")) {
+        return next();
+      }
+
       return JSON.parse(event!.replace(/^data: /, ""));
     };
 

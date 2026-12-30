@@ -27,6 +27,20 @@ if MESSAGE=$(node out/server/app.js 2>&1) || ! grep -q "Install the package wher
   exit 1
 fi
 mv "$WORK/rumble-away" node_modules/@m1212e/rumble
+
+# a job that only throws the error class starts no engine: it runs without the
+# wasm file, bundled or not
+cat > job.mjs <<JS
+import { RumbleError } from "@m1212e/rumble/error";
+if (new RumbleError("no", { code: "FORBIDDEN" }).code !== "FORBIDDEN") process.exit(1);
+JS
+npx esbuild job.mjs --bundle --platform=node --format=esm --outfile=out/job.js --log-level=error
+mv node_modules/@m1212e/rumble/lib/wasm "$WORK/wasm-away"
+node job.mjs
+mv "$WORK/wasm-away" node_modules/@m1212e/rumble/lib/wasm
+mv node_modules/@m1212e/rumble "$WORK/rumble-away"
+node out/job.js
+mv "$WORK/rumble-away" node_modules/@m1212e/rumble
 echo "bundled ok"
 
 npx tsc --noEmit --strict --module nodenext --moduleResolution nodenext --skipLibCheck --types node app.ts

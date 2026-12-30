@@ -10,6 +10,7 @@ bun test
 bun run test:rust
 bun run typecheck && bun run test:workerd
 bun run test:pack                      # packs the package and uses it in plain Node
+bun run test:crates                    # packs the Rust crates and builds them from their packages
 bun run bench                          # request benchmarks against Postgres
 bun run lint                           # TypeScript style
 cargo fmt --all                        # Rust style, the pre-commit hook runs it
@@ -21,9 +22,16 @@ Scalar from `node_modules`. To update them, bump their version in `package.json`
 and build again. The files they need are listed in
 `lib/crates/rumble/ui-assets.json`.
 
-To publish the Rust crates, set `publish = true` and the version in
-`Cargo.toml`, and run `bun run ui-assets:rust`, which puts the UI files into the
-`rumble-rs` package so it builds without npm.
+## Releasing
+
+```sh
+npm version 1.2.3                      # sets the version of the package and the crates, commits and tags
+git push --follow-tags
+```
+
+The tag starts the release workflow, which publishes to npm and to crates.io
+(`rumble-derive`, `rumble-core` and `rumble-graphql`). `bun run test:crates`
+builds the crates as they would be published, without publishing them.
 
 ## Writing docs
 
@@ -47,7 +55,7 @@ others, it takes one query per relation level instead, and the trace has a
 | Path                       | What it is                                                         |
 | -------------------------- | ------------------------------------------------------------------ |
 | `lib/crates/rumble-core`   | The engine                                                         |
-| `lib/crates/rumble`        | The Rust API (crate `rumble-rs`, imported as `rumble`)             |
+| `lib/crates/rumble`        | The Rust API (crate `rumble-graphql`, imported as `rumble`)        |
 | `lib/crates/rumble-derive` | The derives of the Rust API                                        |
 | `lib/crates/rumble-wasm`   | The engine for JavaScript, with a driver on top of a JS client     |
 | `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build |

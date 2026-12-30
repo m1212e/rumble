@@ -16,6 +16,9 @@ export type RequestTools<DB, Action extends string> = {
    * Your tables, guarded by the caller's abilities. Use it for every read and
    * write it can express, and your own Drizzle instance for the rest.
    *
+   * The abilities are not asked again for each call. If your resolver changes what they
+   * depend on, `guarded` goes by the old ones until it is done.
+   *
    * @example
    * ```ts
    * await guarded.users.findMany({ where: { id: 1 } });

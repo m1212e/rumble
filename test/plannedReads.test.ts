@@ -1,4 +1,4 @@
-// Planned reads (7531058): a read selects the columns the query asks for,
+// Planned reads: a read selects the columns the query asks for,
 // the keys, and the columns relations join on; all columns only where host
 // code sees the row. The values still decode to the right types.
 import { describe, expect, test } from "bun:test";
@@ -144,8 +144,8 @@ describe("planned reads", () => {
     expect(Object.keys(out.posts[0])).toEqual(["id"]);
   });
 
-  // Postgres used to build the JSON of every row, relations included, before
-  // it cut the page: it sorted whole tables on the disk for 20 rows
+  // if Postgres built the JSON of every row, relations included, before it cut
+  // the page, it would sort whole tables on the disk for 20 rows
   test("only the rows of the page become JSON", async () => {
     const { db, read } = await setup();
     await db.execute(

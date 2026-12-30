@@ -3482,7 +3482,7 @@ dependencies = [
 
 [[package]]
 name = "rumble-core"
-version = "0.0.0"
+version = "1.0.0-rc.4"
 dependencies = [
  "async-graphql",
  "async-graphql-value",
@@ -3520,7 +3520,7 @@ dependencies = [
 
 [[package]]
 name = "rumble-derive"
-version = "0.0.0"
+version = "1.0.0-rc.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3529,12 +3529,12 @@ dependencies = [
 
 [[package]]
 name = "rumble-example"
-version = "0.0.0"
+version = "1.0.0-rc.4"
 dependencies = [
  "axum",
  "futures-util",
  "reqwest",
- "rumble-rs",
+ "rumble-graphql",
  "serde",
  "serde_json",
  "toasty",
@@ -3544,8 +3544,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rumble-rs"
-version = "0.0.0"
+name = "rumble-graphql"
+version = "1.0.0-rc.4"
 dependencies = [
  "async-trait",
  "axum",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "rumble-wasm"
-version = "0.0.0"
+version = "1.0.0-rc.4"
 dependencies = [
  "async-graphql",
  "async-trait",

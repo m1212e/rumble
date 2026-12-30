@@ -2,10 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { Filter, RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 
-// Ported from abilities.test.ts: the registration and resolution rules,
-// checked through what callers get to see. The old file also checked the
-// shape of drizzle `where` objects and column flags, which the engine has no
-// more (see perRowColumns.test.ts for masks).
+// How abilities are registered and resolved, checked through what callers get
+// to see (see perRowColumns.test.ts for masks).
 
 async function setup(defaultLimit?: number | null) {
   const { db, data } = await makeSeededDBInstanceForTest();

@@ -55,6 +55,7 @@ describe("subscriptions leave nothing behind", () => {
     );
 
     const reader = sse.body!.getReader();
+    await reader.read(); // the comment that opens the stream
     await reader.read();
 
     const sent: string[] = [];

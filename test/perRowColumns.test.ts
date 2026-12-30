@@ -426,8 +426,8 @@ describe("per row column abilities", async () => {
     }
   });
 
-  describe("rows pothos reloads on its own", () => {
-    // returns the row without query(), so pothos reloads it
+  describe("rows that are read again", () => {
+    // returns the row without query(), so rumble reloads it
     const registerDirectUpdate = () => {
       rumble.abilities.users.allow("update");
 
@@ -496,7 +496,7 @@ describe("per row column abilities", async () => {
       const { executor } = build();
       const other = data.users[1];
 
-      // lastName isn't on the returned row's selection, so pothos reloads it
+      // lastName isn't on the returned row's selection, so rumble reloads it
       const foreign: any = await rename(
         executor,
         other.id,
@@ -525,7 +525,7 @@ describe("per row column abilities", async () => {
 
       const { executor } = build();
 
-      // the same relation with differing args makes pothos reload the users
+      // the same relation with differing args, so the users are read for both
       const reloaded: any = await executor({
         document: parse(/* GraphQL */ `
           query {
@@ -588,8 +588,7 @@ describe("per row column abilities", async () => {
       const executor = ({ document }: any) =>
         r.execute({ query: print(document) }, { userId: data.users[0].id });
 
-      // the same relation with differing args can't be merged into the
-      // list query, so pothos reloads the user rows to resolve the second one
+      // the same relation with differing args can't be merged into one field
       const result: any = await executor({
         document: parse(/* GraphQL */ `
           query {

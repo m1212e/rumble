@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use futures_util::{FutureExt, StreamExt};
 use rumble_core::{
     Body, Builder, Cors, CountConfig, Ctx, Engine, Error, Grant, HttpRequest, HttpResponse, McpConfig, McpOAuth,
     ObjectConfig, QueryConfig, RestConfig, Rule, WsOutput, filter,
@@ -281,9 +281,13 @@ async fn chunk(events: &mut BoxStream<'static, Vec<u8>>) -> Option<String> {
         .map(|c| String::from_utf8(c).unwrap())
 }
 
+/// The events of an answer, after the comment that opens every stream.
 fn stream(res: HttpResponse) -> BoxStream<'static, Vec<u8>> {
     match res.body {
-        Body::Stream(s) => s,
+        Body::Stream(mut s) => {
+            assert_eq!(s.next().now_or_never().flatten().as_deref(), Some(&b":\n\n"[..]), "it opens at once");
+            s
+        }
         Body::Bytes(b) => panic!("expected a stream, got {}", String::from_utf8_lossy(&b)),
     }
 }
@@ -892,7 +896,7 @@ async fn sse_pings_and_completes() {
 
     assert_eq!(res.status, 200);
     assert_eq!(header(&res, "content-type"), Some("text/event-stream; charset=utf-8"));
-    assert_eq!(header(&res, "cache-control"), Some("no-cache"));
+    assert_eq!(header(&res, "cache-control"), Some("no-cache, no-transform"));
     assert_eq!(header(&res, "x-accel-buffering"), Some("no"));
 
     let mut events = stream(res);
@@ -2158,7 +2162,7 @@ async fn mcp_listens_to_resources() {
     .await;
 
     assert_eq!((res.status, header(&res, "content-type")), (200, Some("text/event-stream; charset=utf-8")));
-    assert_eq!(header(&res, "cache-control"), Some("no-cache"));
+    assert_eq!(header(&res, "cache-control"), Some("no-cache, no-transform"));
 
     let mut events = stream(res);
     let event = |c: String| -> Json {

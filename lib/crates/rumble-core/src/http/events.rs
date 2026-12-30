@@ -14,12 +14,17 @@ use crate::Runtime;
 /// cut it.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
+/// An empty comment.
+const OPENING: &[u8] = b":\n\n";
+
 impl HttpResponse {
-    /// Sends `events` as they come.
+    /// Sends `events` as they come, after a comment. Whatever compresses the
+    /// answer on its way decides by the first bytes whether to collect more, and
+    /// would keep the first event of a quiet stream.
     pub(crate) fn event_stream(events: impl Stream<Item = Vec<u8>> + Send + 'static) -> Self {
         let headers = [
             ("content-type", "text/event-stream; charset=utf-8"),
-            ("cache-control", "no-cache"),
+            ("cache-control", "no-cache, no-transform"),
             // nginx would collect the events otherwise
             ("x-accel-buffering", "no"),
         ];
@@ -27,7 +32,7 @@ impl HttpResponse {
         Self {
             status: 200,
             headers: headers.map(|(name, value)| (name.into(), value.into())).into(),
-            body: Body::Stream(events.boxed()),
+            body: Body::Stream(stream::once(async { OPENING.to_vec() }).chain(events).boxed()),
         }
     }
 

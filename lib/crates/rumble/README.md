@@ -8,7 +8,7 @@ The [example](https://github.com/m1212e/rumble/tree/main/example/rust) is a comp
 
 ```toml
 [dependencies]
-rumble = { package = "rumble-rs", version = "0.0.0", features = ["axum"] }
+rumble = { package = "rumble-graphql", version = "1.0.0-rc.4", features = ["axum"] }
 toasty = { version = "0.12", default-features = false }
 toasty-driver-postgresql = "0.12"
 ```

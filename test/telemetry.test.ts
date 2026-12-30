@@ -17,9 +17,7 @@ import { RumbleError, rumble } from "../lib/ts";
 import { makeSeededDBInstanceForTest } from "./db/db";
 import { openSocket } from "./openSocket";
 
-// Ported in spirit from telemetry.test.ts, tracing.test.ts and
-// telemetryUniformity.test.ts: the engine writes its spans to OpenTelemetry
-// and to the logger.
+// The engine writes its spans to OpenTelemetry and to the logger.
 
 async function setup(extra: Partial<Parameters<typeof rumble>[0]> = {}) {
   const exporter = new InMemorySpanExporter();
@@ -285,8 +283,6 @@ describe("telemetry", () => {
 });
 
 // ─── what each sink gets ────────────────────────────────────────────────────
-// From the old attributeValue / resolveVariables / traceCorrelationFields /
-// telemetryEnabled tests.
 
 function sinks() {
   const exporter = new InMemorySpanExporter();
@@ -608,7 +604,7 @@ describe("telemetry sinks", () => {
     expect(fields.trace_id).not.toBe("0".repeat(32));
     expect(fields.span_id).toBe(sc.spanId);
     expect(fields.span_id).toMatch(/^[0-9a-f]{16}$/);
-    // the raw flags (the old code formatted them as "01")
+    // the raw flags, not formatted as "01"
     expect(fields.trace_flags).toBe(1);
   });
 
@@ -716,8 +712,7 @@ class AsyncLocalStorageContextManager {
 }
 
 // ─── through the engine ─────────────────────────────────────────────────────
-// From the old telemetryUniformity and tracing tests: what an operation
-// reports, whichever way it came in.
+// What an operation reports, whichever way it came in.
 
 const usersQuery = "query U($limit: Int) { users(limit: $limit) { id } }";
 
@@ -980,7 +975,7 @@ describe("telemetry through the engine", () => {
     expect(ops()[0]!.attributes).toMatchObject({
       "graphql.variables.n": 2,
       "graphql.variables.obj": '{"where":{"id":1}}',
-      // the old code kept homogeneous arrays as arrays
+      // lists are JSON, even if all items have the same type
       "graphql.variables.tags": '["a","b"]',
     });
 
