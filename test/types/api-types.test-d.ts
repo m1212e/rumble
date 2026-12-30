@@ -27,6 +27,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { Cluster, Redis } from "ioredis";
 import {
   type Filter,
   type GraphQLResponse,
@@ -34,6 +35,7 @@ import {
   type ObjectRef,
   type OtelOptions,
   type RumbleOptions,
+  redisPubSub,
   rumble,
   scalar,
   type ValueOf,
@@ -849,4 +851,14 @@ export async function notes() {
   notes.day.ilike("2026%");
   // @ts-expect-error: nor a number
   notes.row.like("1%");
+}
+
+/**
+ * `redisPubSub` takes the clients of ioredis as they are.
+ */
+export function pubsubOfIoredis(publisher: Redis, cluster: Cluster) {
+  redisPubSub({ publisher, subscriber: publisher.duplicate() });
+  redisPubSub({ publisher: cluster, subscriber: cluster });
+  // @ts-expect-error: no client of Redis
+  redisPubSub({ publisher, subscriber: { publish: () => {} } });
 }

@@ -129,18 +129,30 @@ async function listener(pool: PgPool): Promise<PgClient> {
 type OnRedisMessage = (channel: string, message: string) => void;
 
 /**
- * node-redis (v4+) or ioredis clients.
+ * node-redis (v4+), whose `subscribe` takes the listener.
  */
-type RedisClient = {
+type NodeRedis = {
+  isOpen: boolean;
   publish(channel: string, message: string): unknown;
   subscribe(
     channel: string,
-    listener?: (message: string, channel: string) => void,
+    listener: (message: string, channel: string) => void,
   ): unknown;
   unsubscribe(channel: string): unknown;
-  on?: (event: "message", listener: OnRedisMessage) => unknown;
-  off?: (event: "message", listener: OnRedisMessage) => unknown;
 };
+
+/**
+ * ioredis, which emits the messages of all channels as events.
+ */
+type IoRedis = {
+  publish(channel: string, message: string): unknown;
+  subscribe(channel: string): unknown;
+  unsubscribe(channel: string): unknown;
+  on(event: "message", listener: OnRedisMessage): unknown;
+  off(event: "message", listener: OnRedisMessage): unknown;
+};
+
+type RedisClient = NodeRedis | IoRedis;
 
 /**
  * Shares changes between instances over Redis pub/sub. Needs two
@@ -171,8 +183,7 @@ export function redisPubSub(options: {
       await publisher.publish(channel, message);
     },
     async subscribe(onMessage) {
-      // node-redis takes a listener, ioredis emits "message" events
-      if ("isOpen" in subscriber || typeof subscriber.on !== "function") {
+      if ("isOpen" in subscriber) {
         await subscriber.subscribe(channel, (m) => onMessage(m));
         return async () => {
           await subscriber.unsubscribe(channel);
@@ -181,7 +192,7 @@ export function redisPubSub(options: {
 
       const listener: OnRedisMessage = (c, m) => c === channel && onMessage(m);
       const stop = async () => {
-        subscriber.off?.("message", listener);
+        subscriber.off("message", listener);
         await subscriber.unsubscribe(channel);
       };
 
@@ -190,7 +201,7 @@ export function redisPubSub(options: {
       try {
         await subscriber.subscribe(channel);
       } catch (error) {
-        subscriber.off?.("message", listener);
+        subscriber.off("message", listener);
         throw error;
       }
 
