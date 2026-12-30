@@ -4,7 +4,8 @@ import type { Client } from "@urql/core";
 import { once } from "es-toolkit";
 
 /**
- * The latest data of a request, and a proxy that always reads it.
+ * The latest data of a request, and what the app holds to read it: a proxy of
+ * the data, or a box around it when it may be null.
  */
 export class LiveData {
   current: any;
@@ -24,6 +25,24 @@ export class LiveData {
    * Runs whenever the data is read.
    */
   onRead: () => void = () => {};
+
+  /**
+   * The data under `current`, as a proxy can't become null. The data is no
+   * proxy, so Svelte sees each change of it.
+   */
+  readonly box = once(() => {
+    const read = () => {
+      this.onRead();
+      return this.current;
+    };
+
+    return {
+      get current() {
+        return read();
+      },
+      ...this.ownMembers,
+    };
+  });
 
   /**
    * Made for the first data, which has to be there by then.

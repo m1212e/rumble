@@ -32,7 +32,7 @@ import {
   shareLatest,
 } from "./results";
 import { resuming } from "./resuming";
-import { isTwinOfQuery } from "./schemaTypes";
+import { isNullableObject, isTwinOfQuery } from "./schemaTypes";
 import { announceChanges, loadCreateSubscriber } from "./svelte";
 import type { Unsubscriber } from "./types";
 
@@ -104,8 +104,15 @@ function restartable({
 function observe(
   results: Source<Result>,
   live: LiveData,
-  isCurrent: (result: Result) => boolean,
-  onError?: (error: CombinedError) => void,
+  {
+    isBoxed,
+    isCurrent,
+    onError,
+  }: {
+    isBoxed: boolean;
+    isCurrent: (result: Result) => boolean;
+    onError?: (error: CombinedError) => void;
+  },
 ): Observable {
   return toObservable(
     pipe(
@@ -123,13 +130,13 @@ function observe(
       }),
       (current) => shareLatest(current, isCurrent),
       map(({ data, from }) => {
-        if (!isObject(data)) {
+        if (!isBoxed && !isObject(data)) {
           return data;
         }
 
         live.current = data;
         live.from = from;
-        return live.proxy();
+        return isBoxed ? data : live.proxy();
       }),
     ),
   );
@@ -218,9 +225,10 @@ export function makeGraphQLQueryRequest({
    */
   onError?: (error: CombinedError) => void;
 }) {
-  const isTwin =
-    request.operationVerb === "subscription" &&
-    isTwinOfQuery(request.schema, request.queryName);
+  const { schema, queryName } = request;
+  const isSubscription = request.operationVerb === "subscription";
+  const isTwin = isSubscription && isTwinOfQuery(schema, queryName);
+  const isBoxed = isSubscription && isNullableObject(schema, queryName);
   const clients = sourceFor(client);
   const run = requestOf({ ...request, clients, isTwin });
   const isCurrent = ({ from }: Result) => from === clients.current;
@@ -246,7 +254,11 @@ export function makeGraphQLQueryRequest({
     onLeave: () => promise.leave(),
   });
 
-  const observable = observe(results, live, isCurrent, onError);
+  const observable = observe(results, live, {
+    isBoxed,
+    isCurrent,
+    onError,
+  });
   const subscribeable = asSubscribeable(observable, () => promise.watch());
 
   const subscriberReady = createSubscriberReady.then((createSubscriber) => {
@@ -260,7 +272,7 @@ export function makeGraphQLQueryRequest({
     live.current = data;
     live.from = from;
     replaysCurrent = true;
-    if (!isObject(data)) {
+    if (!isBoxed && !isObject(data)) {
       return data;
     }
 
@@ -270,7 +282,7 @@ export function makeGraphQLQueryRequest({
     }
 
     live.ownMembers = subscribeable;
-    return live.proxy();
+    return isBoxed ? live.box() : live.proxy();
   };
 
   const promise = FirstResult.of(firstRequest, {
