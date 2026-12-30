@@ -369,12 +369,34 @@ describe("a crash of the engine", () => {
   });
 });
 
+test("a mock builds the API, and says why it can't answer", async () => {
+  const errors: string[] = [];
+  const r = await rumble({
+    db: drizzle.mock({ relations }),
+    search: true,
+    onError: (message) => errors.push(message),
+  });
+
+  r.abilities.things.allow("read");
+  r.implementObject({ table: "things" });
+  r.implementQuery({ table: "things" });
+  expect(r.sdl()).toContain("type Thing");
+
+  const { errors: failed } = await r.execute(
+    { query: "{ things { id } }" },
+    {},
+  );
+  expect(failed?.[0]?.message).toBe("Unexpected error.");
+  expect(errors).toEqual([expect.stringContaining("drizzle.mock()")]);
+});
+
 test("anything else is refused", async () => {
   const db = await openDB();
   const message =
     "rumble: pass a drizzle instance, a pg Pool/Client or a driver as `db`";
 
-  for (const $client of [{}, 1]) {
+  // the client of postgres.js is a function, others hold their options
+  for (const $client of [() => {}, { options: {} }, 1]) {
     const other = Object.create(db, { $client: { value: $client } });
     await expect(rumble({ db: other })).rejects.toThrow(
       new RumbleError(message),

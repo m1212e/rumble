@@ -69,6 +69,10 @@ pub(crate) enum Client {
 
     /// A single node-postgres connection.
     Connection(Pg),
+
+    /// That of `drizzle.mock()`: the API can be built, e.g. to write its schema
+    /// or client to files, but not asked.
+    Mock,
 }
 
 #[wasm_bindgen]
@@ -173,6 +177,12 @@ impl Client {
         let inner = js::get(&db, "$client")?;
         let client = if inner.is_null_or_undefined() { db } else { inner };
         if js::method(&client, "query").is_none() {
+            // `mock()` puts an empty object there; the client of another driver
+            // is more than that
+            if client.is_object() && js::is_plain(&client) && js::entries(&client).is_empty() {
+                return Ok(Self::Mock);
+            }
+
             return Err(setup_error("pass a drizzle instance, a pg Pool/Client or a driver as `db`"));
         }
 
@@ -189,7 +199,7 @@ impl Client {
     pub fn has_transactions(&self) -> bool {
         match self {
             Self::Host(driver) => js::method(driver, "begin").is_some(),
-            Self::Pool(_) => true,
+            Self::Pool(_) | Self::Mock => true,
             Self::Connection(_) => false,
         }
     }
@@ -213,7 +223,7 @@ impl Client {
         let (object, key) = match self {
             Self::Host(driver) => (driver.into(), "maxConnections"),
             Self::Pool(pool) => (js::get(pool, "options").unwrap_or_default(), "max"),
-            Self::Connection(_) => return 1,
+            Self::Connection(_) | Self::Mock => return 1,
         };
 
         let max = js::get(&object, key).ok().and_then(|n| n.as_f64()).filter(|n| !n.is_nan());
@@ -230,6 +240,7 @@ impl Client {
         let begun = match self {
             Self::Host(driver) => driver.begin()?,
             Self::Pool(pg) | Self::Connection(pg) => pg.connect()?,
+            Self::Mock => return Err(no_database()),
         };
 
         Ok(Some(awaited(&begun)))
@@ -244,6 +255,7 @@ impl Client {
                 let _ = connection.on("error", &ignore());
                 Self::Connection(connection)
             }
+            Self::Mock => Self::Mock,
         }
     }
 
@@ -256,6 +268,7 @@ impl Client {
                 let _ = pg.off("error", &ignore());
                 released
             }
+            Self::Mock => return,
         };
     }
 
@@ -268,6 +281,7 @@ impl Client {
                 let query = js::object(&[("text", sql.into()), ("values", params.into())]);
                 pg.query(&js_sys::Object::assign(&query, pg_options().unchecked_ref()))?
             }
+            Self::Mock => return Err(no_database()),
         };
 
         Ok(awaited(&answer))
@@ -276,7 +290,7 @@ impl Client {
     /// The number of rows a statement without results changed.
     pub fn count(&self, answer: &JsValue) -> u64 {
         let count = match self {
-            Self::Host(_) => answer.as_f64(),
+            Self::Host(_) | Self::Mock => answer.as_f64(),
             Self::Pool(_) | Self::Connection(_) => answer.unchecked_ref::<PgResult>().row_count(),
         };
 
@@ -286,7 +300,7 @@ impl Client {
     /// The rows of an answer, with the type of each column where known.
     pub fn rows(&self, answer: &JsValue, types: &[Type]) -> toasty_core::Result<Vec<ValueRecord>> {
         let (rows, oids) = match self {
-            Self::Host(_) => (answer.clone(), vec![]),
+            Self::Host(_) | Self::Mock => (answer.clone(), vec![]),
             Self::Pool(_) | Self::Connection(_) => {
                 let result: &PgResult = answer.unchecked_ref();
                 let fields = list(result.fields())?;
@@ -302,6 +316,10 @@ impl Client {
             })
             .collect()
     }
+}
+
+fn no_database() -> JsValue {
+    err("`db` is a `drizzle.mock()`, which has no database to ask")
 }
 
 /// Runs a statement over a new connection like those of `pool`.
