@@ -121,7 +121,7 @@
     "workerd": "^1.20261217.1"
   },
   "overrides": {
-    "tar": "^8.0.2"
+    "tar": "^8.2.1"
   },
   "trustedDependencies": [
     "wasm-pack"
