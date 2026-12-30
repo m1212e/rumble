@@ -19,8 +19,8 @@ use crate::subscriptions::Subscriptions;
 use crate::tx::Transactions;
 use crate::warnings::Warnings;
 use crate::{
-    Callers, Ctx, Engine, Error, HttpConfig, McpCallHook, Meta, PubSubBackend, ReadDatabaseError, Registry, Runtime,
-    SchemaConfig, TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
+    Callers, Ctx, Engine, Error, HttpConfig, Limits, McpCallHook, Meta, PubSubBackend, ReadDatabaseError, Registry,
+    Runtime, SchemaConfig, TelemetryConfig, change_feed, graphql, indexes, pubsub, random_id, rest, scalars, ui,
 };
 
 /// Decides from the request context whether the caller is an AI.
@@ -107,6 +107,10 @@ pub struct Builder {
     /// by (default on).
     pub missing_index_warnings: bool,
 
+    /// The limits of production where [`SchemaConfig::limits`] has fewer, as in
+    /// development. Documents beyond them run, and are told of.
+    pub production_limits: Option<Limits>,
+
     /// Runs what ends the reads that take longer than the query timeout
     /// (default: over a new connection of the driver). Without it, Postgres
     /// goes on with them after the caller got the error.
@@ -160,6 +164,7 @@ impl Builder {
             atomic_writes: true,
             callers: None,
             missing_index_warnings: true,
+            production_limits: None,
             read_database_error: |_| None,
             forward: None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
@@ -213,6 +218,7 @@ impl Builder {
             telemetry: self.telemetry,
             instance: self.instance,
             limits: self.schema.limits,
+            production_limits: self.production_limits,
             api_docs: self.schema.api_docs,
             ai_detect: self.ai_detect,
             runtime: self.runtime,

@@ -54,6 +54,11 @@ impl Session {
         let arguments = child.arguments().map_err(|e| Error::new(e.message))?;
         let args = self.list_args(relation.target, &arguments, None).await?;
         let ability = self.ability(relation.target, &self.shared.read_action).await?;
+        if let Some(row) = rows.first() {
+            let source = self.ability(row.model, &self.shared.read_action).await?;
+            self.note_hidden_keys(row.model, relation, &source).await?;
+        }
+
         let related = self.related_keys(relation, rows).await?;
         let limit = ability.limit.for_client(args.limit, self.default_limit());
         let page = if relation.many { Page::new(limit, args.offset) } else { Page::new(Some(1), None) };

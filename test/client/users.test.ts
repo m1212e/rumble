@@ -1,12 +1,18 @@
 // The generated client never shows one user what the API answered another: not
 // on a server that answers many at once, nor on a page whose user changes.
 
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Client } from "@urql/core";
 import { defineRelations } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { rumble } from "../../lib/ts";
+import {
+  ExportedClient,
+  ResettableClient,
+  sourceFor,
+} from "../../lib/ts/client/resettable";
 import { makeDBForTest } from "../db/db";
 import { serve } from "../serve";
 import { until } from "../until";
@@ -140,6 +146,33 @@ test("on a page, the exported client joins equal requests and keeps a cache", as
   ]);
 
   expect(requests).toBe(1);
+});
+
+test("the exported client on an urql client of the app warns on a server", () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const own = new Client({ url: "http://localhost", exchanges: [] });
+    const exported = new ExportedClient(own);
+    (globalThis as any).document = {};
+    expect(sourceFor(exported).current).toBe(own);
+    delete (globalThis as any).document;
+    const options = { url: "http://localhost", exchanges: [] };
+    const apart = new ResettableClient(options, { isForBrowser: true });
+    sourceFor(new ExportedClient(apart));
+    // one the app made itself may be for one request, or for one user
+    sourceFor(own);
+    expect(warn).not.toHaveBeenCalled();
+
+    expect(sourceFor(exported).current).toBe(own);
+    sourceFor(exported);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("Call `createClient`");
+
+    sourceFor(new ExportedClient(new ResettableClient(options)));
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("after a reset, a result starts with the new user's data", async () => {

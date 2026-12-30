@@ -171,6 +171,10 @@ export async function builderApi() {
         expectTypeOf(tx.query.users.findMany).toBeFunction();
       });
 
+      params.transaction(async () => 1, { isolationLevel: "serializable" });
+      // @ts-expect-error: no such level
+      params.transaction(async () => 1, { isolationLevel: "strict" });
+
       return params.args.n;
     },
   });

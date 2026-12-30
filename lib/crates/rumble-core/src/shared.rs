@@ -47,6 +47,9 @@ pub(crate) struct Shared {
     /// What clients may ask for, and how long their queries may take.
     pub limits: crate::graphql::Limits,
 
+    /// See [`crate::Builder::production_limits`].
+    pub production_limits: Option<crate::graphql::Limits>,
+
     /// Whether the API shows how it is built (see [`crate::graphql::SchemaConfig::api_docs`]).
     pub api_docs: bool,
 

@@ -10,7 +10,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream::{self, BoxStream};
 use tracing::Instrument;
 
-use crate::document::{self, Operation, RowBound};
+use crate::document::{self, Operation, Prepared, RowBound};
 use crate::session::{Refresh, Transport};
 use crate::shared::Shared;
 use crate::subscriptions::Subscriptions;
@@ -140,6 +140,24 @@ impl Engine {
         RowBound::new(limits?, self.shared.abilities.default_limit)
     }
 
+    /// Tells, once, of a document that production would refuse.
+    fn note_refused_in_production(&self, name: Option<&str>, prepared: &Prepared, limits: Option<&Limits>) {
+        // rumble's own documents have no limits
+        let Some(limits) = limits.and(self.shared.production_limits.as_ref()) else { return };
+        let rows = self.row_bound(Some(limits));
+        let Some(refusal) = document::refused_by(&self.schema, prepared, limits, rows.as_ref()) else { return };
+
+        let fields = prepared.root_fields().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ");
+        let which = name.map_or(format!("a query of {fields}"), |name| format!("the operation `{name}`"));
+        if self.shared.warnings.is_new(format!("refused {which}")) {
+            self.shared.warnings.say(&format!(
+                "{which} only runs because this is development, production refuses it (\"{}\"). Ask for less, or \
+                 allow more with the option `limits`.",
+                refusal.message
+            ));
+        }
+    }
+
     /// Executes a GraphQL request.
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
         let limits = self.document_limits(session.transport);
@@ -159,6 +177,7 @@ impl Engine {
                 Err(errors) => return Response::from_errors(errors),
             };
 
+            self.note_refused_in_production(request.operation_name.as_deref(), &prepared, limits);
             let mut response = self.schema.execute(prepared.request().data(session)).await;
             errors_ext::collect(&trace, &mut response);
             prepared.clean(&mut response);
@@ -203,6 +222,7 @@ impl Engine {
                     Err(errors) => return stream::once(async { Response::from_errors(errors) }).boxed(),
                 };
 
+            this.note_refused_in_production(request.operation_name.as_deref(), &prepared, limits.as_ref());
             let distinct = !prepared.root_fields().any(|field| this.subscriptions.own_fields.contains(field));
             let spec = multiplex::Spec::new(&request, operation, prepared);
             this.limited(this.multiplexed(session, spec, distinct))

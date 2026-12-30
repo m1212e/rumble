@@ -93,6 +93,14 @@ export function clientFor(request: Request) {
 
   With your own urql client there is no `reset()`. Create a new one after a login or logout.
 
+  On a server, the exported `client` would share this urql client between all of your visitors, and they
+  could see each others data. There, call `createClient(new Client(...))` for each request. Or export a
+  `ResettableClient`, which does so by itself wherever there is no page:
+
+  import { ResettableClient } from "@m1212e/rumble/client";
+
+  export const urqlClient = new ResettableClient(options, { isForBrowser: true });
+
 */
 
 process.exit(0);

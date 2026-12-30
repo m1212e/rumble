@@ -110,6 +110,11 @@ impl Resolved {
         shown && !self.blocked
     }
 
+    /// Whether some of the rows do not show column `index`.
+    pub(crate) fn hides(&self, index: usize) -> bool {
+        matches!(&self.columns, ColumnAccess::Masked(mask) if !mask.guaranteed[index]) && !self.blocked
+    }
+
     /// The rows exposing column `index`.
     pub fn exposing(&self, index: usize) -> Expr {
         let ColumnAccess::Masked(mask) = &self.columns else { return filter::always() };

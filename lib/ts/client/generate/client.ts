@@ -37,7 +37,7 @@ export function generateClient({
     `import { Client as UrqlClient, fetchExchange } from '@urql/core';`,
     `import { cacheExchange } from '@urql/exchange-graphcache';`,
     `import { schema } from '${schemaPath}';`,
-    `import { makeMutation, makeSubscription, makeQuery, ResettableClient, rumbleExchange } from '${rumbleImportPath}';`,
+    `import { ${useExternalUrqlClient ? "ExportedClient, " : ""}makeMutation, makeSubscription, makeQuery, ResettableClient, rumbleExchange } from '${rumbleImportPath}';`,
   ];
 
   if (typeof useExternalUrqlClient === "string") {
@@ -82,7 +82,7 @@ ${cacheKeys}      },
   requestPolicy: "cache-and-network",
 };
 
-const clientOn = (urqlClient: UrqlClient | ResettableClient) => ({
+const clientOn = (urqlClient: UrqlClient | ResettableClient${useExternalUrqlClient ? " | ExportedClient" : ""}) => ({
   /**
    * Runs a mutation. Pass its arguments under \`__args\` and pick the fields
    * to return.
@@ -140,7 +140,11 @@ const EXTERNAL_CLIENT = `
 export const createClient = (urqlClient: UrqlClient | ResettableClient) =>
   clientOn(urqlClient);
 
-export const client = createClient(urqlClient);
+/**
+ * The client of the page. Where there is none, as on a server, use
+ * \`createClient\`: this one is the same for all requests.
+ */
+export const client = clientOn(new ExportedClient(urqlClient));
 `;
 
 /**

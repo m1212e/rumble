@@ -2,6 +2,7 @@
 // rumble-wasm); this file names them per table.
 
 import { sql } from "drizzle-orm";
+import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import type { Session } from "#wasm";
 import { refuseInside } from "./running";
 import { nestedTransaction, transaction } from "./transaction";
@@ -73,10 +74,13 @@ export function createRequestTools<DB, Action extends string>(
         get: (_, table) =>
           typeof table === "string" ? tableTools(session, table) : undefined,
       }),
-      transaction: (fn: (tools: any) => Promise<unknown>) =>
+      transaction: (
+        fn: (tools: any) => Promise<unknown>,
+        config?: PgTransactionConfig,
+      ) =>
         tx
-          ? nestedTransaction({ tx, session, requestTools, fn })
-          : transaction({ drizzle, session, requestTools, fn }),
+          ? nestedTransaction({ tx, session, requestTools, fn, config })
+          : transaction({ drizzle, session, requestTools, fn, config }),
     };
 
     if (tx) {

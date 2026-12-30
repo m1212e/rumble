@@ -8,6 +8,7 @@
 //! value. It still checks the document the client wrote (see [`original`]).
 
 mod limits;
+mod order;
 mod original;
 mod rewrite;
 mod rows;
@@ -46,8 +47,13 @@ impl Prepared {
         request
     }
 
-    /// Takes out of a response what stood in for selections without fields.
+    /// Sorts the fields of a response, and takes out what stood in for
+    /// selections without fields.
     pub fn clean(&self, response: &mut Response) {
+        if let Some((_, operation)) = selected(&self.document, self.operation_name.as_deref()) {
+            order::sort(&mut response.data, &operation.node.selection_set.node);
+        }
+
         if self.has_stand_ins {
             rewrite::remove_stand_ins(&mut response.data);
         }
@@ -119,6 +125,17 @@ pub(crate) async fn prepare(
     }
 
     Ok(prepared)
+}
+
+/// Why `limits` would refuse a document that ran without them.
+pub(crate) fn refused_by(
+    schema: &Schema,
+    prepared: &Prepared,
+    limits: &Limits,
+    rows: Option<&RowBound>,
+) -> Option<ServerError> {
+    let size = check_size(&prepared.document, Some(limits));
+    size.and_then(|()| rows.map_or(Ok(()), |rows| rows::check(prepared, schema.registry(), rows))).err()
 }
 
 /// The operation called `name`, or the only one.

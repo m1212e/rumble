@@ -267,11 +267,14 @@ pub fn read_data(options: &JsValue) -> Result<Options, JsValue> {
         }
     }
 
-    if in_development() {
-        data::add_development_defaults(&mut data);
+    if !in_development() {
+        return serde_json::from_value(data.into()).map_err(err);
     }
 
-    serde_json::from_value(data.into()).map_err(err)
+    let production: Options = serde_json::from_value(data.clone().into()).map_err(err)?;
+    data::add_development_defaults(&mut data);
+    let options: Options = serde_json::from_value(data.into()).map_err(err)?;
+    Ok(Options { production_limits: Some(production.limits.unwrap_or_default()), ..options })
 }
 
 /// The option `name` as JSON. One of the wrong type is refused here, where its

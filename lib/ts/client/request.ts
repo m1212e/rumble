@@ -21,6 +21,7 @@ import { makeOperation } from "./operation";
 import { isOffline } from "./patience";
 import {
   type ClientSource,
+  type ExportedClient,
   type ResettableClient,
   sourceFor,
 } from "./resettable";
@@ -146,7 +147,7 @@ type FieldRequest = {
   queryName: string;
   schema: IntrospectionQuery;
   input?: Record<string, any>;
-  client: Client | ResettableClient;
+  client: Client | ResettableClient | ExportedClient;
   operationVerb?: "query" | "subscription";
   autoIncludeIdField?: string;
 };
@@ -306,7 +307,7 @@ export function makeGraphQLMutationRequest({
 }: {
   mutationName: string;
   input: Record<string, any>;
-  client: Client | ResettableClient;
+  client: Client | ResettableClient | ExportedClient;
   schema: IntrospectionQuery;
   autoIncludeIdField?: string;
 }) {

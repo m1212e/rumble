@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { defineRelations, eq } from "drizzle-orm";
+import { defineRelations, eq, sql } from "drizzle-orm";
 import * as pg from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 import { rumble } from "../lib/ts";
@@ -7,6 +7,7 @@ import { makeDBForTest, makeSeededDBInstanceForTest } from "./db/db";
 import * as schema from "./db/schema";
 import { insideResolver } from "./insideResolver";
 import { nanoid } from "./nanoid";
+import { until } from "./until";
 
 // A lost connection emits `error`, and Node ends the process when nobody listens.
 test("somebody listens for errors of the connection a guarded write holds", async () => {
@@ -43,6 +44,114 @@ test("somebody listens for errors of the connection a guarded write holds", asyn
   expect(during).toBe(1);
   // the pool's own
   expect(listeners()).toBe(1);
+});
+
+describe("the config of a transaction", () => {
+  const counters = pg.pgTable("counters", {
+    id: pg.integer().primaryKey(),
+    value: pg.integer().notNull(),
+  });
+
+  const setup = async () => {
+    const db = await makeDBForTest(
+      "create table counters (id int primary key, value int not null); insert into counters values (1, 0);",
+      defineRelations({ counters }, () => ({})),
+    );
+
+    const r = await rumble({ db });
+    r.abilities.counters.allow(["read", "update"]);
+    r.implementObject({ table: "counters" });
+    return { db, r };
+  };
+
+  test("sets the isolation level", async () => {
+    const { r } = await setup();
+    r.queryField("level", {
+      type: "String",
+      resolve: ({ transaction }) =>
+        transaction(
+          async ({ tx }) => {
+            const level = sql<string>`current_setting('transaction_isolation')`;
+            const [row] = await tx.select({ level }).from(counters);
+            return row!.level;
+          },
+          { isolationLevel: "serializable" },
+        ),
+    });
+
+    expect(await r.execute({ query: "{ level }" }, {})).toEqual({
+      data: { level: "serializable" },
+    });
+  });
+
+  test("a row that others changed meanwhile is a CONFLICT", async () => {
+    const { db, r } = await setup();
+    r.implementQuery({ table: "counters" });
+    r.mutationField("increase", {
+      type: "Boolean",
+      resolve: ({ transaction }) =>
+        transaction(
+          async ({ guarded }) => {
+            const [counter] = await guarded.counters.findMany();
+            await db.update(counters).set({ value: 5 });
+            await guarded.counters.update({
+              where: { id: 1 },
+              set: { value: counter!.value + 1 },
+            });
+
+            return true;
+          },
+          { isolationLevel: "repeatable read" },
+        ),
+    });
+
+    const { errors } = await r.execute({ query: "mutation { increase }" }, {});
+    expect(errors?.[0]?.extensions?.code).toBe("CONFLICT");
+    expect(await db.select().from(counters)).toEqual([{ id: 1, value: 5 }]);
+  });
+
+  test("so is one that only shows at the commit", async () => {
+    const { db, r } = await setup();
+    r.implementQuery({ table: "counters" });
+    r.mutationField("skewed", {
+      type: "Boolean",
+      resolve: ({ transaction }) => {
+        // each reads what the other writes
+        const both = [1, 2].map(async (id, _, { length }) => {
+          await transaction(
+            async ({ tx }) => {
+              await tx.select().from(counters);
+              arrived += 1;
+              await until(() => arrived === length);
+              await tx.insert(counters).values({ id: id + 10, value: 0 });
+            },
+            { isolationLevel: "serializable" },
+          );
+        });
+
+        return Promise.all(both).then(() => true);
+      },
+    });
+
+    let arrived = 0;
+    const { errors } = await r.execute({ query: "mutation { skewed }" }, {});
+    expect(errors?.[0]?.extensions?.code).toBe("CONFLICT");
+    expect(await db.select().from(counters)).toHaveLength(2);
+  });
+
+  test("is refused inside of another", async () => {
+    const { r } = await setup();
+    r.queryField("nested", {
+      type: "Boolean",
+      resolve: ({ transaction }) =>
+        transaction(({ transaction: inner }) =>
+          inner(async () => true, { isolationLevel: "serializable" }),
+        ),
+    });
+
+    const { errors } = await r.execute({ query: "{ nested }" }, {});
+    expect(errors?.[0]?.message).toContain("takes no config");
+  });
 });
 
 test("ability SQL keeps lists one value and takes an alias", async () => {

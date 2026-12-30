@@ -6,7 +6,7 @@
 export { rumbleExchange } from "./exchange";
 export { makeMutation } from "./mutation";
 export { makeQuery } from "./query";
-export { ResettableClient } from "./resettable";
+export { ExportedClient, ResettableClient } from "./resettable";
 export type { SubscriptionObject } from "./subscription";
 export { makeSubscription } from "./subscription";
 

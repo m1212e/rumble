@@ -139,7 +139,7 @@ describe("limits", () => {
     expect((await run(6)).errors).toMatchObject([
       {
         message:
-          "the document can return 576 rows, more than 500: give its lists a smaller `limit`",
+          "the document can return 576 rows, more than 500: give its lists a smaller `limit` (limits.maxRows)",
       },
     ]);
 
@@ -179,6 +179,38 @@ describe("limits", () => {
       const strict = await instance({ limits: { maxDepth: 6 } });
       const deep = await strict.r.execute({ query: DEEP_QUERY }, {});
       expect(deep.errors?.[0]?.message).toContain("nested too deep");
+    } finally {
+      process.env.NODE_ENV = before;
+    }
+  });
+
+  test("development tells once what production would refuse", async () => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
+    try {
+      const warned: string[] = [];
+      const warn = (_: unknown, message: string) => warned.push(message);
+      const logger = { logger: { ...console, info() {}, warn } };
+      const about = () => warned.filter((text) => text.includes("development"));
+      const { r } = await instance({ logger, limits: { maxRows: null } });
+
+      await r.execute({ query: "{ users { id } }" }, {});
+      expect(about()).toEqual([]);
+
+      await r.execute({ query: DEEP_QUERY }, {});
+      await r.execute({ query: DEEP_QUERY }, {});
+      expect(about()).toEqual([
+        expect.stringMatching(/production refuses it.*nested too deep/),
+      ]);
+
+      // what the app lifted itself is lifted in production, too
+      const lifted = await instance({
+        logger,
+        limits: { maxDepth: null, maxRows: null },
+      });
+
+      await lifted.r.execute({ query: DEEP_QUERY }, {});
+      expect(about()).toHaveLength(1);
     } finally {
       process.env.NODE_ENV = before;
     }

@@ -9,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, oneshot};
 use super::Transaction;
 use crate::overdue::at_most;
 use crate::session::Session;
-use crate::{Error, ErrorCode, text_rows};
+use crate::{Error, ErrorCode, ReadDatabaseError, text_rows};
 
 /// Counts as one open transaction until it is dropped.
 pub struct Slot {
@@ -77,6 +77,17 @@ impl Transaction {
         text_rows::texts(&mut self.state.db.clone(), setting, vec![]).await?;
         Ok(())
     }
+}
+
+/// The error of a write in a transaction that others got in the way of, which
+/// only the stricter isolation levels have. The host may run it again.
+pub(super) fn as_conflict(e: Error, read: ReadDatabaseError) -> Error {
+    if e.is_internal() && e.database(read).is_some_and(|error| error.code == "40001") {
+        let message = "another transaction changed the same rows at the same time";
+        return Error::new(message).with_code(ErrorCode::Conflict).caused_by(e);
+    }
+
+    e
 }
 
 /// The error of a write that waited too long for a lock is a timeout.

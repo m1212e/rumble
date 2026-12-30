@@ -6,6 +6,7 @@
 
 mod app_filters;
 mod constraints;
+mod hidden_keys;
 mod list_args;
 mod lost_rows;
 mod mass_writes;
