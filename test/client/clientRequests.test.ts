@@ -30,8 +30,8 @@ const {
 }: typeof import("../../lib/ts/client/request") = await import(freshCopy);
 
 const itemType = {
-  kind: "LIST",
-  ofType: { kind: "OBJECT", name: "Item" },
+  kind: "NON_NULL",
+  ofType: { kind: "LIST", ofType: { kind: "OBJECT", name: "Item" } },
 };
 
 const schema = {

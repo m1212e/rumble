@@ -67,6 +67,11 @@ describe("generateClient", () => {
     });
 
     expect(imports[0]).toBe(`import { urqlClient } from "./myClient";`);
+    // one that resets fits, too
+    expect(squash(code)).toContain(
+      "createClient = (urqlClient: UrqlClient | ResettableClient) => clientOn(urqlClient)",
+    );
+
     expect(code).not.toContain("new ResettableClient(");
 
     // `true`: the code that uses it provides urqlClient itself

@@ -137,7 +137,8 @@ const EXTERNAL_CLIENT = `
  * as an urql client shares its cache and its running requests with everyone who
  * uses it.
  */
-export const createClient = (urqlClient: UrqlClient) => clientOn(urqlClient);
+export const createClient = (urqlClient: UrqlClient | ResettableClient) =>
+  clientOn(urqlClient);
 
 export const client = createClient(urqlClient);
 `;
