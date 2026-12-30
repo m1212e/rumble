@@ -189,7 +189,7 @@ impl<'r, K: FieldKind> FieldBuilder<'r, K> {
 
             Box::pin(async move {
                 let parent = K::parent(&p.session, p.row.as_deref())?;
-                f(resolve_with(p, parent)?).await?.into_json()
+                f(resolve_with(p, parent)?).await?.into_json().map(Into::into)
             })
         });
 
@@ -279,7 +279,7 @@ impl SubscriptionBuilder<'_> {
     {
         let f = Arc::new(f);
         let subscribe: Subscriber = Arc::new(move |p: ResolveParams| match resolve_with(p, ()) {
-            Ok(resolve) => f(resolve).map(|event| event.and_then(O::into_json)).boxed(),
+            Ok(resolve) => f(resolve).map(|event| event.and_then(O::into_json).map(Into::into)).boxed(),
             Err(e) => stream::once(async move { Err(e) }).boxed(),
         });
 

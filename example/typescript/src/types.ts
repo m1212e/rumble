@@ -110,6 +110,28 @@ r.queryField("weather", {
 
 /*
 
+  If a field of an object takes time to load, return a function for it. It is only called when a client
+  requests the field. What you `await` before you return the object is always loaded.
+
+*/
+
+const Report = r.objectType("Report", {
+  fields: { createdAt: "DateTime", titles: ["String"] },
+});
+
+r.queryField("report", {
+  type: Report,
+  resolve: ({ guarded }) => ({
+    createdAt: new Date(),
+    titles: async () => {
+      const posts = await guarded.posts.findMany();
+      return posts.map((post) => post.title);
+    },
+  }),
+});
+
+/*
+
   The types and queries are named like your tables. Use `refName` in `implementObject`, or `listName` and
   `singleName` in `implementQuery`, to change that.
 

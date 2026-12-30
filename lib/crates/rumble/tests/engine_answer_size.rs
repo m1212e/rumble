@@ -45,7 +45,7 @@ where
             let done = resolve(params);
             Box::pin(async move {
                 done.await;
-                Ok(json!(1))
+                Ok(json!(1).into())
             })
         }),
         mcp: false,
@@ -125,7 +125,7 @@ async fn a_mutation_says_that_its_write_stays() {
     let (_db, _, mut b) = open("size_mutation", 1).await;
     let mut long = field("long", |_| async {});
     long.output = Output::Type("String!".into());
-    long.resolve = Arc::new(|_: ResolveParams| Box::pin(async { Ok(json!("x".repeat(20_000))) }));
+    long.resolve = Arc::new(|_: ResolveParams| Box::pin(async { Ok(json!("x".repeat(20_000)).into()) }));
     b.schema.query_fields.push(long.clone());
     b.schema.mutation_fields.push(long);
     let r = b.finish().unwrap();

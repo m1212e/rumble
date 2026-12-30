@@ -16,7 +16,7 @@ use super::{
 };
 use crate::engine::loader::response_name;
 use crate::engine::types::{TypedName, Types, described};
-use crate::engine::{Error, Session};
+use crate::engine::{Error, Resolved, Session};
 
 /// A custom field's arguments as JSON, each parsed by its type.
 fn custom_args(sent: &ObjectAccessor<'_>, args: &[TypedName], types: &Types) -> Result<Json, GqlError> {
@@ -36,7 +36,7 @@ async fn custom_output(
     session: &Session,
     output: &Output,
     types: &Types,
-    result: Json,
+    result: Resolved,
     field: SelectionField<'_>,
 ) -> Result<Option<FieldValue<'static>>, GqlError> {
     let (model, list, is_nullable) = match output {
@@ -46,7 +46,7 @@ async fn custom_output(
         Output::Model { model, list, nullable } => (*model, *list, *nullable),
     };
 
-    let items: Vec<Json> = match result {
+    let items: Vec<Json> = match result.into_json().map_err(gql_err)? {
         Json::Null => vec![],
         Json::Array(items) if list => items,
         other => vec![other],

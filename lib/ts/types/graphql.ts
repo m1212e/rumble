@@ -42,6 +42,7 @@ export type OutputScalars = Omit<
 
 declare const valueType: unique symbol;
 declare const typeKind: unique symbol;
+declare const resultType: unique symbol;
 
 export type TypeKind = "input" | "output";
 
@@ -65,6 +66,17 @@ type Typed<T, Kind extends TypeKind> = {
  */
 export type TypeRef<N extends string, T, Kind extends TypeKind = TypeKind> = N &
   Typed<T, Kind>;
+
+/**
+ * An object type you defined with `r.objectType`. Resolvers may also return
+ * functions for its fields.
+ */
+export type ObjectTypeRef<
+  N extends string,
+  F extends TypeDefs<"output">,
+> = TypeRef<N, ArgsOf<F, OutputScalars>, "output"> & {
+  readonly [resultType]: ResultsOf<F>;
+};
 
 /**
  * A scalar you made with `scalar()`. Use it as a `type`, and its `column` in
@@ -238,6 +250,32 @@ export type ArgsOf<Defs, Builtin = Scalars> = Simplify<
 >;
 
 /**
+ * What resolvers return for a type: its value, or an object with functions
+ * for some of its fields.
+ */
+export type ResultOf<Def> = Def extends { type: infer Spec; nullable: true }
+  ? ResultOf<Spec> | null | undefined
+  : Def extends { type: infer Spec }
+    ? ResultOf<Spec>
+    : Def extends { readonly [resultType]: infer T }
+      ? T
+      : Def extends readonly [infer Item]
+        ? ResultOf<Item>[]
+        : ValueOf<Def, OutputScalars>;
+
+type FieldResult<T> = T | (() => T | Promise<T>);
+
+type ResultsOf<Defs> = Simplify<
+  {
+    readonly [K in Exclude<keyof Defs, NullableKeys<Defs>>]: FieldResult<
+      ResultOf<Defs[K]>
+    >;
+  } & {
+    readonly [K in NullableKeys<Defs>]?: FieldResult<ResultOf<Defs[K]>>;
+  }
+>;
+
+/**
  * `T` if it can be sent as JSON, else something it doesn't fit.
  */
 export type Json<T> = unknown extends T
@@ -290,17 +328,24 @@ export type CustomTypes = {
   ): TypeRef<N, T, "input">;
 
   /**
-   * Adds an object type for values your resolvers return.
+   * Adds an object type for values your resolvers return. A function in place
+   * of a field's value is only called when a client requests the field. What
+   * you `await` before you return the object is always loaded.
    *
    * @example
    * ```ts
    * const Point = r.objectType("Point", {
    *   fields: { x: "Float", y: "Float" },
    * });
+   *
+   * r.queryField("point", {
+   *   type: Point,
+   *   resolve: () => ({ x: 1, y: () => loadY() }),
+   * });
    * ```
    */
   objectType<const N extends string, const F extends TypeDefs<"output">>(
     name: N,
     config: { fields: F & ExactDefs<F>; description?: string },
-  ): TypeRef<N, ArgsOf<F, OutputScalars>, "output">;
+  ): ObjectTypeRef<N, F>;
 };

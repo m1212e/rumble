@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use js_sys::{Array, Function};
 use rumble::engine::types::TypedName;
-use rumble::engine::{Builder, CustomField, Output, ResolveParams, Resolver};
+use rumble::engine::{Builder, CustomField, Output, ResolveParams, Resolved, Resolver};
 use send_wrapper::SendWrapper;
-use serde_json::Value;
 use toasty_core::schema::app::ModelId;
 use wasm_bindgen::prelude::*;
 
@@ -122,9 +121,9 @@ impl Returned {
     }
 
     /// What a resolver returned: of rows, only their keys.
-    pub(super) fn read(&self, shared: &Shared, result: &JsValue) -> Result<Value, JsValue> {
+    pub(super) fn read(&self, shared: &Shared, result: &JsValue) -> Result<Resolved, JsValue> {
         match self {
-            Self::Rows { model, list } => shared.tables.columns.keys(*model, *list, result),
+            Self::Rows { model, list } => shared.tables.columns.keys(*model, *list, result).map(Into::into),
             Self::Type(ty) => {
                 let results = shared.results.get().ok_or_else(|| err("the engine is not built yet"))?;
                 results.read(ty, result)

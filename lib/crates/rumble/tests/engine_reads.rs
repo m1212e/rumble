@@ -104,7 +104,7 @@ fn object_field(b: &mut Builder, model: &str, name: &str, f: fn(&Json) -> Json) 
         args: vec![],
         description: None,
         resolve: Arc::new(move |p: rumble::engine::ResolveParams| {
-            Box::pin(async move { Ok(f(&p.parent()?.unwrap())) })
+            Box::pin(async move { Ok(f(&p.parent()?.unwrap()).into()) })
         }),
         mcp: false,
     });
@@ -3793,7 +3793,7 @@ async fn custom_fields_returning_rows_take_lenient_shapes() {
             description: None,
             resolve: Arc::new(move |_| {
                 let value = value.clone();
-                Box::pin(async move { Ok(value) })
+                Box::pin(async move { Ok(value.into()) })
             }),
             mcp: false,
         });

@@ -753,6 +753,65 @@ export async function builderApi() {
     resolve: () => ({ x: 1 }),
   });
 
+  // a field may be a function, also in nested objects and lists. TypeScript
+  // does not keep literals in most of these functions, so enum values need
+  // `as const`
+  r.queryField("pointLater", {
+    type: Point,
+    resolve: () => ({
+      x: () => 1,
+      y: async () => 2,
+      mood: () => "HAPPY" as const,
+    }),
+  });
+
+  r.queryField("pointLaterWithParams", {
+    type: Point,
+    resolve: ({ args: _ }) => ({ x: 1, y: 2, mood: () => "HAPPY" }),
+  });
+
+  const Line = r.objectType("Line", {
+    fields: { points: [Point], end: { type: Point, nullable: true } },
+  });
+
+  r.queryField("lineLater", {
+    type: Line,
+    resolve: async () => ({
+      points: async () => [{ x: 1, y: () => 2 }],
+      end: { x: () => 1, y: 2, mood: () => undefined },
+    }),
+  });
+
+  r.queryField("pointBadFunction", {
+    type: Point,
+    // @ts-expect-error the function gives no number
+    resolve: () => ({ x: 1, y: () => "2" }),
+  });
+
+  r.queryField("pointBadMoodLater", {
+    type: Point,
+    // @ts-expect-error ANGRY is no Mood
+    resolve: () => ({ x: 1, y: 2, mood: async () => "ANGRY" as const }),
+  });
+
+  r.queryField("lineBadNested", {
+    type: Line,
+    // @ts-expect-error y is missing in what the function gives
+    resolve: () => ({ points: () => [{ x: 1 }] }),
+  });
+
+  r.queryField("functionAsValue", {
+    type: "Int",
+    // @ts-expect-error only fields of object types may be functions
+    resolve: () => () => 1,
+  });
+
+  r.queryField("functionAsItem", {
+    type: ["Int"],
+    // @ts-expect-error nor may items of a list
+    resolve: () => [() => 1],
+  });
+
   // @ts-expect-error an unknown option in an object type field
   r.objectType("ObjectTypo", { fields: { a: { type: "Int", nulable: true } } });
 

@@ -48,7 +48,7 @@ fn waiting_field(name: &str, permits: &Arc<Semaphore>) -> CustomField {
             let permits = permits.clone();
             Box::pin(async move {
                 permits.acquire().await.unwrap().forget();
-                Ok(json!("done"))
+                Ok(json!("done").into())
             })
         }),
         mcp: false,
@@ -66,7 +66,7 @@ fn ticks(b: &mut Builder) -> mpsc::UnboundedSender<i32> {
         description: None,
         subscribe: Arc::new(move |_: ResolveParams| {
             let rx = rx.lock().unwrap().take().expect("one subscriber");
-            stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|n| (Ok(json!(n)), rx)) }).boxed()
+            stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|n| (Ok(json!(n).into()), rx)) }).boxed()
         }),
     });
 

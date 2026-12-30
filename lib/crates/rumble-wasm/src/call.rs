@@ -22,6 +22,11 @@ pub(crate) async fn call_js(f: &Function, args: &Array) -> Result<JsValue, JsVal
     settled(f.apply(&JsValue::UNDEFINED, args)?).await
 }
 
+/// Calls a function as the method of `object` and awaits its result.
+pub(crate) async fn call_method(f: &Function, object: &JsValue) -> Result<JsValue, JsValue> {
+    settled(f.call0(object)?).await
+}
+
 /// What `await value` gives in JS.
 pub(crate) async fn settled(value: JsValue) -> Result<JsValue, JsValue> {
     match promised(&value)? {

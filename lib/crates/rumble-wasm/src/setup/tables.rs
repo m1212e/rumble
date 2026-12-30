@@ -25,7 +25,7 @@ pub(crate) struct Shared {
     pub(super) scalars: Scalars,
 
     /// Known once the engine is built.
-    pub(super) results: OnceCell<Results>,
+    pub(super) results: OnceCell<Rc<Results>>,
 
     /// The tables of `filter()`s whose `by` was not called yet.
     pub(crate) unfinished_filters: RefCell<Vec<Rc<String>>>,

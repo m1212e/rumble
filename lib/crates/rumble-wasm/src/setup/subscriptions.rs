@@ -6,9 +6,8 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use js_sys::{Array, Function, Promise, Reflect, Symbol};
-use rumble::engine::{Builder, Error, ResolveParams, SubscriptionDef};
+use rumble::engine::{Builder, Error, ResolveParams, Resolved, SubscriptionDef};
 use send_wrapper::SendWrapper;
-use serde_json::Value;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::AbortController;
@@ -163,8 +162,8 @@ fn not_iterable() -> JsValue {
 /// The events until the last or the first error, each through `read`.
 fn events(
     source: Source,
-    read: impl Fn(&JsValue) -> Result<Value, JsValue> + 'static,
-) -> BoxStream<'static, Result<Value, Error>> {
+    read: impl Fn(&JsValue) -> Result<Resolved, JsValue> + 'static,
+) -> BoxStream<'static, Result<Resolved, Error>> {
     let events = stream::unfold((Some(source), read), |(source, read)| async move {
         let mut source = source?;
         let event = source.next().await.and_then(|event| event.map(|event| read(&event)).transpose());

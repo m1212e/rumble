@@ -107,7 +107,7 @@ async fn open(name: &str, config: WebhookConfig, events: i32) -> (Database, Cloc
         output: Output::Type("Int!".into()),
         args: vec![],
         description: None,
-        subscribe: Arc::new(move |_: ResolveParams| stream::iter(1..=events).map(|n| Ok(json!(n))).boxed()),
+        subscribe: Arc::new(move |_: ResolveParams| stream::iter(1..=events).map(|n| Ok(json!(n).into())).boxed()),
     });
 
     (db, clock, b)

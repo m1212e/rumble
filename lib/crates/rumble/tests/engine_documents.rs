@@ -36,7 +36,7 @@ fn field(name: &str, output: &str, answer: impl Fn() -> Result<Json, Error> + Se
         description: None,
         resolve: Arc::new(move |_: ResolveParams| {
             let answer = answer();
-            Box::pin(async move { answer })
+            Box::pin(async move { answer.map(Into::into) })
         }),
         mcp: false,
     }
@@ -50,7 +50,7 @@ fn posts(name: &str, events: &[&str]) -> SubscriptionDef {
         output: Output::Type("String!".into()),
         args: vec![],
         description: None,
-        subscribe: Arc::new(move |_: ResolveParams| stream::iter(events.clone()).map(Ok).boxed()),
+        subscribe: Arc::new(move |_: ResolveParams| stream::iter(events.clone()).map(|event| Ok(event.into())).boxed()),
     }
 }
 

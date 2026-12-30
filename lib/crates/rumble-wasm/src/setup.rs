@@ -277,7 +277,7 @@ impl Setup {
         let _ = self.shared.tables.built.set(builder.meta().clone());
 
         builder.schema.types.scalars.extend(self.shared.scalars.types_of_fields());
-        let _ = self.shared.results.set(Results::new(&builder.schema.types, self.shared.scalars.clone()));
+        let _ = self.shared.results.set(Rc::new(Results::new(&builder.schema.types, self.shared.scalars.clone())));
 
         // the pubsub runs as tasks of the runtime
         let engine = runtime::enter(|| builder.finish()).map_err(err)?;

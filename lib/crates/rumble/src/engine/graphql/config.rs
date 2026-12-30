@@ -9,13 +9,13 @@ use crate::engine::abilities::{BoxFuture, Caller};
 use crate::engine::meta::{Meta, ModelMeta, RelationMeta};
 use crate::engine::session::Session;
 use crate::engine::types::TypedName;
-use crate::engine::{Error, ErrorReport};
+use crate::engine::{Error, ErrorReport, Resolved};
 
 /// What a custom field returns.
 #[derive(Debug, Clone)]
 pub enum Output {
     /// A GraphQL type by name, e.g. `String!` or `[Int!]!`. Resolvers return
-    /// its value as JSON.
+    /// its value.
     Type(String),
 
     /// Rows of a model. Resolvers return the rows (or their primary keys);
@@ -41,12 +41,11 @@ impl ResolveParams {
     }
 }
 
-pub type Resolver = Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<serde_json::Value, Error>> + Send + Sync>;
+pub type Resolver = Arc<dyn Fn(ResolveParams) -> BoxFuture<Result<Resolved, Error>> + Send + Sync>;
 
 /// Streams the values of a custom subscription field.
-pub type Subscriber = Arc<
-    dyn Fn(ResolveParams) -> futures_util::stream::BoxStream<'static, Result<serde_json::Value, Error>> + Send + Sync,
->;
+pub type Subscriber =
+    Arc<dyn Fn(ResolveParams) -> futures_util::stream::BoxStream<'static, Result<Resolved, Error>> + Send + Sync>;
 
 /// A custom subscription field: its own stream of events, each read as
 /// [`Output`] like a custom field's result (rows through the caller's

@@ -12,10 +12,10 @@ use async_graphql::registry::MetaTypeName;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value as Json;
 
-use crate::engine::Error;
 use crate::engine::graphql::{SchemaTypes, gql_err, type_ref};
 use crate::engine::scalars;
 use crate::engine::value::json_to_gql;
+use crate::engine::{Error, Resolved};
 
 /// `$ty` with a description, if it has one.
 macro_rules! described {
@@ -86,7 +86,7 @@ pub struct InputType {
     pub validate: Option<Codec>,
 }
 
-/// An output object whose fields are read from the JSON a resolver returns.
+/// An output object whose fields are read from what a resolver returns.
 #[derive(Clone)]
 pub struct ObjectType {
     pub name: String,
@@ -187,7 +187,8 @@ impl Types {
 
     /// The field value of a resolver's JSON result of type `ty`. One that doesn't
     /// fit is a mistake of the host, so its error is internal.
-    pub fn output(&self, ty: &str, value: Json) -> Result<Option<FieldValue<'static>>, Error> {
+    pub fn output(&self, ty: &str, value: impl Into<Resolved>) -> Result<Option<FieldValue<'static>>, Error> {
+        let value = value.into();
         if value.is_null() {
             let is_required = ty.trim_end().ends_with('!');
             return if is_required { Err(Error::internal(format!("expected `{ty}`, got nothing"))) } else { Ok(None) };
@@ -195,7 +196,7 @@ impl Types {
 
         match nullable(ty) {
             MetaTypeName::List(inner) => {
-                let Json::Array(items) = value else {
+                let Some(items) = value.into_items() else {
                     return Err(Error::internal(format!("expected a list for `{ty}`")));
                 };
 
@@ -208,10 +209,10 @@ impl Types {
             }
             MetaTypeName::Named(name) | MetaTypeName::NonNull(name) => {
                 if self.objects.contains_key(name) {
-                    return Ok(Some(FieldValue::owned_any(ObjectValue(value))));
+                    return Ok(Some(FieldValue::owned_any(value)));
                 }
 
-                self.output_leaf(name, value).map(|value| Some(FieldValue::value(value)))
+                self.output_leaf(name, value.into_json()?).map(|value| Some(FieldValue::value(value)))
             }
         }
     }
@@ -296,24 +297,22 @@ impl EnumType {
     }
 }
 
-/// A field read from the JSON behind its object.
+/// A field read from the [`Resolved`] behind its object.
 fn json_field(field: &TypedName, types: &Arc<Types>) -> Field {
     let shared = Arc::new((field.clone(), types.clone()));
     let resolved = Field::new(&field.name, type_ref(&field.ty), move |ctx| {
-        let (field, types) = &*shared;
-        let value = ctx.parent_value.try_downcast_ref::<ObjectValue>().and_then(|parent| {
-            let value = parent.0.get(&field.name).cloned().unwrap_or(Json::Null);
-            types.output(&field.ty, value).map_err(gql_err)
-        });
+        let shared = shared.clone();
+        let value = ctx.parent_value.try_downcast_ref::<Resolved>().map(|parent| parent.field(&shared.0.name));
 
-        FieldFuture::new(async move { value })
+        FieldFuture::new(async move {
+            let (field, types) = &*shared;
+            let value = value?.loaded().await.map_err(gql_err)?;
+            types.output(&field.ty, value).map_err(gql_err)
+        })
     });
 
     described!(resolved, field.description)
 }
-
-/// The JSON behind an [`ObjectType`] value.
-pub(crate) struct ObjectValue(pub Json);
 
 /// A host's value as the scalar `name` writes it: ids as text, and days
 /// without a time. Numbers may come as text, as databases send the large ones,

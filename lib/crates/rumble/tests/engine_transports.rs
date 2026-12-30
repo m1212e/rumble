@@ -94,7 +94,7 @@ impl Field<'_> {
             description,
             resolve: Arc::new(move |p: rumble::engine::ResolveParams| {
                 let fut = f(Call { args: Raw(p.args) });
-                Box::pin(async move { Ok(serde_json::to_value(fut.await?).unwrap()) })
+                Box::pin(async move { Ok(serde_json::to_value(fut.await?).unwrap().into()) })
             }),
             mcp,
         };
@@ -123,7 +123,7 @@ impl Field<'_> {
             args,
             description,
             subscribe: Arc::new(move |p: rumble::engine::ResolveParams| {
-                f(Call { args: Raw(p.args) }).map(|r| r.map(|v| serde_json::to_value(v).unwrap())).boxed()
+                f(Call { args: Raw(p.args) }).map(|r| r.map(|v| serde_json::to_value(v).unwrap().into())).boxed()
             }),
         });
     }
@@ -1590,7 +1590,7 @@ async fn mcp_tools_list_and_call() {
                     Box::pin(async move {
                         match p.parent()?.as_ref().and_then(|row| row["id"].as_str()) {
                             Some("u2") => Err(Error::new("no badge service")),
-                            _ => Ok(json!("gold")),
+                            _ => Ok(json!("gold").into()),
                         }
                     })
                 }),

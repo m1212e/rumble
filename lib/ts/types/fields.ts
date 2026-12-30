@@ -4,10 +4,9 @@ import type { Caller } from "./abilities";
 import type {
   ArgsOf,
   ExactDefs,
-  OutputScalars,
+  ResultOf,
   TypeDefs,
   TypeSpec,
-  ValueOf,
 } from "./graphql";
 import type { RequestTools } from "./guarded";
 import type { RowOf } from "./schema";
@@ -37,7 +36,7 @@ type FieldValue<DB, S, N> =
       ? RowOf<DB, T> | RowKey
       : S extends readonly [ObjectRef<infer T>]
         ? (RowOf<DB, T> | RowKey)[]
-        : ValueOf<S, OutputScalars>)
+        : ResultOf<S>)
   | (N extends true ? null | undefined : never);
 
 /**
@@ -46,14 +45,16 @@ type FieldValue<DB, S, N> =
  */
 type ReadonlyDeep<T> = unknown extends T
   ? T
-  : { readonly [K in keyof T]: ReadonlyDeep<T[K]> };
+  : T extends () => infer R
+    ? () => ReadonlyResult<Awaited<R>>
+    : { readonly [K in keyof T]: ReadonlyDeep<T[K]> };
+
+type ReadonlyResult<T> = ReadonlyDeep<T> | Promise<ReadonlyDeep<T>>;
 
 /**
  * What a resolver returns: the field's value, or a promise of it.
  */
-export type ResolverResult<DB, S, N> =
-  | ReadonlyDeep<FieldValue<DB, S, N>>
-  | Promise<ReadonlyDeep<FieldValue<DB, S, N>>>;
+export type ResolverResult<DB, S, N> = ReadonlyResult<FieldValue<DB, S, N>>;
 
 /**
  * What a resolver gets. Destructure the parts you need.
