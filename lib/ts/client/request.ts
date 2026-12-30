@@ -32,7 +32,7 @@ import {
   shareLatest,
 } from "./results";
 import { resuming } from "./resuming";
-import { isTwinOfQuery, mayBeNull } from "./schemaTypes";
+import { isNullableObject, isTwinOfQuery } from "./schemaTypes";
 import { announceChanges, loadCreateSubscriber } from "./svelte";
 import type { Unsubscriber } from "./types";
 
@@ -228,7 +228,7 @@ export function makeGraphQLQueryRequest({
   const { schema, queryName } = request;
   const isSubscription = request.operationVerb === "subscription";
   const isTwin = isSubscription && isTwinOfQuery(schema, queryName);
-  const isBoxed = isSubscription && mayBeNull(schema, queryName);
+  const isBoxed = isSubscription && isNullableObject(schema, queryName);
   const clients = sourceFor(client);
   const run = requestOf({ ...request, clients, isTwin });
   const isCurrent = ({ from }: Result) => from === clients.current;

@@ -23,6 +23,12 @@ type Item = {
 type Query = {
   items: (p?: { limit?: number | null }) => Item[];
   item: () => Item | null;
+  firstItem: () => Item;
+  maybeItems: () => Item[] | null;
+  count: number;
+  maybeCount: number | null;
+  json: any;
+  opaque: unknown;
 };
 
 declare const withId: QueryableObjectFromGeneratedTypes<Query, false, "id">;
@@ -66,6 +72,21 @@ export async function results() {
   item.subscribe((value) => value?.name);
   // @ts-expect-error it is not the data itself
   item.name;
+
+  const maybeItems = await subscription.maybeItems({ name: true });
+  maybeItems.current?.[0]?.name satisfies string | undefined;
+
+  // nothing else is
+  const firstItem = await subscription.firstItem({ name: true });
+  expectTypeOf(firstItem.name).toEqualTypeOf<string>();
+  // @ts-expect-error never null
+  firstItem.current;
+  // @ts-expect-error a list that is never null
+  (await subscription.items({ name: true })).current;
+  expectTypeOf(await subscription.count()).toEqualTypeOf<number>();
+  expectTypeOf(await subscription.maybeCount()).toEqualTypeOf<number | null>();
+  expectTypeOf(await subscription.json()).toEqualTypeOf<any>();
+  expectTypeOf(await subscription.opaque()).toEqualTypeOf<unknown>();
 
   const queried = await withId.item({ name: true });
   queried?.name satisfies string | undefined;

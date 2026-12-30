@@ -1,7 +1,14 @@
 // A subscription whose field may be null: what awaiting it gives follows every
-// change, also those from and to null.
+// change, also those from and to null. All others keep their shape.
 
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { defineRelations } from "drizzle-orm";
@@ -56,6 +63,32 @@ beforeAll(async () => {
         await promise;
       }
     },
+  });
+
+  const values = {
+    count: { type: "Int", value: 1 },
+    maybeCount: { type: "Int", nullable: true, value: null },
+    maybeJson: { type: "JSON", nullable: true, value: { a: 1 } },
+    json: { type: "JSON", value: { a: 1 } },
+    maybeNames: { type: ["String"], nullable: true, value: ["a"] },
+    draft: { type: Draft, value: { id: "1", text: "a" } },
+    allDrafts: { type: [Draft], value: [{ id: "1", text: "a" }] },
+    maybeDrafts: { type: [Draft], nullable: true, value: null },
+  };
+
+  for (const [name, { value, ...field }] of Object.entries(values)) {
+    r.subscriptionField(`${name}Value`, {
+      ...field,
+      subscribe: async function* () {
+        yield value;
+      },
+    });
+  }
+
+  r.queryField("maybeDraft", {
+    type: Draft,
+    nullable: true,
+    resolve: () => ({ id: "1", text: "a" }),
   });
 
   server = await serve((request) => r.handle(request));
@@ -131,11 +164,36 @@ test("a result that becomes null shows null, also to who subscribes then", async
   stop();
 });
 
-test("a result that is never null is the data itself", async () => {
-  await write("one");
-  const live = await generated
-    .createClient()
-    .subscribe.drafts({ id: true, text: true });
-  expect(live[0].text).toBe("one");
-  expect("current" in live).toBe(false);
+describe("only objects that may be null are under `current`", () => {
+  const text = { text: true };
+
+  test.each([
+    ["countValue", undefined, 1],
+    ["maybeCountValue", undefined, null],
+    ["jsonValue", undefined, { a: 1 }],
+    ["maybeJsonValue", undefined, { a: 1 }],
+    ["maybeNamesValue", undefined, ["a"]],
+    ["draftValue", text, { text: "a" }],
+    ["allDraftsValue", text, [{ text: "a" }]],
+    ["drafts", text, [{ text: "a" }]],
+  ])("%s is the data itself", async (name, input, data) => {
+    await write("a");
+    const live = await generated.createClient().subscribe[name](input);
+    expect(JSON.parse(JSON.stringify(live))).toEqual(data);
+    expect(Object(live).current).toBeUndefined();
+  });
+
+  test("a list that may be null is under it", async () => {
+    const live = await generated
+      .createClient()
+      .subscribe.maybeDraftsValue(text);
+    expect(live.current).toBeNull();
+  });
+
+  test("a query gives the data itself", async () => {
+    await write("a");
+    const draft = await generated.createClient().query.maybeDraft(text);
+    expect(draft.text).toBe("a");
+    expect(draft.current).toBeUndefined();
+  });
 });

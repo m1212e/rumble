@@ -37,8 +37,8 @@ export type QueryableObjectFromGeneratedTypes<
           ...input: undefined extends Args
             ? [input?: ArgsSelection<Args>]
             : [input: ArgsSelection<Args>]
-        ) => QueryResult<Response, ForceReactivity, IsLive>
-    : () => QueryResult<Q[Key], ForceReactivity, IsLive>;
+        ) => QueryResult<Response, ForceReactivity>
+    : () => QueryResult<Q[Key], ForceReactivity>;
 };
 
 /**
@@ -132,8 +132,8 @@ export type QueryResult<
   Subscribeable<Data | undefined>;
 
 /**
- * What awaiting a subscription gives. An object can't become null later, so
- * data that may be null is under `current`.
+ * What awaiting a subscription to objects gives. An object can't become null
+ * later, so one that may be null is under `current`.
  *
  * @example
  * ```ts

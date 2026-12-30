@@ -374,7 +374,7 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 stop();
 ```
 
-If a subscription may return `null`, its result is in `.current`, so it can change from and to `null` later:
+If the object a subscription returns may be `null`, it is in `.current`, so it can change from and to `null` later:
 
 ```ts
 const draft = await client.subscribe.myDraft({ text: true });

@@ -40,11 +40,19 @@ function rootField(
 }
 
 /**
- * Whether the subscription field `name` may be null.
+ * Whether the subscription field `name` answers an object, or a list of them,
+ * that may be null.
  */
-export function mayBeNull(schema: IntrospectionQuery, name: string): boolean {
-  const field = rootField(schema, "subscriptionType", name);
-  return !!field && field.type.kind !== "NON_NULL";
+export function isNullableObject(
+  schema: IntrospectionQuery,
+  name: string,
+): boolean {
+  const type = rootField(schema, "subscriptionType", name)?.type;
+  return (
+    !!type &&
+    type.kind !== "NON_NULL" &&
+    typesOf(schema).get(nameOf(type))?.kind === "OBJECT"
+  );
 }
 
 /**
