@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_graphql::{Request, Variables};
 use futures_util::StreamExt;
 use js_sys::Promise;
-use rumble_core::{Ctx, Error};
+use rumble::engine::{Ctx, Error};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 

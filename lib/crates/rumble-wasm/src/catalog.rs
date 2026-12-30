@@ -10,8 +10,8 @@ mod resolve;
 
 use std::collections::HashMap;
 
-use rumble_core::types::ScalarType;
-use rumble_core::{Builder, Error, Runtime, sql_bridge};
+use rumble::engine::types::ScalarType;
+use rumble::engine::{Builder, Error, Runtime, sql_bridge};
 use serde::Deserialize;
 use toasty_core::driver::Driver;
 use tsify::Tsify;

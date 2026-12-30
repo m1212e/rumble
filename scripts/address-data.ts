@@ -1,7 +1,7 @@
 /**
- * Regenerates the engine's address rules (lib/crates/rumble-core/src/scalars/address_data.json)
+ * Regenerates the engine's address rules (lib/crates/rumble/src/engine/scalars/address_data.json)
  * from Google's Address Data Service. Run with `bun run generate:address-data`; the
- * attribution (CC-BY 4.0) is in lib/crates/rumble-core/src/scalars/address.rs.
+ * attribution (CC-BY 4.0) is in lib/crates/rumble/src/engine/scalars/address.rs.
  *
  * Per country: required fields, postal code pattern and example, and regions with their
  * names, region codes upper-cased and ISO 3166-2 ids used where available.
@@ -10,7 +10,7 @@ import { writeFile } from "node:fs/promises";
 
 const SERVICE_URL = "https://chromium-i18n.appspot.com/ssl-address/data";
 const OUT_FILE = new URL(
-  "../lib/crates/rumble-core/src/scalars/address_data.json",
+  "../lib/crates/rumble/src/engine/scalars/address_data.json",
   import.meta.url,
 );
 

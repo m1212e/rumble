@@ -42,9 +42,9 @@ thread_local! {
 
 /// What tells the driver the scope of each statement. `apart`: the host's own
 /// driver may ask another database for each.
-pub(crate) fn callers(apart: bool) -> Option<rumble_core::Callers> {
+pub(crate) fn callers(apart: bool) -> Option<rumble::engine::Callers> {
     let supported = STORAGE_CLASS.with(Option::is_some);
-    supported.then(|| rumble_core::Callers { current: Arc::new(|| RUNNING.get()), apart })
+    supported.then(|| rumble::engine::Callers { current: Arc::new(|| RUNNING.get()), apart })
 }
 
 /// The class `AsyncLocalStorage`, in runtimes that have it.

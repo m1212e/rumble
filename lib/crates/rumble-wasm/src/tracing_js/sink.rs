@@ -1,7 +1,7 @@
 //! Where the spans of an engine go, as its options say.
 
 use js_sys::{Function, JSON};
-use rumble_core::TelemetryConfig;
+use rumble::engine::TelemetryConfig;
 use wasm_bindgen::prelude::*;
 
 use super::options::{Logger, LoggerOptions, OtelOptions};

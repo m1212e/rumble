@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rumble-core = { workspace = true, features = ["typescript"] }
+rumble = { package = "rumble-graphql", path = "../rumble", default-features = false, features = ["typescript"] }
 toasty.workspace = true
 toasty-core.workspace = true
 toasty-sql.workspace = true

@@ -1,8 +1,8 @@
 //! Values of JavaScript as the engine has them.
 
 use js_sys::{Array, Date, Uint8Array};
-use rumble_core::meta::ScalarKind;
-use rumble_core::value::hex;
+use rumble::engine::meta::ScalarKind;
+use rumble::engine::value::hex;
 use toasty_core::stmt::{Type, Value};
 use wasm_bindgen::prelude::*;
 
@@ -61,7 +61,7 @@ impl Column {
             return match ty {
                 // what a custom type writes: Postgres' own text
                 Type::Bytes => from_hex(&text).map(Value::Bytes).ok_or_else(|| self.refused(value)),
-                _ => rumble_core::value::from_json_as(ty, kind, &text.into()).map_err(err),
+                _ => rumble::engine::value::from_json_as(ty, kind, &text.into()).map_err(err),
             };
         }
 
@@ -88,7 +88,7 @@ impl Column {
             return Err(self.refused(value));
         }
 
-        rumble_core::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
+        rumble::engine::value::from_json_as(ty, kind, &js_to_json(value)?).map_err(err)
     }
 
     fn refused(&self, value: &JsValue) -> JsValue {

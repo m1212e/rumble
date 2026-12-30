@@ -6,7 +6,7 @@ mod fields;
 use std::cell::RefCell;
 
 use js_sys::Function;
-use rumble_core::filter;
+use rumble::engine::filter;
 use toasty_core::stmt::Expr;
 use wasm_bindgen::prelude::*;
 

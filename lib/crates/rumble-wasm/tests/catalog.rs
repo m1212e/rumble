@@ -1,7 +1,7 @@
 //! What `Catalog::resolved` fills in: the fields of `relations`, and the
 //! GraphQL names of enums; and what `Catalog::build` refuses.
 
-use rumble_core::Error;
+use rumble::engine::Error;
 use rumble_wasm::catalog::{Catalog, CatalogField};
 use serde_json::{Value, json};
 

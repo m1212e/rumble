@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use js_sys::{Array, BigInt, Date, Function, Reflect, Uint8Array};
-use rumble_core::meta::ColumnMeta;
+use rumble::engine::meta::ColumnMeta;
 use toasty_core::stmt::{Type, Value};
 use wasm_bindgen::prelude::*;
 
@@ -94,10 +94,10 @@ impl Column {
             (Value::I16(n), _) => {
                 let _ = write!(out, "{n}");
             }
-            (Value::F32(n), _) => return self.write_number(out, (*n).into(), rumble_core::value::real(*n)),
+            (Value::F32(n), _) => return self.write_number(out, (*n).into(), rumble::engine::value::real(*n)),
             (Value::F64(n), _) => return self.write_number(out, *n, n),
             (other, _) => {
-                let _ = write!(out, "{}", rumble_core::value::to_json(other));
+                let _ = write!(out, "{}", rumble::engine::value::to_json(other));
             }
         }
 
@@ -158,7 +158,7 @@ impl Column {
 
 /// The bytes of a column, from their base64 text.
 fn bytes(text: &JsValue) -> Result<JsValue, JsValue> {
-    match rumble_core::value::from_json(&Type::Bytes, &js_to_json(text)?).map_err(err)? {
+    match rumble::engine::value::from_json(&Type::Bytes, &js_to_json(text)?).map_err(err)? {
         Value::Bytes(bytes) => buffer(Uint8Array::from(&bytes[..])),
         _ => Ok(JsValue::NULL),
     }

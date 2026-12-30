@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use js_sys::{Array, Function, Promise};
-use rumble_core::BoxFuture;
+use rumble::engine::BoxFuture;
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -13,7 +13,7 @@ use crate::{js, runtime};
 /// The request context as the engine carries it.
 pub(crate) type Ctx = SendWrapper<JsValue>;
 
-pub(crate) fn ctx_js(ctx: &rumble_core::Ctx) -> JsValue {
+pub(crate) fn ctx_js(ctx: &rumble::engine::Ctx) -> JsValue {
     ctx.downcast_ref::<Ctx>().map(|c| (**c).clone()).unwrap_or(JsValue::UNDEFINED)
 }
 

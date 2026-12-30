@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use js_sys::Function;
-use rumble_core::BoxFuture;
+use rumble::engine::BoxFuture;
 use tokio::sync::oneshot;
 use wasm_bindgen::prelude::*;
 

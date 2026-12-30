@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rumble_core::types::{EnumType, InputType, ObjectType, TypedName};
+use rumble::engine::types::{EnumType, InputType, ObjectType, TypedName};
 use wasm_bindgen::prelude::*;
 
 use super::{Setup, codecs};

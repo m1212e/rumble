@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use js_sys::{Array, Function, Object, Promise, Reflect};
-use rumble_core::{BoxFuture, Error, WebhookConfig};
+use rumble::engine::{BoxFuture, Error, WebhookConfig};
 use serde::Deserialize;
 use tsify::Tsify;
 use wasm_bindgen::prelude::*;

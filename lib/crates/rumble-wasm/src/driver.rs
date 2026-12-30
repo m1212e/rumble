@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use js_sys::Array;
-use rumble_core::DatabaseError;
+use rumble::engine::DatabaseError;
 use send_wrapper::SendWrapper;
 use toasty_core::driver::operation::{Operation, RawSqlRet, Transaction, TypedValue};
 use toasty_core::driver::{Capability, ConnectContext, Connection, Driver, ExecResponse};
@@ -126,7 +126,7 @@ fn js_err(e: JsValue) -> toasty_core::Error {
     toasty_core::Error::driver_operation_failed(ClientError { message: error_text(&e), database })
 }
 
-/// See [`rumble_core::Builder::read_database_error`].
+/// See [`rumble::engine::Builder::read_database_error`].
 pub(crate) fn read_database_error(e: &(dyn std::error::Error + 'static)) -> Option<DatabaseError> {
     e.downcast_ref::<ClientError>()?.database.clone()
 }
@@ -191,7 +191,7 @@ impl Connection for JsConnection {
         }
 
         if let Operation::RawSql(raw) = &op
-            && let Some(caller) = rumble_core::marked_caller(&raw.sql)
+            && let Some(caller) = rumble::engine::marked_caller(&raw.sql)
         {
             self.scope = Scope::numbered(caller).map(SendWrapper::new);
             return Ok(ExecResponse::count(0));

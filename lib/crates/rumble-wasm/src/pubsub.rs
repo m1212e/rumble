@@ -4,8 +4,8 @@
 use std::cell::{Cell, RefCell};
 
 use js_sys::{Function, Promise};
-use rumble_core::Error;
-use rumble_core::pubsub::{Deliver, Listening, PubSubBackend};
+use rumble::engine::Error;
+use rumble::engine::pubsub::{Deliver, Listening, PubSubBackend};
 use send_wrapper::SendWrapper;
 use tokio::sync::oneshot;
 use wasm_bindgen::prelude::*;

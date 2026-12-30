@@ -1,7 +1,7 @@
 //! What a type of Postgres is to Toasty and to GraphQL.
 
-use rumble_core::meta::ScalarKind;
-use rumble_core::{Error, sql_bridge};
+use rumble::engine::meta::ScalarKind;
+use rumble::engine::{Error, sql_bridge};
 use toasty_core::schema::db;
 use toasty_core::stmt::Type;
 

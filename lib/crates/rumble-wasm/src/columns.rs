@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use js_sys::{Array, Date, Function, JsString, Reflect};
-use rumble_core::loader::{Assignments, Row};
-use rumble_core::meta::{ColumnMeta, Meta, ScalarKind};
+use rumble::engine::loader::{Assignments, Row};
+use rumble::engine::meta::{ColumnMeta, Meta, ScalarKind};
 use serde::Deserialize;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Type};
@@ -157,7 +157,7 @@ impl Columns {
         given
             .map(|(name, value)| {
                 let column = self.get(model, &name).ok_or_else(|| {
-                    rumble_err(rumble_core::Error::new(format!("unknown column `{name}` on `{table}`")))
+                    rumble_err(rumble::engine::Error::new(format!("unknown column `{name}` on `{table}`")))
                 })?;
 
                 Ok((column.meta.index, Expr::Value(column.value(&value)?)))
@@ -180,7 +180,7 @@ impl Columns {
 
     fn key(&self, model: ModelId, row: &JsValue) -> Result<serde_json::Value, JsValue> {
         let columns: Vec<_> = self.of(model).iter().filter(|c| c.meta.primary_key).collect();
-        let json = |column: &Column, value: &JsValue| Ok(rumble_core::value::to_json(&column.value(value)?));
+        let json = |column: &Column, value: &JsValue| Ok(rumble::engine::value::to_json(&column.value(value)?));
 
         if row.is_object() && !Array::is_array(row) && !row.is_instance_of::<Date>() {
             let mut key = serde_json::Map::new();
@@ -212,7 +212,7 @@ impl Columns {
         let columns = self.of(model).iter().filter(|c| c.meta.primary_key);
         let given = key.dyn_ref::<Array>().cloned().unwrap_or_else(|| Array::of1(key));
         let values = columns.zip(given.iter());
-        values.map(|(column, value)| Ok(rumble_core::value::to_json(&column.value(&value)?))).collect()
+        values.map(|(column, value)| Ok(rumble::engine::value::to_json(&column.value(&value)?))).collect()
     }
 }
 

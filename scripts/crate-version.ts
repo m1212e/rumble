@@ -27,7 +27,7 @@ await replace(cargoToml, /^version = ".*"$/gm, 1, `version = "${version}"`);
 await replace(
   cargoToml,
   /^(rumble-\w+ = .*version = )"=.*?"/gm,
-  2,
+  1,
   `$1"=${version}"`,
 );
 await replace(readme, /^(rumble = .*version = )".*?"/gm, 1, `$1"${version}"`);

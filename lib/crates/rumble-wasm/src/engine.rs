@@ -11,7 +11,7 @@ use crate::{crash, pubsub, runtime, tracing_js};
 
 #[wasm_bindgen]
 pub struct Engine {
-    pub(crate) engine: rumble_core::Engine,
+    pub(crate) engine: rumble::engine::Engine,
 
     /// To close it with the engine.
     pub(crate) pubsub: Option<Arc<pubsub::JsPubSub>>,

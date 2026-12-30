@@ -14,8 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise, Reflect};
-use rumble_core::meta::Meta;
-use rumble_core::{Builder, CountConfig, ObjectConfig, QueryConfig, SearchColumns, graphql};
+use rumble::engine::meta::Meta;
+use rumble::engine::{Builder, CountConfig, ObjectConfig, QueryConfig, SearchColumns, graphql};
 use serde::de::DeserializeOwned;
 use toasty_core::schema::app::ModelId;
 use wasm_bindgen::prelude::*;
@@ -380,7 +380,7 @@ fn search_columns(search: Option<&JsValue>, place: &str) -> Result<SearchColumns
 
 /// `isAllowed({ context, isAI })` of a count query.
 fn count_guard(is_allowed: Js<Function>) -> graphql::Guard {
-    Arc::new(move |caller: rumble_core::Caller| {
+    Arc::new(move |caller: rumble::engine::Caller| {
         let is_allowed = is_allowed.clone();
 
         boxed(async move {

@@ -1,7 +1,7 @@
 //! The JavaScript interface of the rumble engine, compiled to WebAssembly for
 //! the TypeScript package.
 //!
-//! What rumble does lives in `rumble-core`: the schema, abilities, reads and
+//! What rumble does lives in `rumble::engine`: the schema, abilities, reads and
 //! writes, transports, limits. This crate only connects that to JavaScript:
 //!
 //! - It reads what an app passes (options, filters, callbacks) and hands it to
@@ -13,7 +13,7 @@
 //! - It turns requests, rows and errors into JS values and back
 //!   ([`transport`], [`columns`], [`convert`], [`errors`]).
 //!
-//! Anything a Rust app needs as well belongs in `rumble-core`. Anything that
+//! Anything a Rust app needs as well belongs in `rumble::engine`. Anything that
 //! needs no Rust, such as the types of Drizzle, belongs in `lib/ts`.
 //!
 //! Filters mirror Toasty's builder call for call: `p.ownerId.eq(1)` builds the

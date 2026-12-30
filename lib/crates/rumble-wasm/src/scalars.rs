@@ -1,7 +1,7 @@
 //! The checks of the built-in scalars, for values that don't come in through
 //! the API.
 
-use rumble_core::scalars;
+use rumble::engine::scalars;
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{js_to_json, to_js};

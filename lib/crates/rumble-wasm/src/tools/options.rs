@@ -1,8 +1,8 @@
 //! What a read or write gets from JS.
 
 use js_sys::Function;
-use rumble_core::Error;
-use rumble_core::loader::{Assignments, ListArgs};
+use rumble::engine::Error;
+use rumble::engine::loader::{Assignments, ListArgs};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Direction, Expr};
 use wasm_bindgen::prelude::*;

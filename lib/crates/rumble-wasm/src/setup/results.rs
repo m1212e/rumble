@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use async_graphql::registry::MetaTypeName;
 use js_sys::Array;
-use rumble_core::types::{Types, nullable};
+use rumble::engine::types::{Types, nullable};
 use serde_json::Value as Json;
 use wasm_bindgen::prelude::*;
 

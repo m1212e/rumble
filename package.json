@@ -68,7 +68,7 @@
     "dev:example:typescript": "bun run --cwd example/typescript dev",
     "dev:example:typescript:setup": "bun run --cwd example/typescript setup",
     "dev:example:rust": "cargo run -p rumble-example",
-    "generate:address-data": "bun scripts/address-data.ts && biome format --write lib/crates/rumble-core/src/scalars/address_data.json"
+    "generate:address-data": "bun scripts/address-data.ts && biome format --write lib/crates/rumble/src/engine/scalars/address_data.json"
   },
   "dependencies": {
     "@urql/core": "^6.0.4",
