@@ -43,7 +43,7 @@ pub(super) fn check(prepared: &Prepared, registry: &Registry, bound: &RowBound) 
 
     if rows.total > bound.most {
         return Err(refusal(format!(
-            "the document can return {} rows, more than {}: give its lists a smaller `limit`",
+            "the document can return {} rows, more than {}: give its lists a smaller `limit` (limits.maxRows)",
             rows.total, bound.most
         )));
     }

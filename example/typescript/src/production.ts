@@ -27,14 +27,15 @@ const r = await rumble({
   // the most rows a list returns, no matter what the client asks for. Abilities can set their own `limit`
   defaultLimit: 100,
 
-  // these are the defaults. Use `null` to turn one off
+  // these are the defaults. Use `null` to turn one off. In development, the log tells you which of your
+  // queries are beyond them
   limits: {
     // how deeply a query may be nested. If your clients get errors about this, increase it
     maxDepth: 6,
     maxComplexity: 5000,
     maxAliases: 15,
     // how many rows a whole query may ask for. Three lists inside of each other are too much
-    // if you do not give them a `limit`
+    // if you do not give them a `limit`. If you raise `defaultLimit`, you may have to raise this as well
     maxRows: 100_000,
     maxResponseBytes: 32 * 1024 * 1024,
     maxBodyBytes: 1024 * 1024,

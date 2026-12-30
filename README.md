@@ -117,6 +117,8 @@ r.abilities.users.allow("read").when({ columns: ["id", "name"] }); // only these
 
 On the other rows, the hidden columns are `null`. If a column is `NOT NULL`, asking for it on such a row is an error. Clients can't filter by values they are not allowed to read either, so `users(where: { email: { eq: "a@b.c" } })` does not reveal whose email that is.
 
+> A relation needs the column it joins on. If callers may read `id` and `title` of a post but not `authorId`, its `author` is `null` for them. rumble logs a warning when this happens.
+
 ### Application level filters
 
 In some cases you can't implement all your checks via a database query filter. Say, for example, you want to query an external api which handles your authorization, before you return the data to the user. This can be done with application layer filters. They can be set very similar to abilities:
@@ -179,7 +181,7 @@ The defaults are meant to be safe for production. The ones you are most likely t
 - Clients only see the messages of a `RumbleError`. Any other error becomes "Unexpected error." and is logged, or passed to `onError`.
 - There are no CORS headers unless you set `cors`.
 
-With `NODE_ENV=development` the docs, the error messages and the limits on queries are open.
+With `NODE_ENV=development` the docs, the error messages and the limits on queries are open. rumble logs a warning for each query that production would refuse.
 
 ## Helpers
 
@@ -353,6 +355,8 @@ await r.clientCreator({
 > The client uses [urql](https://nearform.com/open-source/urql/docs/basics/core/) under the hood. If you would like more info on how the internals work, please see their docs.
 
 This way of generating code is especially helpful in monorepos, where it is convenient to output client code when running the server during development. If you do not use a monorepo and want to decouple the generation process, see below.
+
+If there is no database when you generate the client, e.g. in a build step, create your drizzle instance with `drizzle.mock({ relations })`.
 
 > The generated client contains metadata about the schema to function properly. Depending on the project and schema, this might be quite large and will increase bundle size. Additionally, this can provide sensitive information about the structure of your system. If you are concerned about this, it is recommended to use a different client.
 

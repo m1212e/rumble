@@ -51,9 +51,14 @@ pub struct Options {
     /// What requests may ask for, and how long they may take. With
     /// `NODE_ENV === "development"` those on documents (`maxDepth`,
     /// `maxComplexity`, `maxDirectives`, `maxAliases`, `maxRows`, `maxResponseBytes`, `maxDocumentBytes`)
-    /// only apply if you set them.
+    /// only apply if you set them. A warning tells of what production would refuse.
     #[tsify(optional)]
     pub limits: Option<Limits>,
+
+    /// The `limits` without what development leaves out.
+    #[serde(skip)]
+    #[tsify(skip)]
+    pub production_limits: Option<Limits>,
 
     /// Which other origins may call the API. Without it no CORS headers are
     /// sent, so a cookie session is never usable cross-site.
@@ -160,6 +165,7 @@ impl Options {
         }
 
         b.schema.limits = self.limits.unwrap_or_default();
+        b.production_limits = self.production_limits;
 
         b.http.cors = self.cors;
         b.http.compression = self.compression.unwrap_or(true);

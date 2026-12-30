@@ -1141,7 +1141,8 @@ async fn a_document_is_refused_when_its_lists_multiply_to_too_many_rows() {
 
     // 100 users, 100 posts of each, their owners, and 100 posts of each owner
     let there_and_back = "{ users { posts { owner { posts { id } } } } }";
-    let refused = "the document can return 1020100 rows, more than 100000: give its lists a smaller `limit`";
+    let refused =
+        "the document can return 1020100 rows, more than 100000: give its lists a smaller `limit` (limits.maxRows)";
     assert_eq!(error(there_and_back).await.as_deref(), Some(refused));
 
     let shorter = "{ users(limit: 10) { posts(limit: 10) { owner { posts { id } } } } }";

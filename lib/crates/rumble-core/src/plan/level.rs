@@ -79,6 +79,7 @@ impl Session {
         let mut relations = Vec::new();
         for child in level.selection.selection_set() {
             let Some(relation) = self.relation(m, child.name()) else { continue };
+            self.note_hidden_keys(m.id, relation, &level.ability).await?;
             let parent = Parent { scopes: &level.scopes, relation, ability: &level.ability };
             let (item, child) = self.relation_item(c, child, parent).await?;
             items.push(item);
