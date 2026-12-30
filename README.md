@@ -287,7 +287,7 @@ This will add a search argument to all list queries and many relations. The best
 }
 ```
 
-By default all text columns are searched. In case your table grows large, create an index for each of them, otherwise every search reads the whole table. See [the search example](./example/typescript/src/search.ts) for the indexes and for how to choose the searched columns.
+By default all text columns are searched, except those the caller may not read on every row. In case your table grows large, create an index for each of them, otherwise every search reads the whole table. See [the search example](./example/typescript/src/search.ts) for the indexes and for how to choose the searched columns.
 
 ### and more...
 
@@ -372,6 +372,13 @@ console.log(users[0]?.name);
 
 const stop = users.subscribe((u) => console.log(u?.at(0)));
 stop();
+```
+
+If the object a subscription returns may be `null`, it is in `.current`, so it can change from and to `null` later:
+
+```ts
+const draft = await client.subscribe.myDraft({ text: true });
+console.log(draft.current?.text);
 ```
 
 > [!IMPORTANT]

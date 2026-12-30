@@ -183,11 +183,15 @@ describe("pages", () => {
     expect(await page("limit: 5, offset: 2147483647")).toEqual([]);
   });
 
-  test("with a negative limit are the same on both ways to read", async () => {
-    const { books } = await run("{ books(limit: -1) { id } }");
-    expect(
-      (await run("{ books(limit: -1) { id } }", {}, leveled)).books,
-    ).toEqual(books);
+  test.each(["limit", "offset"])("a negative %s is refused", async (name) => {
+    const query = `{ books(${name}: -1) { id } }`;
+    for (const app of [r, leveled]) {
+      const { errors } = await app.execute({ query }, {});
+      expect(errors?.[0]?.message).toBe(
+        `\`${name}\` can't be negative, got -1`,
+      );
+      expect(errors?.[0]?.extensions?.code).toBe("BAD_REQUEST");
+    }
   });
 });
 

@@ -31,6 +31,9 @@ r.implementQuery({ table: "posts" });
   before and after the change. So with the above abilities you can neither create a post for
   someone else nor give yours away.
 
+  The abilities are not asked again for each call. If a resolver changes what they depend on, e.g. the role
+  of the caller, `guarded` goes by the old ones until it is done.
+
   Subscriptions hear of these writes automatically.
 
 */
