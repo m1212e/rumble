@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 use toasty_core::driver::operation::Transaction as TxOp;
 use tokio::sync::{OwnedMutexGuard, oneshot};
 
-use super::waits::as_timeout;
+use super::waits::{as_conflict, as_timeout};
 use super::{Transaction, TxState};
 use crate::{Error, Session};
 
@@ -32,7 +32,7 @@ impl Session {
                     tracing::error!(error = %rollback, "rolling back a refused write failed");
                 }
 
-                Err(as_timeout(e))
+                Err(as_conflict(as_timeout(e), self.shared.read_database_error))
             }
         }
     }

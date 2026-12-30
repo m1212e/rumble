@@ -84,6 +84,9 @@ r.mutationField("publishAll", {
   for your own queries. Use the `guarded` which the callback receives, not the one of the resolver.
   If you throw, everything is rolled back.
 
+  As a second argument it takes the config of drizzle's transactions, e.g. `{ isolationLevel: "serializable" }`.
+  Be ready to run such a transaction again: if another one was faster, `transaction` throws a CONFLICT.
+
 */
 
 r.mutationField("replaceDrafts", {
@@ -136,7 +139,8 @@ r.queryField("amountOfPosts", {
 
   - NOT_FOUND: there is no such row, or the caller may not change it
   - FORBIDDEN: the row would look different after the change than the abilities allow
-  - CONFLICT: a unique value is already taken, or other rows still refer to the row you want to delete
+  - CONFLICT: a unique value is already taken, or other rows still refer to the row you want to delete, or
+    another transaction changed the row meanwhile (only with a stricter isolation level)
   - BAD_REQUEST: a value is missing or refers to a row which does not exist
   - TIMEOUT: another transaction has locked the row for more than 10 seconds (see `limits.writeWaitMs`)
 

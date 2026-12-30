@@ -1,6 +1,7 @@
 // The tools for guarded reads and writes, as resolvers get them.
 
 import type { SQL } from "drizzle-orm";
+import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import type { Filter } from "#wasm";
 import type {
   AliasOf,
@@ -32,11 +33,18 @@ export type RequestTools<DB, Action extends string> = {
    * write before you start the next statement, else a refused write can take
    * that one back with it.
    *
+   * `config` is that of Drizzle's `db.transaction`, e.g. for another isolation
+   * level. Only the outer transaction takes one, not those inside of it.
+   *
    * @example
    * ```ts
    * await transaction(async ({ guarded, tx }) => {
    *   await guarded.users.update({ where: { id: 1 }, set: { name: "Ada" } });
    *   await tx.insert(auditLog).values({ userId: 1 });
+   * });
+   *
+   * await transaction(async ({ guarded }) => { ... }, {
+   *   isolationLevel: "serializable",
    * });
    * ```
    */
@@ -48,6 +56,7 @@ export type RequestTools<DB, Action extends string> = {
           : never;
       },
     ) => Promise<R>,
+    config?: PgTransactionConfig,
   ): Promise<R>;
 };
 
