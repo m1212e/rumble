@@ -23,6 +23,7 @@ expectTypeOf<keyof typeof client>().toEqualTypeOf<
   | "makeMutation"
   | "makeQuery"
   | "makeSubscription"
+  | "ExportedClient"
   | "ResettableClient"
   | "rumbleExchange"
 >();

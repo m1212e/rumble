@@ -72,6 +72,7 @@ describe("generateClient", () => {
       "createClient = (urqlClient: UrqlClient | ResettableClient) => clientOn(urqlClient)",
     );
 
+    expect(code).toContain("client = clientOn(new ExportedClient(urqlClient))");
     expect(code).not.toContain("new ResettableClient(");
 
     // `true`: the code that uses it provides urqlClient itself

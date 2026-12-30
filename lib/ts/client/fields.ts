@@ -1,12 +1,12 @@
 import type { Client, CombinedError } from "@urql/core";
 import type { IntrospectionQuery } from "graphql";
-import type { ResettableClient } from "./resettable";
+import type { ExportedClient, ResettableClient } from "./resettable";
 
 /**
  * What `makeQuery`, `makeSubscription` and `makeMutation` take.
  */
 export type ClientConfig<IdField extends string> = {
-  urqlClient: Client | ResettableClient;
+  urqlClient: Client | ResettableClient | ExportedClient;
   schema: IntrospectionQuery;
   // any string, so a call naming its type arguments without the id field still compiles
   autoIncludeIdField?: IdField | string;

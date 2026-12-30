@@ -109,10 +109,59 @@ export class ResettableClient implements ClientSource {
 }
 
 /**
+ * The app's urql client in the exported `client`, which is one for the whole
+ * process. That is right on a page, and on a server a mistake: there an urql
+ * client gives a visitor the results of another who asked for the same.
+ */
+export class ExportedClient {
+  readonly #client: Client | ResettableClient;
+  #hasWarned = false;
+
+  constructor(client: Client | ResettableClient) {
+    this.#client = client;
+  }
+
+  // `sourceFor` calls it
+  // fallow-ignore-next-line unused-class-member
+  forRequest(): ClientSource {
+    const source = sourceFor(this.#client);
+    // a resettable one may bring a new urql client for each request
+    const isShared =
+      source === this.#client || !(this.#client instanceof ResettableClient);
+
+    if (isShared && isServer() && !this.#hasWarned) {
+      this.#hasWarned = true;
+      console.warn(SHARED_ON_SERVER);
+    }
+
+    return source;
+  }
+}
+
+const SHARED_ON_SERVER =
+  "rumble: the exported `client` runs on a server with an urql client of yours. All requests share it, so a visitor " +
+  "may get the data of another. Call `createClient` with a new urql client for each request, or export " +
+  "`new ResettableClient(options, { isForBrowser: true })` as `urqlClient`. If every request acts as the same user, " +
+  "make your own with `createClient(urqlClient)`.";
+
+/**
+ * React Native and web workers have no `document` either.
+ */
+const isServer = () =>
+  typeof document === "undefined" &&
+  Boolean(globalThis.process?.versions?.node);
+
+/**
  * What a request runs on, for an urql client of the app's as well.
  */
-export function sourceFor(client: Client | ResettableClient): ClientSource {
+export function sourceFor(
+  client: Client | ResettableClient | ExportedClient,
+): ClientSource {
   if (client instanceof ResettableClient) {
+    return client.forRequest();
+  }
+
+  if (client instanceof ExportedClient) {
     return client.forRequest();
   }
 
