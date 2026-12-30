@@ -46,6 +46,8 @@ jobs:
         run: bun run test:workerd
       - name: Check the packed package in plain Node
         run: bun run test:pack
+      - name: Check the packed Rust crates
+        run: bun run test:crates
 
   # Rumble takes Drizzle's relational `where` objects and has to type and
   # run them as Drizzle does. This runs the compatibility spec against the

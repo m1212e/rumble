@@ -56,6 +56,8 @@
     "ui-assets:rust": "bun scripts/ui-assets.ts lib/crates/rumble/ui-assets",
     "test:workerd": "test/workerd/run.sh",
     "test:pack": "test/pack/run.sh",
+    "test:crates": "bun run ui-assets:rust && cargo publish --workspace --all-features --locked --dry-run",
+    "version": "bun scripts/crate-version.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p example/typescript",
     "lint": "biome check --write .",
     "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo clippy -p rumble-wasm --target wasm32-unknown-unknown -- -D warnings",

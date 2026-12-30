@@ -1,11 +1,10 @@
 [package]
 name = "rumble-core"
-description = "The engine behind rumble-rs and the rumble TypeScript package. Use rumble-rs instead"
+description = "The engine behind rumble-graphql and the rumble TypeScript package. Use rumble-graphql instead"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [features]
 # TypeScript types for the options that hosts take over as they are
