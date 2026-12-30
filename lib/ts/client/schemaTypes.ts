@@ -25,6 +25,29 @@ export function typesOf(schema: IntrospectionQuery): Types {
 }
 
 /**
+ * The field `name` of the queries or subscriptions.
+ */
+function rootField(
+  schema: IntrospectionQuery,
+  root: "queryType" | "subscriptionType",
+  name: string,
+) {
+  const rootType = schema.__schema[root];
+  const type = rootType && typesOf(schema).get(rootType.name);
+  return type?.kind === "OBJECT"
+    ? type.fields.find((field) => field.name === name)
+    : undefined;
+}
+
+/**
+ * Whether the subscription field `name` may be null.
+ */
+export function mayBeNull(schema: IntrospectionQuery, name: string): boolean {
+  const field = rootField(schema, "subscriptionType", name);
+  return !!field && field.type.kind !== "NON_NULL";
+}
+
+/**
  * Whether the subscription field `name` is the twin rumble gives to the query of
  * that name, and no field of the app's own.
  */
@@ -32,11 +55,10 @@ export function isTwinOfQuery(
   schema: IntrospectionQuery,
   name: string,
 ): boolean {
-  const { queryType, subscriptionType } = schema.__schema;
-  const [query, subscription] = [queryType, subscriptionType].map((root) => {
-    const type = root && typesOf(schema).get(root.name);
-    const field =
-      type?.kind === "OBJECT" && type.fields.find((f) => f.name === name);
+  const [query, subscription] = (
+    ["queryType", "subscriptionType"] as const
+  ).map((root) => {
+    const field = rootField(schema, root, name);
     return field && { type: field.type, args: field.args };
   });
 

@@ -10,12 +10,14 @@ import type {
  * The fields of `client.query`, `client.subscribe` and `client.mutate`. Call
  * one with the fields to select.
  *
- * `IdField` is the field `autoIncludeIdField` adds to every result.
+ * `IdField` is the field `autoIncludeIdField` adds to every result. `IsLive` is
+ * set for `client.subscribe`.
  */
 export type QueryableObjectFromGeneratedTypes<
   Q,
   ForceReactivity extends boolean,
   IdField extends string = never,
+  IsLive extends boolean = false,
 > = {
   [Key in keyof Q]: Q[Key] extends (p: infer Args) => infer Response
     ? IsSelectable<Response> extends true
@@ -27,15 +29,16 @@ export type QueryableObjectFromGeneratedTypes<
           s: Selection,
         ) => QueryResult<
           Selected<Response, Selection, IdField>,
-          ForceReactivity
+          ForceReactivity,
+          IsLive
         >
       : // a value: there is nothing to select, only arguments to give
         (
           ...input: undefined extends Args
             ? [input?: ArgsSelection<Args>]
             : [input: ArgsSelection<Args>]
-        ) => QueryResult<Response, ForceReactivity>
-    : () => QueryResult<Q[Key], ForceReactivity>;
+        ) => QueryResult<Response, ForceReactivity, IsLive>
+    : () => QueryResult<Q[Key], ForceReactivity, IsLive>;
 };
 
 /**
@@ -117,10 +120,34 @@ export type Subscribeable<Data> = {
  * const stop = client.query.users({ id: true }).subscribe(console.log);
  * ```
  */
-export type QueryResult<Data, ForceReactivity extends boolean> = Promise<
-  Awaitable<Data, ForceReactivity>
+export type QueryResult<
+  Data,
+  ForceReactivity extends boolean,
+  IsLive extends boolean = false,
+> = Promise<
+  IsLive extends true
+    ? AwaitedLive<Data, ForceReactivity>
+    : Awaitable<Data, ForceReactivity>
 > &
   Subscribeable<Data | undefined>;
+
+/**
+ * What awaiting a subscription gives. An object can't become null later, so
+ * data that may be null is under `current`.
+ *
+ * @example
+ * ```ts
+ * const draft = await client.subscribe.myDraft({ text: true });
+ * draft.current?.text;
+ * ```
+ */
+type AwaitedLive<Data, ForceReactivity extends boolean> = 0 extends 1 & Data
+  ? Data
+  : null extends Data
+    ? ForceReactivity extends true
+      ? Subscribeable<Data>
+      : Subscribeable<Data> & { readonly current: Data }
+    : Awaitable<Data, ForceReactivity>;
 
 /**
  * What awaiting gives: objects and lists can be subscribed to as well, other

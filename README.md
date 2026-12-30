@@ -374,6 +374,13 @@ const stop = users.subscribe((u) => console.log(u?.at(0)));
 stop();
 ```
 
+If a subscription may return `null`, its result is in `.current`, so it can change from and to `null` later:
+
+```ts
+const draft = await client.subscribe.myDraft({ text: true });
+console.log(draft.current?.text);
+```
+
 > [!IMPORTANT]
 > A client belongs to one user, since it caches what the api answered. Call `client.reset()` after a login or logout, and use `createClient()` to make one per request when you render on a server. See [the client example](./example/typescript/src/client.ts).
 

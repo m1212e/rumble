@@ -22,6 +22,7 @@ type Item = {
 
 type Query = {
   items: (p?: { limit?: number | null }) => Item[];
+  item: () => Item | null;
 };
 
 declare const withId: QueryableObjectFromGeneratedTypes<Query, false, "id">;
@@ -54,6 +55,22 @@ export async function results() {
 
   const firstId = (await subscription.items({ name: true }))[0]!.id;
   expectTypeOf(firstId).toEqualTypeOf<string>();
+
+  // --- a subscription that may be null has its data under `current` ---
+
+  const item = await subscription.item({ name: true });
+  expectTypeOf(item.current).toEqualTypeOf<{
+    name: string;
+    id: string;
+  } | null>();
+  item.subscribe((value) => value?.name);
+  // @ts-expect-error it is not the data itself
+  item.name;
+
+  const queried = await withId.item({ name: true });
+  queried?.name satisfies string | undefined;
+  // @ts-expect-error a query fetches once
+  queried?.current;
 
   // --- without auto included ids, only what was selected ---
 

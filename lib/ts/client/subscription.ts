@@ -28,4 +28,4 @@ export type SubscriptionObject<
   S,
   ForceReactivity extends boolean = false,
   IdField extends string = never,
-> = QueryableObjectFromGeneratedTypes<S, ForceReactivity, IdField>;
+> = QueryableObjectFromGeneratedTypes<S, ForceReactivity, IdField, true>;
