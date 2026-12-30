@@ -11,6 +11,14 @@ fn names_and_type_references() {
 
     assert_eq!(plural("post"), "posts");
     assert_eq!(singular("posts"), "post");
+    assert_eq!(singular("conferenceSeries"), "conferenceSeries");
+    assert_eq!(singular("conference_series"), "conference_series");
+    assert_eq!(singular("ConferenceSeries"), "ConferenceSeries");
+    assert_eq!(singular("blogPosts"), "blogPost");
+    assert_eq!(singular("userURLs"), "userURL");
+    assert_eq!(plural("teamPerson"), "teamPeople");
+    assert_eq!(plural("userID"), "userIDs");
+    assert_eq!(plural("userURL"), "userURLs");
     assert_eq!(camel_case("reading_list_id"), "readingListId");
     assert_eq!(camel_case("readingList"), "readingList");
     assert_eq!(camel_case("_id"), "id");

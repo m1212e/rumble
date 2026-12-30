@@ -287,7 +287,7 @@ This will add a search argument to all list queries and many relations. The best
 }
 ```
 
-By default all text columns are searched. In case your table grows large, create an index for each of them, otherwise every search reads the whole table. See [the search example](./example/typescript/src/search.ts) for the indexes and for how to choose the searched columns.
+By default all text columns are searched, except those the caller may not read on every row. In case your table grows large, create an index for each of them, otherwise every search reads the whole table. See [the search example](./example/typescript/src/search.ts) for the indexes and for how to choose the searched columns.
 
 ### and more...
 

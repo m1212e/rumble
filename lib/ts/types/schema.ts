@@ -90,7 +90,8 @@ export type FieldsOf<DB, T extends string> = {
 
 /**
  * Picks rows of table `T`: a Drizzle filter object, or a filter built from the
- * table's fields.
+ * table's fields. The object has Drizzle's own type, which also offers `RAW`:
+ * rumble refuses that when it runs.
  *
  * @example
  * ```ts
