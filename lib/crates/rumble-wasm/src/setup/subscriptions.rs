@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use js_sys::{Array, Function, Promise, Reflect, Symbol};
-use rumble_core::{Builder, Error, ResolveParams, SubscriptionDef};
+use rumble::engine::{Builder, Error, ResolveParams, SubscriptionDef};
 use send_wrapper::SendWrapper;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;

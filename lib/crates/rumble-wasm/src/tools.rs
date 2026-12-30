@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Promise};
-use rumble_core::Error;
-use rumble_core::loader::{Delete, Insert, ListArgs, Matches, Row, Update};
+use rumble::engine::Error;
+use rumble::engine::loader::{Delete, Insert, ListArgs, Matches, Row, Update};
 use toasty_core::schema::app::ModelId;
 use wasm_bindgen::prelude::*;
 
@@ -26,11 +26,11 @@ use options::{Options, UpdateOptions};
 /// caller's abilities.
 #[wasm_bindgen]
 pub struct Session {
-    pub(crate) session: Arc<rumble_core::Session>,
+    pub(crate) session: Arc<rumble::engine::Session>,
     pub(crate) shared: Rc<Shared>,
 }
 
-fn model_id(s: &rumble_core::Session, model: &str) -> Result<ModelId, JsValue> {
+fn model_id(s: &rumble::engine::Session, model: &str) -> Result<ModelId, JsValue> {
     Ok(s.meta().by_name(model).map_err(err)?.id)
 }
 

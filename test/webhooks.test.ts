@@ -10,7 +10,7 @@ import { until } from "./until";
 
 // Subscriptions delivered to webhooks, as far as JS has a part in it: the
 // options, `fetch`, the lookup of names and the clock. The rest is tested in
-// lib/crates/rumble-core/tests/webhooks.rs.
+// lib/crates/rumble/tests/engine_webhooks.rs.
 
 const book = pg.pgTable("book", {
   id: pg.text().primaryKey(),

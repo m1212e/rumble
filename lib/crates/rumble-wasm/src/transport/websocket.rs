@@ -7,7 +7,7 @@ use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::{FutureExt, StreamExt};
 use js_sys::{Function, Promise};
-use rumble_core::WsOutput;
+use rumble::engine::WsOutput;
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 use web_sys::Url;

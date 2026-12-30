@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use js_sys::{Array, Function, Promise, Uint8Array};
-use rumble_core::{Body, HttpRequest, HttpResponse};
+use rumble::engine::{Body, HttpRequest, HttpResponse};
 use send_wrapper::SendWrapper;
 use tokio::sync::Mutex;
 use wasm_bindgen::prelude::*;

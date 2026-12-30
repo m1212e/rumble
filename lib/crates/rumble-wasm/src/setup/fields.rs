@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function};
-use rumble_core::types::TypedName;
-use rumble_core::{Builder, CustomField, Output, ResolveParams, Resolver};
+use rumble::engine::types::TypedName;
+use rumble::engine::{Builder, CustomField, Output, ResolveParams, Resolver};
 use send_wrapper::SendWrapper;
 use serde_json::Value;
 use toasty_core::schema::app::ModelId;

@@ -2,8 +2,8 @@
 //! users write them. `place` names the config in the errors.
 
 use js_sys::{Array, Function};
-use rumble_core::graphql;
-use rumble_core::types::TypedName;
+use rumble::engine::graphql;
+use rumble::engine::types::TypedName;
 use wasm_bindgen::prelude::*;
 
 use crate::errors::setup_error;

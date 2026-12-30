@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Map};
-use rumble_core::{Caller, FilterRows, Rule};
+use rumble::engine::{Caller, FilterRows, Rule};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
@@ -67,7 +67,7 @@ pub struct AbilityRule {
     setup: Setup,
     table: String,
     fields: JsValue,
-    rule: rumble_core::RuleId,
+    rule: rumble::engine::RuleId,
 }
 
 #[wasm_bindgen]
@@ -106,7 +106,7 @@ impl AbilityRule {
                 let params = params(&caller, [("fields", fields.clone())]);
                 let answer = call_js(f, &Array::of1(&params)).await;
                 let answer = answer.map_err(|e| js_error(grants::hidden_mistake("", e)))?;
-                let meta = built.get().ok_or_else(|| rumble_core::Error::new("the engine is not built yet"))?;
+                let meta = built.get().ok_or_else(|| rumble::engine::Error::new("the engine is not built yet"))?;
                 grants::outcome(Schema { meta, columns }, &table, &answer, fields).map_err(js_error)
             })
         }))

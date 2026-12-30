@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use js_sys::Array;
-use rumble_core::filter::{self, Op};
+use rumble::engine::filter::{self, Op};
 use toasty_core::stmt::{Expr, Path, Value};
 use wasm_bindgen::prelude::*;
 

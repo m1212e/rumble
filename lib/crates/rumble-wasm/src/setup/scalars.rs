@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Function, Reflect};
-use rumble_core::scalars::built_in;
-use rumble_core::types::{Codec, ScalarType};
+use rumble::engine::scalars::built_in;
+use rumble::engine::types::{Codec, ScalarType};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::prelude::*;
 

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use rumble_core::Error;
+use rumble::engine::Error;
 
 use super::build::Names;
 use super::{Catalog, CatalogBelongsTo, CatalogField, CatalogHasMany, CatalogModel, CatalogRelation};
@@ -148,5 +148,5 @@ pub(super) fn enum_names(catalog: &mut Catalog) -> Result<(), Error> {
 
 /// `order_status` as `OrderStatus`.
 fn pascal(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric()).map(rumble_core::graphql::upper_first).collect()
+    s.split(|c: char| !c.is_ascii_alphanumeric()).map(rumble::engine::graphql::upper_first).collect()
 }

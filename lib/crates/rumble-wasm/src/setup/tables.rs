@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, Function};
-use rumble_core::meta::Meta;
-use rumble_core::pubsub::ChangeKind;
-use rumble_core::{Builder, Json};
+use rumble::engine::meta::Meta;
+use rumble::engine::pubsub::ChangeKind;
+use rumble::engine::{Builder, Json};
 use wasm_bindgen::prelude::*;
 
 use super::results::Results;

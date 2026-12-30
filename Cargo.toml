@@ -9,7 +9,6 @@ version = "1.0.0"
 repository = "https://github.com/m1212e/rumble"
 
 [workspace.dependencies]
-rumble-core = { path = "lib/crates/rumble-core", version = "=1.0.0" }
 rumble-derive = { path = "lib/crates/rumble-derive", version = "=1.0.0" }
 toasty = { version = "0.12.0", default-features = false }
 toasty-core = "0.12.0"

@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
-use rumble_core::change_feed::ChangeFeed;
-use rumble_core::{
+use rumble::engine::change_feed::ChangeFeed;
+use rumble::engine::{
     AiDetect, Builder, Cors, Error, ErrorReport, Limits, McpCallHook, McpConfig, RestConfig, Search, SharedReads, Warn,
     ui,
 };
@@ -245,7 +245,7 @@ impl JsOptions {
         b.warn = warn(sink.clone());
 
         let pubsub = self.pubsub.map(|p| Arc::new(pubsub::JsPubSub::new(p)));
-        b.pubsub = pubsub.clone().map(|p| p as Arc<dyn rumble_core::pubsub::PubSubBackend>);
+        b.pubsub = pubsub.clone().map(|p| p as Arc<dyn rumble::engine::pubsub::PubSubBackend>);
         Kept { pubsub, on_error: self.on_error, sink }
     }
 }
@@ -360,7 +360,7 @@ fn log(e: &Error, trace_id: Option<String>) {
 }
 
 fn on_mcp_call(f: Js<Function>) -> McpCallHook {
-    Arc::new(move |call: rumble_core::McpCall, ctx: &rumble_core::Ctx| {
+    Arc::new(move |call: rumble::engine::McpCall, ctx: &rumble::engine::Ctx| {
         let what = format!("`onMcpCall` for \"{}\"", call.tool);
         let call = to_js(&McpCall::from(call)).unwrap_or_default();
         notify(&f, &Array::of2(&call, &ctx_js(ctx)), what);
@@ -370,7 +370,7 @@ fn on_mcp_call(f: Js<Function>) -> McpCallHook {
 /// A caller counts as an AI when `isAI` throws, so an error in it never shows
 /// what is hidden from AI.
 fn is_ai(f: Js<Function>, report: ErrorReport) -> AiDetect {
-    Arc::new(move |ctx: &rumble_core::Ctx| match f.call1(&JsValue::NULL, &ctx_js(ctx)) {
+    Arc::new(move |ctx: &rumble::engine::Ctx| match f.call1(&JsValue::NULL, &ctx_js(ctx)) {
         Ok(answer) => answer.is_truthy(),
         Err(e) => {
             report(&js_error(e));

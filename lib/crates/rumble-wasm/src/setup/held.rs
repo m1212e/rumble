@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use js_sys::{Array, Math, Object, Reflect};
-use rumble_core::{Error, ErrorCode};
+use rumble::engine::{Error, ErrorCode};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::prelude::*;
 

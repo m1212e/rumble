@@ -5,8 +5,8 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rumble_core::change_feed::ChangeFeed;
-use rumble_core::{Builder, Cors, DEFAULT_LIMIT, Limits, McpConfig, RestConfig, Search, SharedReads};
+use rumble::engine::change_feed::ChangeFeed;
+use rumble::engine::{Builder, Cors, DEFAULT_LIMIT, Limits, McpConfig, RestConfig, Search, SharedReads};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use tsify::Tsify;
@@ -257,8 +257,8 @@ pub struct McpCall {
     pub error: Option<String>,
 }
 
-impl From<rumble_core::McpCall> for McpCall {
-    fn from(rumble_core::McpCall { tool, arguments, error }: rumble_core::McpCall) -> Self {
+impl From<rumble::engine::McpCall> for McpCall {
+    fn from(rumble::engine::McpCall { tool, arguments, error }: rumble::engine::McpCall) -> Self {
         Self { tool, arguments, outcome: if error.is_some() { "failed" } else { "done" }, error }
     }
 }

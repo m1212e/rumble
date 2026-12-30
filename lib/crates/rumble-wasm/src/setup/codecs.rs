@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use js_sys::{Function, Number};
-use rumble_core::types::Codec;
-use rumble_core::{Error, scalars};
+use rumble::engine::types::Codec;
+use rumble::engine::{Error, scalars};
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
 

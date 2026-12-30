@@ -3,7 +3,7 @@
 //! refused, so a mistake never grants more than intended.
 
 use js_sys::{Array, Function};
-use rumble_core::{Grant, ListLimit, Outcome};
+use rumble::engine::{Grant, ListLimit, Outcome};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{err, error_text};

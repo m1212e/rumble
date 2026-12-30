@@ -4,7 +4,7 @@
 //! `None` stands for no condition.
 
 use js_sys::{Array, Date, Promise, Symbol, Uint8Array};
-use rumble_core::filter;
+use rumble::engine::filter;
 use toasty_core::stmt::Expr;
 use wasm_bindgen::prelude::*;
 
@@ -240,5 +240,5 @@ fn is_empty_filter(value: &JsValue) -> bool {
 /// A filter nobody can run. Like a bad request, as filters are often made of
 /// what the client sent.
 fn filter_error(message: impl std::fmt::Display) -> JsValue {
-    rumble_err(rumble_core::Error::bad_request(format!("rumble: {message}")))
+    rumble_err(rumble::engine::Error::bad_request(format!("rumble: {message}")))
 }

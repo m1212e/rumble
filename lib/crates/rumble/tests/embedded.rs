@@ -1,7 +1,7 @@
 //! Models with embedded structs and enums, against Postgres: DATABASE_URL or
 //! the local dev database. Toasty creates the tables itself.
 
-#[path = "../../rumble-core/tests/common/by_levels.rs"]
+#[path = "engine/by_levels.rs"]
 mod by_levels;
 
 use std::sync::Arc;

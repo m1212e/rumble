@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use js_sys::{Array, Function, Promise, Reflect};
-use rumble_core::RunApart;
+use rumble::engine::RunApart;
 use toasty_core::stmt::{Type, ValueRecord};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;

@@ -1,14 +1,14 @@
 //! Errors on their way between JavaScript and the engine.
 //!
 //! What a client may see is a `RumbleError` in JS and a plain
-//! [`rumble_core::Error`] in Rust. Anything else is internal: the engine
+//! [`rumble::engine::Error`] in Rust. Anything else is internal: the engine
 //! reports it and answers "Unexpected error.".
 
 use std::cell::RefCell;
 use std::fmt::Display;
 
 use js_sys::{Array, Function, Object, Reflect};
-use rumble_core::{Error, ErrorCode};
+use rumble::engine::{Error, ErrorCode};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 

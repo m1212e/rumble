@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Once;
 
 use js_sys::Function;
-use rumble_core::Error;
+use rumble::engine::Error;
 use tokio::sync::watch;
 use wasm_bindgen::prelude::*;
 

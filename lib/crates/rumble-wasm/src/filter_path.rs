@@ -3,8 +3,8 @@
 //! The untyped twin of `Model::fields()`: what Rust writes as
 //! `Post::fields().author().name()` is `["author", "name"]` here.
 
-use rumble_core::meta::Meta;
-use rumble_core::{Error, filter};
+use rumble::engine::meta::Meta;
+use rumble::engine::{Error, filter};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::{Expr, Path, Type};
 

@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rumble_core::meta::{EnumMeta, Junction, ModelHints, ScalarKind};
-use rumble_core::types::ScalarType;
-use rumble_core::{Error, scalars, sql_bridge};
+use rumble::engine::meta::{EnumMeta, Junction, ModelHints, ScalarKind};
+use rumble::engine::types::ScalarType;
+use rumble::engine::{Error, scalars, sql_bridge};
 use toasty_core::schema::Name;
 use toasty_core::schema::app::{
     AutoStrategy, BelongsTo, Cardinality, Field, FieldId, FieldName, FieldPrimitive, FieldTy, ForeignKey,

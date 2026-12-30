@@ -30,8 +30,8 @@ git push --follow-tags
 ```
 
 The tag starts the release workflow, which publishes to npm and to crates.io
-(`rumble-derive`, `rumble-core` and `rumble-graphql`). `bun run test:crates`
-builds the crates as they would be published, without publishing them.
+(`rumble-derive` and `rumble-graphql`). `bun run test:crates` builds the
+crates as they would be published, without publishing them.
 
 ## Writing docs
 
@@ -52,20 +52,19 @@ limits inside of it. If an application level filter sits on a table between two
 others, it takes one query per relation level instead, and the trace has a
 `rumble.plan.fallback` span.
 
-| Path                       | What it is                                                         |
-| -------------------------- | ------------------------------------------------------------------ |
-| `lib/crates/rumble-core`   | The engine                                                         |
-| `lib/crates/rumble`        | The Rust API (crate `rumble-graphql`, imported as `rumble`)        |
-| `lib/crates/rumble-derive` | The derives of the Rust API                                        |
-| `lib/crates/rumble-wasm`   | The engine for JavaScript, with a driver on top of a JS client     |
-| `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build |
-| `example`                  | The examples                                                       |
+| Path                       | What it is                                                             |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `lib/crates/rumble`        | The engine and the Rust API (crate `rumble-graphql`, in code `rumble`) |
+| `lib/crates/rumble-derive` | The derives of the Rust API                                            |
+| `lib/crates/rumble-wasm`   | The engine for JavaScript, with a driver on top of a JS client         |
+| `lib/ts`                   | The TypeScript package (`@m1212e/rumble`) on top of the wasm build     |
+| `example`                  | The examples                                                           |
 
 Every Rust module starts with a comment saying what it does:
 
-| Part                  | Engine (`lib/crates/rumble-core/src`)                                                      | Rust API (`lib/crates/rumble/src`)       | TypeScript (`lib/ts`)                   |
+| Part                  | Engine (`lib/crates/rumble/src/engine`)                                                    | Rust API (`lib/crates/rumble/src/api`)   | TypeScript (`lib/ts`)                   |
 | --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------- |
-| Setup and options     | `builder.rs`, `engine.rs`                                                                  | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
+| Setup and options     | `builder.rs`, `instance.rs`                                                                | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
 | Models                | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
 | Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
 | GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
@@ -75,8 +74,9 @@ Every Rust module starts with a comment saying what it does:
 
 Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
 mirror the TypeScript side. `catalog.rs` there turns the Drizzle schema into
-Toasty models. The other crates know nothing about wasm; only the tests of
-`rumble-core` use the catalog, to describe their models as JSON.
+Toasty models. The engine knows nothing about wasm; only its tests
+(`tests/engine_*.rs`) use the catalog, to describe their models as JSON. Builds
+for wasm leave out the Rust API and its dependencies.
 
 ## Guidelines
 
@@ -86,9 +86,10 @@ Toasty models. The other crates know nothing about wasm; only the tests of
    protocols and data formats. If a library can't do something, compare the
    alternatives (a setting, another library, a fix upstream) before writing it
    here, and say in a comment why it is here.
-2. **`rumble-core` holds only what both languages need.** What only Rust apps
-   need is in `rumble`, what only TypeScript needs is in `rumble-wasm`, and the
-   macros are in `rumble-derive`.
+2. **`src/engine` holds only what both languages need**, and uses nothing of
+   `src/api`, which has what only Rust apps need. What only TypeScript needs is
+   in `rumble-wasm`, and the macros are in `rumble-derive`, because Rust allows
+   derives only in a crate of their own.
 3. **Rust does the work.** TypeScript keeps the types derived from the Drizzle
    schema and the code that has to touch Drizzle or a JS library. Its other
    types are generated from the Rust structs. Both APIs use the same names and

@@ -13,11 +13,11 @@ use crate::tools::Session;
 /// See `Session.slot`.
 #[wasm_bindgen]
 pub struct Slot {
-    _slot: rumble_core::Slot,
+    _slot: rumble::engine::Slot,
 }
 
 impl Slot {
-    pub(crate) fn new(slot: rumble_core::Slot) -> Self {
+    pub(crate) fn new(slot: rumble::engine::Slot) -> Self {
         Self { _slot: slot }
     }
 }
@@ -26,12 +26,12 @@ impl Slot {
 #[wasm_bindgen]
 pub struct Transaction {
     /// Until the host committed.
-    open: Option<Rc<rumble_core::Transaction>>,
+    open: Option<Rc<rumble::engine::Transaction>>,
     shared: Rc<Shared>,
 }
 
 impl Transaction {
-    pub(crate) fn new(transaction: rumble_core::Transaction, shared: Rc<Shared>) -> Self {
+    pub(crate) fn new(transaction: rumble::engine::Transaction, shared: Rc<Shared>) -> Self {
         Self { open: Some(Rc::new(transaction)), shared }
     }
 }

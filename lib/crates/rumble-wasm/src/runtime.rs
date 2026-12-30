@@ -162,9 +162,9 @@ where
 }
 
 /// The runtime as the engine uses it, with the timers of JS.
-pub fn js_runtime() -> rumble_core::Runtime {
-    let runtime = rumble_core::Runtime::new(spawn_detached, host::sleep);
-    rumble_core::Runtime { turn: Arc::new(|| Box::pin(SendWrapper::new(js_turn()))), ..runtime }
+pub fn js_runtime() -> rumble::engine::Runtime {
+    let runtime = rumble::engine::Runtime::new(spawn_detached, host::sleep);
+    rumble::engine::Runtime { turn: Arc::new(|| Box::pin(SendWrapper::new(js_turn()))), ..runtime }
 }
 
 /// Lets the JS code that is ready go first, such as the resolvers of the other

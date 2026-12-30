@@ -3481,44 +3481,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rumble-core"
-version = "1.0.0"
-dependencies = [
- "async-graphql",
- "async-graphql-value",
- "async-trait",
- "base64 0.23.1",
- "flate2",
- "form_urlencoded",
- "futures-channel",
- "futures-util",
- "http",
- "jiff",
- "nanoid",
- "percent-encoding",
- "phonenumber",
- "pluralizer",
- "regex-lite",
- "rmcp",
- "rumble-wasm",
- "serde",
- "serde_json",
- "sha2",
- "standardwebhooks",
- "toasty",
- "toasty-core",
- "toasty-driver-postgresql",
- "toasty-sql",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "tsify",
- "unicode-general-category",
- "unicode-normalization",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "rumble-derive"
 version = "1.0.0"
 dependencies = [
@@ -3547,27 +3509,40 @@ dependencies = [
 name = "rumble-graphql"
 version = "1.0.0"
 dependencies = [
+ "async-graphql",
+ "async-graphql-value",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "bon",
  "bytes",
  "cidr",
  "flate2",
+ "form_urlencoded",
  "futures-channel",
  "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "jiff",
+ "nanoid",
+ "percent-encoding",
+ "phonenumber",
+ "pluralizer",
  "redis",
- "rumble-core",
+ "regex-lite",
+ "rmcp",
  "rumble-derive",
+ "rumble-wasm",
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
+ "standardwebhooks",
  "toasty",
  "toasty-core",
  "toasty-driver-postgresql",
+ "toasty-sql",
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
@@ -3575,6 +3550,10 @@ dependencies = [
  "tower-service",
  "tracing",
  "tracing-subscriber",
+ "tsify",
+ "unicode-general-category",
+ "unicode-normalization",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3590,7 +3569,7 @@ dependencies = [
  "http",
  "jiff",
  "js-sys",
- "rumble-core",
+ "rumble-graphql",
  "send_wrapper",
  "serde",
  "serde-wasm-bindgen",
