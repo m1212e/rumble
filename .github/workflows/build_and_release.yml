@@ -134,9 +134,9 @@ jobs:
         run: bun i
       - name: Pack the API docs UIs
         run: bun run ui-assets:rust
-      # test_and_build has built the packages already
+      # test_and_build has built the packages already; the UIs are not in git, hence --allow-dirty
       - name: Publish crates
-        run: cargo publish --workspace --locked --no-verify
+        run: cargo publish --workspace --locked --no-verify --allow-dirty
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
