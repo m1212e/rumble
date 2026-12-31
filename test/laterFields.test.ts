@@ -105,6 +105,22 @@ describe("functions as fields of an objectType", async () => {
     expect(data.statistics.users).toBeGreaterThan(0);
   });
 
+  test("give their values over REST, which selects the fields itself", async () => {
+    const response = await r.handle(
+      new Request("http://localhost/api/statistics"),
+    );
+
+    expect(await response.json()).toMatchObject({
+      total: 42,
+      postal: 7,
+      letter: { to: "Ada", price: 1.5 },
+      letters: [
+        { to: "Ada", price: 1 },
+        { to: "Bob", price: 2.5 },
+      ],
+    });
+  });
+
   test("a function every object has is no value", async () => {
     const { data } = await run("{ statistics { toString total } }");
     expect(data.statistics).toEqual({ toString: null, total: 42 });
