@@ -1,0 +1,79 @@
+//! Leaves out of a small API what its requests don't name: with all the models
+//! of an app, each would take megabytes.
+
+use std::collections::{BTreeSet, HashSet};
+
+use toasty_core::schema::app::ModelId;
+
+use super::words::Words;
+use crate::engine::graphql::{count_name, exposed_relations, query_names};
+use crate::engine::{Builder, CustomField, Error, Meta, Output, SchemaConfig};
+
+/// The fields of the app's models and its own fields: the names a request can
+/// need any of them by.
+pub(super) struct Outline(HashSet<String>);
+
+impl Outline {
+    pub fn of(builder: &Builder) -> Result<Self, Error> {
+        let (meta, schema) = (builder.meta(), &builder.schema);
+        let relations = exposed_relations(meta, &schema.objects).map(|(_, relation)| relation.name.clone());
+        let mut names: HashSet<String> = relations.collect();
+        for query in &schema.queries {
+            let (list, single) = query_names(meta, query)?;
+            names.extend([list, single]);
+        }
+
+        names.extend(schema.counts.iter().map(|count| count_name(meta, count)));
+        let own = schema.query_fields.iter().chain(&schema.mutation_fields);
+        names.extend(own.chain(schema.objects.iter().flat_map(|object| &object.fields)).map(|f| f.name.clone()));
+        names.extend(schema.subscription_fields.iter().map(|field| field.name.clone()));
+        Ok(Self(names))
+    }
+
+    /// The names of them in a request; `None` when it may need all.
+    pub fn named(&self, words: &Words) -> Option<BTreeSet<String>> {
+        (!words.whole).then(|| words.all.iter().filter(|word| self.0.contains(*word)).cloned().collect())
+    }
+}
+
+/// Keeps the tables made at runtime, the fields with these `names`, and the
+/// objects they lead to.
+pub(super) fn keep(schema: &mut SchemaConfig, meta: &Meta, tables: &HashSet<ModelId>, names: &BTreeSet<String>) {
+    let is_named = |name: &String| names.contains(name);
+    let stays = |model: &ModelId| tables.contains(model);
+    schema.queries.retain(|query| {
+        stays(&query.model) || query_names(meta, query).is_ok_and(|(list, one)| is_named(&list) || is_named(&one))
+    });
+    schema.counts.retain(|count| stays(&count.model) || is_named(&count_name(meta, count)));
+    schema.query_fields.retain(|field| is_named(&field.name));
+    schema.mutation_fields.retain(|field| is_named(&field.name));
+    schema.subscription_fields.retain(|field| is_named(&field.name));
+    schema.objects.iter_mut().for_each(|object| object.fields.retain(|field| is_named(&field.name)));
+
+    let own = schema.query_fields.iter().chain(&schema.mutation_fields).filter_map(leads_to);
+    let events = schema.subscription_fields.iter().filter_map(|field| model_of(&field.output));
+    let mut waiting: Vec<ModelId> = tables.iter().copied().chain(own).chain(events).collect();
+    waiting.extend(schema.queries.iter().map(|query| query.model));
+
+    let mut kept = HashSet::new();
+    while let Some(model) = waiting.pop() {
+        if kept.insert(model) {
+            let relations = meta.model(model).relations.iter().filter(|relation| is_named(&relation.name));
+            let fields = schema.objects.iter().filter(|object| object.model == model).flat_map(|o| &o.fields);
+            waiting.extend(relations.map(|relation| relation.target).chain(fields.filter_map(leads_to)));
+        }
+    }
+
+    schema.objects.retain(|object| kept.contains(&object.model));
+}
+
+fn leads_to(field: &CustomField) -> Option<ModelId> {
+    model_of(&field.output)
+}
+
+fn model_of(output: &Output) -> Option<ModelId> {
+    match output {
+        Output::Model { model, .. } => Some(*model),
+        Output::Type(_) => None,
+    }
+}

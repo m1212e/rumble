@@ -10,31 +10,52 @@ use crate::engine::HttpRequest;
 use crate::engine::async_graphql::Request;
 use crate::engine::http::url::decode;
 
-pub(super) fn in_text(text: &str) -> HashSet<String> {
-    let mut words = HashSet::new();
-    add(text, &mut words);
-    words
+pub(crate) struct Words {
+    pub all: HashSet<String>,
+
+    /// The request may need what it does not name, as introspection does.
+    pub whole: bool,
+}
+
+impl Words {
+    /// A request that names these tables and may need everything else.
+    pub fn whole(all: HashSet<String>) -> Self {
+        Self { all, whole: true }
+    }
+
+    fn of_document(all: HashSet<String>) -> Self {
+        let whole = ["__schema", "__type"].iter().any(|field| all.contains(*field));
+        Self { all, whole }
+    }
 }
 
 /// The words of an operation and its variables.
-pub(crate) fn in_operation(request: &Request) -> HashSet<String> {
-    let mut words = in_text(&request.query);
+pub(crate) fn in_operation(request: &Request) -> Words {
+    let mut words = HashSet::new();
+    add(&request.query, &mut words);
     add_json(&serde_json::to_value(&request.variables).unwrap_or_default(), &mut words);
-    words
+    Words::of_document(words)
 }
 
 /// The words of the address and the body.
-pub(crate) fn in_http(request: &HttpRequest) -> HashSet<String> {
-    let mut words = in_text(&decode(&request.url));
-    match serde_json::from_slice(&request.body) {
-        Ok(body) => add_json(&body, &mut words),
+pub(crate) fn in_http(request: &HttpRequest) -> Words {
+    let mut words = HashSet::new();
+    add(&decode(&request.url), &mut words);
+    match serde_json::from_slice::<Json>(&request.body) {
+        Ok(body) => {
+            add_json(&body, &mut words);
+            // REST and MCP choose the fields themselves
+            if body.get("query").is_some_and(Json::is_string) {
+                return Words::of_document(words);
+            }
+        }
         Err(_) => add(&String::from_utf8_lossy(&request.body), &mut words),
     }
 
-    words
+    Words::whole(words)
 }
 
-fn add(text: &str, words: &mut HashSet<String>) {
+pub(super) fn add(text: &str, words: &mut HashSet<String>) {
     for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         if !word.is_empty() && !words.contains(word) {
             words.insert(word.to_owned());

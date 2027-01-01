@@ -9,7 +9,7 @@ use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
-use super::{Access, MOST_TABLES, Runtime, Shared};
+use super::{Access, MOST_TABLES, Runtime, Shared, Words};
 use crate::api::{Error, Rumble, Session};
 use crate::engine::meta::{ColumnMeta, ModelMeta};
 use crate::engine::types::TypedName;
@@ -182,7 +182,7 @@ impl Lookup {
     }
 
     async fn engine(&self, names: HashSet<String>) -> Result<Option<Engine>, Error> {
-        self.runtime()?.engine(&self.live, &names).await
+        self.runtime()?.engine(&self.live, &Words::whole(names)).await
     }
 }
 

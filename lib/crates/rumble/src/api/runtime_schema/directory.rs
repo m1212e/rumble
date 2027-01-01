@@ -146,8 +146,9 @@ impl Directory {
     /// The tables of the schema `schema` that a request with these `words` may
     /// need: those it names, and those the fields it names lead to. May be more
     /// than it needs, never less.
-    pub fn named(&self, schema: &str, words: &HashSet<String>) -> BTreeSet<String> {
-        let mut found: BTreeSet<String> = BTreeSet::new();
+    /// The second are the fields of them that it may name.
+    pub fn named(&self, schema: &str, words: &HashSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+        let (mut found, mut fields) = (BTreeSet::new(), BTreeSet::new());
         let mut waiting: Vec<String> = words.iter().filter_map(|word| self.by_field(word)).collect();
         while let Some(name) = waiting.pop() {
             let Some(table) = self.tables.get(&name) else { continue };
@@ -155,12 +156,17 @@ impl Directory {
                 continue;
             }
 
-            let here = table.references.iter().filter(|lead| lead.schema == schema);
-            let asked = here.filter(|lead| lead.names().iter().flatten().any(|name| words.contains(name)));
-            waiting.extend(asked.map(|lead| camel_case(&lead.table)));
+            for lead in &table.references {
+                let named: Vec<_> = lead.names().into_iter().flatten().filter(|name| words.contains(name)).collect();
+                if !named.is_empty() && lead.schema == schema {
+                    waiting.push(camel_case(&lead.table));
+                }
+
+                fields.extend(named);
+            }
         }
 
-        found
+        (found, fields)
     }
 
     /// The table a field or type with this name is made of.
@@ -192,7 +198,7 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::runtime_schema::words::in_text;
+    use crate::api::runtime_schema::words::add;
 
     fn listed(name: &str, references: &[(&str, &str)]) -> Listed {
         let lead = |(column, table): &(&str, &str)| Lead {
@@ -221,7 +227,11 @@ mod tests {
         ];
         directory.update(tables, None, &HashSet::new());
 
-        let named = |text: &str| directory.named("reports", &in_text(text)).into_iter().collect::<Vec<_>>().join(" ");
+        let named = |text: &str| {
+            let mut words = HashSet::new();
+            add(text, &mut words);
+            directory.named("reports", &words).0.into_iter().collect::<Vec<_>>().join(" ")
+        };
         assert_eq!(named("{ users { name } }"), "");
         assert_eq!(named("{ salesQ1 { id } }"), "salesQ1");
         assert_eq!(named("{ salesQ1Count stockByKey(id: 1) { id } }"), "salesQ1 stock");

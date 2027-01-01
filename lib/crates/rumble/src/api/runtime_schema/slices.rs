@@ -11,8 +11,16 @@ use tokio::sync::{OnceCell, Semaphore};
 use crate::api::Error;
 use crate::engine::{Ending, Engine};
 
-/// The names of the tables in the API.
-pub(super) type Tables = BTreeSet<String>;
+/// What a small API has to have. Requests with the same needs share one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Needs {
+    /// The names of tables made at runtime.
+    pub tables: BTreeSet<String>,
+
+    /// The names of fields that the app's models or its own ones may have;
+    /// `None` for all of them.
+    pub fields: Option<BTreeSet<String>>,
+}
 
 /// How many are built at once: it keeps a processor busy, which running
 /// requests need as well.
@@ -30,10 +38,10 @@ pub(super) struct Slices {
 
 #[derive(Default)]
 struct Kept {
-    slices: HashMap<Tables, Arc<Slice>>,
+    slices: HashMap<Needs, Arc<Slice>>,
 
     /// Those not kept any more whose subscriptions may go on.
-    left: Vec<(Tables, Ending)>,
+    left: Vec<(Needs, Ending)>,
 }
 
 #[derive(Default)]
@@ -54,15 +62,15 @@ impl Slices {
         self.kept.lock().unwrap().slices.len()
     }
 
-    /// The API with these `tables`. Requests that ask for the same one meanwhile
+    /// The API that `needs` says. Requests that ask for the same one meanwhile
     /// wait for one build.
-    pub async fn get<F, Fut>(&self, tables: &Tables, build: F) -> Result<Engine, Error>
+    pub async fn get<F, Fut>(&self, needs: &Needs, build: F) -> Result<Engine, Error>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = Result<Engine, Error>>,
     {
         loop {
-            let slice = self.slice(tables);
+            let slice = self.slice(needs);
             let build = || async {
                 let _turn = self.builders.acquire().await;
                 build().await
@@ -75,13 +83,13 @@ impl Slices {
         }
     }
 
-    fn slice(&self, tables: &Tables) -> Arc<Slice> {
+    fn slice(&self, needs: &Needs) -> Arc<Slice> {
         let mut kept = self.kept.lock().unwrap();
-        let slice = match kept.slices.get(tables) {
+        let slice = match kept.slices.get(needs) {
             Some(slice) => slice.clone(),
             None => {
                 kept.make_room(self.most);
-                kept.slices.entry(tables.clone()).or_default().clone()
+                kept.slices.entry(needs.clone()).or_default().clone()
             }
         };
 
@@ -92,10 +100,10 @@ impl Slices {
     /// Forgets those with one of the `changed` tables and ends their
     /// subscriptions. Requests that run on them go on.
     pub fn forget(&self, changed: &HashSet<String>) {
-        let has_changed = |tables: &Tables| tables.iter().any(|table| changed.contains(table));
+        let has_changed = |needs: &Needs| needs.tables.iter().any(|table| changed.contains(table));
         let mut kept = self.kept.lock().unwrap();
-        kept.slices.retain(|tables, slice| {
-            let stays = !has_changed(tables);
+        kept.slices.retain(|needs, slice| {
+            let stays = !has_changed(needs);
             if !stays {
                 slice.outdated.store(true, Ordering::SeqCst);
                 if let Some(engine) = slice.engine.get() {
@@ -106,8 +114,8 @@ impl Slices {
             stays
         });
 
-        kept.left.retain(|(tables, ending)| {
-            let stays = !has_changed(tables);
+        kept.left.retain(|(needs, ending)| {
+            let stays = !has_changed(needs);
             if !stays {
                 ending.end();
             }
@@ -126,9 +134,9 @@ impl Kept {
         // one that is being built can't be told to end yet
         let built = self.slices.iter().filter(|(_, slice)| slice.engine.initialized());
         let oldest = built.min_by_key(|(_, slice)| slice.last_use.load(Ordering::Relaxed));
-        let Some(tables) = oldest.map(|(tables, _)| tables.clone()) else { return };
-        let engine = self.slices.remove(&tables).and_then(|slice| slice.engine.get().map(Engine::ending));
+        let Some(needs) = oldest.map(|(needs, _)| needs.clone()) else { return };
+        let engine = self.slices.remove(&needs).and_then(|slice| slice.engine.get().map(Engine::ending));
         self.left.retain(|(_, ending)| ending.is_needed());
-        self.left.extend(engine.map(|ending| (tables, ending)));
+        self.left.extend(engine.map(|ending| (needs, ending)));
     }
 }

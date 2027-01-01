@@ -218,7 +218,7 @@ mod fixed {
 }
 
 async fn start_large(database: &Database) -> Rumble {
-    let schema = RuntimeSchema::new("reports").every(None).listen(&database.url);
+    let schema = RuntimeSchema::new("reports").every(None).keep(500).listen(&database.url);
     rumble::rumble()
         .models(fixed::all())
         .driver(PostgreSQL::new(&database.url).unwrap())

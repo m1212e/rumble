@@ -13,9 +13,10 @@ use crate::api::context::{ContextFn, unit_context};
 use crate::api::{Ctx, Error, Json, Session, running};
 
 #[cfg(feature = "runtime-schema")]
-use crate::api::{SchemaRefresh, runtime_schema, runtime_schema::Runtime};
-#[cfg(feature = "runtime-schema")]
-use std::collections::HashSet;
+use crate::api::{
+    SchemaRefresh, runtime_schema,
+    runtime_schema::{Runtime, Words},
+};
 
 /// A rumble instance. Configure it (abilities, objects, queries, fields),
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
@@ -144,7 +145,7 @@ impl Rumble {
     /// [`sdl`](Self::sdl) with these tables made at runtime, by their names in the
     /// API.
     pub async fn sdl_with<S: Into<String>>(&self, tables: impl IntoIterator<Item = S>) -> Result<String, Error> {
-        Ok(self.engine_for(tables.into_iter().map(Into::into).collect()).await?.sdl())
+        Ok(self.engine_for(Words::whole(tables.into_iter().map(Into::into).collect())).await?.sdl())
     }
 
     fn runtime(&self) -> Result<&Arc<Runtime>, Error> {
@@ -161,7 +162,7 @@ impl Rumble {
 impl Rumble {
     /// By the words of the request that may name tables.
     #[cfg(feature = "runtime-schema")]
-    pub(crate) async fn engine_for(&self, words: HashSet<String>) -> Result<Engine, Error> {
+    pub(crate) async fn engine_for(&self, words: Words) -> Result<Engine, Error> {
         if let Some(runtime) = self.0.runtime()
             && let Some(engine) = runtime.engine(self.live(), &words).await?
         {

@@ -11,25 +11,27 @@
 mod access;
 mod directory;
 mod lookup;
+mod outline;
 mod pool;
 mod read;
 mod slices;
 mod watch;
 mod words;
 
-use std::collections::HashSet;
-use std::sync::{Arc, RwLock, Weak};
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use toasty_core::schema::app::{FieldTy, ModelId, ModelSet};
 
 pub use self::access::Access;
 use self::directory::Directory;
+use self::outline::Outline;
 pub(crate) use self::pool::Pooled;
 use self::read::Table;
-use self::slices::Slices;
+use self::slices::{Needs, Slices};
 pub(crate) use self::watch::watch;
-pub(crate) use self::words::{in_http, in_operation};
+pub(crate) use self::words::{Words, in_http, in_operation};
 use super::instance::Shared;
 use crate::api::{BoxFuture, Ctx, Error, ErrorCode, Grant, Outcome, Rumble, context};
 use crate::engine::catalog::Catalog;
@@ -63,7 +65,7 @@ pub struct RuntimeSchema {
 impl RuntimeSchema {
     /// The tables of the Postgres schema `name`. It is looked at every minute.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), every: Some(Duration::from_secs(60)), listen: None, rules: None, keep: 500 }
+        Self { name: name.into(), every: Some(Duration::from_secs(60)), listen: None, rules: None, keep: 200 }
     }
 
     /// Looks for changes this often, or only on
@@ -74,7 +76,7 @@ impl RuntimeSchema {
     }
 
     /// How many of the small APIs are kept, each for the tables that some request
-    /// needed together (default 500).
+    /// needed together (default 200).
     pub fn keep(mut self, most: usize) -> Self {
         self.keep = most.max(1);
         self
@@ -154,6 +156,9 @@ pub(crate) struct Runtime {
     taken: HashSet<String>,
     directory: RwLock<Directory>,
 
+    /// Of the API with the models alone.
+    outline: OnceLock<Outline>,
+
     /// Held while the directory is brought up to date, so that an older look at
     /// the tables never takes the place of a newer one.
     refreshing: tokio::sync::Mutex<()>,
@@ -191,6 +196,7 @@ impl Runtime {
             configure,
             reader,
             directory: RwLock::default(),
+            outline: OnceLock::new(),
             refreshing: Default::default(),
             slices,
         }
@@ -215,8 +221,8 @@ impl Runtime {
 
     /// The API with the tables that a request with these `words` needs; `None`
     /// when it only needs the models.
-    pub async fn engine(&self, live: &Arc<Shared>, words: &HashSet<String>) -> Result<Option<Engine>, Error> {
-        let tables = self.directory.read().unwrap().named(&self.schema.name, words);
+    pub async fn engine(&self, live: &Arc<Shared>, words: &Words) -> Result<Option<Engine>, Error> {
+        let (tables, leads) = self.directory.read().unwrap().named(&self.schema.name, &words.all);
         if tables.is_empty() {
             return Ok(None);
         }
@@ -227,12 +233,18 @@ impl Runtime {
             return Err(Error::new(message).with_code(ErrorCode::BadRequest));
         }
 
+        let mut fields = self.outline.get().and_then(|outline| outline.named(words));
+        if let Some(fields) = &mut fields {
+            fields.extend(leads);
+        }
+
+        let needs = Needs { tables, fields };
         let build = || async {
-            let (tables, _) = self.read_columns(tables.iter()).await?;
-            self.build(live, &tables).await
+            let (tables, _) = self.read_columns(needs.tables.iter()).await?;
+            self.build(live, &tables, needs.fields.as_ref()).await
         };
 
-        self.slices.get(&tables, build).await.map(Some)
+        self.slices.get(&needs, build).await.map(Some)
     }
 
     /// The tables with these names in the API, and why some can't be served.
@@ -248,11 +260,17 @@ impl Runtime {
 
     /// The API with the models of the app alone.
     pub async fn base(&self, live: &Arc<Shared>) -> Result<Engine, Error> {
-        self.build(live, &[]).await
+        self.build(live, &[], None).await
     }
 
-    /// The API with the models of the app and these `tables`.
-    async fn build(&self, live: &Arc<Shared>, tables: &[Table]) -> Result<Engine, Error> {
+    /// The API with these `tables`, and of the models and fields of the app those
+    /// with the names in `fields`, or all.
+    async fn build(
+        &self,
+        live: &Arc<Shared>,
+        tables: &[Table],
+        fields: Option<&BTreeSet<String>>,
+    ) -> Result<Engine, Error> {
         let (models, hints) = self.describe(tables)?;
         let mut builder = (self.prepare)(models, hints).await?;
         builder.run_apart = Some(overdue::with_driver(self.reader.clone()));
@@ -260,6 +278,8 @@ impl Runtime {
             builder.beside(&base);
             builder.change_feed = None;
             builder.missing_index_warnings = false;
+            // the first one told of what is wrong with the models
+            builder.warn = Arc::new(|message| tracing::debug!("{message}"));
         } else {
             let live = Arc::downgrade(live);
             builder.other_tables = Some(Arc::new(move |schema, table| Self::model_of(&live, schema, table)));
@@ -272,7 +292,23 @@ impl Runtime {
         let r = Rumble::staged(builder, live.clone());
         (self.configure)(&r)?;
         lookup::add(&r, &Arc::downgrade(live));
+        r.configure("runtime_schema()", |builder| self.cut(builder, tables, fields))?;
         r.finish_staged()
+    }
+
+    /// Leaves out what is not in `fields`.
+    fn cut(&self, builder: &mut Builder, tables: &[Table], fields: Option<&BTreeSet<String>>) -> Result<(), Error> {
+        if self.outline.get().is_none() {
+            let _ = self.outline.set(Outline::of(builder)?);
+        }
+
+        if let Some(fields) = fields {
+            let tables = tables.iter().map(|table| builder.model(&table.model)).collect::<Result<_, _>>()?;
+            let meta = builder.meta().clone();
+            outline::keep(&mut builder.schema, &meta, &tables, fields);
+        }
+
+        Ok(())
     }
 
     fn describe(&self, tables: &[Table]) -> Result<(ModelSet, ModelHints), Error> {
