@@ -560,3 +560,31 @@ async fn a_schema_with_the_tables_asked_for() {
         assert!(body["result"]["isError"] != true && body.to_string().contains(expected), "{tool}: {body}");
     }
 }
+
+/// A field over a described type next to a table made at runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn described_types_next_to_tables() {
+    use rumble::types::{ObjectType, TypedName};
+    use rumble::{Raw, Resolve};
+
+    let others =
+        "create table reports.delivery (id int primary key); create table reports.courier (id int primary key);";
+    let database = Database::new("runtime_described", &format!("{TABLES}{SALES_REPORT}{others}"));
+    permit(&database, "sales_q1", "lead", None, None);
+    let r = start_with(&database, |schema| schema).await;
+    let object =
+        |name: &str, field: TypedName| ObjectType { name: name.into(), description: None, fields: vec![field] };
+    r.object_type(object("Delivery", TypedName::new("title", "String!")));
+    // no field has it
+    r.object_type(object("Courier", TypedName::new("name", "String!")));
+    r.query_field("deliveries").returns("[Delivery!]!").resolve(|r: Resolve<runtime::Me>| async move {
+        Ok(Raw(json!([{ "title": if r.selection.has("title") { "asked" } else { "not asked" } }])))
+    });
+
+    r.build().unwrap();
+    let found = data(&r, me(LEAD), "{ salesQ1Count deliveries { title } }").await;
+    assert_eq!(found, json!({ "salesQ1Count": 3, "deliveries": [{ "title": "asked" }] }));
+
+    let skipped = r.refresh_schema().await.unwrap().skipped;
+    assert_eq!(skipped.iter().filter(|problem| problem.contains("taken by the app")).count(), 2, "{skipped:?}");
+}

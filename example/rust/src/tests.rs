@@ -30,6 +30,10 @@ async fn callers_only_see_what_they_may() {
     assert_eq!(ask(NOBODY, email).await["user"], json!({ "name": "Ada", "email": null }));
     assert_eq!(ask(BOT, email).await["user"], json!({ "name": "Ada", "email": null }));
 
+    // the courier is only loaded for who asks
+    let deliveries = ask(NOBODY, "{ deliveries { code courier { name } } }").await["deliveries"].clone();
+    assert_eq!(deliveries, json!([{ "code": "R-1", "courier": { "name": "Ada" } }]));
+
     // subscriptions send the current result first, and then one for every change
     let mut live = rumble.execute_stream(rumble.session(Arc::new(NOBODY)), "subscription { user(id: 2) { name } }");
     let first = live.next().await.unwrap().data.into_json().unwrap();

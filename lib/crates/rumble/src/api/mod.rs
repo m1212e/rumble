@@ -8,6 +8,7 @@ pub mod axum;
 mod column_scalars;
 mod columns;
 mod context;
+mod described;
 mod fields;
 mod guarded;
 mod instance;
@@ -35,8 +36,8 @@ pub use toasty_core::stmt::{Expr, Value};
 
 pub use crate::engine::{
     BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, ListLimit, McpCall, McpCallHook, McpConfig,
-    McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED, Search, Session,
-    SharedReads, TelemetryConfig, WebhookConfig,
+    McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED, Search, Selection,
+    Session, SharedReads, TelemetryConfig, WebhookConfig,
 };
 
 pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};

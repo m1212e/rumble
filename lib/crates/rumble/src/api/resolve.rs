@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::api::{Error, Guarded, Session, running};
+use crate::api::{Error, Guarded, Selection, Session, running};
 
 /// What a resolver gets.
 ///
@@ -21,6 +21,14 @@ pub struct Resolve<C, A = (), P = ()> {
     /// The row of the object the field is on (`()` on queries and mutations).
     pub parent: P,
 
+    /// The fields the client wants of the result, so that a resolver can leave out
+    /// work for the others.
+    ///
+    /// ```ignore
+    /// let with_maker = r.selection.of("aircraft").has("maker");
+    /// ```
+    pub selection: Selection,
+
     /// Typed reads and writes, guarded by the caller's abilities.
     pub guarded: Guarded,
 
@@ -29,8 +37,9 @@ pub struct Resolve<C, A = (), P = ()> {
 }
 
 impl<C: Send + Sync + 'static, A, P> Resolve<C, A, P> {
-    pub(crate) fn new(context: Arc<C>, args: A, parent: P, session: Arc<Session>) -> Self {
-        Self { context, args, parent, guarded: Guarded::new(session.clone()), session }
+    /// What it is for a request with these `args` and this `parent`.
+    pub(crate) fn new(context: Arc<C>, args: A, parent: P, selection: Selection, session: Arc<Session>) -> Self {
+        Self { context, args, parent, selection, guarded: Guarded::new(session.clone()), session }
     }
 
     /// Whether an AI agent is calling: over MCP, or because

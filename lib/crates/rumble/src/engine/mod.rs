@@ -42,6 +42,7 @@ pub mod rest;
 mod retry;
 mod runtime;
 pub mod scalars;
+mod selection;
 mod session;
 mod shared;
 pub mod sql_bridge;
@@ -87,6 +88,7 @@ pub use pubsub::PubSubBackend;
 pub use resolved::Resolved;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
+pub use selection::Selection;
 pub use session::{Session, Transport};
 #[cfg(feature = "runtime-schema")]
 pub(crate) use subscriptions::Ending;
