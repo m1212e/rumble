@@ -53,12 +53,13 @@ others, it takes one query per relation level instead, and the trace has a
 `rumble.plan.fallback` span.
 
 Tables made at runtime (`runtime-schema`, only in Rust) may be too many for one
-GraphQL schema, which would take seconds to build and gigabytes to keep. So rumble
-keeps a directory of their names, and builds a small engine for the tables that a
-request names, with the models it needs. Engines for the same tables are kept and
-share their connections, pubsub and transactions. The app's rule is asked before
-the engine is chosen, so what the caller may not read is not in it. When a table
-changes, the engines with it are dropped, and their subscriptions end with
+GraphQL schema, which would take seconds to build and gigabytes to keep. So
+rumble keeps a directory of their names, and builds a small engine for the
+tables that a request names, with the models it needs. What the app set up is
+copied into each. Engines for the same tables are kept and share their
+connections, pubsub and transactions. The app's rule is asked before the engine
+is chosen, so what the caller may not read is not in it. When a table changes,
+the engines with it are dropped, and their subscriptions end with
 `SCHEMA_CHANGED`. The words of a request that may be names are collected without
 looking at their meaning (`runtime_schema/words.rs`): one too many costs little,
 one missing would make a table unknown.

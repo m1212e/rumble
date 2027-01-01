@@ -21,7 +21,7 @@ const TABLES: &str = "
                 'name', a.attname,
                 'type', format_type(coalesce(nullif(t.typbasetype, 0), t.oid), null),
                 'nullable', not a.attnotnull,
-                'comment', case when ($1::jsonb->>'comments')::bool then col_description(c.oid, a.attnum) end,
+                'comment', col_description(c.oid, a.attnum),
                 'values', (
                     select jsonb_agg(e.enumlabel order by e.enumsortorder)
                     from pg_enum e where e.enumtypid = coalesce(nullif(t.typelem, 0), t.oid)
@@ -57,8 +57,8 @@ const TABLES: &str = "
         and c.relname in (select jsonb_array_elements_text($1::jsonb->'names'))";
 
 /// Asks Postgres for the tables with these `names`.
-pub(super) async fn read(db: &toasty::Db, schema: &str, comments: bool, names: &[String]) -> Result<Vec<Found>, Error> {
-    let asked = serde_json::json!({ "schema": schema, "names": names, "comments": comments }).to_string();
+pub(super) async fn read(db: &toasty::Db, schema: &str, names: &[String]) -> Result<Vec<Found>, Error> {
+    let asked = serde_json::json!({ "schema": schema, "names": names }).to_string();
     let text = text_rows::one_for(&mut db.clone(), TABLES, &asked).await?;
     serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))
 }

@@ -18,16 +18,11 @@
 //! ask 3 '{ incidents { title } }'
 //! ```
 //!
-//! Make another report in `psql`. The API has it as soon as the transaction ends:
+//! Design another report. The API has it with the next request:
 //!
-//! ```sql
-//! begin;
-//! create table reports.t3 (id int primary key, f1 text);
-//! comment on table reports.t3 is '@name visits';
-//! insert into reports.t3 values (1, 'The mayor');
-//! insert into report_rights (table_name, user_id) values ('t3', 1);
-//! notify rumble_schema, 't3';
-//! commit;
+//! ```sh
+//! ask 1 'mutation { design(name: \"visits\", columns: [\"guest\", \"day\"]) }'
+//! ask 1 '{ visits { id guest day } }'
 //! ```
 //!
 //! There may be a hundred thousand reports, so no schema lists them all. Clients
@@ -48,8 +43,8 @@ use toasty_driver_postgresql::PostgreSQL;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A real app has the first two tables in a migration, and makes the others when
-/// someone designs a report. Their names and columns are numbers, so that
+/// A real app has the first three tables in a migration, and makes the others when
+/// someone designs a report, as [`design`] does. Their names and columns are numbers, so that
 /// renaming a report changes a comment and no table.
 ///
 /// `@references` leads to another report without a foreign key. Postgres doesn't
@@ -59,6 +54,7 @@ const TABLES: &str = r#"
 do $$ begin
     create table if not exists employees (id int primary key, name text not null);
     insert into employees values (1, 'Ada'), (2, 'Bob'), (3, 'Cleo') on conflict do nothing;
+    create table if not exists designs (id serial primary key, name text not null unique);
     create table if not exists report_rights (
         id serial primary key, table_name text not null, user_id int not null references employees,
         columns text, rows text, given_from int references report_rights on delete cascade);
@@ -78,6 +74,7 @@ do $$ begin
         comment on column reports.t2.f3 is '@name site @references reports.t1';
         comment on column reports.t2.f4 is '@name reporter';
         insert into reports.t2 values (1, 'Lost bag', 1, 1, 2), (2, 'Smoke', 3, 1, 3), (3, 'Power cut', 3, 2, 3);
+        insert into designs (name) values ('sites'), ('incidents');
         insert into report_rights (table_name, user_id) values ('t1', 1), ('t2', 1);
     end if;
 end $$"#;
@@ -87,6 +84,18 @@ end $$"#;
 struct Employee {
     #[key]
     id: i32,
+    name: String,
+}
+
+/// A report that someone designed. Its table is called `t` and the id.
+#[derive(Debug, toasty::Model)]
+#[table = "designs"]
+struct Design {
+    #[key]
+    #[auto]
+    id: i32,
+
+    #[unique]
     name: String,
 }
 
@@ -210,15 +219,52 @@ async fn share(mut db: Db, r: Resolve<Caller, Share>) -> Result<i32, Error> {
     Ok(own.len() as i32)
 }
 
-/// What the app defines itself. It runs again for each small API that rumble
-/// makes for the reports of a request, so it must do nothing else.
-fn configure(r: &Rumble, db: &Db) {
-    r.abilities::<Employee>().allow("read");
-    r.implement_object::<Employee>();
-    r.implement_query::<Employee>();
+#[derive(rumble::Args)]
+struct NewReport {
+    name: String,
 
-    let db = db.clone();
-    r.mutation_field("share").resolve(move |r: Resolve<Caller, Share>| share(db.clone(), r));
+    /// All of them hold text here.
+    columns: Vec<String>,
+}
+
+/// Makes the table of a new report, which its author may read, and then has rumble
+/// look at it.
+async fn design(mut db: Db, rumble: Rumble, r: Resolve<Caller, NewReport>) -> Result<String, Error> {
+    let NewReport { name, columns } = r.args;
+    // they go into the SQL below
+    let is_plain = |name: &String| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
+    if !is_plain(&name) || !columns.iter().all(is_plain) {
+        return Err(Error::bad_request("Names have only letters and digits."));
+    }
+
+    let mut tx = db.transaction().await?;
+    let table = format!("t{}", Design::create().name(&name).exec(&mut tx).await?.id);
+    let fields: String = (1..=columns.len()).map(|number| format!(", f{number} text")).collect();
+    let mut statements = vec![
+        format!("create table reports.{table} (id serial primary key{fields})"),
+        format!("comment on table reports.{table} is '@name {name}'"),
+    ];
+    statements.extend(
+        columns
+            .iter()
+            .zip(1..)
+            .map(|(column, number)| format!("comment on column reports.{table}.f{number} is '@name {column}'")),
+    );
+
+    for statement in statements {
+        toasty::sql::statement(statement).exec(&mut tx).await?;
+    }
+
+    Right::create().table_name(&table).user_id(r.context.user_id).exec(&mut tx).await?;
+    tx.commit().await?;
+
+    // only now can others see the table. This tells the other instances as well, if
+    // the app has a `pubsub`.
+    let refreshed = rumble.refresh_tables([&table]).await?;
+    match refreshed.skipped.first() {
+        Some(problem) => Err(Error::bad_request(problem)),
+        None => Ok(table),
+    }
 }
 
 #[tokio::main]
@@ -227,18 +273,12 @@ async fn main() -> Result<(), AnyError> {
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgresql://postgres:postgres@localhost:5432/postgres".into());
 
-    let mut db = Db::builder().models(toasty::models!(Right)).build(PostgreSQL::new(url.as_str())?).await?;
+    let mut db = Db::builder().models(toasty::models!(Right, Design)).build(PostgreSQL::new(url.as_str())?).await?;
     toasty::sql::statement(TABLES).exec(&mut db).await?;
 
     let asked = db.clone();
-    let reports = RuntimeSchema::new("reports")
-        // names and references are in the comments
-        .comments()
-        // looks at a table when told with `notify rumble_schema`, and at all every minute
-        .listen(&url)
-        .rules(move |caller: Arc<Caller>, tables| rights(asked.clone(), caller, tables));
-
-    let rumble = rumble::rumble()
+    let reports = RuntimeSchema::new("reports", move |caller, tables| rights(asked.clone(), caller, tables));
+    let r = rumble::rumble()
         .models(toasty::models!(Employee))
         .driver(PostgreSQL::new(url.as_str())?)
         .context(caller)
@@ -246,12 +286,21 @@ async fn main() -> Result<(), AnyError> {
         .mcp(true)
         .api_docs(true)
         .runtime_schema(reports)
-        .configure(move |r| configure(r, &db))
         .connect()
         .await?;
 
+    // what the app defines itself, as without reports
+    r.abilities::<Employee>().allow("read");
+    r.implement_object::<Employee>();
+    r.implement_query::<Employee>();
+
+    let (sharing, designing, rumble) = (db.clone(), db, r.clone());
+    r.mutation_field("share").resolve(move |r: Resolve<Caller, Share>| share(sharing.clone(), r));
+    r.mutation_field("design")
+        .resolve(move |r: Resolve<Caller, NewReport>| design(designing.clone(), rumble.clone(), r));
+
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     println!("GraphiQL: http://localhost:3000/graphql");
-    axum::serve(listener, rumble::axum::router(rumble)).await?;
+    axum::serve(listener, rumble::axum::router(r)).await?;
     Ok(())
 }

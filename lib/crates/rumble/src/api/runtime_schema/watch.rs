@@ -1,85 +1,38 @@
 //! Notices that tables changed.
 
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::Weak;
 
-use tokio::sync::Notify;
+use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::api::PubSubBackend;
 use crate::api::instance::Shared;
-use crate::pubsub::PostgresPubSub;
+use crate::engine::pubsub::{Change, merge};
 
-/// The tables somebody said have changed.
-#[derive(Default)]
-struct Told {
-    what: Mutex<What>,
-    woken: Notify,
-}
-
-#[derive(Default)]
-struct What {
-    names: Vec<String>,
-
-    /// Any table may have.
-    all: bool,
-}
-
-impl Told {
-    fn add(&self, name: &str) {
-        let mut what = self.what.lock().unwrap();
-        match name.trim() {
-            "" => what.all = true,
-            name => what.names.push(name.to_owned()),
-        }
-
-        self.woken.notify_one();
-    }
-}
-
-/// Looks for changes until the instance is gone.
+/// Looks at all tables from time to time, until the instance is gone.
 pub(crate) async fn watch(live: Weak<Shared>) {
-    let Some(schema) = live.upgrade().and_then(|live| Some(live.runtime()?.schema.clone())) else { return };
-    let told = Arc::new(Told::default());
-    if let Some(url) = schema.listen {
-        tokio::spawn(listen(url, told.clone(), live.clone()));
-    }
-
-    loop {
-        let wait = async {
-            match schema.every {
-                Some(every) => tokio::time::sleep(every).await,
-                None => std::future::pending().await,
-            }
-        };
-
-        let what = tokio::select! {
-            () = wait => What { all: true, ..Default::default() },
-            () = told.woken.notified() => std::mem::take(&mut *told.what.lock().unwrap()),
-        };
-
-        let Some(live) = live.upgrade() else { return };
-        let Some(runtime) = live.runtime() else { return };
-        let names = (!what.all).then_some(&what.names[..]);
-        if let Err(e) = runtime.refresh(names).await {
-            tracing::error!(error = %e, "the changed tables could not be read");
-        }
+    while let Some(every) = live.upgrade().and_then(|live| live.runtime().ok()?.schema.every) {
+        tokio::time::sleep(every).await;
+        look(&live, None).await;
     }
 }
 
-async fn listen(url: String, told: Arc<Told>, live: Weak<Shared>) {
-    while live.strong_count() > 0 {
-        let heard = told.clone();
-        let listening = async {
-            let postgres = PostgresPubSub::connect(&url).await?.channel("rumble_schema");
-            let ended = postgres.subscribe(Arc::new(move |name| heard.add(name))).await?;
-            // some may have changed before it listened
-            told.add("");
-            ended.await
-        };
-
-        if let Err(e) = listening.await {
-            tracing::error!(error = %e, "listening for changed tables failed");
-            tokio::time::sleep(Duration::from_secs(1)).await;
+/// Looks at the tables that other instances say have changed.
+pub(super) async fn hear(live: Weak<Shared>, mut changes: UnboundedReceiver<Change>) {
+    // some may have changed before it listened
+    let mut next = Some(Change::runtime_tables(None));
+    while let Some(change) = next {
+        let waiting = std::iter::from_fn(|| changes.try_recv().ok());
+        for Change { rows, .. } in merge(std::iter::once(change).chain(waiting)) {
+            look(&live, rows.map(|(_, names)| names)).await;
         }
+
+        next = changes.recv().await;
+    }
+}
+
+async fn look(live: &Weak<Shared>, names: Option<Vec<String>>) {
+    let Some(live) = live.upgrade() else { return };
+    let Ok(runtime) = live.runtime() else { return };
+    if let Err(e) = runtime.refresh(names.as_deref()).await {
+        tracing::error!(error = %e, "the changed tables could not be read");
     }
 }

@@ -7,18 +7,58 @@ use toasty_core::schema::app::{FieldId, FieldTy, Model, ModelId, ModelSet};
 
 use super::outline::{self, Outline};
 use super::rights::Rights;
-use super::runtime::Runtime;
+use super::runtime::{Runtime, tell};
 use super::slices::{Built, Needs};
 use super::table::{Table, back_names};
-use super::{hide, lookup, read};
+use super::taken::Taken;
+use super::{hide, lookup, read, watch};
 use crate::api::instance::Shared;
-use crate::api::{BoxFuture, Error, Rumble};
+use crate::api::{BoxFuture, Error};
+use crate::engine::abilities::Registry;
 use crate::engine::catalog::Catalog;
 use crate::engine::graphql::{is_internal, upper_first};
 use crate::engine::meta::ModelHints;
-use crate::engine::{Builder, Caller, CountConfig, JointGrants, JointRule, ObjectConfig, QueryConfig, overdue};
+use crate::engine::{
+    Builder, Caller, CountConfig, Engine, JointGrants, JointRule, ObjectConfig, QueryConfig, SchemaConfig, overdue,
+};
+
+/// What the app set up, for the APIs with tables made at runtime: they have it as
+/// well.
+pub(super) struct App {
+    schema: SchemaConfig,
+    abilities: Registry,
+    pub outline: Outline,
+}
+
+impl App {
+    fn of(builder: &Builder) -> Result<Self, Error> {
+        let (schema, abilities) = (builder.schema.clone(), builder.abilities.clone());
+        Ok(Self { schema, abilities, outline: Outline::of(builder)? })
+    }
+}
 
 impl Runtime {
+    /// The API without tables made at runtime, as the app set it up in `builder`.
+    /// Comes before those with some.
+    pub fn base(&self, mut builder: Builder, live: &Arc<Shared>) -> Result<Engine, Error> {
+        lookup::add(&mut builder, &Arc::downgrade(live));
+        let _ = self.app.set(App::of(&builder)?);
+
+        let of = Arc::downgrade(live);
+        builder.other_tables = Some(Arc::new(move |schema, table| Self::model_of(&of, schema, table)));
+        builder.run_apart = Some(overdue::with_driver(self.reader.clone()));
+        let runtime = builder.runtime.clone();
+        let engine = builder.finish()?;
+
+        let taken = Taken::of(&engine, &self.fixed)?;
+        tell(&self.directory.write().unwrap().leave_to_app(taken));
+        if let Some(changes) = engine.changes_of_runtime_tables() {
+            runtime.spawn(watch::hear(Arc::downgrade(live), changes));
+        }
+
+        Ok(engine)
+    }
+
     /// The API that `needs` says.
     pub(super) async fn build(&self, live: &Arc<Shared>, needs: &Needs) -> Result<Built, Error> {
         let mut tables = self.read_columns(needs.tables.keys().chain(&needs.behind).cloned().collect()).await?.0;
@@ -26,9 +66,12 @@ impl Runtime {
             hide::hide(&mut tables, &hidden_by(needs));
         }
 
-        let (models, hints) = self.describe(&tables)?;
-        let mut builder = (self.prepare)(models, hints).await?;
-        self.connect(&mut builder, live);
+        let gone = || Error::internal("the API is not built yet");
+        let (app, base) = (self.app.get().ok_or_else(gone)?, live.current().ok_or_else(gone)?);
+        let mut builder = self.prepared(&tables).await?;
+        self.put_beside(&mut builder, &base);
+        builder.schema = app.schema.clone();
+        builder.abilities = app.abilities.clone();
 
         let readable: Vec<&Table> = tables.iter().filter(|table| needs.tables.contains_key(&table.name)).collect();
         for table in &readable {
@@ -39,26 +82,29 @@ impl Runtime {
         let models = rights.models().collect();
         builder.abilities.joint(models, "read", self.joint_rule(live, needs, rights.clone()));
 
-        let r = Rumble::staged(builder, live.clone());
-        (self.configure)(&r)?;
-        lookup::add(&r, &Arc::downgrade(live));
-        r.configure("runtime_schema()", |builder| self.cut(builder, &rights, needs))?;
-        Ok(Built { engine: r.finish_staged()?, rights })
+        if let Some(fields) = &needs.fields {
+            let meta = builder.meta().clone();
+            outline::keep(&mut builder.schema, &meta, &rights.models().collect(), fields);
+        }
+
+        Ok(Built { engine: builder.finish()?, rights })
     }
 
-    /// Puts it next to the engine the instance has, if it has one.
-    fn connect(&self, builder: &mut Builder, live: &Arc<Shared>) {
+    /// A builder that has the models and these tables, and nothing set up.
+    pub(super) async fn prepared(&self, tables: &[Table]) -> Result<Builder, Error> {
+        let (models, hints) = self.describe(tables)?;
+        (self.prepare)(models, hints).await
+    }
+
+    /// Puts it next to the `base` of the instance, which does what it takes only one
+    /// engine for.
+    fn put_beside(&self, builder: &mut Builder, base: &Engine) {
+        builder.beside(base);
         builder.run_apart = Some(overdue::with_driver(self.reader.clone()));
-        if let Some(base) = live.current() {
-            builder.beside(&base);
-            builder.change_feed = None;
-            builder.missing_index_warnings = false;
-            // the first one told of what is wrong with the models
-            builder.warn = Arc::new(|message| tracing::debug!("{message}"));
-        } else {
-            let live = Arc::downgrade(live);
-            builder.other_tables = Some(Arc::new(move |schema, table| Self::model_of(&live, schema, table)));
-        }
+        builder.change_feed = None;
+        builder.missing_index_warnings = false;
+        // the base told of what is wrong with the models
+        builder.warn = Arc::new(|message| tracing::debug!("{message}"));
     }
 
     /// Asks the rule of the app for the tables of an API, again for every result
@@ -71,21 +117,7 @@ impl Runtime {
             Box::pin(async move { Ok(Arc::new(granted(&live, &needs, &rights, &caller).await?)) })
         };
 
-        JointRule { place: format!("the rules of the schema \"{}\"", self.schema.name).into(), ask: Arc::new(ask) }
-    }
-
-    /// Leaves out what a request does not name.
-    fn cut(&self, builder: &mut Builder, rights: &Rights, needs: &Needs) -> Result<(), Error> {
-        if self.outline.get().is_none() {
-            let _ = self.outline.set(Outline::of(builder)?);
-        }
-
-        if let Some(fields) = &needs.fields {
-            let meta = builder.meta().clone();
-            outline::keep(&mut builder.schema, &meta, &rights.models().collect(), fields);
-        }
-
-        Ok(())
+        JointRule { place: format!("the rule of the schema \"{}\"", self.schema.name).into(), ask: Arc::new(ask) }
     }
 
     fn describe(&self, tables: &[Table]) -> Result<(ModelSet, ModelHints), Error> {
@@ -111,7 +143,7 @@ impl Runtime {
 async fn granted(live: &Weak<Shared>, needs: &Needs, rights: &Rights, caller: &Caller) -> Result<JointGrants, Error> {
     let gone = || Error::internal("the instance is gone");
     let live = live.upgrade().ok_or_else(gone)?;
-    let runtime = live.runtime().ok_or_else(gone)?;
+    let runtime = live.runtime()?;
     let granted = runtime.ask(caller, rights.tables()).await?;
     let has = |table: &String| needs.behind.contains(table) || needs.tables.contains_key(table);
     if !runtime.behind(&granted).iter().all(has) {

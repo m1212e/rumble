@@ -23,13 +23,15 @@ pub(super) struct Taken {
 }
 
 impl Taken {
+    /// What is known before the API is set up.
+    pub fn by_models(fixed: &[FixedModel]) -> Self {
+        Self { tables: fixed.iter().map(|model| model.name.clone()).collect(), ..Default::default() }
+    }
+
     /// Reads them from the API without tables made at runtime.
     pub fn of(engine: &Engine, fixed: &[FixedModel]) -> Result<Self, Error> {
-        let mut taken = Self {
-            fields: engine.meta().models().map(|model| model.name.clone()).collect(),
-            types: HashSet::new(),
-            tables: fixed.iter().map(|model| model.name.clone()).collect(),
-        };
+        let mut taken = Self::by_models(fixed);
+        taken.fields.extend(engine.meta().models().map(|model| model.name.clone()));
 
         let schema = parse_schema(engine.sdl()).map_err(|e| Error::internal(e.to_string()))?;
         for definition in schema.definitions {

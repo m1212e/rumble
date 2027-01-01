@@ -11,7 +11,7 @@ use crate::engine::Caller;
 pub(super) const ASKED_AT_ONCE: usize = 1000;
 
 /// The rule of the app.
-pub(super) type Rules = Arc<dyn Fn(Ctx, RuntimeTables) -> BoxFuture<Result<Vec<TableGrant>, Error>> + Send + Sync>;
+pub(super) type Rule = Arc<dyn Fn(Ctx, RuntimeTables) -> BoxFuture<Result<Vec<TableGrant>, Error>> + Send + Sync>;
 
 /// What the rule grants a caller, by the names of the tables in the database.
 /// One without a grant is missing.
@@ -77,12 +77,12 @@ impl TableGrant {
 }
 
 /// Asks what `caller` may read of the tables with these `names` in the database.
-pub(super) async fn ask(rules: &Rules, caller: &Caller, names: Vec<String>) -> Result<Granted, Error> {
+pub(super) async fn ask(rule: &Rule, caller: &Caller, names: Vec<String>) -> Result<Granted, Error> {
     let mut granted = Granted::new();
     for names in names.chunks(ASKED_AT_ONCE) {
         let asked = RuntimeTables { names: names.to_vec(), is_ai: caller.is_ai };
         let names: BTreeSet<&String> = names.iter().collect();
-        for grant in rules(caller.ctx.clone(), asked).await? {
+        for grant in rule(caller.ctx.clone(), asked).await? {
             let is_empty = grant.columns.as_ref().is_some_and(Vec::is_empty);
             if !is_empty && names.contains(&grant.table) {
                 granted.entry(grant.table.clone()).or_default().push(grant);

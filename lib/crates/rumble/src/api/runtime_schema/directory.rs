@@ -44,7 +44,7 @@ const LISTED: &str = "
                 order by objsubid) filter (where objsubid > 0) as columns
         from tables join pg_description on objoid = tables.oid and classoid = 'pg_class'::regclass
         left join pg_attribute on attrelid = objoid and attnum = objsubid and objsubid > 0
-        where ($1::jsonb->>'comments')::bool and description like '%@%' group by 1)
+        where description like '%@%' group by 1)
     select coalesce(jsonb_agg(jsonb_build_object(
         'name', relname, 'has_key', coalesce(has_key, false),
         'hash', concat_ws('/', columns.hash, keys.hash, comments.hash), 'references', coalesce(leads, '[]'),
@@ -125,6 +125,9 @@ pub(super) struct Directory {
 
     /// These names by those in the API.
     names: HashMap<String, String>,
+
+    /// What the app has, which none of them can have.
+    taken: Taken,
 }
 
 /// What a look at the tables found.
@@ -147,15 +150,10 @@ pub(super) struct Named {
 }
 
 /// Asks Postgres for the tables with these `names`, or for all.
-pub(super) async fn read(
-    db: &toasty::Db,
-    schema: &str,
-    comments: bool,
-    names: Option<&[String]>,
-) -> Result<Vec<Row>, Error> {
+pub(super) async fn read(db: &toasty::Db, schema: &str, names: Option<&[String]>) -> Result<Vec<Row>, Error> {
     let only = "and c.relname in (select jsonb_array_elements_text($1::jsonb->'names'))";
     let sql = LISTED.replace("{only}", if names.is_some() { only } else { "" });
-    let asked = serde_json::json!({ "schema": schema, "names": names, "comments": comments }).to_string();
+    let asked = serde_json::json!({ "schema": schema, "names": names }).to_string();
     let text = text_rows::one_for(&mut db.clone(), &sql, &asked).await?;
     serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))
 }
@@ -206,8 +204,23 @@ impl Row {
 }
 
 impl Directory {
-    pub fn new(schema: &str) -> Self {
-        Self { schema: schema.to_owned(), ..Default::default() }
+    pub fn new(schema: &str, taken: Taken) -> Self {
+        Self { schema: schema.to_owned(), taken, ..Default::default() }
+    }
+
+    /// Leaves out the tables whose names the app has, now that these are all known,
+    /// and tells of each.
+    pub fn leave_to_app(&mut self, taken: Taken) -> Vec<String> {
+        self.taken = taken;
+        let mut skipped = Vec::new();
+        self.tables.retain(|table, Listed { name, .. }| {
+            let owner = self.taken.by(name, |_| None);
+            skipped.extend(owner.as_ref().map(|owner| taken_by(table, name, owner)));
+            owner.is_none()
+        });
+
+        self.names.retain(|_, table| self.tables.contains_key(table));
+        skipped
     }
 
     pub fn len(&self) -> usize {
@@ -225,16 +238,16 @@ impl Directory {
     }
 
     /// Puts what was `read` in place of what it knew of these `names`, or of all.
-    pub fn update(&mut self, read: Vec<Row>, names: Option<&[String]>, taken: &Taken) -> Changes {
+    pub fn update(&mut self, read: Vec<Row>, names: Option<&[String]>) -> Changes {
         let names: Option<HashSet<&String>> = names.map(|names| names.iter().collect());
         let is_asked = |table: &String| names.as_ref().is_none_or(|names| names.contains(table));
-        let (found, skipped) = self.named_apart(read, is_asked, taken);
+        let (found, skipped) = self.named_apart(read, is_asked);
 
         let gone = self.tables.keys().filter(|table| is_asked(table) && !found.contains_key(*table));
         let new = found.iter().filter(|(table, new)| self.tables.get(*table) != Some(new)).map(|(table, _)| table);
         let mut changes = Changes { tables: gone.chain(new).cloned().collect(), skipped };
         self.replace(&changes.tables, found);
-        changes.skipped.extend(changes.tables.iter().flat_map(|table| self.lost_references(table, taken)));
+        changes.skipped.extend(changes.tables.iter().flat_map(|table| self.lost_references(table)));
         changes
     }
 
@@ -244,16 +257,14 @@ impl Directory {
         &self,
         read: Vec<Row>,
         is_asked: impl Fn(&String) -> bool,
-        taken: &Taken,
     ) -> (HashMap<String, Listed>, Vec<String>) {
         let mut skipped = Vec::new();
-        let mut skip = |table: &str, problem: String| skipped.push(format!("\"{table}\" is left out: {problem}"));
         let mut listed = Vec::with_capacity(read.len());
         for row in read {
             let table = row.name.clone();
             match row.listed(&self.schema) {
                 Ok(one) => listed.push((table, one)),
-                Err(problem) => skip(&table, problem),
+                Err(problem) => skipped.push(left_out(&table, &problem)),
             }
         }
 
@@ -263,8 +274,8 @@ impl Directory {
         let mut owners: HashMap<String, String> = HashMap::with_capacity(listed.len());
         for (table, listed) in listed {
             let other = |name: &str| owners.get(name).or_else(|| self.names.get(name).filter(|table| !is_asked(table)));
-            match taken.by(&listed.name, other) {
-                Some(owner) => skip(&table, format!("its name `{}` in the API is taken by {owner}", listed.name)),
+            match self.taken.by(&listed.name, other) {
+                Some(owner) => skipped.push(taken_by(&table, &listed.name, &owner)),
                 None => {
                     owners.insert(listed.name.clone(), table.clone());
                     found.insert(table, listed);
@@ -291,10 +302,10 @@ impl Directory {
 
     /// The comments of a table that lead to no table of the API. Without one
     /// that is missing, the table still works.
-    fn lost_references(&self, table: &str, taken: &Taken) -> Vec<String> {
+    fn lost_references(&self, table: &str) -> Vec<String> {
         let leads = self.tables.get(table).into_iter().flat_map(|listed| &listed.references);
         let is_lost = |lead: &&Lead| {
-            lead.is_comment && self.target(lead).is_none() && !taken.has_table(&lead.schema, &lead.table)
+            lead.is_comment && self.target(lead).is_none() && !self.taken.has_table(&lead.schema, &lead.table)
         };
         let lost = leads.filter(is_lost).map(|Lead { schema, table: target, column, .. }| {
             format!("\"{table}\": column \"{column}\" references \"{schema}.{target}\", which the API does not have")
@@ -412,6 +423,14 @@ impl Directory {
     }
 }
 
+fn left_out(table: &str, problem: &str) -> String {
+    format!("\"{table}\" is left out: {problem}")
+}
+
+fn taken_by(table: &str, name: &str, owner: &str) -> String {
+    left_out(table, &format!("its name `{name}` in the API is taken by {owner}"))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -448,8 +467,8 @@ mod tests {
     }
 
     fn directory(rows: Vec<Row>) -> Directory {
-        let mut directory = Directory::new("reports");
-        assert_eq!(directory.update(rows, None, &Taken::default()).skipped, Vec::<String>::new());
+        let mut directory = Directory::new("reports", Taken::default());
+        assert_eq!(directory.update(rows, None).skipped, Vec::<String>::new());
         directory
     }
 
@@ -509,13 +528,12 @@ mod tests {
 
     #[test]
     fn a_name_stays_with_who_has_it() {
-        let taken = Taken::default();
         let mut directory = directory(vec![called("t2", "@name sales", &[])]);
         let rows = || vec![called("t1", "@name sales", &[]), called("t2", "@name sales", &[])];
         for names in [Some(["t1".to_owned()]), None] {
             let names = names.as_ref().map(|names| &names[..]);
             let read = rows().into_iter().filter(|row| names.is_none_or(|names| names.contains(&row.name)));
-            let changes = directory.update(read.collect(), names, &taken);
+            let changes = directory.update(read.collect(), names);
             assert!(changes.tables.is_empty(), "{:?}", changes.tables);
             assert!(changes.skipped[0].contains("\"t1\"") && changes.skipped[0].contains("\"t2\""));
         }
@@ -523,12 +541,12 @@ mod tests {
         // both change at once: each has the name of the other now
         let mut directory = self::directory(vec![called("a", "@name x", &[]), called("b", "@name y", &[])]);
         let swapped = vec![called("a", "@name y", &[]), called("b", "@name x", &[])];
-        let changes = directory.update(swapped, None, &taken);
+        let changes = directory.update(swapped, None);
         assert_eq!((changes.tables.len(), changes.skipped.len()), (2, 0), "{:?}", changes.skipped);
         assert_eq!((directory.table("x").unwrap().as_str(), directory.table("y").unwrap().as_str()), ("b", "a"));
 
         // `salesCount` is the count of `sales`
-        let changes = directory.update(vec![row("sales", &[]), row("sales_count", &[])], None, &taken);
+        let changes = directory.update(vec![row("sales", &[]), row("sales_count", &[])], None);
         assert_eq!(changes.skipped.len(), 1);
     }
 

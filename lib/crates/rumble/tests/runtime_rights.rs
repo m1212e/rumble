@@ -205,7 +205,7 @@ async fn the_rule_is_asked_once() {
     let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let contexts = Arc::new(AtomicUsize::new(0));
     let (log, count) = (asked.clone(), contexts.clone());
-    let schema = RuntimeSchema::new("reports").every(None).rules(move |_: Arc<Me>, tables: RuntimeTables| {
+    let schema = RuntimeSchema::new("reports", move |_: Arc<Me>, tables: RuntimeTables| {
         log.lock().unwrap().push(tables.names().to_vec());
         async move { Ok(tables.names().iter().map(TableGrant::all).chain([TableGrant::all("secret")]).collect()) }
     });
@@ -218,7 +218,6 @@ async fn the_rule_is_asked_once() {
             async { Ok(LEAD) }
         })
         .runtime_schema(schema)
-        .configure(|_| {})
         .connect()
         .await
         .unwrap();
@@ -257,7 +256,7 @@ async fn comments_name_tables_columns_and_references() {
         comment on table reports.t5 is '@name place';
         comment on column reports.t5.f1 is '@name terminal';";
     let database = Database::new("runtime_comments", &format!("{TABLES}{sql}"));
-    let r = runtime::start_with(&database, RuntimeSchema::new("reports").every(None).comments()).await;
+    let r = runtime::start_with(&database, |schema| schema).await;
     permit(&database, "t2", "lead", None, None);
     permit(&database, "t5", "lead", None, None);
 
@@ -323,7 +322,8 @@ async fn mistakes_in_comments_are_told() {
         create table reports.b (id int primary key);
         create table reports.pair (a int, b int, primary key (a, b));";
     let database = Database::new("runtime_mistakes", &format!("{TABLES}{sql}"));
-    let r = runtime::start_with(&database, RuntimeSchema::new("reports").every(None).comments()).await;
+    let r = runtime::start_with(&database, |schema| schema).await;
+    r.build().unwrap();
     for (comment, problem) in [
         ("table reports.a is '@name b'", "its name `b` in the API is taken by \"b\""),
         ("table reports.a is '@name users'", "its name `users` in the API is taken by the app"),
@@ -345,6 +345,24 @@ async fn mistakes_in_comments_are_told() {
         database.sql(&format!("comment on {object} is null"));
         assert_eq!(r.refresh_schema().await.unwrap().skipped, Vec::<String>::new());
     }
+}
+
+/// The names of the app are only known once it has set its API up, after the
+/// tables were found.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_keeps_its_names() {
+    let sql = "create table reports.users (id int primary key); create table reports.fine (id int primary key);";
+    let database = Database::new("runtime_app_names", &format!("{TABLES}{sql}"));
+    let r = runtime::start_with(&database, |schema| schema).await;
+    permit(&database, "users", "lead", None, None);
+    assert_eq!(r.runtime_tables().0, 2);
+
+    r.build().unwrap();
+    assert_eq!(r.runtime_tables().0, 1);
+    assert_eq!(data(&r, me(LEAD), "{ users { name } }").await["users"][0]["name"], "Ada");
+
+    let refreshed = r.refresh_tables(["users"]).await.unwrap();
+    assert!(!refreshed.changed && refreshed.skipped[0].contains("taken by the app"), "{refreshed:?}");
 }
 
 /// A table that gets a type some API has would fail every request that needs both.
@@ -378,7 +396,7 @@ async fn the_change_feed_tells_of_cascades() {
         interval: Duration::from_millis(20),
         schema: None,
     };
-    let r = runtime::start_following(&database, RuntimeSchema::new("reports").every(None), Some(feed)).await;
+    let r = runtime::start_following(&database, |schema| schema, Some(feed)).await;
     permit(&database, "children", "lead", None, None);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut events = r.execute_stream(r.session(me(LEAD)), "subscription { children { id } }");

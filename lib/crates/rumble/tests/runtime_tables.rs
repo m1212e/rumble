@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use rumble::async_graphql;
 use rumble::change_feed::ChangeFeed;
-use rumble::{RuntimeSchema, async_graphql};
 use runtime::{
     LEAD, SALES, SALES_REPORT, TABLES, call, error, me, next, permit, rows, start, start_following, start_with,
 };
@@ -260,7 +260,7 @@ async fn subscriptions_over_a_swap() {
     assert_eq!(rows(next(&mut old).await)["salesQ1"][0]["title"], "changed");
 
     // and what another instance changes
-    let second = start_with(&database, RuntimeSchema::new("reports").every(None)).await;
+    let second = start_with(&database, |schema| schema).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     database.sql("update reports.sales_q1 set title = 'elsewhere' where id = 1");
     second.updated("sales_q1", [1]);
@@ -296,13 +296,21 @@ async fn a_subscription_whose_table_changes() {
 async fn noticed_by_itself() {
     let database = Database::new("runtime_notice", TABLES);
     permit(&database, "sales_q1", "lead", None, None);
-    let polled = start_with(&database, RuntimeSchema::new("reports").every(Duration::from_millis(100))).await;
-    let told = start_with(&database, RuntimeSchema::new("reports").every(None).listen(&database.url)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let polled = start_with(&database, |schema| schema.every(Duration::from_millis(100))).await;
+    let (told, other) = (start_with(&database, |schema| schema).await, start_with(&database, |schema| schema).await);
+    for r in [&polled, &told, &other] {
+        r.build().unwrap();
+    }
+
+    // until they listen to each other
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    database.sql(SALES_REPORT);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(other.sdl_with(["salesQ1"]).await.is_err());
 
     let start = std::time::Instant::now();
-    database.sql(&format!("begin; {SALES_REPORT} notify rumble_schema, 'sales_q1'; commit;"));
-    for (name, r) in [("told", &told), ("polled", &polled)] {
+    assert!(told.refresh_tables(["sales_q1"]).await.unwrap().changed);
+    for (name, r) in [("told", &told), ("polled", &polled), ("other", &other)] {
         while r.sdl_with(["salesQ1"]).await.is_err() {
             assert!(start.elapsed() < Duration::from_secs(5), "{name}");
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -376,7 +384,7 @@ async fn a_referenced_model_is_still_written() {
 async fn the_change_feed_follows_new_tables() {
     let database = Database::new("runtime_feed", TABLES);
     let feed = ChangeFeed { slot: "rumble_runtime_feed".into(), interval: Duration::from_millis(20), schema: None };
-    let r = start_following(&database, RuntimeSchema::new("reports").every(None), Some(feed)).await;
+    let r = start_following(&database, |schema| schema, Some(feed)).await;
     permit(&database, "sales_q1", "lead", None, None);
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -471,7 +479,7 @@ async fn other_subscriptions_go_on() {
         (0..40).map(|i| format!("create table reports.r{i} (id int primary key, name text);")).collect::<String>();
     let database = Database::new("runtime_others", &format!("{TABLES}{sql}"));
     // most are not kept, and their subscriptions have to go on and to end as well
-    let r = start_with(&database, RuntimeSchema::new("reports").every(None).keep(5)).await;
+    let r = start_with(&database, |schema| schema.keep(5)).await;
     let mut events = Vec::new();
     for i in 0..40 {
         permit(&database, &format!("r{i}"), "lead", None, None);

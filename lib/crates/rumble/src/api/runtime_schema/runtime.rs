@@ -6,15 +6,15 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use toasty_core::schema::app::ModelSet;
 
+use super::build::App;
 use super::directory::{self, Directory, Listed};
-use super::grants::{self, Granted, Rules};
-use super::outline::Outline;
+use super::grants::{self, Granted};
 use super::slices::{Built, Needs, Slices};
 use super::table::{self, Around, Problem, Table};
 use super::taken::Taken;
 use super::{RuntimeSchema, Words, read};
 use crate::api::instance::Shared;
-use crate::api::{BoxFuture, Error, ErrorCode, Rumble};
+use crate::api::{BoxFuture, Error, ErrorCode};
 use crate::engine::meta::ModelHints;
 use crate::engine::{Builder, Caller, Engine, Known, catalog::FixedModel};
 
@@ -31,25 +31,20 @@ const CHECKED: usize = 100;
 /// Connects to the models, and what the builder has to know of them.
 pub(crate) type Prepare = Arc<dyn Fn(ModelSet, ModelHints) -> BoxFuture<Result<Builder, Error>> + Send + Sync>;
 
-pub(crate) type Configure = Arc<dyn Fn(&Rumble) -> Result<(), Error> + Send + Sync>;
-
 pub(crate) struct Runtime {
     pub schema: RuntimeSchema,
-    pub(super) rules: Rules,
     pub(super) models: ModelSet,
 
     /// The same, by their tables.
     pub(super) fixed: Vec<FixedModel>,
     pub(super) prepare: Prepare,
-    pub(super) configure: Configure,
 
     /// What reads the tables.
     pub(super) reader: toasty::Db,
     pub(super) directory: RwLock<Directory>,
 
-    /// Of the API without tables made at runtime, as is what follows.
-    pub(super) outline: OnceLock<Outline>,
-    taken: OnceLock<Taken>,
+    /// There once the API without tables made at runtime is built.
+    pub(super) app: OnceLock<App>,
 
     /// Held while the directory is brought up to date, so that an older look at
     /// the tables never takes the place of a newer one.
@@ -57,59 +52,47 @@ pub(crate) struct Runtime {
     slices: Slices,
 }
 
-/// What [`Rumble::refresh_schema`] found.
+/// What [`Rumble::refresh_tables`](crate::Rumble::refresh_tables) found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SchemaRefresh {
     /// Some tables came, went or changed.
     pub changed: bool,
 
     /// What the API leaves out, tables or references of them, each with the
-    /// reason.
+    /// reason. Which names your own API needs is known from the first request or
+    /// [`build`](crate::Rumble::build) on.
     pub skipped: Vec<String>,
 }
 
 impl Runtime {
-    pub fn new(
-        schema: RuntimeSchema,
-        models: ModelSet,
-        prepare: Prepare,
-        configure: Configure,
-        reader: toasty::Db,
-    ) -> Result<Self, Error> {
-        let rules = schema.rules.clone().ok_or_else(|| {
-            Error::new("a `runtime_schema` needs `rules`, which say who may read its tables; without, nobody could")
-        })?;
-
-        Ok(Self {
-            rules,
-            fixed: read::fixed(&models),
+    pub fn new(schema: RuntimeSchema, models: ModelSet, prepare: Prepare, reader: toasty::Db) -> Self {
+        let fixed = read::fixed(&models);
+        Self {
+            directory: RwLock::new(Directory::new(&schema.name, Taken::by_models(&fixed))),
+            fixed,
             models,
             prepare,
-            configure,
             reader,
-            directory: RwLock::new(Directory::new(&schema.name)),
-            outline: OnceLock::new(),
-            taken: OnceLock::new(),
+            app: OnceLock::new(),
             refreshing: Default::default(),
             slices: Slices::new(schema.keep),
             schema,
-        })
+        }
     }
 
-    /// The API without tables made at runtime. Comes before everything else.
-    pub async fn base(&self, live: &Arc<Shared>) -> Result<Engine, Error> {
-        let engine = self.build(live, &Needs::default()).await?.engine;
-        let _ = self.taken.set(Taken::of(&engine, &self.fixed)?);
-        Ok(engine)
+    /// Finds the tables. What it returns is for the app to set its API up.
+    pub async fn start(&self) -> Result<Builder, Error> {
+        let builder = self.prepared(&[]).await?;
+        self.refresh(None).await?;
+        Ok(builder)
     }
 
     /// Looks for changes of the tables with these `names`, or of all, and forgets
     /// what was built of those that changed.
     pub async fn refresh(&self, names: Option<&[String]>) -> Result<SchemaRefresh, Error> {
-        let taken = self.taken.get().ok_or_else(|| Error::internal("the API is not built yet"))?;
         let _turn = self.refreshing.lock().await;
-        let read = directory::read(&self.reader, &self.schema.name, self.schema.comments, names).await?;
-        let changes = self.directory.write().unwrap().update(read, names, taken);
+        let read = directory::read(&self.reader, &self.schema.name, names).await?;
+        let changes = self.directory.write().unwrap().update(read, names);
         self.slices.forget(&changes.tables);
 
         let mut skipped = changes.skipped;
@@ -117,7 +100,7 @@ impl Runtime {
             skipped.extend(self.problems(&changes.tables).await?);
         }
 
-        skipped.iter().for_each(|problem| tracing::warn!("runtime schema: {problem}"));
+        tell(&skipped);
         Ok(SchemaRefresh { changed: !changes.tables.is_empty(), skipped })
     }
 
@@ -151,7 +134,7 @@ impl Runtime {
         }
 
         refuse_more(MOST_TABLES, granted.len())?;
-        let fields = self.outline.get().and_then(|outline| outline.named(words)).map(|mut fields| {
+        let fields = self.app.get().and_then(|app| app.outline.named(words)).map(|mut fields| {
             fields.extend(named.fields);
             fields
         });
@@ -199,7 +182,7 @@ impl Runtime {
 
     /// What the caller may read of these tables.
     pub(super) async fn ask(&self, caller: &Caller, tables: Vec<String>) -> Result<Granted, Error> {
-        grants::ask(&self.rules, caller, tables).await
+        grants::ask(&self.schema.rule, caller, tables).await
     }
 
     /// The tables that only these grants look at.
@@ -211,7 +194,7 @@ impl Runtime {
 
     /// The tables with these names, and what is wrong with some.
     pub(super) async fn read_columns(&self, names: Vec<String>) -> Result<(Vec<Table>, Vec<Problem>), Error> {
-        let found = read::read(&self.reader, &self.schema.name, self.schema.comments, &names).await?;
+        let found = read::read(&self.reader, &self.schema.name, &names).await?;
         let directory = self.directory.read().unwrap();
         let name_of = |table: &str| directory.get(table).map(|listed: &Listed| listed.name.clone());
         Ok(table::tables(found, &Around { schema: &self.schema.name, fixed: &self.fixed, name_of: &name_of }))
@@ -220,7 +203,7 @@ impl Runtime {
     /// The name in the API of a table that changed, if it is one of these.
     pub(super) fn model_of(live: &Weak<Shared>, schema: &str, table: &str) -> Option<String> {
         let live = live.upgrade()?;
-        let runtime = live.runtime()?;
+        let runtime = live.runtime().ok()?;
         (schema == runtime.schema.name).then(|| runtime.name_of(table)).flatten()
     }
 
@@ -233,6 +216,11 @@ impl Runtime {
     pub fn sizes(&self) -> (usize, usize) {
         (self.directory.read().unwrap().len(), self.slices.len())
     }
+}
+
+/// Tells of what the API leaves out.
+pub(super) fn tell(skipped: &[String]) {
+    skipped.iter().for_each(|problem| tracing::warn!("runtime schema: {problem}"));
 }
 
 fn refuse_more(most: usize, tables: usize) -> Result<(), Error> {

@@ -132,24 +132,23 @@ To name an embedded struct in `columns`, wrap it: `rumble::column(u.address())`.
 If your users design their own tables, for example for reports, keep them in a Postgres schema of their own. rumble finds them while the app runs, and clients can read, filter and subscribe to them like your models. There may be tens of thousands of them.
 
 ```rust,ignore
-let reports = RuntimeSchema::new("reports")
-    // NOTIFY rumble_schema, 'sales' tells of a new or changed table
-    .listen(url)
-    // who may read what comes from your own table of rights
-    .rules(|me: Arc<Me>, tables: RuntimeTables| async move { rights_of(&me, tables.names()).await });
+// who may read what comes from your own table of rights
+let reports = RuntimeSchema::new("reports", |me: Arc<Me>, tables: RuntimeTables| async move {
+    rights_of(&me, tables.names()).await
+});
 
 let r = rumble::rumble()
     .models(toasty::models!(Post))
     .driver(PostgreSQL::new(url)?)
     .runtime_schema(reports)
-    .configure(|r| {
-        r.abilities::<Post>().allow("read");
-        r.implement_object::<Post>();
-        r.implement_query::<Post>();
-    })
     .connect()
     .await?;
+
+// after a table was created or changed
+r.refresh_tables(["sales"]).await?;
 ```
+
+With a `pubsub`, `refresh_tables` tells your other instances as well. Changes that nobody told of are found within a minute.
 
 A rule returns what the caller may read, for example `TableGrant::rows("sales", json!({ "region": { "eq": "north" } })).columns(["id", "title"])`. A table without a grant does not exist for the caller. Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
 

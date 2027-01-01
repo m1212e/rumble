@@ -28,7 +28,7 @@ use crate::change_feed::ChangeFeed;
 use crate::engine::meta::ModelHints;
 
 #[cfg(feature = "runtime-schema")]
-use crate::api::runtime_schema::{Configure, Pooled, Runtime as Tables, RuntimeSchema};
+use crate::api::runtime_schema::{Pooled, Runtime as Tables, RuntimeSchema};
 
 /// Creates a rumble instance: sets the engine-wide options and, with
 /// `connect()`, connects to the database. Configure abilities, objects and fields on the
@@ -49,10 +49,6 @@ pub async fn rumble<D: Driver>(
     #[cfg(feature = "runtime-schema")]
     #[builder(field)]
     runtime_schema: Option<RuntimeSchema>,
-    /// Set with [`Setup::configure`].
-    #[cfg(feature = "runtime-schema")]
-    #[builder(field)]
-    configure: Option<Configure>,
     /// The models to serve: `toasty::models!(User, Post)`.
     models: toasty::ModelSet,
     /// How to reach the database, e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`.
@@ -195,19 +191,11 @@ pub async fn rumble<D: Driver>(
     #[cfg(feature = "runtime-schema")]
     if let Some(schema) = runtime_schema {
         let prepare = Arc::new(move |models, hints| -> crate::BoxFuture<_> { Box::pin(prepare(models, hints)) });
-        let tables = Tables::new(schema, models, prepare, configured(configure)?, reader(reading).await?)?;
-        return Rumble::with_runtime(tables, context).await;
+        return Rumble::with_runtime(Tables::new(schema, models, prepare, reader(reading).await?), context).await;
     }
 
     let b = prepare(models, ModelHints::default()).await?;
     Ok(Rumble::new(b, context))
-}
-
-#[cfg(feature = "runtime-schema")]
-fn configured(configure: Option<Configure>) -> Result<Configure, Error> {
-    configure.ok_or_else(|| {
-        Error::new("with `runtime_schema`, `configure` has to set the API up: it is built again when tables change")
-    })
 }
 
 /// What reads the tables of a runtime schema.
@@ -320,21 +308,10 @@ fn tokio_runtime() -> Result<Runtime, Error> {
 
 impl<D: Driver, S: setup_state::State> Setup<D, S> {
     /// Serves the tables of a Postgres schema besides the models, and follows its
-    /// changes while the app runs. Needs [`configure`](Self::configure).
+    /// changes while the app runs.
     #[cfg(feature = "runtime-schema")]
     pub fn runtime_schema(mut self, schema: RuntimeSchema) -> Self {
         self.runtime_schema = Some(schema);
-        self
-    }
-
-    /// Sets up abilities, objects and fields, with a `runtime_schema`: it runs
-    /// whenever the API is built, and must do nothing else.
-    #[cfg(feature = "runtime-schema")]
-    pub fn configure(mut self, configure: impl Fn(&Rumble) + Send + Sync + 'static) -> Self {
-        self.configure = Some(Arc::new(move |r| {
-            configure(r);
-            Ok(())
-        }));
         self
     }
 

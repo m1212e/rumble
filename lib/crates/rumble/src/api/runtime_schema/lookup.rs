@@ -12,11 +12,11 @@ use super::grants::{ASKED_AT_ONCE, Granted};
 use super::runtime::Runtime;
 use super::words::{Words, add_json};
 use crate::api::instance::Shared;
-use crate::api::{Error, Rumble, Session};
+use crate::api::{Error, Session};
 use crate::engine::graphql::is_internal;
 use crate::engine::meta::{Meta, ModelMeta, RelationMeta};
 use crate::engine::types::TypedName;
-use crate::engine::{Caller, CustomField, Output, ResolveParams, Transport};
+use crate::engine::{Builder, Caller, CustomField, Output, ResolveParams, Transport};
 
 /// How many tables a page has without a `limit`, and at most.
 const PAGE: usize = 20;
@@ -26,23 +26,23 @@ const LARGEST_PAGE: usize = 200;
 const DESCRIBED: usize = 50;
 
 /// Adds the fields, which reach the instance through `live`.
-pub(super) fn add(r: &Rumble, live: &Weak<Shared>) {
+pub(super) fn add(b: &mut Builder, live: &Weak<Shared>) {
     let about = "Searches the tables made at runtime that the caller may read, by name. `next` is the `after` of the \
                  next page, null when there is none.";
     let args = [("search", "String"), ("after", "String"), ("limit", "Int")];
-    field(r, live, "runtimeTables", about, &args, Lookup::search);
+    field(b, live, "runtimeTables", about, &args, Lookup::search);
 
     let about = "Describes the fields of tables made at runtime, and what they lead to.";
-    field(r, live, "describeRuntimeTables", about, &[("names", "[String!]!")], Lookup::describe);
+    field(b, live, "describeRuntimeTables", about, &[("names", "[String!]!")], Lookup::describe);
 
     let about = "Reads rows of a table made at runtime. `arguments` are those of its query, such as \
                  `{\"where\": {\"amount\": {\"gt\": \"5\"}}, \"orderBy\": {\"day\": \"desc\"}, \"limit\": 10}`.";
     let args = [("name", "String!"), ("arguments", "JSON")];
-    field(r, live, "readRuntimeTable", about, &args, Lookup::read);
+    field(b, live, "readRuntimeTable", about, &args, Lookup::read);
 }
 
 fn field<A, Fut>(
-    r: &Rumble,
+    b: &mut Builder,
     live: &Weak<Shared>,
     name: &str,
     about: &str,
@@ -72,7 +72,7 @@ fn field<A, Fut>(
         mcp: false,
     };
 
-    r.configure("runtime_schema()", |b| b.schema.query_fields.push(field));
+    b.schema.query_fields.push(field);
 }
 
 /// One caller's questions.
@@ -104,8 +104,8 @@ struct Read {
 }
 
 impl Lookup {
-    fn runtime(&self) -> Result<&Arc<Runtime>, Error> {
-        self.live.runtime().ok_or_else(|| Error::internal("there is no runtime schema"))
+    fn runtime(&self) -> Result<&Runtime, Error> {
+        self.live.runtime()
     }
 
     fn caller(&self) -> Caller {
@@ -160,7 +160,7 @@ impl Lookup {
 
     /// Whether the caller may read the table with this name in the API.
     fn is_granted(&self, granted: &Granted, name: &str) -> bool {
-        let Some(runtime) = self.live.runtime() else { return false };
+        let Ok(runtime) = self.live.runtime() else { return false };
         runtime.directory.read().unwrap().table(name).is_some_and(|table| granted.contains_key(table))
     }
 
@@ -173,7 +173,7 @@ impl Lookup {
 
         // those a client can follow
         let is_shown = |relation: &&RelationMeta| {
-            let outline = self.live.runtime().and_then(|runtime| runtime.outline.get());
+            let outline = self.live.runtime().ok().and_then(|runtime| runtime.app.get()).map(|app| &app.outline);
             let is_object = outline.is_some_and(|outline| outline.has_object(relation.target));
             let target = &meta.model(relation.target).name;
             !is_internal(&relation.name) && (is_object || self.is_granted(granted, target))

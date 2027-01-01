@@ -88,11 +88,17 @@ fn grant(permission: &Permission, me: &Me) -> Result<TableGrant, Error> {
     })
 }
 
-pub async fn start_with(database: &Database, schema: RuntimeSchema) -> Rumble {
-    start_following(database, schema, None).await
+/// Starts an instance that looks for changes only when told, unless `change` has
+/// it look by itself.
+pub async fn start_with(database: &Database, change: fn(RuntimeSchema) -> RuntimeSchema) -> Rumble {
+    start_following(database, change, None).await
 }
 
-pub async fn start_following(database: &Database, schema: RuntimeSchema, feed: Option<ChangeFeed>) -> Rumble {
+pub async fn start_following(
+    database: &Database,
+    change: fn(RuntimeSchema) -> RuntimeSchema,
+    feed: Option<ChangeFeed>,
+) -> Rumble {
     let feed = feed.map_or(Toggle::from(false), Toggle::from);
     let db = toasty::Db::builder()
         .models(toasty::models!(Permission))
@@ -101,7 +107,8 @@ pub async fn start_following(database: &Database, schema: RuntimeSchema, feed: O
         .await
         .unwrap();
 
-    rumble::rumble()
+    let rule = move |me: Arc<Me>, tables| rules(db.clone(), me, tables);
+    let r = rumble::rumble()
         .models(toasty::models!(User))
         .driver(PostgreSQL::new(&database.url).unwrap())
         .context(|_| async { Ok(LEAD) })
@@ -112,32 +119,33 @@ pub async fn start_following(database: &Database, schema: RuntimeSchema, feed: O
         .rest(true)
         .mcp(McpConfig::default())
         .change_feed(feed)
-        .runtime_schema(schema.rules(move |me: Arc<Me>, tables| rules(db.clone(), me, tables)))
-        .configure(|r| {
-            r.abilities::<User>().allow(["read", "create", "update", "delete"]);
-            r.implement_object::<User>();
-            r.implement_query::<User>();
-            r.mutation_field("write").returns("JSON").resolve(|r: Resolve<Me>| async move {
-                let id = |id: i32| User::filter(User::fields().id().eq(id));
-                let added = r.guarded.insert(User::create().id(3).name("Cleo")).await?.map(|user| user.name);
-                let renamed = r.guarded.update_one(id(3), |user| user.name("Clea")).await?.name;
-                let all = r.guarded.find_many(User::all().order_by(User::fields().id().asc())).await?;
-                let used = r.guarded.delete_one(id(1)).await.map(|user| user.name);
-                let gone = r.guarded.delete_one(id(3)).await?.name;
-                let all: Vec<_> = all.into_iter().map(|user| user.name).collect();
-                let used = used.map_err(|e| e.message().to_owned());
-                Ok(json!({ "added": added, "renamed": renamed, "all": all, "used": format!("{used:?}"), "gone": gone }))
-            });
-        })
+        .runtime_schema(change(RuntimeSchema::new("reports", rule).every(None)))
         .connect()
         .await
-        .unwrap()
+        .unwrap();
+
+    r.abilities::<User>().allow(["read", "create", "update", "delete"]);
+    r.implement_object::<User>();
+    r.implement_query::<User>();
+    r.mutation_field("write").returns("JSON").resolve(|r: Resolve<Me>| async move {
+        let id = |id: i32| User::filter(User::fields().id().eq(id));
+        let added = r.guarded.insert(User::create().id(3).name("Cleo")).await?.map(|user| user.name);
+        let renamed = r.guarded.update_one(id(3), |user| user.name("Clea")).await?.name;
+        let all = r.guarded.find_many(User::all().order_by(User::fields().id().asc())).await?;
+        let used = r.guarded.delete_one(id(1)).await.map(|user| user.name);
+        let gone = r.guarded.delete_one(id(3)).await?.name;
+        let all: Vec<_> = all.into_iter().map(|user| user.name).collect();
+        let used = used.map_err(|e| e.message().to_owned());
+        Ok(json!({ "added": added, "renamed": renamed, "all": all, "used": format!("{used:?}"), "gone": gone }))
+    });
+
+    r
 }
 
-/// An instance that looks for changes only when told.
 pub async fn start(name: &str, sql: &str) -> (Database, Rumble) {
     let database = Database::new(&format!("runtime_{name}"), &format!("{TABLES}{sql}"));
-    let r = start_with(&database, RuntimeSchema::new("reports").every(None)).await;
+    let r = start_with(&database, |schema| schema).await;
+    r.build().unwrap();
     (database, r)
 }
 
