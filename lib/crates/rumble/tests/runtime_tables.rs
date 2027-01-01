@@ -130,6 +130,24 @@ async fn permissions_are_data() {
     error(&r, me(SALES), all).await;
 }
 
+/// A deleted column takes only itself away, whoever had a right to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_outlives_a_deleted_column() {
+    let (database, r) = start("deleted_column", SALES_REPORT).await;
+    permit(&database, "sales_q1", "sales", Some("id,title"), None);
+    permit(&database, "sales_q1", "sales", Some("department"), None);
+    database.sql("alter table reports.sales_q1 drop column department");
+    r.refresh_schema().await.unwrap();
+
+    let all = data(&r, me(SALES), "{ salesQ1 { id title netRevenue } }").await;
+    assert!(all["salesQ1"].as_array().unwrap().iter().all(|row| row["title"].is_string()), "{all}");
+    assert!(all["salesQ1"].as_array().unwrap().iter().all(|row| row["netRevenue"].is_null()), "{all}");
+
+    // none of its columns is left: it grants no rows either
+    database.sql("delete from permissions where columns <> 'department'");
+    assert_eq!(data(&r, me(SALES), "{ salesQ1 { id } }").await, json!({ "salesQ1": [] }));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_permission_fails_closed() {
     let (database, r) = start("broken", SALES_REPORT).await;

@@ -302,7 +302,6 @@ async fn comments_name_tables_columns_and_references() {
 
     // rules know only the names in the database
     for (columns, condition) in [
-        ("id,title", r#"{"f7":{"eq":1}}"#),
         ("id,f3", r#"{"f7":{"terminal":{"eq":"T1"}}}"#),
         ("id,f3", r#"{"site":{"f1":{"eq":"T1"}}}"#),
         ("id,f3", r#"{"siteId":{"eq":1}}"#),

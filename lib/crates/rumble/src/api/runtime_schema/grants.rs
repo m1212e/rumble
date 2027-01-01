@@ -72,7 +72,8 @@ impl TableGrant {
     }
 
     /// Only these columns; `site_id` is the way to the site as well. When called
-    /// again, those that are in all of the calls. Without any, it grants nothing.
+    /// again, those that are in all of the calls. Without any, it grants nothing. One
+    /// that the table doesn't have (any more) is left out.
     ///
     /// The caller finds the others in no schema. A query that names one gets null, or
     /// an error if it is never null, so that an app can ask the same for everyone.

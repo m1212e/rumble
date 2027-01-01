@@ -1,7 +1,7 @@
 //! Turns what the rule grants by names into what the engine enforces.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use toasty_core::schema::app::{FieldTy, Model, ModelId, Schema};
 use toasty_core::stmt::{Expr, Path};
@@ -28,6 +28,9 @@ pub(super) struct Rights {
 
     /// Of every model, its columns.
     columns: HashMap<ModelId, HashMap<String, usize>>,
+
+    /// What the log has of columns that grants name and no table has.
+    told: Mutex<HashSet<String>>,
 }
 
 /// What a name in a condition means.
@@ -50,6 +53,7 @@ impl Rights {
             readable: readable.map(|(model, table)| (table.clone(), *model)).collect(),
             columns: schema.models().map(|model| (model.id(), columns(model))).collect(),
             tables,
+            told: Mutex::default(),
         }
     }
 
@@ -68,14 +72,24 @@ impl Rights {
         let known = granted.iter().filter_map(|(table, grants)| Some((table, self.readable.get(table)?, grants)));
         known
             .map(|(table, model, grants)| {
-                let grants = grants.iter().map(|grant| self.grant(*model, grant)).collect::<Result<_, _>>();
+                let grants = grants.iter().filter_map(|grant| self.grant(*model, grant).transpose()).collect();
+                let grants: Result<Vec<Grant>, Error> = grants;
                 let named = |e: Error| Error::internal(format!("a rule of \"{table}\" {}", e.message()));
                 (*model, grants.map_err(named))
             })
             .collect()
     }
 
-    fn grant(&self, model: ModelId, grant: &TableGrant) -> Result<Grant, Error> {
+    /// What is wrong with a grant that someone is about to store.
+    pub fn problem(&self, grant: &TableGrant) -> Option<Error> {
+        let model = *self.readable.get(&grant.table)?;
+        let lacking = grant.columns.iter().flatten().find(|name| self.column(model, name).is_none());
+        lacking.map(|name| self.unknown(model, name)).or_else(|| self.grant(model, grant).err())
+    }
+
+    /// `None` when the table has none of its columns any more. Without a deleted one
+    /// it only grants less, but a condition that loses a part would grant more.
+    fn grant(&self, model: ModelId, grant: &TableGrant) -> Result<Option<Grant>, Error> {
         let condition = |condition: &Condition| {
             check(condition.json())?;
             self.conditions(model, condition.json())
@@ -84,13 +98,25 @@ impl Rights {
         let conditions = grant.conditions.iter().map(condition).collect::<Result<Vec<_>, _>>()?;
         let granted = if conditions.is_empty() { Grant::all() } else { Grant::filter(filter::and(conditions)) };
 
-        let Some(names) = &grant.columns else { return Ok(granted) };
-        let column = |name: &String| match self.column(model, name) {
-            Some(column) => Ok(column.name.clone()),
-            None => Err(self.unknown(model, name)),
+        let Some(names) = &grant.columns else { return Ok(Some(granted)) };
+        let column = |name: &String| {
+            let column = self.column(model, name);
+            if column.is_none() {
+                self.tell(&self.unknown(model, name));
+            }
+
+            column.map(|column| column.name.clone())
         };
 
-        Ok(Grant { columns: Some(names.iter().map(column).collect::<Result<_, _>>()?), ..granted })
+        let columns: Vec<_> = names.iter().filter_map(column).collect();
+        Ok((!columns.is_empty()).then(|| Grant { columns: Some(columns), ..granted }))
+    }
+
+    /// Once, as the rule is asked at every request.
+    fn tell(&self, problem: &Error) {
+        if self.told.lock().unwrap().insert(problem.message().to_owned()) {
+            tracing::warn!("runtime schema: a grant {}", problem.message());
+        }
     }
 
     /// A column by its name in the database.

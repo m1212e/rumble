@@ -164,7 +164,7 @@ let rows: Condition = serde_json::from_str(r#"{ "region_id": { "name": { "eq": "
 TableGrant::read("sales").when(rows)
 ```
 
-A wrong condition fails every read of its table, so call `r.check_grant(&grant)` before you store one. rumble doesn't start when your api shows the table of `rights_in`.
+A condition with a mistake fails every read of its table, and a column that no longer exists is left out. Call `r.check_grant(&grant)` before you store a grant, it tells of both. rumble doesn't start when your api shows the table of `rights_in`.
 
 Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
 

@@ -10,9 +10,8 @@ use super::table::Table;
 type Place = (String, String);
 
 /// Hides what is not in `shown`, by the names in the database: of every table
-/// there, its columns but those of
-/// the key, which clients need to tell rows apart, and the relations over hidden
-/// ones. Tables without an entry show all.
+/// there, its columns but those of the key, which clients need to tell rows apart,
+/// and the relations over hidden ones. Tables without an entry show all.
 pub(super) fn hide(tables: &mut [Table], shown: &HashMap<String, BTreeSet<String>>) {
     let mut hidden: HashSet<Place> = HashSet::new();
     for table in tables.iter() {

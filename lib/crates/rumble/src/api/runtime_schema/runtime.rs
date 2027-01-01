@@ -201,8 +201,8 @@ impl Runtime {
         let tables = BTreeMap::from([(grant.table.clone(), None)]);
         let needs = Needs { tables, behind: self.behind(&granted), is_open: false, fields: Some(BTreeSet::new()) };
         let built = self.slices.get(&needs, || self.build(live, &needs)).await?;
-        let wrong = built.rights.of(&granted).into_values().find_map(Result::err);
-        wrong.map_or(Ok(()), |e| Err(Error::bad_request(e.message())))
+        let wrong = built.rights.problem(&grant);
+        wrong.map_or(Ok(()), |e| Err(Error::bad_request(format!("the grant {}", e.message()))))
     }
 
     /// The API with these tables, by their names in it, whoever may read them.
