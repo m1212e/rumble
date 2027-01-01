@@ -218,3 +218,55 @@ async fn old_versions() {
         println!("after they ended: {} MB, {} connections", memory(), connections());
     }
 }
+
+/// How the API grows with thousands of tables, up to `TABLES` (1000 without).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn thousands_of_tables() {
+    let count: usize = std::env::var("TABLES").map_or(1000, |count| count.parse().unwrap());
+    let sql = "create table users (id int primary key, name text not null); insert into users values (1, 'Ada');
+        create table permissions (id serial primary key, report text not null, action text not null);
+        create schema reports;";
+    let database = Database::new(&format!("runtime_many_{count}"), sql);
+    // one transaction can't hold the locks of all
+    for first in (0..count).step_by(500) {
+        database.sql(&(first..count.min(first + 500)).map(table).collect::<String>());
+    }
+
+    let before = memory();
+    let begin = Instant::now();
+    let r = start(&database, RuntimeSchema::new("reports").every(None)).await;
+    println!("== {count} tables: start {:?}, memory {before} -> {} MB", begin.elapsed(), memory());
+
+    let begin = Instant::now();
+    r.refresh_schema().await.unwrap();
+    println!("look for changes: {:?}", begin.elapsed());
+
+    let ask = "{ report1 { id title author { name } } }";
+    let read = || async { drop(data(&r, me(false), ask).await) };
+    println!("a read: {:?}", median(200, read).await);
+    println!(
+        "guarded update: {:?}",
+        median(5, || async { drop(data(&r, me(false), "mutation { rename }").await) }).await
+    );
+
+    database.sql("alter table reports.report_0 add column more int");
+    let begin = Instant::now();
+    let refresh = tokio::spawn({
+        let r = r.clone();
+        async move { r.refresh_schema().await.unwrap() }
+    });
+
+    let mut times = Vec::new();
+    while !refresh.is_finished() {
+        let start = Instant::now();
+        read().await;
+        times.push(start.elapsed());
+    }
+
+    let took = begin.elapsed();
+    times.sort();
+    let (half, most) = (times[times.len() / 2], times[times.len() - 1]);
+    println!("built again in {took:?}; reads meanwhile: median {half:?}, slowest {most:?}; memory {} MB", memory());
+    println!("SDL: {} MB", r.sdl().len() / 1_000_000);
+}
