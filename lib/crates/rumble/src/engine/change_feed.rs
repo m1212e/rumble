@@ -86,15 +86,19 @@ struct Table {
     legible: bool,
 }
 
+/// See [`Builder::other_tables`](crate::engine::Builder::other_tables).
+pub(crate) type OtherTables = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
 struct Feed {
     config: ChangeFeed,
+    others: Option<OtherTables>,
 
     /// By schema (none: the connection's) and table.
     tables: HashMap<(Option<String>, String), Table>,
 }
 
 impl Feed {
-    fn new(shared: &Shared, config: ChangeFeed) -> Self {
+    fn new(shared: &Shared, config: ChangeFeed, others: Option<OtherTables>) -> Self {
         let schema = shared.db.schema();
         let tables = shared
             .meta
@@ -115,7 +119,7 @@ impl Feed {
             })
             .collect();
 
-        Self { config, tables }
+        Self { config, others, tables }
     }
 
     /// Reads the slot until the engine is gone, or someone drops the slot.
@@ -124,10 +128,6 @@ impl Feed {
         let mut schema = None;
         loop {
             let Some(engine) = shared.upgrade() else { return };
-            if engine.retired.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-
             let wait = match self.follow(&engine, &mut schema).await {
                 Ok(()) => {
                     // the slot moved past the changes of a failed read
@@ -228,8 +228,12 @@ impl Feed {
     fn changes(&self, schema: &str, lines: &[String]) -> Vec<Change> {
         let lines = lines.iter().filter_map(|line| parse_line(line));
         merge(lines.flat_map(|line| {
-            let tables = line.tables.iter().filter_map(|(s, table)| self.table(schema, s, table));
-            tables.map(|table| table.change(&line)).collect::<Vec<_>>()
+            let change = |(s, name): &(&str, &str)| match self.table(schema, s, name) {
+                Some(table) => Some(table.change(&line)),
+                None => self.others.as_ref().and_then(|others| others(s, name)).map(Change::any),
+            };
+
+            line.tables.iter().filter_map(change).collect::<Vec<_>>()
         }))
     }
 
@@ -260,8 +264,13 @@ fn reported(message: impl std::fmt::Display) -> Error {
 }
 
 /// Follows the slot in the background.
-pub(crate) fn start(shared: &Arc<Shared>, config: ChangeFeed, report: Option<ErrorReport>) {
-    let feed = Feed::new(shared, config);
+pub(crate) fn start(
+    shared: &Arc<Shared>,
+    config: ChangeFeed,
+    others: Option<OtherTables>,
+    report: Option<ErrorReport>,
+) {
+    let feed = Feed::new(shared, config, others);
     let retry = Retry::new("change feed", report);
     shared.runtime.spawn(feed.run(Arc::downgrade(shared), shared.runtime.clone(), retry));
 }

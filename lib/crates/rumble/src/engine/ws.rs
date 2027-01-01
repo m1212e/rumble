@@ -16,7 +16,9 @@ use futures_util::{FutureExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::engine::error::INTERNAL_SERVER_ERROR;
 use crate::engine::http::never_ran;
+use crate::engine::instance::failure;
 use crate::engine::session::{Refresh, Transport};
 use crate::engine::{BoxFuture, Ctx, Engine, Error};
 
@@ -106,8 +108,15 @@ enum Event {
     Done(String),
 }
 
+/// The engine an operation runs on, for an instance with several.
+pub(crate) type Choose = Arc<dyn Fn(&Request) -> BoxFuture<Result<Engine, Error>> + Send + Sync>;
+
 struct Connection<I, F> {
     engine: Engine,
+
+    /// Without it, every operation runs on `engine`.
+    choose: Option<Choose>,
+
     incoming: I,
 
     /// The host's function that makes a context of the init payload.
@@ -128,6 +137,17 @@ struct Connection<I, F> {
 
     /// Ends the wait for `connection_init`.
     init_timeout: Option<BoxFuture<()>>,
+}
+
+/// The answer when there is no engine for an operation.
+pub(crate) fn never_chosen(e: &Error) -> Response {
+    match e.code() {
+        Some(code) => failure(e.message(), code.name()),
+        None => {
+            tracing::error!(error = %e, "the API for this request could not be built");
+            failure("Unexpected error.", INTERNAL_SERVER_ERROR)
+        }
+    }
 }
 
 fn text(message: ServerMessage<'_>) -> WsOutput {
@@ -152,8 +172,24 @@ impl Engine {
         F: Fn(Json) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
+        self.websocket_choosing(incoming, context, None)
+    }
+
+    /// [`websocket`](Self::websocket) whose operations may run on other engines.
+    pub(crate) fn websocket_choosing<I, F, Fut>(
+        &self,
+        incoming: I,
+        context: F,
+        choose: Option<Choose>,
+    ) -> BoxStream<'static, WsOutput>
+    where
+        I: Stream<Item = String> + Unpin + Send + 'static,
+        F: Fn(Json) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
+    {
         let connection = Connection {
             engine: self.clone(),
+            choose,
             incoming,
             context: Arc::new(context),
             params: None,
@@ -280,8 +316,24 @@ where
 
         let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
         let refresh: Refresh = Arc::new(move || Box::pin(context(params.clone())));
-        let session = self.engine.session_refreshing(ctx, Transport::WebSocket, refresh);
-        let results = self.engine.execute_stream(session, request);
+        let run = move |engine: Engine, request| {
+            engine.execute_stream(engine.session_refreshing(ctx, Transport::WebSocket, refresh), request)
+        };
+
+        let results = match &self.choose {
+            None => run(self.engine.clone(), request),
+            Some(choose) => {
+                let engine = choose(&request);
+                let results = async move {
+                    match engine.await {
+                        Ok(engine) => run(engine, request),
+                        Err(e) => stream::once(std::future::ready(never_chosen(&e))).boxed(),
+                    }
+                };
+
+                stream::once(results).flatten().boxed()
+            }
+        };
 
         let (result_id, done) = (id.clone(), Event::Done(id.clone()));
         let events =

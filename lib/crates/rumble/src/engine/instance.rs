@@ -65,10 +65,9 @@ pub(crate) fn failure(message: &str, code: &str) -> Response {
 }
 
 impl Engine {
-    /// Says that another engine took its place. Requests and subscriptions that
-    /// run go on.
-    pub fn retire(&self) {
-        self.shared.retired.store(true, std::sync::atomic::Ordering::Relaxed);
+    /// Whether `other` is this one.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     pub fn meta(&self) -> &Meta {

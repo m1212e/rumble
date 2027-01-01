@@ -34,7 +34,7 @@ pub mod meta;
 #[cfg(feature = "typescript")]
 mod millis;
 mod multiplex;
-mod overdue;
+pub(crate) mod overdue;
 mod plan;
 pub mod pubsub;
 mod resolved;
@@ -83,7 +83,8 @@ pub use resolved::Resolved;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
 pub use session::{Session, Transport};
-pub use subscriptions::SUBSCRIPTION_EXPIRED;
+pub(crate) use subscriptions::Ending;
+pub use subscriptions::{SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED};
 pub use telemetry::TelemetryConfig;
 pub use tx::{Slot, Transaction};
 pub use webhook::WebhookConfig;

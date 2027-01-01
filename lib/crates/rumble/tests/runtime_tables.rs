@@ -110,6 +110,7 @@ async fn start_following(database: &Database, schema: RuntimeSchema, feed: Optio
         .pubsub(PostgresPubSub::connect(&database.url).await.unwrap())
         .subscription_debounce(Duration::from_millis(10))
         .expose_errors(true)
+        .api_docs(true)
         .rest(true)
         .mcp(McpConfig::default())
         .change_feed(feed)
@@ -161,7 +162,7 @@ async fn error(r: &Rumble, context: Ctx, document: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_made_while_it_runs() {
     let (database, r) = start("made", "").await;
-    assert!(!r.sdl().contains("SalesQ1"));
+    error(&r, me(LEAD), "{ salesQ1 { id } }").await;
 
     database.sql(SALES_REPORT);
     permit(&database, "sales_q1", "lead", None, None);
@@ -314,7 +315,7 @@ async fn tables_it_cannot_serve_are_left_out() {
     assert!(refreshed.changed);
     assert_eq!(refreshed.skipped.len(), 6, "{:#?}", refreshed.skipped);
     println!("{:#?}", refreshed.skipped);
-    assert!(r.sdl().contains("type Fine"));
+    assert!(r.sdl_with(["fine"]).await.unwrap().contains("type Fine"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -367,7 +368,7 @@ async fn rest_and_mcp_follow() {
     assert_eq!(body[0]["netRevenue"], Json::Null);
 
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
-    let (status, body) = call(&app, "POST", "/mcp", list).await;
+    let (status, body) = call(&app, "POST", "/mcp?tables=salesQ1", list).await;
     assert_eq!(status, 200, "{body}");
     let names: Vec<&str> =
         body["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
@@ -450,10 +451,13 @@ async fn a_subscription_whose_table_changes() {
     database.sql("alter table reports.sales_q1 rename column title to headline");
     r.refresh_schema().await.unwrap();
     r.updated("sales_q1", [1]);
-    let event = next(&mut old).await;
-    println!("after a renamed column: {event:?}");
-    r.updated("sales_q1", [1]);
-    println!("and once more: {:?}", next(&mut old).await);
+    let last = next(&mut old).await.unwrap();
+    let code = last.errors[0].extensions.as_ref().and_then(|e| e.get("code")).cloned();
+    assert_eq!(code, Some("SCHEMA_CHANGED".into()), "{last:?}");
+    assert!(old.next().await.is_none());
+    // subscribed again, it has the new columns
+    let mut new = r.execute_stream(r.session(me(LEAD)), "subscription { salesQ1 { id headline } }");
+    rows(next(&mut new).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -465,9 +469,9 @@ async fn noticed_by_itself() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let start = std::time::Instant::now();
-    database.sql(&format!("begin; {SALES_REPORT} notify rumble_schema; commit;"));
+    database.sql(&format!("begin; {SALES_REPORT} notify rumble_schema, 'sales_q1'; commit;"));
     for (name, r) in [("told", &told), ("polled", &polled)] {
-        while !r.sdl().contains("SalesQ1") {
+        while !r.sdl_with(["salesQ1"]).await.unwrap().contains("SalesQ1") {
             assert!(start.elapsed() < Duration::from_secs(5), "{name}");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -557,7 +561,7 @@ async fn the_change_feed_follows_new_tables() {
     database.sql("select pg_drop_replication_slot('rumble_runtime_feed')");
 }
 
-/// A socket that was open before keeps the API it was opened with.
+/// A socket that was open before finds new tables.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_socket() {
     use futures_util::SinkExt;
@@ -580,5 +584,138 @@ async fn an_open_socket() {
     r.refresh_schema().await.unwrap();
     let ask = r#"{"type":"subscribe","id":"1","payload":{"query":"{ salesQ1Count }"}}"#;
     socket.send(Message::text(ask)).await.unwrap();
-    println!("an old socket asks for a new table: {}", socket.next().await.unwrap().unwrap());
+    let answer = socket.next().await.unwrap().unwrap().to_string();
+    assert!(answer.contains(r#""salesQ1Count":3"#), "{answer}");
+}
+
+/// Tables that are only reached by a field of another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn tables_over_relations_and_filters() {
+    let (database, r) = start(
+        "slices",
+        "create table reports.countries (id int primary key, name text);
+         create table reports.regions (id int primary key, name text, country_id int references reports.countries);
+         create table reports.sales (id int primary key, region_id int references reports.regions,
+            other_id int references reports.regions);
+         insert into reports.countries values (1, 'DE'), (2, 'FR');
+         insert into reports.regions values (1, 'north', 1), (2, 'south', 2);
+         insert into reports.sales values (1, 1, 2), (2, 2, 1);",
+    )
+    .await;
+
+    for table in ["countries", "regions", "sales"] {
+        permit(&database, table, "lead", None, None);
+    }
+
+    let found = data(&r, me(LEAD), "{ sales(orderBy: { id: asc }) { id region { country { name } } } }").await;
+    assert_eq!(found["sales"][1]["region"]["country"]["name"], "FR");
+    let french = r#"{ sales(where: { region: { country: { name: { eq: "FR" } } } }) { id } }"#;
+    assert_eq!(data(&r, me(LEAD), french).await, json!({ "sales": [{ "id": "2" }] }));
+    let back = "{ regionsByKey(id: 1) { salesByRegion { id } sales { id } } }";
+    assert_eq!(
+        data(&r, me(LEAD), back).await,
+        json!({ "regionsByKey": { "salesByRegion": [{ "id": "1" }], "sales": [{ "id": "2" }] } })
+    );
+
+    // in the variables only
+    let filter = json!({ "where": { "region": { "country": { "name": { "eq": "FR" } } } } });
+    let request =
+        async_graphql::Request::new("query ($where: SalesWhereInputArgument) { sales(where: $where) { id } }")
+            .variables(async_graphql::Variables::from_json(filter));
+    let response = r.execute(r.session(me(LEAD)), request).await;
+    assert_eq!(rows(Some(response)), json!({ "sales": [{ "id": "2" }] }));
+
+    // a permission means the same in every small API
+    database.sql("delete from permissions where report = 'regions'");
+    assert_eq!(data(&r, me(LEAD), "{ sales { region { name } } }").await["sales"][0]["region"], Json::Null);
+    assert_eq!(data(&r, me(LEAD), "{ regions { name } countries { id } }").await["regions"], json!([]));
+}
+
+/// A change only reaches the subscriptions that read the table.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_subscriptions_go_on() {
+    let sql =
+        (0..40).map(|i| format!("create table reports.r{i} (id int primary key, name text);")).collect::<String>();
+    let database = Database::new("runtime_others", &format!("{TABLES}{sql}"));
+    // most are not kept, and their subscriptions have to go on and to end as well
+    let r = start_with(&database, RuntimeSchema::new("reports").every(None).keep(5)).await;
+    let mut events = Vec::new();
+    for i in 0..40 {
+        permit(&database, &format!("r{i}"), "lead", None, None);
+        let ask = format!("subscription {{ r{i} {{ id }} }}");
+        let mut of_table = r.execute_stream(r.session(me(LEAD)), ask);
+        rows(next(&mut of_table).await);
+        events.push(of_table);
+    }
+
+    assert_eq!(r.runtime_tables(), (40, 5));
+    database.sql("alter table reports.r3 add column more int; insert into reports.r7 values (1, 'x')");
+    assert!(r.refresh_tables(["r3"]).await.unwrap().changed);
+    r.inserted("r7", [1]);
+    assert!(!next(&mut events[3]).await.unwrap().errors.is_empty());
+    assert!(events[3].next().await.is_none());
+    assert_eq!(rows(next(&mut events[7]).await), json!({ "r7": [{ "id": "1" }] }));
+    for i in [0, 4, 39] {
+        assert!(tokio::time::timeout(Duration::from_millis(50), events[i].next()).await.is_err(), "{i} got something");
+    }
+}
+
+/// How a client learns which tables there are and what is in them.
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_learn_of_the_tables() {
+    let (database, r) = start("lookup", SALES_REPORT).await;
+    database
+        .sql("create table reports.sales_q2 (id int primary key); create table reports.secret (id int primary key)");
+    r.refresh_schema().await.unwrap();
+    permit(&database, "sales_q1", "sales", Some("id,title"), Some(r#"{"department":{"eq":"$department"}}"#));
+    permit(&database, "sales_q2", "sales", None, None);
+
+    let page = |args: &str| format!("{{ runtimeTables{args} }}");
+    let all = data(&r, me(SALES), &page("")).await;
+    assert_eq!(all["runtimeTables"], json!({ "names": ["salesQ1", "salesQ2"], "next": null }));
+    let first = data(&r, me(SALES), &page(r#"(search: "sales", limit: 1)"#)).await;
+    assert_eq!(first["runtimeTables"], json!({ "names": ["salesQ1"], "next": "salesQ1" }));
+    let second = data(&r, me(SALES), &page(r#"(search: "sales", limit: 1, after: "salesQ1")"#)).await;
+    assert_eq!(second["runtimeTables"]["names"], json!(["salesQ2"]));
+
+    // neither secret tables nor hidden columns
+    let describe = r#"{ describeRuntimeTables(names: ["salesQ1", "secret", "nothing"]) }"#;
+    let described = data(&r, me(SALES), describe).await["describeRuntimeTables"].clone();
+    println!("{described:#}");
+    assert_eq!(described.as_array().unwrap().len(), 1);
+    assert_eq!(described[0]["fields"].as_array().unwrap().len(), 2);
+
+    let read = r#"{ readRuntimeTable(name: "salesQ1", arguments: { where: { title: { like: "th%" } } }) }"#;
+    let found = data(&r, me(SALES), read).await["readRuntimeTable"].clone();
+    assert_eq!(found[0]["title"], "third", "{found}");
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    error(&r, me(SALES), r#"{ readRuntimeTable(name: "nothing") }"#).await;
+}
+
+/// The tables in the address are in the schema that tools load.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schema_with_the_tables_asked_for() {
+    let (database, r) = start("docs", SALES_REPORT).await;
+    permit(&database, "sales_q1", "lead", None, None);
+    let app = rumble::axum::router(r.clone());
+    let types = json!({ "query": "{ __schema { types { name } } }" });
+    for (path, has) in [("/graphql", false), ("/graphql?tables=salesQ1", true)] {
+        let (_, body) = call(&app, "POST", path, types.clone()).await;
+        assert_eq!(body.to_string().contains("\"SalesQ1\""), has, "{path}: {body}");
+    }
+
+    for (path, has) in [("/api/openapi.json", false), ("/api/openapi.json?tables=salesQ1", true)] {
+        let (_, body) = call(&app, "GET", path, Json::Null).await;
+        assert_eq!(body["paths"].to_string().contains("/salesQ1"), has, "{path}");
+    }
+
+    let ask = |name: &str, arguments: Json| json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    for (tool, arguments, expected) in [
+        ("runtimeTables", json!({ "search": "sales" }), "salesQ1"),
+        ("describeRuntimeTables", json!({ "names": ["salesQ1"] }), "netRevenue"),
+        ("readRuntimeTable", json!({ "name": "salesQ1", "arguments": { "limit": 1 } }), "first"),
+    ] {
+        let (_, body) = call(&app, "POST", "/mcp", ask(tool, arguments)).await;
+        assert!(body["result"]["isError"] != true && body.to_string().contains(expected), "{tool}: {body}");
+    }
 }

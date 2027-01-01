@@ -28,7 +28,7 @@ use crate::change_feed::ChangeFeed;
 use crate::engine::meta::ModelHints;
 
 #[cfg(feature = "runtime-schema")]
-use crate::api::runtime_schema::{Configure, Rebuild, RuntimeSchema};
+use crate::api::runtime_schema::{Configure, Pooled, Runtime as Tables, RuntimeSchema};
 
 /// Creates a rumble instance: sets the engine-wide options and, with
 /// `connect()`, connects to the database. Configure abilities, objects and fields on the
@@ -139,9 +139,13 @@ pub async fn rumble<D: Driver>(
     change_feed: Toggle<ChangeFeed>,
 ) -> Result<Rumble, Error> {
     let runtime = tokio_runtime()?;
-    let driver = Arc::new(driver);
+    let driver: Arc<dyn Driver> = Arc::new(driver);
     #[cfg(feature = "runtime-schema")]
-    let reading = SharedDriver(driver.clone());
+    let (driver, reading) = match &runtime_schema {
+        Some(_) => (Arc::new(Pooled::new(SharedDriver(driver.clone()))) as Arc<dyn Driver>, SharedDriver(driver)),
+        None => (driver.clone(), SharedDriver(driver)),
+    };
+
     let prepare = move |models: toasty::ModelSet, described: ModelHints| {
         let driver = SharedDriver(driver.clone());
         let runtime = runtime.clone();
@@ -191,9 +195,8 @@ pub async fn rumble<D: Driver>(
     #[cfg(feature = "runtime-schema")]
     if let Some(schema) = runtime_schema {
         let prepare = Arc::new(move |models, hints| -> crate::BoxFuture<_> { Box::pin(prepare(models, hints)) });
-        let (configure, reader) = (configured(configure)?, reader(reading).await?);
-        let rebuild = Rebuild { schema, models, prepare, configure, reader, last: Default::default() };
-        return Rumble::rebuilding(rebuild, context).await;
+        let tables = Tables::new(schema, models, prepare, configured(configure)?, reader(reading).await?);
+        return Rumble::with_runtime(tables, context).await;
     }
 
     let b = prepare(models, ModelHints::default()).await?;
@@ -211,16 +214,16 @@ fn configured(configure: Option<Configure>) -> Result<Configure, Error> {
 #[cfg(feature = "runtime-schema")]
 async fn reader(driver: impl Driver) -> Result<toasty::Db, Error> {
     let mut db = toasty::Db::builder();
-    db.models(toasty::ModelSet::new()).max_pool_size(1);
+    db.models(toasty::ModelSet::new()).max_pool_size(2);
     Ok(db.build(Bridge(driver)).await?)
 }
 
 /// One driver for the connections of several [`toasty::Db`].
 #[derive(Debug)]
-struct SharedDriver<D>(Arc<D>);
+struct SharedDriver(Arc<dyn Driver>);
 
 #[async_trait::async_trait]
-impl<D: Driver> Driver for SharedDriver<D> {
+impl Driver for SharedDriver {
     fn url(&self) -> Cow<'_, str> {
         self.0.url()
     }

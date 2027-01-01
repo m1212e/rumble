@@ -98,6 +98,19 @@ impl Service {
             body: body.to_vec(),
         };
 
+        let engine = match self.rumble.engine_for_http(&request).await {
+            Ok(engine) => engine,
+            Err(e) => {
+                let status = e.code().map_or(500, crate::ErrorCode::status);
+                let message = if status == 500 { "Unexpected error." } else { e.message() };
+                if status == 500 {
+                    tracing::error!(error = %e, "the API for this request could not be built");
+                }
+
+                return into_http(HttpResponse::error(status, message));
+            }
+        };
+
         let context = self.rumble.context_fn();
         let response = engine.handle(request, move |_| context(head.clone())).await;
         into_http(response)

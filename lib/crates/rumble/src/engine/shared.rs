@@ -68,7 +68,7 @@ pub(crate) struct Shared {
     /// The window collecting changes into one query subscription run.
     pub debounce: Option<std::time::Duration>,
 
-    pub transactions: crate::engine::tx::Transactions,
+    pub transactions: Arc<crate::engine::tx::Transactions>,
 
     /// Runs reads that end after the query timeout; `None` without one, or
     /// without a connection to end them from.
@@ -76,10 +76,6 @@ pub(crate) struct Shared {
 
     /// Collects equal planned reads into one statement.
     pub batcher: Option<crate::engine::batch::Batcher>,
-
-    /// Another engine took its place. What runs goes on, but the change feed
-    /// is for one of them.
-    pub retired: std::sync::atomic::AtomicBool,
 
     /// Tells the developer of what is probably a mistake.
     pub warnings: crate::engine::warnings::Warnings,

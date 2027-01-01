@@ -2,23 +2,27 @@
 //! results clients get.
 
 use std::collections::HashSet;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_graphql::Response;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, pending, select};
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
 use sha2::{Digest as _, Sha256};
 
 use crate::engine::instance::failure;
-use crate::engine::{Engine, multiplex};
+use crate::engine::{BoxFuture, Engine, multiplex};
 
 /// Running subscriptions, their lifetime and their sharing.
 pub(crate) struct Subscriptions {
     /// Ends every subscription after this long; `None` lets them run on.
     pub(crate) max_lifetime: Option<Duration>,
+
+    /// Becomes true when they have to end, see [`Ending`].
+    pub(crate) ended: tokio::sync::watch::Sender<bool>,
 
     /// How many run now, counted by [`RunningGuard`].
     pub(crate) running: AtomicUsize,
@@ -53,30 +57,83 @@ impl Drop for RunningGuard {
 /// The error a subscription ends with when it reached its lifetime.
 pub const SUBSCRIPTION_EXPIRED: &str = "SUBSCRIPTION_EXPIRED";
 
+/// The error a subscription ends with when the tables it reads changed.
+pub const SCHEMA_CHANGED: &str = "SCHEMA_CHANGED";
+
+/// Ends the subscriptions of an engine, without keeping the engine.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+pub(crate) struct Ending(std::sync::Weak<Subscriptions>);
+
+#[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+impl Ending {
+    /// Whether some may still run.
+    pub fn is_needed(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Ends those that run and those that start from now on with
+    /// [`SCHEMA_CHANGED`].
+    pub fn end(&self) {
+        if let Some(subscriptions) = self.0.upgrade() {
+            subscriptions.ended.send_replace(true);
+        }
+    }
+}
+
 impl Engine {
+    #[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+    pub(crate) fn ending(&self) -> Ending {
+        Ending(Arc::downgrade(&self.subscriptions))
+    }
+
+    /// Waits until a subscription has to end: for its last response.
+    fn end(&self) -> BoxFuture<Response> {
+        let lifetime = self.subscriptions.max_lifetime.map(|max| self.shared.runtime.sleep(max));
+        let mut ended = self.subscriptions.ended.subscribe();
+        Box::pin(async move {
+            let expired = async {
+                match lifetime {
+                    Some(lifetime) => lifetime.await,
+                    None => pending().await,
+                }
+            };
+
+            let changed = async {
+                if ended.wait_for(|ended| *ended).await.is_err() {
+                    // the engine is gone, and its subscriptions with it
+                    pending::<()>().await;
+                }
+            };
+
+            match select(pin!(expired), pin!(changed)).await {
+                Either::Left(_) => {
+                    failure("The subscription reached its lifetime; subscribe again.", SUBSCRIPTION_EXPIRED)
+                }
+                Either::Right(_) => {
+                    failure("The tables this subscription reads changed; subscribe again.", SCHEMA_CHANGED)
+                }
+            }
+        })
+    }
+
     /// A subscription counted while it runs, ended after the lifetime.
     pub(crate) fn limited(
         &self,
         stream: impl Stream<Item = Response> + Send + 'static,
     ) -> BoxStream<'static, Response> {
         let guard = RunningGuard::new(&self.subscriptions);
-        let lifetime = self.subscriptions.max_lifetime.map(|max| self.shared.runtime.sleep(max));
+        let end = self.end();
 
         // counted until the stream ends or is dropped
-        stream::unfold(Some((stream.boxed(), lifetime, guard)), |running| async move {
-            let (mut stream, mut lifetime, guard) = running?;
-            let next = match &mut lifetime {
-                Some(lifetime) => match select(stream.next(), lifetime).await {
-                    Either::Left((next, _)) => next,
-                    Either::Right(_) => {
-                        let message = "The subscription reached its lifetime; subscribe again.";
-                        return Some((failure(message, SUBSCRIPTION_EXPIRED), None));
-                    }
-                },
-                None => stream.next().await,
+        stream::unfold(Some((stream.boxed(), end, guard)), |running| async move {
+            let (mut stream, mut end, guard) = running?;
+            let next = match select(&mut end, stream.next()).await {
+                Either::Left((last, _)) => return Some((last, None)),
+                Either::Right((next, _)) => next,
             };
 
-            Some((next?, Some((stream, lifetime, guard))))
+            Some((next?, Some((stream, end, guard))))
         })
         .boxed()
     }

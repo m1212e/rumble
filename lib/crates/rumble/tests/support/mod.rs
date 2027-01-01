@@ -57,6 +57,19 @@ impl Database {
         database
     }
 
+    /// One that stays for the next run, set up with `sql` the first time.
+    pub fn kept(name: &str, sql: &str) -> Self {
+        let server = server();
+        let url = format!("{}/rumble_rs_{name}", &server[..server.rfind('/').unwrap()]);
+        let exists = psql(&server, &format!("select count(*) from pg_database where datname = 'rumble_rs_{name}'"));
+        if exists == "0" {
+            psql(&server, &format!("create database rumble_rs_{name}"));
+            psql(&url, sql);
+        }
+
+        Self { url, name: String::new() }
+    }
+
     pub fn sql(&self, sql: &str) -> String {
         psql(&self.url, sql)
     }
@@ -64,6 +77,10 @@ impl Database {
 
 impl Drop for Database {
     fn drop(&mut self) {
+        if self.name.is_empty() {
+            return;
+        }
+
         let sql = format!("drop database if exists {} with (force)", self.name);
         let _ = Command::new("psql").args([&server(), "-qc", &sql]).output();
     }

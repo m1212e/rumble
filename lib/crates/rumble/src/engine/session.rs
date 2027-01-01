@@ -186,6 +186,12 @@ impl Session {
         &self.engine
     }
 
+    /// The same request on another engine of the instance, before anything ran.
+    #[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+    pub(crate) fn on(&self, engine: Engine) -> Arc<Self> {
+        Arc::new(Self::new(engine, self.ctx(), self.transport, self.refresh.clone()))
+    }
+
     /// The session of a shared query subscription, which goes on where this one
     /// is: with the same caller and what the results depend on so far, but
     /// without a refresh.

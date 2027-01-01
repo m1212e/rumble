@@ -1,26 +1,48 @@
 //! Tables that come and go while the app runs (feature `runtime-schema`), read
 //! from a Postgres schema. PROTOTYPE.
 //!
-//! The derived models stay as they are. Next to them, every table of one
-//! Postgres schema becomes a model, and the API is built again whenever that
-//! schema changes. Who may do what with these tables is data as well: one rule
-//! answers for all of them, at every request.
+//! The derived models stay as they are, and the API for them is built once. The
+//! tables of one Postgres schema come on top, of which there may be a hundred
+//! thousand: too many for one API. So rumble only keeps a [`directory`] of them,
+//! and answers a request that names some with a small API of the models and
+//! these tables, one of the [`slices`]. Who may do what with these tables is
+//! data as well: one rule answers for all of them, at every request.
 
 mod access;
+mod directory;
+mod lookup;
+mod pool;
 mod read;
+mod slices;
+mod watch;
+mod words;
 
-use std::sync::{Arc, Weak};
+use std::collections::HashSet;
+use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
 use toasty_core::schema::app::{FieldTy, ModelId, ModelSet};
 
 pub use self::access::Access;
+use self::directory::Directory;
+pub(crate) use self::pool::Pooled;
 use self::read::Table;
+use self::slices::Slices;
+pub(crate) use self::watch::watch;
+pub(crate) use self::words::{in_http, in_operation};
 use super::instance::Shared;
-use crate::api::{BoxFuture, Ctx, Error, Grant, Outcome, PubSubBackend, Rumble, context};
+use crate::api::{BoxFuture, Ctx, Error, ErrorCode, Grant, Outcome, Rumble, context};
 use crate::engine::catalog::Catalog;
+use crate::engine::graphql::camel_case;
 use crate::engine::meta::ModelHints;
-use crate::engine::{Builder, Caller, CountConfig, Engine, ObjectConfig, QueryConfig, Rule, sql_bridge, text_rows};
+use crate::engine::{Builder, Caller, CountConfig, Engine, ObjectConfig, QueryConfig, Rule, overdue, sql_bridge};
+
+/// How many tables one request may need.
+const MOST_TABLES: usize = 50;
+
+/// Of this many changed tables at most, the columns are looked at right away to
+/// tell of those that can't be served. Of more, when they are first asked for.
+const CHECKED: usize = 100;
 
 /// The actions the rule is asked for.
 const ACTIONS: [&str; 4] = ["read", "create", "update", "delete"];
@@ -35,13 +57,13 @@ pub struct RuntimeSchema {
     every: Option<Duration>,
     listen: Option<String>,
     rules: Option<Rules>,
+    keep: usize,
 }
 
 impl RuntimeSchema {
-    /// The tables of the Postgres schema `name`. It is looked at every five
-    /// seconds.
+    /// The tables of the Postgres schema `name`. It is looked at every minute.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), every: Some(Duration::from_secs(5)), listen: None, rules: None }
+        Self { name: name.into(), every: Some(Duration::from_secs(60)), listen: None, rules: None, keep: 500 }
     }
 
     /// Looks for changes this often, or only on
@@ -51,8 +73,16 @@ impl RuntimeSchema {
         self
     }
 
-    /// Listens on `url` for `NOTIFY rumble_schema`, which an app sends in the
-    /// transaction that changes the tables.
+    /// How many of the small APIs are kept, each for the tables that some request
+    /// needed together (default 500).
+    pub fn keep(mut self, most: usize) -> Self {
+        self.keep = most.max(1);
+        self
+    }
+
+    /// Listens on `url` for `NOTIFY rumble_schema, 'a_table'`, which an app sends
+    /// in the transaction that changes the table. Without a name, all are looked
+    /// at.
     pub fn listen(mut self, url: impl Into<String>) -> Self {
         self.listen = Some(url.into());
         self
@@ -110,81 +140,129 @@ pub(crate) type Prepare = Arc<dyn Fn(ModelSet, ModelHints) -> BoxFuture<Result<B
 
 pub(crate) type Configure = Arc<dyn Fn(&Rumble) -> Result<(), Error> + Send + Sync>;
 
-/// Builds the API again when the tables change.
-pub(crate) struct Rebuild {
+/// The tables of the schema, and the APIs made of them.
+pub(crate) struct Runtime {
     pub schema: RuntimeSchema,
-    pub models: ModelSet,
-    pub prepare: Prepare,
-    pub configure: Configure,
+    models: ModelSet,
+    prepare: Prepare,
+    configure: Configure,
 
-    /// What reads the tables, over a connection that outlives every build.
-    pub reader: toasty::Db,
+    /// What reads the tables.
+    reader: toasty::Db,
 
-    /// The tables of the last build, as Postgres described them. Held while
-    /// building, so that one build follows the other.
-    pub last: tokio::sync::Mutex<Option<String>>,
+    /// The names in the API that the models of the app have.
+    taken: HashSet<String>,
+    directory: RwLock<Directory>,
+
+    /// Held while the directory is brought up to date, so that an older look at
+    /// the tables never takes the place of a newer one.
+    refreshing: tokio::sync::Mutex<()>,
+    slices: Slices,
 }
 
 /// What [`Rumble::refresh_schema`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SchemaRefresh {
-    /// The API was built again.
+    /// Some tables came, went or changed.
     pub changed: bool,
 
     /// The tables left out, each with the reason.
     pub skipped: Vec<String>,
 }
 
-impl Rebuild {
-    /// Reads the tables and, if they changed, puts a new engine in place of the
-    /// old one. After an error the old one goes on.
-    pub async fn refresh(&self, live: &Arc<Shared>) -> Result<SchemaRefresh, Error> {
-        let mut last = self.last.lock().await;
-        let text = text_rows::one_for(&mut self.reader.clone(), read::TABLES, &self.schema.name).await?;
-        if last.as_ref() == Some(&text) {
-            return Ok(SchemaRefresh::default());
+impl Runtime {
+    pub fn new(
+        schema: RuntimeSchema,
+        models: ModelSet,
+        prepare: Prepare,
+        configure: Configure,
+        reader: toasty::Db,
+    ) -> Self {
+        let roots = (&models).into_iter().filter_map(|model| model.as_root());
+        let tables =
+            roots.map(|root| camel_case(&sql_bridge::unescaped(sql_bridge::split_table_name(&root.table_name).1)));
+        let slices = Slices::new(schema.keep);
+
+        Self {
+            taken: tables.collect(),
+            schema,
+            models,
+            prepare,
+            configure,
+            reader,
+            directory: RwLock::default(),
+            refreshing: Default::default(),
+            slices,
         }
-
-        // what can't be built now can't be built until the tables change again
-        *last = Some(text.clone());
-
-        let (tables, skipped) = read::tables(&text, &self.fixed_tables())?;
-        skipped.iter().for_each(|problem| tracing::warn!("runtime schema: {problem}"));
-
-        let current = live.current();
-        let engine = self.build(live, &tables, current.as_ref()).await?;
-        live.replace(engine);
-        if let Some(old) = current {
-            old.retire();
-        }
-
-        Ok(SchemaRefresh { changed: true, skipped })
     }
 
-    async fn build(&self, live: &Arc<Shared>, tables: &[Table], current: Option<&Engine>) -> Result<Engine, Error> {
-        let fixed = read::fixed(&self.models);
-        let catalog = Catalog {
-            models: tables.iter().map(|table| table.described(&self.schema.name)).collect(),
-            scalars: Default::default(),
-            fixed,
-            native_types: true,
-        };
+    /// Looks for changes of the tables with these `names`, or of all, and forgets
+    /// what was built of those that changed.
+    pub async fn refresh(&self, names: Option<&[String]>) -> Result<SchemaRefresh, Error> {
+        let _turn = self.refreshing.lock().await;
+        let read = directory::read(&self.reader, &self.schema.name, names).await?;
+        let changes = self.directory.write().unwrap().update(read, names, &self.taken);
+        self.slices.forget(&changes.tables);
 
-        let (described, hints) = catalog.build()?;
-        let mut models = ModelSet::new();
-        for model in &self.models {
-            models.add(model.clone());
+        let mut skipped = changes.skipped;
+        if (1..=CHECKED).contains(&changes.tables.len()) {
+            skipped.extend(self.read_columns(changes.tables.iter()).await?.1);
         }
 
-        let mut all: Vec<_> = models.into_iter().chain(described).collect();
-        add_back_relations(&mut all, &self.models);
+        skipped.iter().for_each(|problem| tracing::warn!("runtime schema: {problem}"));
+        Ok(SchemaRefresh { changed: !changes.tables.is_empty(), skipped })
+    }
 
-        let mut models = ModelSet::new();
-        all.into_iter().for_each(|model| models.add(model));
+    /// The API with the tables that a request with these `words` needs; `None`
+    /// when it only needs the models.
+    pub async fn engine(&self, live: &Arc<Shared>, words: &HashSet<String>) -> Result<Option<Engine>, Error> {
+        let tables = self.directory.read().unwrap().named(&self.schema.name, words);
+        if tables.is_empty() {
+            return Ok(None);
+        }
 
+        if tables.len() > MOST_TABLES {
+            let message =
+                format!("a request can use {MOST_TABLES} tables made at runtime, this one names {}", tables.len());
+            return Err(Error::new(message).with_code(ErrorCode::BadRequest));
+        }
+
+        let build = || async {
+            let (tables, _) = self.read_columns(tables.iter()).await?;
+            self.build(live, &tables).await
+        };
+
+        self.slices.get(&tables, build).await.map(Some)
+    }
+
+    /// The tables with these names in the API, and why some can't be served.
+    async fn read_columns(&self, names: impl Iterator<Item = &String>) -> Result<(Vec<Table>, Vec<String>), Error> {
+        let names: Vec<String> = {
+            let directory = self.directory.read().unwrap();
+            names.filter_map(|name| Some(directory.get(name)?.name.clone())).collect()
+        };
+
+        let found = read::read(&self.reader, &self.schema.name, &names).await?;
+        Ok(read::tables(found, &self.schema.name, &self.fixed_tables()))
+    }
+
+    /// The API with the models of the app alone.
+    pub async fn base(&self, live: &Arc<Shared>) -> Result<Engine, Error> {
+        self.build(live, &[]).await
+    }
+
+    /// The API with the models of the app and these `tables`.
+    async fn build(&self, live: &Arc<Shared>, tables: &[Table]) -> Result<Engine, Error> {
+        let (models, hints) = self.describe(tables)?;
         let mut builder = (self.prepare)(models, hints).await?;
-        if let Some(current) = current {
-            builder.continues(current);
+        builder.run_apart = Some(overdue::with_driver(self.reader.clone()));
+        if let Some(base) = live.current() {
+            builder.beside(&base);
+            builder.change_feed = None;
+            builder.missing_index_warnings = false;
+        } else {
+            let live = Arc::downgrade(live);
+            builder.other_tables = Some(Arc::new(move |schema, table| Self::model_of(&live, schema, table)));
         }
 
         for table in tables {
@@ -193,7 +271,44 @@ impl Rebuild {
 
         let r = Rumble::staged(builder, live.clone());
         (self.configure)(&r)?;
+        lookup::add(&r, &Arc::downgrade(live));
         r.finish_staged()
+    }
+
+    fn describe(&self, tables: &[Table]) -> Result<(ModelSet, ModelHints), Error> {
+        let catalog = Catalog {
+            models: tables.iter().map(|table| table.described(&self.schema.name)).collect(),
+            scalars: Default::default(),
+            fixed: read::fixed(&self.models),
+            native_types: true,
+        };
+
+        let (described, hints) = catalog.build()?;
+        let mut all: Vec<_> = (&self.models).into_iter().cloned().chain(described).collect();
+        add_back_relations(&mut all, &self.models);
+
+        let mut models = ModelSet::new();
+        all.into_iter().for_each(|model| models.add(model));
+        Ok((models, hints))
+    }
+
+    /// The name in the API of a table that changed, if it is one of these.
+    fn model_of(live: &Weak<Shared>, schema: &str, table: &str) -> Option<String> {
+        let live = live.upgrade()?;
+        let runtime = live.runtime()?;
+        (schema == runtime.schema.name).then(|| runtime.name_of(table)).flatten()
+    }
+
+    /// The name in the API of a table.
+    pub fn name_of(&self, table: &str) -> Option<String> {
+        let name = camel_case(table);
+        let directory = self.directory.read().unwrap();
+        directory.get(&name).is_some_and(|listed| listed.name == table).then_some(name)
+    }
+
+    /// How many tables it knows, and how many APIs it has made of them.
+    pub fn sizes(&self) -> (usize, usize) {
+        (self.directory.read().unwrap().len(), self.slices.len())
     }
 
     fn fixed_tables(&self) -> Vec<String> {
@@ -235,50 +350,5 @@ fn add_back_relations(models: &mut [toasty_core::schema::app::Model], fixed: &Mo
                 relation.pair = Some(target.field(index));
             }
         }
-    }
-}
-
-/// Looks for changes until the instance is gone.
-pub(crate) async fn watch(rebuild: Arc<Rebuild>, live: Weak<Shared>) {
-    let changed = Arc::new(tokio::sync::Notify::new());
-    if let Some(url) = rebuild.schema.listen.clone() {
-        tokio::spawn(listen(url, changed.clone(), live.clone()));
-    }
-
-    loop {
-        let wait = async {
-            match rebuild.schema.every {
-                Some(every) => tokio::time::sleep(every).await,
-                None => std::future::pending().await,
-            }
-        };
-
-        tokio::select! {
-            () = wait => {}
-            () = changed.notified() => {}
-        }
-
-        let Some(live) = live.upgrade() else { return };
-        if let Err(e) = rebuild.refresh(&live).await {
-            tracing::error!(error = %e, "the API could not be built for the changed tables, so it stays as it was");
-        }
-    }
-}
-
-async fn listen(url: String, changed: Arc<tokio::sync::Notify>, live: Weak<Shared>) {
-    while live.strong_count() > 0 {
-        let heard = changed.clone();
-        let listening = async {
-            let postgres = crate::pubsub::PostgresPubSub::connect(&url).await?.channel("rumble_schema");
-            postgres.subscribe(Arc::new(move |_| heard.notify_one())).await?.await
-        };
-
-        if let Err(e) = listening.await {
-            tracing::error!(error = %e, "listening for changed tables failed");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-
-        // some may have changed meanwhile
-        changed.notify_one();
     }
 }

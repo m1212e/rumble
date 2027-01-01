@@ -11,12 +11,12 @@ use crate::api::Error;
 use crate::engine::catalog::{
     CatalogBelongsTo, CatalogEnum, CatalogField, CatalogHasMany, CatalogModel, FixedModel, unsupported_type,
 };
-use crate::engine::graphql::{camel_case, is_name};
+use crate::engine::graphql::{camel_case, is_name, upper_first};
 use crate::engine::sql_bridge::{split_table_name, unescaped};
+use crate::engine::text_rows;
 
-/// Every table of the schema `$1` with its columns, key and references.
-/// Ordered, so that the text only changes when the tables do.
-pub(super) const TABLES: &str = "
+/// The tables `$1` names, with their columns, key and references.
+const TABLES: &str = "
     select coalesce(jsonb_agg(jsonb_build_object(
         'name', c.relname,
         'columns', (
@@ -55,10 +55,18 @@ pub(super) const TABLES: &str = "
             where r.conrelid = c.oid and r.contype = 'f'
         )) order by c.relname), '[]')::text
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = $1 and c.relkind in ('r', 'p') and not c.relispartition";
+    where n.nspname = $1::jsonb->>'schema' and c.relkind in ('r', 'p') and not c.relispartition
+        and c.relname in (select jsonb_array_elements_text($1::jsonb->'names'))";
+
+/// Asks Postgres for the tables with these `names`.
+pub(super) async fn read(db: &toasty::Db, schema: &str, names: &[String]) -> Result<Vec<Found>, Error> {
+    let asked = serde_json::json!({ "schema": schema, "names": names }).to_string();
+    let text = text_rows::one_for(&mut db.clone(), TABLES, &asked).await?;
+    serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))
+}
 
 #[derive(Debug, Deserialize)]
-struct Found {
+pub(super) struct Found {
     name: String,
     columns: Vec<FoundColumn>,
     key: Vec<String>,
@@ -92,6 +100,10 @@ pub(super) struct Table {
     pub model: String,
 
     fields: Vec<CatalogField>,
+
+    /// The names of the references that lead to no table of this API. They stay
+    /// free, so that no name depends on which tables an API has.
+    reserved: HashSet<String>,
 }
 
 impl Table {
@@ -141,57 +153,56 @@ impl Table {
             });
         }
 
-        Ok(Self { name: found.name.clone(), model, fields })
+        Ok(Self { name: found.name.clone(), model, fields, reserved: HashSet::new() })
     }
 
     fn has(&self, field: &str) -> bool {
-        self.fields.iter().any(|f| f.name == field)
+        self.reserved.contains(field) || self.fields.iter().any(|f| f.name == field)
     }
 
-    /// The field that leads to the row a foreign key names: `author` for
-    /// `author_id`.
-    fn reference(&self, reference: &Reference, target: &str) -> Option<CatalogField> {
+    /// What the field is called that leads to the row a foreign key names:
+    /// `author` for `author_id`.
+    fn reference_name(&self, reference: &Reference) -> Option<String> {
         let stem = match &reference.from[..] {
             [column] => column.strip_suffix("_id").map(camel_case),
             _ => None,
         };
 
-        let name = [stem, Some(target.to_owned()), Some(format!("{}Row", camel_case(&reference.from[0])))]
-            .into_iter()
-            .flatten()
-            .find(|name| !self.has(name))?;
+        let others = [camel_case(&reference.table), format!("{}Row", camel_case(&reference.from[0]))];
+        stem.into_iter().chain(others).find(|name| !self.has(name))
+    }
 
-        Some(CatalogField {
-            name,
+    /// Adds the field for a foreign key. `target` is the model it leads to, if
+    /// this API has it, and the names of the columns there.
+    fn refer(&mut self, reference: &Reference, target: Option<(String, Vec<String>)>) -> Option<String> {
+        let name = self.reference_name(reference)?;
+        let Some((target, references)) = target else {
+            self.reserved.insert(name);
+            return None;
+        };
+
+        let key = reference.from.iter().map(|column| camel_case(column)).collect();
+        self.fields.push(CatalogField {
+            name: name.clone(),
             // the row may be hidden from the caller
             nullable: true,
-            belongs_to: Some(CatalogBelongsTo {
-                target: target.to_owned(),
-                key: reference.from.iter().map(|column| camel_case(column)).collect(),
-                references: reference.to.clone(),
-            }),
+            belongs_to: Some(CatalogBelongsTo { target, key, references }),
             ..Default::default()
-        })
+        });
+
+        Some(name)
     }
 }
 
-/// The models for the tables in `text`, which [`TABLES`] returned, and what is
-/// left out of them. `taken` are the names of the derived models.
-pub(super) fn tables(text: &str, taken: &[String]) -> Result<(Vec<Table>, Vec<String>), Error> {
-    let found: Vec<Found> = serde_json::from_str(text).map_err(|e| Error::new(e.to_string()))?;
+/// The models for the tables that were `found` in `schema`, and why others are
+/// left out. `fixed` are the tables of the app's models.
+pub(super) fn tables(found: Vec<Found>, schema: &str, fixed: &[String]) -> (Vec<Table>, Vec<String>) {
     let mut skipped = Vec::new();
     let mut tables: Vec<Table> = Vec::new();
     let mut references = Vec::new();
     for found in found {
         match Table::of(&found) {
             Ok(table) => {
-                let is_taken =
-                    |name: &String| unqualified(name) == table.name || camel_case(unqualified(name)) == table.model;
-                if taken.iter().any(is_taken) || tables.iter().any(|other| other.model == table.model) {
-                    skipped.push(format!("\"{}\" is left out: another model has its name", table.name));
-                    continue;
-                }
-
                 references.push(found.references);
                 tables.push(table);
             }
@@ -199,50 +210,39 @@ pub(super) fn tables(text: &str, taken: &[String]) -> Result<(Vec<Table>, Vec<St
         }
     }
 
-    for (i, references) in references.iter().enumerate() {
+    // first those of every table: their names come before those of the ways back
+    let mut back = Vec::new();
+    for (from, references) in references.iter().enumerate() {
         for reference in references {
-            relate(&mut tables, i, reference, taken);
-        }
-    }
-
-    Ok((tables, skipped))
-}
-
-/// Adds the fields of a foreign key, on both sides of it. That of a derived
-/// model is added to the model itself.
-fn relate(tables: &mut [Table], from: usize, reference: &Reference, taken: &[String]) {
-    let qualified = format!("{}.{}", reference.schema, reference.table);
-    let here = tables.iter().position(|table| table.name == reference.table);
-    match here {
-        Some(target) => {
-            let to = tables[target].model.clone();
-            let columns: Vec<String> = reference.to.iter().map(|column| camel_case(column)).collect();
-            let reference = Reference { to: columns, ..reference.clone() };
-            let Some(field) = tables[from].reference(&reference, &to) else { return };
-            let back = CatalogHasMany { target: tables[from].model.clone(), pair: field.name.clone(), required: false };
-            tables[from].fields.push(field);
-
-            let name =
-                [back.target.clone(), format!("{}By{}", back.target, crate::engine::graphql::upper_first(&back.pair))];
-            if let Some(name) = name.into_iter().find(|name| !tables[target].has(name)) {
-                tables[target].fields.push(CatalogField { name, has_many: Some(back), ..Default::default() });
-            }
-        }
-        None if taken.contains(&qualified) => {
-            if let Some(mut field) = tables[from].reference(reference, &camel_case(&reference.table)) {
-                if let Some(belongs_to) = &mut field.belongs_to {
-                    belongs_to.target = qualified;
+            let here = |table: &Table| reference.schema == schema && reference.table == table.name;
+            let here = tables.iter().position(here);
+            let qualified = format!("{}.{}", reference.schema, reference.table);
+            let target = match here {
+                Some(target) => {
+                    Some((tables[target].model.clone(), reference.to.iter().map(|column| camel_case(column)).collect()))
                 }
+                None => fixed.contains(&qualified).then(|| (qualified, reference.to.clone())),
+            };
 
-                tables[from].fields.push(field);
+            if let (Some(pair), Some(target)) = (tables[from].refer(reference, target), here) {
+                back.push((target, tables[from].model.clone(), pair));
             }
         }
-        None => tracing::debug!("runtime schema: the API has no \"{qualified}\", so no relation leads there"),
     }
+
+    back.into_iter().for_each(|(target, source, pair)| tables[target].lead_back(source, pair));
+    (tables, skipped)
 }
 
-fn unqualified(name: &str) -> &str {
-    name.split_once('.').map_or(name, |(_, table)| table)
+impl Table {
+    /// Adds the field for the rows of `source` whose field `pair` leads here.
+    fn lead_back(&mut self, source: String, pair: String) {
+        let names = [source.clone(), format!("{source}By{}", upper_first(&pair))];
+        if let Some(name) = names.into_iter().find(|name| !self.has(name)) {
+            let has_many = Some(CatalogHasMany { target: source, pair, required: false });
+            self.fields.push(CatalogField { name, has_many, ..Default::default() });
+        }
+    }
 }
 
 /// The derived models by their tables, as `public.users`.

@@ -5,11 +5,17 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::engine::async_graphql::{Request, Response};
 use crate::engine::pubsub::ChangeKind;
+use crate::engine::ws::never_chosen;
 use crate::engine::{Builder, Engine};
-use futures_util::stream::BoxStream;
+use futures_util::stream::{self, BoxStream, StreamExt};
 
 use crate::api::context::{ContextFn, unit_context};
 use crate::api::{Ctx, Error, Json, Session, running};
+
+#[cfg(feature = "runtime-schema")]
+use crate::api::{SchemaRefresh, runtime_schema, runtime_schema::Runtime};
+#[cfg(feature = "runtime-schema")]
+use std::collections::HashSet;
 
 /// A rumble instance. Configure it (abilities, objects, queries, fields),
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
@@ -29,8 +35,8 @@ pub(crate) struct Shared {
     /// The configuration until the schema is built.
     builder: Mutex<Option<Builder>>,
 
-    /// The engine that new requests get. Another takes its place when the tables
-    /// of a runtime schema change.
+    /// The engine with the models. With a runtime schema, requests that need its
+    /// tables get another one.
     engine: RwLock<Option<Result<Engine, Error>>>,
 
     /// The instance this one was only made for to configure it. What the host
@@ -38,7 +44,7 @@ pub(crate) struct Shared {
     live: Option<Arc<Shared>>,
 
     #[cfg(feature = "runtime-schema")]
-    rebuild: std::sync::OnceLock<Arc<crate::api::runtime_schema::Rebuild>>,
+    runtime: std::sync::OnceLock<Arc<Runtime>>,
 
     #[cfg_attr(not(feature = "tower"), allow(dead_code))]
     context: ContextFn,
@@ -51,7 +57,7 @@ impl Shared {
             engine: RwLock::default(),
             live,
             #[cfg(feature = "runtime-schema")]
-            rebuild: Default::default(),
+            runtime: Default::default(),
             context,
         })
     }
@@ -65,10 +71,10 @@ impl Shared {
         self.engine.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.as_ref().ok().cloned()
     }
 
-    /// Gives `engine` to all requests from now on.
+    /// The tables made at runtime.
     #[cfg(feature = "runtime-schema")]
-    pub(crate) fn replace(&self, engine: Engine) {
-        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Ok(engine));
+    pub(crate) fn runtime(&self) -> Option<&Arc<Runtime>> {
+        self.live.as_deref().unwrap_or(self).runtime.get()
     }
 
     fn engine(&self) -> Result<Engine, Error> {
@@ -92,16 +98,15 @@ impl Shared {
 
 #[cfg(feature = "runtime-schema")]
 impl Rumble {
-    /// Builds the API for the first time, and again whenever the tables change.
-    pub(crate) async fn rebuilding(
-        rebuild: crate::api::runtime_schema::Rebuild,
-        context: Option<ContextFn>,
-    ) -> Result<Self, Error> {
-        let rebuild = Arc::new(rebuild);
+    /// Builds the API for the models, and follows the tables of the schema.
+    pub(crate) async fn with_runtime(runtime: Runtime, context: Option<ContextFn>) -> Result<Self, Error> {
+        let runtime = Arc::new(runtime);
         let live = Shared::new(None, context.unwrap_or_else(unit_context), None);
-        rebuild.refresh(&live).await?;
-        let _ = live.rebuild.set(rebuild.clone());
-        tokio::spawn(crate::api::runtime_schema::watch(rebuild, Arc::downgrade(&live)));
+        let engine = runtime.base(&live).await?;
+        *live.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Ok(engine));
+        runtime.refresh(None).await?;
+        let _ = live.runtime.set(runtime);
+        tokio::spawn(crate::api::runtime_schema::watch(Arc::downgrade(&live)));
         Ok(Self(live))
     }
 
@@ -115,12 +120,97 @@ impl Rumble {
         builder.ok_or_else(|| Error::internal("rumble: the schema is being built"))?.finish()
     }
 
-    /// Looks for changes of the runtime schema now. After an error the API stays
-    /// as it was.
-    pub async fn refresh_schema(&self) -> Result<crate::api::SchemaRefresh, Error> {
-        let live = self.0.live.as_ref().unwrap_or(&self.0);
-        let rebuild = live.rebuild.get().ok_or_else(|| Error::new("there is no runtime schema"))?;
-        rebuild.refresh(live).await
+    /// Looks for changes of the runtime schema now, in every table.
+    pub async fn refresh_schema(&self) -> Result<SchemaRefresh, Error> {
+        self.runtime()?.refresh(None).await
+    }
+
+    /// Looks for changes of these tables only, by their names in the database:
+    /// quick however many there are.
+    pub async fn refresh_tables<S: Into<String>>(
+        &self,
+        tables: impl IntoIterator<Item = S>,
+    ) -> Result<SchemaRefresh, Error> {
+        let names: Vec<String> = tables.into_iter().map(Into::into).collect();
+        self.runtime()?.refresh(Some(&names)).await
+    }
+
+    /// How many tables made at runtime it knows, and how many small APIs it keeps
+    /// for requests that need some of them, e.g. for a metrics gauge.
+    pub fn runtime_tables(&self) -> (usize, usize) {
+        self.0.runtime().map_or((0, 0), |runtime| runtime.sizes())
+    }
+
+    /// [`sdl`](Self::sdl) with these tables made at runtime, by their names in the
+    /// API.
+    pub async fn sdl_with<S: Into<String>>(&self, tables: impl IntoIterator<Item = S>) -> Result<String, Error> {
+        Ok(self.engine_for(tables.into_iter().map(Into::into).collect()).await?.sdl())
+    }
+
+    fn runtime(&self) -> Result<&Arc<Runtime>, Error> {
+        self.0.runtime().ok_or_else(|| Error::new("there is no runtime schema"))
+    }
+
+    fn live(&self) -> &Arc<Shared> {
+        self.0.live.as_ref().unwrap_or(&self.0)
+    }
+}
+
+/// The engine for a request. Those with tables made at runtime are only built
+/// when one asks for them.
+impl Rumble {
+    /// By the words of the request that may name tables.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) async fn engine_for(&self, words: HashSet<String>) -> Result<Engine, Error> {
+        if let Some(runtime) = self.0.runtime()
+            && let Some(engine) = runtime.engine(self.live(), &words).await?
+        {
+            return Ok(engine);
+        }
+
+        self.try_engine()
+    }
+
+    #[cfg(feature = "runtime-schema")]
+    async fn engine_for_operation(&self, request: &Request) -> Result<Engine, Error> {
+        match self.0.runtime() {
+            Some(_) => self.engine_for(runtime_schema::in_operation(request)).await,
+            None => self.try_engine(),
+        }
+    }
+
+    #[cfg(not(feature = "runtime-schema"))]
+    async fn engine_for_operation(&self, _: &Request) -> Result<Engine, Error> {
+        self.try_engine()
+    }
+
+    #[cfg(all(feature = "runtime-schema", feature = "tower"))]
+    pub(crate) async fn engine_for_http(&self, request: &crate::engine::HttpRequest) -> Result<Engine, Error> {
+        match self.0.runtime() {
+            Some(_) => self.engine_for(runtime_schema::in_http(request)).await,
+            None => self.try_engine(),
+        }
+    }
+
+    #[cfg(all(not(feature = "runtime-schema"), feature = "tower"))]
+    pub(crate) async fn engine_for_http(&self, _: &crate::engine::HttpRequest) -> Result<Engine, Error> {
+        self.try_engine()
+    }
+
+    /// Chooses the engine for each operation of a WebSocket.
+    #[cfg(feature = "axum")]
+    pub(crate) fn choose(&self) -> crate::engine::ws::Choose {
+        let r = self.clone();
+        Arc::new(move |request| {
+            let (r, request) = (r.clone(), Request::new(&request.query).variables(request.variables.clone()));
+            Box::pin(async move { r.engine_for_operation(&request).await })
+        })
+    }
+
+    /// `session` on the engine its `request` needs.
+    async fn session_for(&self, session: Arc<Session>, request: &Request) -> Result<Arc<Session>, Error> {
+        let engine = self.engine_for_operation(request).await?;
+        Ok(if engine.is(session.engine()) { session } else { session.on(engine) })
     }
 }
 
@@ -177,16 +267,25 @@ impl Rumble {
     /// let res = r.execute(r.session(Arc::new(me)), "{ posts { id } }").await;
     /// ```
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
-        // not the current engine, as another may have taken its place since
-        let engine = session.engine().clone();
-        engine.execute(session, request).await
+        let request = request.into();
+        match self.session_for(session, &request).await {
+            Ok(session) => session.engine().clone().execute(session, request).await,
+            Err(e) => never_chosen(&e),
+        }
     }
 
     /// Runs a GraphQL request that may be a subscription: one response per
     /// change.
     pub fn execute_stream(&self, session: Arc<Session>, request: impl Into<Request>) -> BoxStream<'static, Response> {
-        let engine = session.engine().clone();
-        engine.execute_stream(session, request)
+        let (r, request) = (self.clone(), request.into());
+        let responses = async move {
+            match r.session_for(session, &request).await {
+                Ok(session) => session.engine().clone().execute_stream(session, request),
+                Err(e) => stream::once(std::future::ready(never_chosen(&e))).boxed(),
+            }
+        };
+
+        stream::once(responses).flatten().boxed()
     }
 
     /// Returns the GraphQL schema as SDL text.
@@ -215,7 +314,7 @@ impl Rumble {
     /// r.changed("posts");
     /// ```
     pub fn changed(&self, table: &str) {
-        let (r, table) = (self.clone(), table.to_owned());
+        let (r, table) = (self.clone(), self.name_of(table));
         running::announce(move || r.announce(|builder| builder.changed(&table), |engine| engine.changed(&table)));
     }
 
@@ -240,7 +339,7 @@ impl Rumble {
     }
 
     fn changed_rows<K: Into<Json>>(&self, table: &str, kind: ChangeKind, keys: impl IntoIterator<Item = K>) {
-        let (r, table) = (self.clone(), table.to_owned());
+        let (r, table) = (self.clone(), self.name_of(table));
         let keys: Vec<Json> = keys.into_iter().map(Into::into).collect();
         running::announce(move || {
             r.announce(
@@ -248,6 +347,16 @@ impl Rumble {
                 |engine| engine.changed_rows(&table, kind, keys.clone()),
             );
         });
+    }
+
+    /// Tables made at runtime are announced by their name in the API.
+    fn name_of(&self, table: &str) -> String {
+        #[cfg(feature = "runtime-schema")]
+        if let Some(name) = self.0.runtime().and_then(|runtime| runtime.name_of(table)) {
+            return name;
+        }
+
+        table.to_owned()
     }
 
     /// Announces a change without building the schema, which may still lack

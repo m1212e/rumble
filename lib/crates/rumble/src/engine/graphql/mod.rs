@@ -39,7 +39,7 @@ pub use names::is_name;
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::{Rows, models_read};
-pub use words::{camel_case, plural, singular, upper_first};
+pub use words::{camel_case, lower_first, plural, singular, upper_first};
 
 /// A loaded row as a GraphQL parent value.
 #[derive(Clone)]

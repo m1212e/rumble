@@ -123,8 +123,12 @@ pub struct Builder {
     /// Where changes go, once the first one was announced.
     forward: Option<pubsub::Forward>,
 
-    /// That of the engine this one takes the place of.
-    continued: Option<Arc<pubsub::PubSub>>,
+    /// The names of tables that have no model here but in another engine of the
+    /// same instance, by schema and table: the change feed tells of them as well.
+    pub(crate) other_tables: Option<change_feed::OtherTables>,
+
+    /// The engine whose pubsub and transactions it uses.
+    sibling: Option<Engine>,
 }
 
 impl Builder {
@@ -170,7 +174,8 @@ impl Builder {
             production_limits: None,
             read_database_error: |_| None,
             forward: None,
-            continued: None,
+            other_tables: None,
+            sibling: None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -183,11 +188,12 @@ impl Builder {
         Ok(self.meta.by_name(name)?.id)
     }
 
-    /// Takes the place of `engine`: shares its pubsub, so that the subscriptions
-    /// of both hear of every change, over one connection to other instances.
-    pub fn continues(&mut self, engine: &Engine) {
+    /// Serves next to `engine` for the same instance: both share the pubsub, so
+    /// that the subscriptions of both hear of every change over one connection to
+    /// other instances, and the transactions that may be open at once.
+    pub fn beside(&mut self, engine: &Engine) {
         self.instance = engine.shared.instance.clone();
-        self.continued = Some(engine.shared.pubsub.clone());
+        self.sibling = Some(engine.clone());
     }
 
     /// Limits a relation to the related rows `filter` matches, wherever it is
@@ -206,7 +212,8 @@ impl Builder {
         let search = self.fuzzy_search()?;
         let abilities = self.compile_abilities()?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
-        let pubsub = self.pubsub();
+        let sibling = self.sibling.take();
+        let pubsub = self.pubsub(sibling.as_ref());
         let overdue = self.overdue();
         let errors = self.schema.errors;
         let report = errors.report.clone();
@@ -216,8 +223,10 @@ impl Builder {
 
         let shared = Arc::new(Shared {
             overdue,
-            retired: Default::default(),
-            transactions: Transactions::new(self.db.driver(), self.atomic_writes),
+            transactions: sibling.map_or_else(
+                || Arc::new(Transactions::new(self.db.driver(), self.atomic_writes)),
+                |sibling| sibling.shared.transactions.clone(),
+            ),
             db: self.db,
             callers: self.callers,
             meta: self.meta,
@@ -245,7 +254,7 @@ impl Builder {
         indexes::check(&shared, &self.schema.objects, self.missing_index_warnings);
 
         if let Some(feed) = self.change_feed {
-            change_feed::start(&shared, feed, report);
+            change_feed::start(&shared, feed, self.other_tables, report);
         }
 
         Ok(Engine {
@@ -257,6 +266,7 @@ impl Builder {
             mcp_call_hook: self.on_mcp_call,
             subscriptions: Arc::new(Subscriptions {
                 max_lifetime: self.max_subscription_lifetime,
+                ended: tokio::sync::watch::Sender::new(false),
                 running: Default::default(),
                 multiplex: self.multiplex_subscriptions && !apart,
                 groups: Default::default(),
@@ -268,8 +278,8 @@ impl Builder {
 
     /// Delivers the changes to the subscriptions of the engine, and those of
     /// other instances.
-    fn pubsub(&mut self) -> Arc<pubsub::PubSub> {
-        let pubsub = self.continued.take().unwrap_or_else(|| {
+    fn pubsub(&mut self, sibling: Option<&Engine>) -> Arc<pubsub::PubSub> {
+        let pubsub = sibling.map(|engine| engine.shared.pubsub.clone()).unwrap_or_else(|| {
             let pubsub = Arc::new(pubsub::PubSub::new(self.forward()));
             if let Some(backend) = self.pubsub.take() {
                 let report = self.schema.errors.report.clone();
