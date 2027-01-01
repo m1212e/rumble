@@ -51,7 +51,9 @@ pub use models::{CountBuilder, IntoGuard, ObjectBuilder, QueryBuilder};
 pub use output::IntoOutput;
 pub use resolve::{Resolve, Tx};
 #[cfg(feature = "runtime-schema")]
-pub use runtime_schema::{Condition, ConditionField, RuntimeSchema, RuntimeTables, SchemaRefresh, TableGrant, field};
+pub use runtime_schema::{
+    Condition, ConditionField, RuntimeRule, RuntimeSchema, RuntimeTables, SchemaRefresh, Stored, TableGrant, field,
+};
 pub use scalars::{EmailAddress, PersonName, PhoneNumber};
 pub use setup::{Setup, Toggle, rumble};
 pub use signature::{Args, Id, InputType, OutputType, Raw};

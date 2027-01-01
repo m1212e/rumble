@@ -2,17 +2,14 @@
 //! names and values, as there is no Rust type for these tables.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use super::condition::Condition;
-use crate::api::{BoxFuture, Ctx, Error};
+use super::rule::AnyRule;
+use crate::api::Error;
 use crate::engine::Caller;
 
 /// How many tables the rule is asked for at once.
 pub(super) const ASKED_AT_ONCE: usize = 1000;
-
-/// The rule of the app.
-pub(super) type Rule = Arc<dyn Fn(Ctx, RuntimeTables) -> BoxFuture<Result<Vec<TableGrant>, Error>> + Send + Sync>;
 
 /// What the rule grants a caller, by the names of the tables in the database.
 /// One without a grant is missing.
@@ -89,12 +86,17 @@ impl TableGrant {
 }
 
 /// Asks what `caller` may read of the tables with these `names` in the database.
-pub(super) async fn ask(rule: &Rule, caller: &Caller, names: Vec<String>) -> Result<Granted, Error> {
+pub(super) async fn ask(
+    rule: &AnyRule,
+    stored: Option<&toasty::Db>,
+    caller: &Caller,
+    names: Vec<String>,
+) -> Result<Granted, Error> {
     let mut granted = Granted::new();
     for names in names.chunks(ASKED_AT_ONCE) {
         let asked = RuntimeTables { names: names.to_vec(), is_ai: caller.is_ai };
         let names: BTreeSet<&String> = names.iter().collect();
-        for grant in rule(caller.ctx.clone(), asked).await? {
+        for grant in rule.ask(caller.ctx.clone(), asked, stored).await? {
             let is_empty = grant.columns.as_ref().is_some_and(BTreeSet::is_empty);
             if !is_empty && names.contains(&grant.table) {
                 granted.entry(grant.table.clone()).or_default().push(grant);

@@ -132,7 +132,11 @@ pub(crate) fn build(meta: Arc<Meta>, config: &SchemaConfig) -> Result<Schema, Er
     let types = add_model_types(types, &meta, config, &names)?;
     let mut builder = add_roots(types, &meta, config, &names)?;
     if !config.api_docs {
-        builder = builder.disable_introspection().disable_suggestions();
+        builder = builder.disable_introspection();
+    }
+
+    if !config.api_docs || config.has_secrets {
+        builder = builder.disable_suggestions();
     }
 
     builder

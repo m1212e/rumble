@@ -82,8 +82,51 @@ async fn schemas_show_what_the_caller_may_read() {
     // what REST and MCP choose themselves has no hidden field, not even an empty one;
     // the key is there for who has it, but this caller may not read it
     let (_, found) = call(&app, "GET", "/api/sales", Json::Null).await;
-    assert_eq!(found[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["title", "regionId"], "{found}");
+    assert_eq!(found[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["title", "regionId", "region"], "{found}");
+    assert_eq!(found[0]["region"], json!(null), "it may not read the key there either");
     assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    let (status, secret) = call(&app, "GET", "/api/secret", Json::Null).await;
+    let (_, nothing) = call(&app, "GET", "/api/nothing", Json::Null).await;
+    assert_eq!((status, secret.to_string()), (404, nothing.to_string().replace("nothing", "secret")));
+}
+
+/// A document gets null for a column without a grant, and an error must not list these.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_error_suggests_a_hidden_column() {
+    let (database, r) = start("suggested", REPORTS).await;
+    permit(&database, "sales", "lead", Some("id,title"), None);
+    for document in ["{ sales { salar } }", "{ sales { moo } }", "{ sales { titl } }"] {
+        let message = error(&r, me(LEAD), document).await;
+        assert!(message.contains("Unknown field") && !message.contains("Did you mean"), "{message}");
+    }
+
+    // those of the app's own models are still helped with
+    let message = error(&r, me(LEAD), "{ users { nam } }").await;
+    assert!(message.contains(r#"Did you mean "name""#), "{message}");
+}
+
+/// Rows that rumble chooses the fields of show what they reference, when it is readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_show_the_tables_they_reference() {
+    let (database, r) = start("related", REPORTS).await;
+    let app = rumble::axum::router(r.clone());
+    permit(&database, "sales", "lead", Some("id,region_id"), None);
+    let read = r#"{ readRuntimeTable(name: "sales", arguments: { where: { id: { eq: 1 } } }) }"#;
+    let (_, sales) = call(&app, "GET", "/api/sales", Json::Null).await;
+    assert!(sales[0].get("region").is_none(), "{sales}");
+
+    permit(&database, "regions", "lead", Some("id,name,country_id"), None);
+    let (_, sales) = call(&app, "GET", "/api/sales", Json::Null).await;
+    assert_eq!(sales[0]["region"], json!({ "id": "1" }), "{sales}");
+    let region = data(&r, me(LEAD), read).await["readRuntimeTable"][0]["region"].clone();
+    assert!(region["name"] == "north" && region.get("country").is_none(), "{region}");
+
+    permit(&database, "countries", "lead", Some("id"), None);
+    let region = data(&r, me(LEAD), read).await["readRuntimeTable"][0]["region"].clone();
+    assert_eq!(region["country"], json!({ "id": "1" }), "{region}");
+
+    // one that can't be read does not show by what it references
+    permit(&database, "secret", "sales", None, None);
     let (status, secret) = call(&app, "GET", "/api/secret", Json::Null).await;
     let (_, nothing) = call(&app, "GET", "/api/nothing", Json::Null).await;
     assert_eq!((status, secret.to_string()), (404, nothing.to_string().replace("nothing", "secret")));
@@ -213,8 +256,7 @@ async fn the_rule_is_asked_once() {
     let schema = RuntimeSchema::new("reports", move |_: Arc<Me>, tables: RuntimeTables| {
         log.lock().unwrap().push(tables.names().to_vec());
         async move { Ok(tables.names().iter().map(TableGrant::read).chain([TableGrant::read("secret")]).collect()) }
-    })
-    .rights_in_code();
+    });
 
     let r = rumble::rumble()
         .models(toasty::models!())
@@ -322,6 +364,7 @@ async fn comments_name_tables_columns_and_references() {
     database.sql("delete from permissions");
     permit(&database, "t5", "lead", None, Some(r#"{"t2":{"id":{"eq":1}}}"#));
     assert!(error(&r, me(LEAD), "{ place { id } }").await.contains("several"));
+    database.sql("delete from permissions");
     permit(&database, "t2", "lead", Some("f3,f7"), Some(r#"{"f7":{"eq":1}}"#));
 
     let app = rumble::axum::router(r.clone());

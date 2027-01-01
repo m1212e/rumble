@@ -2,8 +2,9 @@
 //! asks what its caller may read, and has the small API for both.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
+use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelSet;
 
 use super::build::App;
@@ -18,6 +19,7 @@ use super::{Names, RuntimeSchema, read};
 use crate::api::instance::Shared;
 use crate::api::{BoxFuture, Error, ErrorCode};
 use crate::engine::meta::ModelHints;
+use crate::engine::sql_bridge::Bridge;
 use crate::engine::{Builder, Caller, Engine, Known, catalog::FixedModel};
 
 /// How many tables one request may read.
@@ -40,6 +42,9 @@ pub(crate) struct Runtime {
 
     /// What reads the tables.
     pub(super) reader: toasty::Db,
+
+    /// What reads the rights, if the rule has them from a table.
+    stored: Option<toasty::Db>,
     pub(super) directory: RwLock<Directory>,
 
     /// There once the API without tables made at runtime is built.
@@ -48,6 +53,9 @@ pub(crate) struct Runtime {
     /// Held while the directory is brought up to date, so that an older look at
     /// the tables never takes the place of a newer one.
     refreshing: tokio::sync::Mutex<()>,
+
+    /// What the log has of the tables that are left out, as every look finds them.
+    told: Mutex<HashSet<String>>,
     slices: Slices,
 }
 
@@ -64,24 +72,41 @@ pub struct SchemaRefresh {
 }
 
 impl Runtime {
-    pub fn new(schema: RuntimeSchema, models: ModelSet, prepare: Prepare, reader: toasty::Db) -> Self {
+    /// Connects to the tables with `driver`, besides what `prepare` does for the API.
+    pub async fn connect(
+        schema: RuntimeSchema,
+        models: ModelSet,
+        prepare: Prepare,
+        driver: impl Driver + Clone,
+    ) -> Result<Self, Error> {
+        let stored = match &schema.rule.table {
+            Some(table) => {
+                table.check(&schema.name)?;
+                Some(table.connect(&models, driver.clone()).await?)
+            }
+            None => None,
+        };
+
+        let mut reader = toasty::Db::builder();
+        let reader = reader.models(ModelSet::new()).max_pool_size(2).build(Bridge(driver)).await?;
         let fixed = read::fixed(&models);
-        Self {
+        Ok(Self {
             directory: RwLock::new(Directory::new(&schema.name, Taken::by_models(&fixed))),
             fixed,
             models,
             prepare,
             reader,
+            stored,
             app: OnceLock::new(),
             refreshing: Default::default(),
+            told: Default::default(),
             slices: Slices::new(schema.keep),
             schema,
-        }
+        })
     }
 
     /// Finds the tables. What it returns is for the app to set its API up.
     pub async fn start(&self) -> Result<Builder, Error> {
-        self.schema.stored.check(&self.schema.name)?;
         let builder = self.prepared(&[]).await?;
         self.refresh(None).await?;
         Ok(builder)
@@ -100,8 +125,20 @@ impl Runtime {
             skipped.extend(self.problems(&changes.tables).await?);
         }
 
-        tell(&skipped);
+        self.tell(&skipped);
+        if names.is_none() {
+            // what comes back after it was gone is news
+            self.told.lock().unwrap().retain(|problem| skipped.contains(problem));
+        }
+
         Ok(SchemaRefresh { changed: !changes.tables.is_empty(), skipped })
+    }
+
+    /// Logs what the API leaves out, once.
+    pub(super) fn tell(&self, skipped: &[String]) {
+        let mut told = self.told.lock().unwrap();
+        let new = skipped.iter().filter(|problem| told.insert((*problem).clone()));
+        new.for_each(|problem| tracing::warn!("runtime schema: {problem}"));
     }
 
     /// What is wrong with the columns of these tables, and with where they lead.
@@ -132,7 +169,7 @@ impl Runtime {
         }
 
         let named = self.directory.read().unwrap().named(&names.all);
-        let granted = self.ask(caller, named.tables.into_iter().collect()).await?;
+        let granted = self.ask_around(caller, named.tables, names.extent).await?;
         if granted.is_empty() {
             return Ok(None);
         }
@@ -225,7 +262,23 @@ impl Runtime {
 
     /// What the caller may read of these tables.
     pub(super) async fn ask(&self, caller: &Caller, tables: Vec<String>) -> Result<Granted, Error> {
-        grants::ask(&self.schema.rule, caller, tables).await
+        grants::ask(&self.schema.rule, self.stored.as_ref(), caller, tables).await
+    }
+
+    /// What the caller may read of these tables, and of those that their rows show.
+    async fn ask_around(&self, caller: &Caller, tables: BTreeSet<String>, extent: Extent) -> Result<Granted, Error> {
+        let Extent::Related(levels) = extent else {
+            return self.ask(caller, tables.into_iter().collect()).await;
+        };
+
+        let around = |tables| self.directory.read().unwrap().with_targets(tables, levels, MOST_TABLES);
+        let asked = around(tables.clone());
+        let mut granted = self.ask(caller, asked.into_iter().collect()).await?;
+
+        // one without a grant must not show by where it leads
+        let readable = around(tables.into_iter().filter(|table| granted.contains_key(table)).collect());
+        granted.retain(|table, _| readable.contains(table));
+        Ok(granted)
     }
 
     /// The tables that only these grants look at.
@@ -259,11 +312,6 @@ impl Runtime {
     pub fn sizes(&self) -> (usize, usize) {
         (self.directory.read().unwrap().len(), self.slices.len())
     }
-}
-
-/// Tells of what the API leaves out.
-pub(super) fn tell(skipped: &[String]) {
-    skipped.iter().for_each(|problem| tracing::warn!("runtime schema: {problem}"));
 }
 
 fn refuse_more(most: usize, tables: usize) -> Result<(), Error> {

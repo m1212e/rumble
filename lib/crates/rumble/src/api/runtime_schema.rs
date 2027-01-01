@@ -20,6 +20,7 @@ mod outline;
 mod pool;
 mod read;
 mod rights;
+mod rule;
 mod runtime;
 mod slices;
 mod stored;
@@ -28,21 +29,20 @@ mod tags;
 mod taken;
 mod watch;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 pub use self::condition::{Condition, ConditionField, field};
-use self::grants::Rule;
 pub use self::grants::{RuntimeTables, TableGrant};
 #[cfg(all(feature = "runtime-schema", feature = "tower"))]
 pub(crate) use self::names::in_http;
 pub(crate) use self::names::{Names, in_operation};
 pub(crate) use self::pool::Pooled;
+use self::rule::AnyRule;
+pub use self::rule::RuntimeRule;
 pub(crate) use self::runtime::Runtime;
 pub use self::runtime::SchemaRefresh;
-use self::stored::Stored;
+pub use self::stored::Stored;
 pub(crate) use self::watch::watch;
-use crate::api::{Error, context};
 
 /// The Postgres schema whose tables the API has besides its models, for
 /// [`Setup::runtime_schema`](crate::Setup::runtime_schema). Clients can read them.
@@ -50,8 +50,7 @@ use crate::api::{Error, context};
 /// ```ignore
 /// let reports = RuntimeSchema::new("reports", |me: Arc<Me>, tables: RuntimeTables| async move {
 ///     Ok(tables.names().iter().filter(|name| me.reports.contains(name)).map(TableGrant::read).collect())
-/// })
-/// .rights_in_code();
+/// });
 ///
 /// let r = rumble::rumble().models(models).driver(driver).runtime_schema(reports).connect().await?;
 ///
@@ -92,8 +91,7 @@ use crate::api::{Error, context};
 #[derive(Clone)]
 pub struct RuntimeSchema {
     name: String,
-    rule: Rule,
-    stored: Stored,
+    rule: AnyRule,
     every: Option<Duration>,
     keep: usize,
 }
@@ -108,23 +106,10 @@ impl RuntimeSchema {
     /// caller, one that nobody asked about is ignored. An error fails the request and
     /// tells its caller that some table they named exists, so answer without grants if
     /// they may read none.
-    pub fn new<C, F, Fut>(name: impl Into<String>, rule: F) -> Self
-    where
-        C: Send + Sync + 'static,
-        F: Fn(Arc<C>, RuntimeTables) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Vec<TableGrant>, Error>> + Send + 'static,
-    {
-        let rule = Arc::new(rule);
-        let rule: Rule = Arc::new(move |ctx, tables| {
-            let rule = rule.clone();
-            Box::pin(async move { rule(context::downcast::<C>(ctx)?, tables).await })
-        });
-
-        Self { name: name.into(), rule, stored: Stored::default(), every: Some(Duration::from_secs(60)), keep: 200 }
-    }
-
-    /// The model of a table that has the rights, one call for each. rumble doesn't
-    /// start when the API shows it or when it is in the runtime schema itself.
+    ///
+    /// Rights that people manage are in a table of the app. With a [`Stored`] as its third
+    /// argument, the rule reads them from there. rumble doesn't start when the API shows
+    /// this table, or when it is in the runtime schema itself.
     ///
     /// ```ignore
     /// #[derive(toasty::Model)]
@@ -143,23 +128,22 @@ impl RuntimeSchema {
     ///     rows: Option<toasty::Json<Condition>>,
     /// }
     ///
-    /// RuntimeSchema::new("reports", rule).rights_in::<Right>()
+    /// async fn rights(me: Arc<Me>, tables: RuntimeTables, stored: Stored<Right>) -> Result<Vec<TableGrant>, Error> {
+    ///     let of_tables = Right::fields().table_name().in_list(tables.names().to_vec());
+    ///     let own = stored.filter(of_tables.and(Right::fields().user_id().eq(me.user_id))).await?;
+    ///     Ok(own.into_iter().map(Right::grant).collect())
+    /// }
+    ///
+    /// RuntimeSchema::new("reports", rights)
     /// ```
     ///
-    /// `toasty::Json` needs the feature `serde` of Toasty.
+    /// `toasty::Json` needs the feature `serde` of Toasty. The model needn't be among those
+    /// of the app.
     ///
-    /// It can't see into your own resolvers: one that lets people write rights has to
-    /// check that they may.
-    pub fn rights_in<M: toasty::schema::Model>(mut self) -> Self {
-        self.stored.add::<M>();
-        self
-    }
-
-    /// Instead of [`rights_in`](Self::rights_in) when no table has them, as the rule
-    /// decides by what is in the code or in the session of the caller.
-    pub fn rights_in_code(mut self) -> Self {
-        self.stored.in_code();
-        self
+    /// What rumble can't see is a rule that has rights from elsewhere, and your own
+    /// resolvers: one that lets people write rights has to check that they may.
+    pub fn new<Arguments>(name: impl Into<String>, rule: impl RuntimeRule<Arguments>) -> Self {
+        Self { name: name.into(), rule: rule.erase(), every: Some(Duration::from_secs(60)), keep: 200 }
     }
 
     /// How often it looks for changes that nobody told of with

@@ -442,6 +442,21 @@ impl Directory {
         leads.filter_map(|lead| Some(self.target(lead)?.0))
     }
 
+    /// These tables and those they reference, so many `levels` away, the nearest first and
+    /// not more than `most` of them. Not those that reference them: there may be thousands.
+    pub fn with_targets(&self, tables: BTreeSet<String>, levels: usize, most: usize) -> BTreeSet<String> {
+        let mut all = tables.clone();
+        let mut last = tables;
+        for _ in 0..levels {
+            let next = last.iter().flat_map(|table| self.targets(table)).filter(|table| !all.contains(*table));
+            last = next.cloned().collect();
+            let room = most.saturating_sub(all.len());
+            all.extend(last.iter().take(room).cloned());
+        }
+
+        all
+    }
+
     /// The tables behind `after` whose name has `text` in it, by their names in
     /// the API, which come first.
     pub fn search(&self, text: &str, after: &str) -> Vec<(String, String)> {

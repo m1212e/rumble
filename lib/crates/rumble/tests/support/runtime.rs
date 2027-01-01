@@ -10,7 +10,9 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use rumble::change_feed::ChangeFeed;
 use rumble::pubsub::PostgresPubSub;
-use rumble::{Ctx, Error, McpConfig, Resolve, Rumble, RuntimeSchema, RuntimeTables, TableGrant, Toggle, async_graphql};
+use rumble::{
+    Ctx, Error, McpConfig, Resolve, Rumble, RuntimeSchema, RuntimeTables, Stored, TableGrant, Toggle, async_graphql,
+};
 use serde_json::{Value as Json, json};
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -66,10 +68,10 @@ pub const SALES_REPORT: &str = "
         (3, 'third', 30, 'north', 2);";
 
 /// The only rule for tables made at runtime: looks the permissions up.
-async fn rules(mut db: toasty::Db, me: Arc<Me>, tables: RuntimeTables) -> Result<Vec<TableGrant>, Error> {
+async fn rules(me: Arc<Me>, tables: RuntimeTables, stored: Stored<Permission>) -> Result<Vec<TableGrant>, Error> {
     let of_tables = Permission::fields().report().in_list(tables.names().to_vec());
     let of_caller = Permission::fields().role().eq(me.role);
-    let permissions = Permission::filter(of_tables.and(of_caller)).exec(&mut db).await?;
+    let permissions = stored.filter(of_tables.and(of_caller)).await?;
     permissions.iter().map(|permission| grant(permission, &me)).collect()
 }
 
@@ -98,14 +100,6 @@ pub async fn start_following(
     feed: Option<ChangeFeed>,
 ) -> Rumble {
     let feed = feed.map_or(Toggle::from(false), Toggle::from);
-    let db = toasty::Db::builder()
-        .models(toasty::models!(Permission))
-        .max_pool_size(4)
-        .build(PostgreSQL::new(&database.url).unwrap())
-        .await
-        .unwrap();
-
-    let rule = move |me: Arc<Me>, tables| rules(db.clone(), me, tables);
     let r = rumble::rumble()
         .models(toasty::models!(User))
         .driver(PostgreSQL::new(&database.url).unwrap())
@@ -117,7 +111,7 @@ pub async fn start_following(
         .rest(true)
         .mcp(McpConfig::default())
         .change_feed(feed)
-        .runtime_schema(change(RuntimeSchema::new("reports", rule).rights_in::<Permission>().every(None)))
+        .runtime_schema(change(RuntimeSchema::new("reports", rules).every(None)))
         .connect()
         .await
         .unwrap();

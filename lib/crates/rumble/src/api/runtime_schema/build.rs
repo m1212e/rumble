@@ -8,7 +8,7 @@ use toasty_core::schema::app::{FieldId, FieldTy, Model, ModelId, ModelSet};
 use super::names::Extent;
 use super::outline::{self, Outline};
 use super::rights::Rights;
-use super::runtime::{Runtime, tell};
+use super::runtime::Runtime;
 use super::slices::{Built, Needs};
 use super::table::{Table, back_names};
 use super::taken::Taken;
@@ -42,7 +42,10 @@ impl Runtime {
     /// The API without tables made at runtime, as the app set it up in `builder`.
     /// Comes before those with some.
     pub fn base(&self, mut builder: Builder, live: &Arc<Shared>) -> Result<Engine, Error> {
-        self.schema.stored.check_api(&builder, &self.fixed)?;
+        if let Some(table) = &self.schema.rule.table {
+            table.check_api(&builder, &self.fixed)?;
+        }
+
         lookup::add(&mut builder, &Arc::downgrade(live));
         let _ = self.app.set(App::of(&builder)?);
 
@@ -53,7 +56,7 @@ impl Runtime {
         let engine = builder.finish()?;
 
         let taken = Taken::of(&engine, &self.fixed)?;
-        tell(&self.directory.write().unwrap().leave_to_app(taken));
+        self.tell(&self.directory.write().unwrap().leave_to_app(taken));
         if let Some(changes) = engine.changes_of_runtime_tables() {
             runtime.spawn(watch::hear(Arc::downgrade(live), changes));
         }
@@ -67,12 +70,14 @@ impl Runtime {
         let (mut tables, problems) = self.read_columns(names.clone().cloned().collect()).await?;
         let left_out: Vec<_> = names.filter(|name| !tables.iter().any(|table| table.name == **name)).cloned().collect();
         if !left_out.is_empty() {
-            tell(&problems.into_iter().map(|problem| problem.what).collect::<Vec<_>>());
+            self.tell(&problems.into_iter().map(|problem| problem.what).collect::<Vec<_>>());
             self.directory.write().unwrap().leave_out(left_out);
             return Err(Error::internal("a table made at runtime has a column that the API can't have"));
         }
 
-        if needs.extent != Extent::Named {
+        // a document gets null for a column without a grant
+        let has_hidden = needs.extent == Extent::Named;
+        if !has_hidden {
             hide::hide(&mut tables, &hidden_by(needs));
         }
 
@@ -81,6 +86,7 @@ impl Runtime {
         let mut builder = self.prepared(&tables).await?;
         self.put_beside(&mut builder, &base);
         builder.schema = app.schema.clone();
+        builder.schema.has_secrets = has_hidden;
         builder.abilities = app.abilities.clone();
 
         let readable: Vec<&Table> = tables.iter().filter(|table| needs.tables.contains_key(&table.name)).collect();

@@ -1,8 +1,14 @@
-//! Where the app keeps the rights on tables made at runtime. Whoever could read them
-//! over the API would learn what there is, and a table in the runtime schema is one
-//! that people get grants for. So rumble doesn't start when one of them is open.
+//! Where the app keeps the rights on tables made at runtime, and how its rule reads
+//! them. Whoever could do so over the API would learn what there is, and a table in the
+//! runtime schema is one that people get grants for. So rumble doesn't start when it is
+//! open.
 
+use std::marker::PhantomData;
+
+use toasty::Db;
 use toasty::schema::Model;
+use toasty::stmt::{Expr, List, Query};
+use toasty_core::driver::Driver;
 use toasty_core::schema::app::ModelSet;
 
 use super::outline::model_of;
@@ -11,46 +17,81 @@ use crate::api::Error;
 use crate::engine::catalog::FixedModel;
 use crate::engine::{Builder, Output};
 
-/// The tables with the rights, as `public.rights`.
-#[derive(Clone, Default)]
-pub(super) struct Stored {
-    /// `None` until the app says it; empty when they are only in its code.
-    tables: Option<Vec<String>>,
+/// How many connections read them. Every request with a table made at runtime does,
+/// so they have their own, and never wait for one that a request holds.
+const CONNECTIONS: usize = 4;
+
+/// The app's table of rights, for the rule of a [`RuntimeSchema`](super::RuntimeSchema).
+/// It is the third argument of the rule, and reads nothing but this model.
+///
+/// ```ignore
+/// async fn rights(me: Arc<Me>, tables: RuntimeTables, stored: Stored<Right>) -> Result<Vec<TableGrant>, Error> {
+///     let of_tables = Right::fields().table_name().in_list(tables.names().to_vec());
+///     let own = stored.filter(of_tables.and(Right::fields().user_id().eq(me.user_id))).await?;
+///     Ok(own.into_iter().map(Right::grant).collect())
+/// }
+/// ```
+pub struct Stored<M> {
+    db: Db,
+    model: PhantomData<fn() -> M>,
 }
 
-impl Stored {
-    pub fn in_code(&mut self) {
-        self.tables.get_or_insert_default();
+impl<M> Clone for Stored<M> {
+    fn clone(&self) -> Self {
+        Self { db: self.db.clone(), model: PhantomData }
+    }
+}
+
+impl<M: Model> Stored<M> {
+    pub(super) fn new(db: Db) -> Self {
+        Self { db, model: PhantomData }
     }
 
-    pub fn add<M: Model>(&mut self) {
+    /// The rows that match, all of them.
+    pub async fn filter(&self, condition: Expr<bool>) -> Result<Vec<M>, Error> {
+        Ok(Query::<List<M>>::all().filter(condition).exec(&mut self.db.clone()).await?)
+    }
+}
+
+/// The table of a [`Stored`].
+#[derive(Clone)]
+pub(super) struct RightsTable {
+    /// As `public.rights`.
+    name: String,
+    register: fn(&mut ModelSet),
+}
+
+impl RightsTable {
+    pub fn of<M: Model>() -> Self {
         let mut model = ModelSet::new();
         model.add(M::schema());
-        let tables = read::fixed(&model).into_iter().map(|model| model.name);
-        self.tables.get_or_insert_default().extend(tables);
+        let name = read::fixed(&model).into_iter().map(|model| model.name).next();
+        Self { name: name.unwrap_or_default(), register: M::register }
     }
 
-    /// Refuses a runtime schema that has them, or an app that doesn't say where they
-    /// are.
+    /// Connects to it. The app's `models` are there as well, as the rights may be related
+    /// to some.
+    pub async fn connect(&self, models: &ModelSet, driver: impl Driver) -> Result<Db, Error> {
+        let mut all = ModelSet::new();
+        models.into_iter().cloned().for_each(|model| all.add(model));
+        (self.register)(&mut all);
+        Ok(Db::builder().models(all).max_pool_size(CONNECTIONS).build(driver).await?)
+    }
+
+    /// Refuses one in the runtime schema.
     pub fn check(&self, schema: &str) -> Result<(), Error> {
-        let Some(tables) = &self.tables else {
-            return Err(Error::new(format!(
-                "say where the rights of the runtime schema \"{schema}\" are kept, so that rumble can check that the API \
-                 doesn't show them: `.rights_in::<Right>()` with the model of their table, or `.rights_in_code()`"
-            )));
-        };
-
-        let is_inside = |table: &&String| table.split_once('.').is_some_and(|(of, _)| of == schema);
-        match tables.iter().find(is_inside) {
-            Some(table) => Err(Error::new(format!(
-                "\"{table}\" has the rights of the runtime schema \"{schema}\" and is in it, where people could get to \
-                 read it: move it to another schema"
-            ))),
-            None => Ok(()),
+        if self.name.split_once('.').is_none_or(|(of, _)| of != schema) {
+            return Ok(());
         }
+
+        Err(Error::new(format!(
+            "\"{}\" has the rights of the runtime schema \"{schema}\" and is in it, where people could get to read it: \
+             move it to another schema",
+            self.name
+        )))
     }
 
-    /// Refuses an API that has them. `fixed` are the models of the app.
+    /// Refuses an API that has it. `fixed` are the models of the app.
     pub fn check_api(&self, builder: &Builder, fixed: &[FixedModel]) -> Result<(), Error> {
         let schema = &builder.schema;
         let fields = schema.objects.iter().flat_map(|object| &object.fields);
@@ -63,14 +104,13 @@ impl Stored {
         all.extend(schema.queries.iter().map(|query| (query.model, "`implement_query`".to_owned())));
         all.extend(schema.counts.iter().map(|count| (count.model, "a count".to_owned())));
 
-        for table in self.tables.iter().flatten() {
-            let models = fixed.iter().filter(|model| model.name == *table);
-            for model in models {
-                if let Some((_, by)) = all.iter().find(|(shown, _)| *shown == model.id) {
-                    return Err(Error::new(format!(
-                        "\"{table}\" has the rights of the runtime schema, and {by} shows it in the API: leave it out"
-                    )));
-                }
+        let models = fixed.iter().filter(|model| model.name == self.name);
+        for model in models {
+            if let Some((_, by)) = all.iter().find(|(shown, _)| *shown == model.id) {
+                return Err(Error::new(format!(
+                    "\"{}\" has the rights of the runtime schema, and {by} shows it in the API: leave it out",
+                    self.name
+                )));
             }
         }
 

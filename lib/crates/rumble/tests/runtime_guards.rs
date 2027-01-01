@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rumble::{Condition, Error, Rumble, RuntimeSchema, RuntimeTables, TableGrant, field};
-use runtime::{LEAD, Me, SALES_REPORT, TABLES, error, me, permit, start};
+use rumble::{Condition, Error, Rumble, RuntimeSchema, RuntimeTables, Stored, TableGrant, field};
+use runtime::{LEAD, Me, SALES_REPORT, TABLES, call, error, me, permit, start};
 use serde_json::json;
 use support::{Database, data};
 use toasty_driver_postgresql::PostgreSQL;
@@ -51,8 +51,9 @@ async fn connect(database: &Database, schema: RuntimeSchema) -> Result<Rumble, E
         .await
 }
 
-fn nothing() -> RuntimeSchema {
-    RuntimeSchema::new("reports", |_: Arc<Me>, _| async { Ok(vec![]) })
+/// Rights in the table of the model.
+fn stored_in<M: toasty::schema::Model + 'static>() -> RuntimeSchema {
+    RuntimeSchema::new("reports", |_: Arc<Me>, _: RuntimeTables, _: Stored<M>| async { Ok(vec![]) })
 }
 
 fn problem<T>(result: Result<T, Error>) -> String {
@@ -62,8 +63,7 @@ fn problem<T>(result: Result<T, Error>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_does_not_start_when_rights_are_open() {
     let database = Database::new("runtime_open_rights", &format!("{TABLES}{RIGHTS}"));
-    assert!(problem(connect(&database, nothing()).await).contains("say where the rights"));
-    let inside = problem(connect(&database, nothing().rights_in::<Right>().rights_in::<Inside>()).await);
+    let inside = problem(connect(&database, stored_in::<Inside>()).await);
     assert!(inside.contains("\"reports.rights\" has the rights") && inside.contains("is in it"), "{inside}");
 
     type Show = fn(&Rumble);
@@ -82,14 +82,13 @@ async fn it_does_not_start_when_rights_are_open() {
         }),
     ];
     for (by, show) in shows {
-        let r = connect(&database, nothing().rights_in::<Right>()).await.unwrap();
+        let r = connect(&database, stored_in::<Right>()).await.unwrap();
         show(&r);
         let shown = problem(r.build());
         assert!(shown.contains("\"public.rights\" has the rights") && shown.contains(by), "{by}: {shown}");
     }
 
-    connect(&database, nothing().rights_in::<Right>()).await.unwrap().build().unwrap();
-    connect(&database, nothing().rights_in_code()).await.unwrap().build().unwrap();
+    connect(&database, stored_in::<Right>()).await.unwrap().build().unwrap();
 }
 
 /// A condition goes into the database and comes back as what it was, and nothing else
@@ -162,9 +161,15 @@ async fn tables_with_odd_names() {
     assert_eq!(names["runtimeTables"]["names"], json!(["kinds", "sales2024"]));
     data(&r, me(LEAD), "{ kinds { id } twice: sales2024 { id } }").await;
 
+    // a look at all tables finds it unchanged, so it stays unknown
+    let found = r.refresh_schema().await.unwrap();
+    assert!(!found.changed && found.skipped.is_empty(), "{found:?}");
+    assert_eq!(data(&r, me(LEAD), "{ runtimeTables }").await, names);
+
     database.sql(r#"comment on column reports.twice."__a" is '@name b'"#);
     r.refresh_tables(["twice"]).await.unwrap();
     assert_eq!(data(&r, me(LEAD), "{ twice { a b } }").await, json!({ "twice": [] }));
+    assert!(!r.refresh_schema().await.unwrap().changed);
 }
 
 /// An app with `tables` tables `t1`, `t2`.. and a rule that counts how often it is
@@ -182,7 +187,7 @@ async fn many(name: &str, tables: usize, may_read: fn(&str) -> bool) -> (Databas
         count.fetch_add(1, Ordering::SeqCst);
         async move { Ok(tables.names().iter().filter(|name| may_read(name)).map(TableGrant::read).collect()) }
     });
-    let r = connect(&database, schema.keep(5).rights_in_code()).await.unwrap();
+    let r = connect(&database, schema.keep(5)).await.unwrap();
     r.build().unwrap();
     (database, r, asked)
 }
@@ -224,6 +229,11 @@ async fn a_search_looks_at_some_thousand_tables() {
     asked.store(0, Ordering::SeqCst);
     let message = error(&r, me(LEAD), "{ a: runtimeTables b: runtimeTables }").await;
     assert!(message.contains("once in a request"), "{message}");
+
+    // over HTTP as well, where only what is wrong inside is kept from the client
+    let twice = json!({ "query": "{ a: runtimeTables b: runtimeTables }" });
+    let (status, answer) = call(&rumble::axum::router(r.clone()), "POST", "/graphql", twice).await;
+    assert!(status == 400 && answer.to_string().contains("once in a request"), "{status}: {answer}");
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 
     // naming thousands answers the same whether one more exists or not

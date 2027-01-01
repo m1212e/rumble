@@ -135,15 +135,16 @@ If your users design their own tables, for example for reports, keep them in a P
 
 ```rust,ignore
 // who may read what comes from your own table of rights
-let reports = RuntimeSchema::new("reports", |me: Arc<Me>, tables: RuntimeTables| async move {
-    rights_of(&me, tables.names()).await
-})
-.rights_in::<Right>();
+async fn rights(me: Arc<Me>, tables: RuntimeTables, stored: Stored<Right>) -> Result<Vec<TableGrant>, Error> {
+    let of_tables = Right::fields().table_name().in_list(tables.names().to_vec());
+    let own = stored.filter(of_tables.and(Right::fields().user_id().eq(me.user_id))).await?;
+    Ok(own.into_iter().map(Right::grant).collect())
+}
 
 let r = rumble::rumble()
-    .models(toasty::models!(Post, Right))
+    .models(toasty::models!(Post))
     .driver(PostgreSQL::new(url)?)
-    .runtime_schema(reports)
+    .runtime_schema(RuntimeSchema::new("reports", rights))
     .connect()
     .await?;
 
@@ -164,7 +165,7 @@ let rows: Condition = serde_json::from_str(r#"{ "region_id": { "name": { "eq": "
 TableGrant::read("sales").when(rows)
 ```
 
-A condition with a mistake fails every read of its table, and a column that no longer exists is left out. Call `r.check_grant(&grant)` before you store a grant, it tells of both. rumble doesn't start when your api shows the table of `rights_in`.
+A condition with a mistake fails every read of its table, and a column that no longer exists is left out. Call `r.check_grant(&grant)` before you store a grant, it tells of both. rumble doesn't start when your api shows the table that `stored` reads. If the rights are in your code, leave that argument out.
 
 Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
 

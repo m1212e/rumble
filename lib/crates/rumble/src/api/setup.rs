@@ -191,23 +191,15 @@ pub async fn rumble<D: Driver>(
     #[cfg(feature = "runtime-schema")]
     if let Some(schema) = runtime_schema {
         let prepare = Arc::new(move |models, hints| -> crate::BoxFuture<_> { Box::pin(prepare(models, hints)) });
-        return Rumble::with_runtime(Tables::new(schema, models, prepare, reader(reading).await?), context).await;
+        return Rumble::with_runtime(Tables::connect(schema, models, prepare, reading).await?, context).await;
     }
 
     let b = prepare(models, ModelHints::default()).await?;
     Ok(Rumble::new(b, context))
 }
 
-/// What reads the tables of a runtime schema.
-#[cfg(feature = "runtime-schema")]
-async fn reader(driver: impl Driver) -> Result<toasty::Db, Error> {
-    let mut db = toasty::Db::builder();
-    db.models(toasty::ModelSet::new()).max_pool_size(2);
-    Ok(db.build(Bridge(driver)).await?)
-}
-
 /// One driver for the connections of several [`toasty::Db`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct SharedDriver(Arc<dyn Driver>);
 
 #[async_trait::async_trait]

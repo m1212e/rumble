@@ -97,12 +97,15 @@ impl Engine {
     /// The answer to a request that no engine could be found for.
     #[cfg(feature = "tower")]
     pub(crate) fn never_chosen_http(&self, request: &HttpRequest, e: &Error) -> HttpResponse {
-        if e.is_internal() {
+        let (status, message) = if e.is_internal() {
             tracing::error!(error = %e, "the API for this request could not be built");
-        }
+            (500, self.conceal(e))
+        } else {
+            // it is for the client, as what a resolver refuses
+            (e.code().map_or(400, ErrorCode::status), e.message().to_owned())
+        };
 
-        let status = e.code().map_or(if e.is_internal() { 500 } else { 400 }, ErrorCode::status);
-        let mut response = HttpResponse::error(status, self.conceal(e));
+        let mut response = HttpResponse::error(status, message);
         self.allow_origin(request, &mut response);
         response.secured()
     }

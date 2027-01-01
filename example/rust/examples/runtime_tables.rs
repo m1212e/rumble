@@ -36,7 +36,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rumble::{Condition, Error, RequestHead, Resolve, Rumble, RuntimeSchema, RuntimeTables, TableGrant, field};
+use rumble::{Condition, Error, RequestHead, Resolve, Rumble, RuntimeSchema, RuntimeTables, Stored, TableGrant, field};
 use toasty::Db;
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -137,15 +137,17 @@ async fn caller(request: RequestHead) -> Result<Caller, Error> {
 /// that it may mean at once, and again for every result of a subscription: a
 /// right that is given or taken counts at once. A report without one does not
 /// exist for the caller.
-async fn rights(mut db: Db, caller: Arc<Caller>, tables: RuntimeTables) -> Result<Vec<TableGrant>, Error> {
+///
+/// `stored` reads the table of rights, and is what tells rumble which one it is.
+async fn rights(caller: Arc<Caller>, tables: RuntimeTables, stored: Stored<Right>) -> Result<Vec<TableGrant>, Error> {
     let of_tables = Right::fields().table_name().in_list(tables.names().to_vec());
-    let own = Right::filter(of_tables.and(Right::fields().user_id().eq(caller.user_id))).exec(&mut db).await?;
+    let own = stored.filter(of_tables.and(Right::fields().user_id().eq(caller.user_id))).await?;
 
     // what they were made from, one level after the other
     let mut all: HashMap<i32, Right> = own.iter().map(|right| (right.id, right.clone())).collect();
     let mut missing: Vec<i32> = own.iter().filter_map(|right| right.given_from).collect();
     while !missing.is_empty() {
-        let above = Right::filter(Right::fields().id().in_list(missing)).exec(&mut db).await?;
+        let above = stored.filter(Right::fields().id().in_list(missing)).await?;
         missing = above.iter().filter_map(|right| right.given_from).filter(|id| !all.contains_key(id)).collect();
         all.extend(above.into_iter().map(|right| (right.id, right)));
     }
@@ -272,9 +274,6 @@ async fn main() -> Result<(), AnyError> {
     let mut db = Db::builder().models(toasty::models!(Right, Design)).build(PostgreSQL::new(url.as_str())?).await?;
     toasty::sql::statement(TABLES).exec(&mut db).await?;
 
-    let asked = db.clone();
-    let reports =
-        RuntimeSchema::new("reports", move |caller, tables| rights(asked.clone(), caller, tables)).rights_in::<Right>();
     let r = rumble::rumble()
         .models(toasty::models!(Employee))
         .driver(PostgreSQL::new(url.as_str())?)
@@ -282,7 +281,7 @@ async fn main() -> Result<(), AnyError> {
         .rest(true)
         .mcp(true)
         .api_docs(true)
-        .runtime_schema(reports)
+        .runtime_schema(RuntimeSchema::new("reports", rights))
         .connect()
         .await?;
 

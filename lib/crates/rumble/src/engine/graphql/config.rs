@@ -199,6 +199,10 @@ pub struct SchemaConfig {
     /// errors, and serves GraphiQL and the OpenAPI document.
     pub api_docs: bool,
 
+    /// Whether the schema has fields that its caller must not learn of. Then errors
+    /// suggest no names, whatever `api_docs` says.
+    pub has_secrets: bool,
+
     /// `None` turns search off.
     pub search: Option<Search>,
 }
