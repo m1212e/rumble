@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 
 use toasty_core::schema::app::{FieldId, FieldTy, Model, ModelId, ModelSet};
 
+use super::names::Extent;
 use super::outline::{self, Outline};
 use super::rights::Rights;
 use super::runtime::{Runtime, tell};
@@ -71,7 +72,7 @@ impl Runtime {
             return Err(Error::internal("a table made at runtime has a column that the API can't have"));
         }
 
-        if needs.is_open {
+        if needs.extent != Extent::Named {
             hide::hide(&mut tables, &hidden_by(needs));
         }
 
@@ -91,9 +92,15 @@ impl Runtime {
         let models = rights.models().collect();
         builder.abilities.joint(models, "read", self.joint_rule(live, needs, rights.clone()));
 
-        if let Some(fields) = &needs.fields {
+        let levels = match needs.extent {
+            Extent::Named => Some(0),
+            Extent::Related(levels) => Some(levels),
+            Extent::Whole => None,
+        };
+
+        if let Some(levels) = levels {
             let meta = builder.meta().clone();
-            outline::keep(&mut builder.schema, &meta, &rights.models().collect(), fields);
+            outline::keep(&mut builder.schema, &meta, &rights.models().collect(), &needs.fields, levels);
         }
 
         Ok(Built { engine: builder.finish()?, rights })

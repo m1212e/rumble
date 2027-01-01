@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
 use super::grants::{ASKED_AT_ONCE, Granted};
-use super::names::Names;
+use super::names::{Extent, Names};
 use super::runtime::Runtime;
 use crate::api::instance::Shared;
 use crate::api::{Error, Session};
@@ -161,8 +161,9 @@ impl Lookup {
         };
 
         let granted = runtime.ask(&self.caller(), asked.into_iter().collect()).await?;
-        let none = Some(BTreeSet::new());
-        let engine = runtime.engine_for(&self.live, granted.clone(), none, true, &self.caller()).await?;
+        // only its models are looked at
+        let (fields, extent) = (BTreeSet::new(), Extent::Related(0));
+        let engine = runtime.engine_for(&self.live, granted.clone(), fields, extent, &self.caller()).await?;
         let Some(engine) = engine else { return Ok(json!([])) };
         let models = args.names.iter().filter(|name| self.is_granted(&granted, name));
         let models = models.filter_map(|name| engine.meta().by_name(name).ok());

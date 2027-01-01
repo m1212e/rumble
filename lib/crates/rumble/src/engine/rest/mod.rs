@@ -45,6 +45,10 @@ pub(crate) use routes::{Api, Route, routes};
 pub(crate) use schema::{named_schemas, type_schema};
 pub(crate) use view::{Hide, View, keys};
 
+/// How deep [`Engine::read_list`] goes, as MCP does.
+#[cfg(feature = "runtime-schema")]
+pub(crate) const READ_DEPTH: usize = 1;
+
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug)]
 #[cfg_attr(
@@ -223,7 +227,7 @@ impl Engine {
         }
 
         let hidden = session.is_ai().then_some(&self.api.hidden_from_ai);
-        let (value, errors) = self.read_route(route, self.view(1, hidden), arguments, session).await;
+        let (value, errors) = self.read_route(route, self.view(READ_DEPTH, hidden), arguments, session).await;
         Some(match errors.first() {
             Some(error) if value.is_null() => Err(crate::engine::Error::bad_request(error.message.clone())),
             _ => Ok(value),

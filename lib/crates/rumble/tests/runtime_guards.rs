@@ -8,6 +8,7 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use rumble::{Condition, Error, Rumble, RuntimeSchema, RuntimeTables, TableGrant, field};
 use runtime::{LEAD, Me, SALES_REPORT, TABLES, error, me, permit, start};
@@ -198,6 +199,16 @@ async fn a_burst_leaves_no_more_than_it_keeps() {
     }
 
     assert_eq!(r.runtime_tables(), (60, 5));
+
+    // whoever goes away while theirs is built leaves nothing
+    for n in 1..=60 {
+        let (asked, ask) = (me(LEAD), format!("{{ t{n} {{ id }} }}"));
+        let _ = tokio::time::timeout(Duration::from_micros(20 * n), r.execute(r.session(asked), ask.as_str())).await;
+    }
+
+    ask(1).await.unwrap();
+    ask(2).await.unwrap();
+    assert!(r.runtime_tables().1 <= 5, "{:?}", r.runtime_tables());
 }
 
 #[tokio::test(flavor = "multi_thread")]

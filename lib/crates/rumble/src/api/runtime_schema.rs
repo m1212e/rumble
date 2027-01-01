@@ -172,7 +172,8 @@ impl RuntimeSchema {
     }
 
     /// How many of the small APIs are kept, each for the tables that some request
-    /// needed together (default 200).
+    /// needed together (default 200). One takes one to two MB in an app with 50 models.
+    /// Keep more when people often ask for more different tables than that.
     pub fn keep(mut self, most: usize) -> Self {
         self.keep = most.max(1);
         self

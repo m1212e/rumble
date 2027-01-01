@@ -1,7 +1,7 @@
 //! Leaves out of a small API what its requests don't name: with all the models
 //! of an app, each would take megabytes.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use toasty_core::schema::app::ModelId;
 
@@ -40,15 +40,22 @@ impl Outline {
         self.objects.contains(&model)
     }
 
-    /// The names of them in a request; `None` when it may need all.
-    pub fn named(&self, names: &Names) -> Option<BTreeSet<String>> {
-        (!names.whole).then(|| names.all.iter().filter(|name| self.fields.contains(*name)).cloned().collect())
+    /// The names of them in a request.
+    pub fn named(&self, names: &Names) -> BTreeSet<String> {
+        names.all.iter().filter(|name| self.fields.contains(*name)).cloned().collect()
     }
 }
 
 /// Keeps the tables made at runtime, the fields with these `names`, and the
-/// objects they lead to.
-pub(super) fn keep(schema: &mut SchemaConfig, meta: &Meta, tables: &HashSet<ModelId>, names: &BTreeSet<String>) {
+/// objects they lead to. Also what rows show that is not named, `levels` of relations
+/// deep.
+pub(super) fn keep(
+    schema: &mut SchemaConfig,
+    meta: &Meta,
+    tables: &HashSet<ModelId>,
+    names: &BTreeSet<String>,
+    levels: usize,
+) {
     let is_named = |name: &String| names.contains(name);
     let stays = |model: &ModelId| tables.contains(model);
     schema.queries.retain(|query| {
@@ -58,19 +65,24 @@ pub(super) fn keep(schema: &mut SchemaConfig, meta: &Meta, tables: &HashSet<Mode
     schema.query_fields.retain(|field| is_named(&field.name));
     schema.mutation_fields.retain(|field| is_named(&field.name));
     schema.subscription_fields.retain(|field| is_named(&field.name));
-    schema.objects.iter_mut().for_each(|object| object.fields.retain(|field| is_named(&field.name)));
+    if levels == 0 {
+        schema.objects.iter_mut().for_each(|object| object.fields.retain(|field| is_named(&field.name)));
+    }
 
     let own = schema.query_fields.iter().chain(&schema.mutation_fields).filter_map(leads_to);
     let events = schema.subscription_fields.iter().filter_map(|field| model_of(&field.output));
-    let mut waiting: Vec<ModelId> = tables.iter().copied().chain(own).chain(events).collect();
-    waiting.extend(schema.queries.iter().map(|query| query.model));
+    let roots = tables.iter().copied().chain(own).chain(events).chain(schema.queries.iter().map(|query| query.model));
+    let mut waiting: VecDeque<(ModelId, usize)> = roots.map(|model| (model, 0)).collect();
 
+    // the nearest come first, so each is seen with as many levels left as it can have
     let mut kept = HashSet::new();
-    while let Some(model) = waiting.pop() {
+    while let Some((model, level)) = waiting.pop_front() {
         if kept.insert(model) {
-            let relations = meta.model(model).relations.iter().filter(|relation| is_named(&relation.name));
+            let relations = meta.model(model).relations.iter();
+            let relations = relations.filter(|relation| level < levels || is_named(&relation.name));
             let fields = schema.objects.iter().filter(|object| object.model == model).flat_map(|o| &o.fields);
-            waiting.extend(relations.map(|relation| relation.target).chain(fields.filter_map(leads_to)));
+            let there = relations.map(|relation| relation.target).chain(fields.filter_map(leads_to));
+            waiting.extend(there.map(|model| (model, level + 1)));
         }
     }
 

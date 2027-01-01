@@ -10,6 +10,7 @@ use super::build::App;
 use super::directory::{self, Directory, Listed};
 use super::grants::{self, Granted, TableGrant};
 use super::lookup::SEARCH;
+use super::names::Extent;
 use super::slices::{Built, Needs, Slices};
 use super::table::{self, Around, Problem, Table};
 use super::taken::Taken;
@@ -137,12 +138,14 @@ impl Runtime {
         }
 
         refuse_more(MOST_TABLES, granted.len())?;
-        let fields = self.app.get().and_then(|app| app.outline.named(names)).map(|mut fields| {
-            fields.extend(named.fields);
-            fields
-        });
+        let mut fields = named.fields;
+        fields.extend(self.app.get().into_iter().flat_map(|app| app.outline.named(names)));
+        if names.extent == Extent::Whole {
+            // it has them all
+            fields.clear();
+        }
 
-        self.engine_for(live, granted, fields, names.is_open, caller).await
+        self.engine_for(live, granted, fields, names.extent, caller).await
     }
 
     /// The API for a caller with these rights, which are those of the next request;
@@ -151,16 +154,16 @@ impl Runtime {
         &self,
         live: &Arc<Shared>,
         mut granted: Granted,
-        fields: Option<BTreeSet<String>>,
-        is_open: bool,
+        fields: BTreeSet<String>,
+        extent: Extent,
         caller: &Caller,
     ) -> Result<Option<Engine>, Error> {
         for is_last in [false, true] {
-            let shown = |grants| is_open.then(|| grants::shown(grants)).flatten();
+            let shown = |grants| (extent != Extent::Named).then(|| grants::shown(grants)).flatten();
             let needs = Needs {
                 tables: granted.iter().map(|(table, grants)| (table.clone(), shown(grants))).collect(),
                 behind: self.behind(&granted),
-                is_open,
+                extent,
                 fields: fields.clone(),
             };
 
@@ -199,7 +202,7 @@ impl Runtime {
 
         let granted = Granted::from([(grant.table.clone(), vec![grant.clone()])]);
         let tables = BTreeMap::from([(grant.table.clone(), None)]);
-        let needs = Needs { tables, behind: self.behind(&granted), is_open: false, fields: Some(BTreeSet::new()) };
+        let needs = Needs { tables, behind: self.behind(&granted), ..Default::default() };
         let built = self.slices.get(&needs, || self.build(live, &needs)).await?;
         let wrong = built.rights.problem(&grant);
         wrong.map_or(Ok(()), |e| Err(Error::bad_request(format!("the grant {}", e.message()))))
@@ -216,7 +219,7 @@ impl Runtime {
             names.iter().map(table).collect::<Result<_, Error>>()?
         };
 
-        let needs = Needs { tables, ..Default::default() };
+        let needs = Needs { tables, extent: Extent::Whole, ..Default::default() };
         Ok(self.slices.get(&needs, || self.build(live, &needs)).await?.engine)
     }
 

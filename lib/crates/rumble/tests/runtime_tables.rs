@@ -260,6 +260,13 @@ async fn rest_and_mcp_follow() {
     let (_, body) = call(&app, "POST", "/mcp", run).await;
     let text = body.to_string();
     assert!(text.contains("second") && !text.contains("third") && !text.contains("10.50"), "{text}");
+
+    // rows show how they are related, though nobody named it
+    permit(&database, "sales_q1", "lead", None, None);
+    let (_, body) = call(&app, "GET", "/api/salesQ1", Json::Null).await;
+    assert_eq!(body[0]["author"], json!({ "id": "1" }), "{body}");
+    let read = data(&r, me(LEAD), r#"{ readRuntimeTable(name: "salesQ1") }"#).await;
+    assert_eq!(read["readRuntimeTable"][0]["author"]["name"], "Ada", "{read}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

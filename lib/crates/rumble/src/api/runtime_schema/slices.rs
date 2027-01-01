@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{OnceCell, Semaphore};
 
+use super::names::Extent;
 use super::rights::Rights;
 use crate::api::{Error, ErrorCode};
 use crate::engine::{Ending, Engine};
@@ -22,17 +23,12 @@ pub(super) struct Needs {
     /// Those that only the rules look at.
     pub behind: BTreeSet<String>,
 
-    /// Clients get fields they don't name, so columns can be hidden.
-    pub is_open: bool,
+    /// Clients may get more than they name. Then columns can be hidden.
+    pub extent: Extent,
 
-    /// The names of fields that the app's models or its own ones may have;
-    /// `None` for all of them.
-    pub fields: Option<BTreeSet<String>>,
+    /// The fields of the app's models and its own ones that are named.
+    pub fields: BTreeSet<String>,
 }
-
-/// How many are built at once: it keeps a processor busy, which running
-/// requests need as well.
-const BUILDERS: usize = 2;
 
 /// How many more wait for their turn. One is built in milliseconds, so this is a
 /// burst that only someone who tries to keep others out sends.
@@ -75,11 +71,13 @@ struct Slice {
 
 impl Slices {
     pub fn new(most: usize) -> Self {
+        // one keeps a processor busy, which running requests need as well
+        let builders = std::thread::available_parallelism().map_or(2, |processors| (processors.get() / 2).max(2));
         Self {
             most,
             kept: Mutex::default(),
-            builders: Semaphore::new(BUILDERS),
-            waiting: Semaphore::new(BUILDERS + MOST_WAITING),
+            builders: Semaphore::new(builders),
+            waiting: Semaphore::new(builders + MOST_WAITING),
             uses: AtomicU64::new(0),
         }
     }
@@ -105,15 +103,10 @@ impl Slices {
             };
 
             let built = slice.built.get_or_try_init(build).await.cloned();
-            let mut kept = self.kept.lock().unwrap();
-            match &built {
-                Ok(_) => kept.make_room(self.most),
-                // one that others wait for is theirs to build or to remove
-                Err(_) if Arc::strong_count(&slice) == 2 => drop(kept.slices.remove(needs)),
-                Err(_) => {}
-            }
+            let too_many = self.kept.lock().unwrap().make_room(self.most);
+            // giving back its memory takes long enough to keep others waiting
+            drop(too_many);
 
-            drop(kept);
             let built = built?;
             if !slice.outdated.load(Ordering::SeqCst) {
                 return Ok(built);
@@ -137,17 +130,13 @@ impl Slices {
     pub fn forget(&self, changed: &HashSet<String>) {
         let has_changed = |needs: &Needs| needs.tables.keys().chain(&needs.behind).any(|table| changed.contains(table));
         let mut kept = self.kept.lock().unwrap();
-        kept.slices.retain(|needs, slice| {
-            let stays = !has_changed(needs);
-            if !stays {
-                slice.outdated.store(true, Ordering::SeqCst);
-                if let Some(built) = slice.built.get() {
-                    built.engine.ending().end();
-                }
+        let outdated: Vec<_> = kept.slices.extract_if(|needs, _| has_changed(needs)).collect();
+        for (_, slice) in &outdated {
+            slice.outdated.store(true, Ordering::SeqCst);
+            if let Some(built) = slice.built.get() {
+                built.engine.ending().end();
             }
-
-            stays
-        });
+        }
 
         kept.left.retain(|(needs, ending)| {
             let stays = !has_changed(needs);
@@ -157,15 +146,21 @@ impl Slices {
 
             stays && ending.is_needed()
         });
+
+        drop(kept);
+        drop(outdated);
     }
 }
 
 impl Kept {
-    /// Keeps the `most` that were used last.
-    fn make_room(&mut self, most: usize) {
+    /// Keeps the `most` that were used last, and returns the others.
+    fn make_room(&mut self, most: usize) -> Vec<Arc<Slice>> {
         if self.slices.len() <= most {
-            return;
+            return vec![];
         }
+
+        // one that nobody waits for any more failed, or its request was given up
+        self.slices.retain(|_, slice| slice.built.initialized() || Arc::strong_count(slice) > 1);
 
         // those that are being built can't be told to end yet
         let built = self.slices.iter().filter(|(_, slice)| slice.built.initialized());
@@ -175,10 +170,14 @@ impl Kept {
         let too_many = built.len().saturating_sub(most);
         let oldest: Vec<Needs> = built.into_iter().take(too_many).map(|(_, needs)| needs.clone()).collect();
         self.left.retain(|(_, ending)| ending.is_needed());
+
+        let mut removed = Vec::with_capacity(oldest.len());
         for needs in oldest {
-            let slice = self.slices.remove(&needs);
-            let ending = slice.and_then(|slice| slice.built.get().map(|built| built.engine.ending()));
-            self.left.extend(ending.map(|ending| (needs, ending)));
+            let Some(slice) = self.slices.remove(&needs) else { continue };
+            self.left.extend(slice.built.get().map(|built| (needs, built.engine.ending())));
+            removed.push(slice);
         }
+
+        removed
     }
 }

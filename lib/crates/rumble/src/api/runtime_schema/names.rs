@@ -20,6 +20,7 @@ use crate::engine::http::{
 };
 #[cfg(feature = "tower")]
 use crate::engine::mcp::field_of_resource;
+use crate::engine::rest::READ_DEPTH;
 
 /// The field that describes the type with the name it is given.
 const TYPE: &str = "__type";
@@ -29,16 +30,25 @@ const TYPE: &str = "__type";
 /// could find out by it whether a name exists.
 const MOST: usize = 5000;
 
+/// What a request gets besides what it names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Extent {
+    /// Nothing.
+    #[default]
+    Named,
+
+    /// The fields of its rows, which rumble chooses, and those of related rows, so
+    /// many relations away.
+    Related(usize),
+
+    /// All there is, as introspection shows it.
+    Whole,
+}
+
 #[derive(Default)]
 pub(crate) struct Names {
     pub all: HashSet<String>,
-
-    /// The request may need what it does not name, as introspection does.
-    pub whole: bool,
-
-    /// It gets fields it does not name, so the columns hidden from the caller must
-    /// not be among them.
-    pub is_open: bool,
+    pub extent: Extent,
 
     /// How often a document searches for tables.
     pub searches: usize,
@@ -47,7 +57,8 @@ pub(crate) struct Names {
 impl Names {
     /// Of a request for some fields of `table`, which rumble chooses.
     pub fn of_read(table: &str, arguments: &Map<String, Json>) -> Self {
-        let mut names = Self { all: HashSet::from([table.to_owned()]), whole: false, is_open: true, searches: 0 };
+        let all = HashSet::from([table.to_owned()]);
+        let mut names = Self { all, extent: Extent::Related(READ_DEPTH + 1), searches: 0 };
         arguments.values().for_each(|value| names.add_json(value.clone()));
         names
     }
@@ -77,8 +88,10 @@ impl Names {
         let most = operations().map(|operation| searches(&operation.selection_set.node)).max().unwrap_or_default();
         let in_fragments = document.fragments.values().map(|fragment| searches(&fragment.node.selection_set.node));
         names.searches = most + in_fragments.sum::<usize>();
-        names.whole = asks_for_type || names.all.contains("__schema");
-        names.is_open = names.whole;
+        if asks_for_type || names.all.contains("__schema") {
+            names.extent = Extent::Whole;
+        }
+
         names
     }
 
@@ -170,9 +183,10 @@ pub(crate) fn in_operation(base: &Engine, request: &mut Request) -> Names {
 pub(crate) fn in_http(base: &Engine, request: &HttpRequest) -> Names {
     let http = base.http_config();
     let mut names = if http.is_mcp(&request.url) {
-        in_mcp(request)
-    } else if let Some(path) = http.rest.as_ref().and_then(|rest| rest.path_below(&request.url)) {
-        in_rest(path, request)
+        in_mcp(request, http.mcp.as_ref().map_or(0, |mcp| mcp.relation_depth))
+    } else if let Some((rest, path)) = http.rest.as_ref().and_then(|rest| Some((rest, rest.path_below(&request.url)?)))
+    {
+        in_rest(path, request, rest.relation_depth)
     } else {
         document_request(request).map(|mut request| in_operation(base, &mut request)).unwrap_or_default()
     };
@@ -184,11 +198,15 @@ pub(crate) fn in_http(base: &Engine, request: &HttpRequest) -> Names {
 }
 
 /// The field is the first part of the path, and the arguments are in the address or
-/// the body. One for a webhook has the field in its body.
+/// the body. One for a webhook has the field in its body. Relations past the `depth`
+/// still show the keys of their rows.
 #[cfg(feature = "tower")]
-fn in_rest(path: &str, request: &HttpRequest) -> Names {
-    let mut names = Names { whole: true, is_open: true, ..Names::default() };
-    segments(path).first().iter().for_each(|field| names.add(field));
+fn in_rest(path: &str, request: &HttpRequest, depth: usize) -> Names {
+    let segments = segments(path);
+    let describes = matches!(&segments[..], [name] if name == "openapi.json");
+    let extent = if describes { Extent::Whole } else { Extent::Related(depth + 1) };
+    let mut names = Names { extent, ..Names::default() };
+    segments.first().iter().for_each(|field| names.add(field));
     let values = query_params(&request.url).into_iter().filter_map(|(_, value)| serde_json::from_str(&value).ok());
     values.for_each(|value| names.add_json(value));
 
@@ -198,15 +216,20 @@ fn in_rest(path: &str, request: &HttpRequest) -> Names {
     names
 }
 
-/// A tool is called like its field, and a resource has the field in its address.
+/// A tool is called like its field, or `<field>Mutation`, and a resource has the field
+/// in its address.
 #[cfg(feature = "tower")]
-fn in_mcp(request: &HttpRequest) -> Names {
-    let mut names = Names { whole: true, is_open: true, ..Names::default() };
+fn in_mcp(request: &HttpRequest, depth: usize) -> Names {
     let mut body: Json = request.json().unwrap_or_default();
+    let reads = matches!(body["method"].as_str(), Some("tools/call" | "resources/read"));
+    let extent = if reads { Extent::Related(depth + 1) } else { Extent::Whole };
+    let mut names = Names { extent, ..Names::default() };
     let params = &mut body["params"];
     let listened = params["notifications"]["resourceSubscriptions"].as_array().into_iter().flatten();
     let resources = listened.chain([&params["uri"]]).filter_map(Json::as_str).filter_map(field_of_resource);
-    resources.chain(params["name"].as_str()).for_each(|field| names.add(field));
+    let tool = params["name"].as_str();
+    let of_mutation = tool.and_then(|name| name.strip_suffix("Mutation"));
+    resources.chain(tool).chain(of_mutation).for_each(|field| names.add(field));
     names.add_json(params["arguments"].take());
     names
 }
@@ -239,7 +262,7 @@ mod tests {
         let expected =
             ["OR", "Sites", "VisitsWhere", "day", "eq", "guest", "like", "phone", "site", "terminal", "visits"];
         let names = names_in(document, variables);
-        assert!(!names.whole && !names.is_open);
+        assert_eq!(names.extent, Extent::Named);
         assert_eq!(sorted(names), expected);
     }
 
@@ -252,7 +275,7 @@ mod tests {
             (&by_variable.replace("!)", "! = \"Visits\")"), json!({})),
         ] {
             let names = names_in(document, variables);
-            assert!(names.whole && names.is_open && names.all.contains("Visits"), "{document}");
+            assert!(names.extent == Extent::Whole && names.all.contains("Visits"), "{document}");
         }
     }
 
