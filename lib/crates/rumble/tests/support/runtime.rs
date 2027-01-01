@@ -74,13 +74,11 @@ async fn rules(mut db: toasty::Db, me: Arc<Me>, tables: RuntimeTables) -> Result
 }
 
 fn grant(permission: &Permission, me: &Me) -> Result<TableGrant, Error> {
-    let grant = match &permission.rows {
-        None => TableGrant::all(&permission.report),
-        Some(rows) => {
-            let rows = rows.replace("$department", me.department);
-            TableGrant::rows(&permission.report, serde_json::from_str(&rows).map_err(|e| Error::new(e.to_string()))?)
-        }
-    };
+    let mut grant = TableGrant::read(&permission.report);
+    if let Some(rows) = &permission.rows {
+        let rows = rows.replace("$department", me.department);
+        grant = grant.when(serde_json::from_str::<Json>(&rows).map_err(|e| Error::new(e.to_string()))?);
+    }
 
     Ok(match &permission.columns {
         None => grant,
@@ -119,7 +117,7 @@ pub async fn start_following(
         .rest(true)
         .mcp(McpConfig::default())
         .change_feed(feed)
-        .runtime_schema(change(RuntimeSchema::new("reports", rule).every(None)))
+        .runtime_schema(change(RuntimeSchema::new("reports", rule).rights_in::<Permission>().every(None)))
         .connect()
         .await
         .unwrap();

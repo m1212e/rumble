@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Deserialize;
 
+use super::condition::compares;
 use super::grants::Granted;
 use super::tags::Tags;
 use super::taken::{SUFFIXES, Taken};
@@ -128,6 +129,10 @@ pub(super) struct Directory {
 
     /// What the app has, which none of them can have.
     taken: Taken,
+
+    /// Those with a column that the API can't have, as they were when one was first
+    /// needed. They are unknown until they change.
+    unusable: HashSet<String>,
 }
 
 /// What a look at the tables found.
@@ -173,7 +178,8 @@ impl Row {
                 ));
             }
             Some(name) => name,
-            None => camel_case(&self.name),
+            // a field begins with a small letter
+            None => lower_first(&camel_case(&self.name)),
         };
 
         if !is_name(&name) || is_internal(&name) {
@@ -221,6 +227,16 @@ impl Directory {
 
         self.names.retain(|_, table| self.tables.contains_key(table));
         skipped
+    }
+
+    /// Forgets tables whose columns the API can't have.
+    pub fn leave_out(&mut self, tables: Vec<String>) {
+        for table in tables {
+            if let Some(listed) = self.tables.get(&table) {
+                self.names.remove(&listed.name);
+                self.unusable.insert(table);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -287,9 +303,10 @@ impl Directory {
     }
 
     fn replace(&mut self, changed: &HashSet<String>, mut found: HashMap<String, Listed>) {
-        for old in changed.iter().filter_map(|table| self.tables.remove(table)) {
-            self.names.remove(&old.name);
-        }
+        self.tables.retain(|table, _| !changed.contains(table));
+        self.names.retain(|_, table| !changed.contains(table));
+
+        self.unusable.retain(|table| !changed.contains(table));
 
         // only now: one may have the name another had
         for table in changed {
@@ -314,7 +331,8 @@ impl Directory {
     }
 
     fn target(&self, lead: &Lead) -> Option<(&String, &Listed)> {
-        (lead.schema == self.schema).then(|| self.tables.get_key_value(&lead.table)).flatten()
+        let is_usable = lead.schema == self.schema && !self.unusable.contains(&lead.table);
+        is_usable.then(|| self.tables.get_key_value(&lead.table)).flatten()
     }
 
     /// What the field of this lead may be called.
@@ -325,20 +343,20 @@ impl Directory {
         }
     }
 
-    /// The tables that a request with these `words` may need: those it names, and
+    /// The tables that a request with these `names` may need: those it has, and
     /// those the fields it names lead to. May be more than it needs, never less.
-    pub fn named(&self, words: &HashSet<String>) -> Named {
+    pub fn named(&self, names: &HashSet<String>) -> Named {
         let mut named = Named::default();
-        let mut waiting: Vec<&String> = words.iter().flat_map(|word| self.by_field(word)).collect();
+        let mut waiting: Vec<&String> = names.iter().flat_map(|name| self.by_field(name)).collect();
         while let Some(table) = waiting.pop() {
             let Some(listed) = self.tables.get(table).filter(|_| named.tables.insert(table.clone())) else { continue };
             for lead in &listed.references {
-                let names: Vec<_> = self.field_names(lead).into_iter().filter(|name| words.contains(name)).collect();
-                if !names.is_empty() {
+                let fields: Vec<_> = self.field_names(lead).into_iter().filter(|name| names.contains(name)).collect();
+                if !fields.is_empty() {
                     waiting.extend(self.target(lead).map(|(table, _)| table));
                 }
 
-                named.fields.extend(names);
+                named.fields.extend(fields);
             }
         }
 
@@ -362,15 +380,16 @@ impl Directory {
     pub fn behind(&self, granted: &Granted) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         for (table, grants) in granted {
-            let conditions = grants.iter().filter_map(|grant| grant.rows.as_ref());
-            conditions.for_each(|rows| self.follow(Some(table), rows, &mut found));
+            let conditions = grants.iter().flat_map(|grant| &grant.conditions);
+            conditions.for_each(|condition| self.follow(Some(table), condition.json(), &mut found));
         }
 
         found
     }
 
-    /// Adds the tables that `conditions` on a table lead to; `None` is one of the
-    /// app's own. What is no relation of it is left to who reads the conditions.
+    /// Adds the tables that `conditions` on a table lead to, which name them as the
+    /// database does; `None` is one of the app's own. What is wrong with them is left
+    /// to who reads them.
     fn follow(&self, table: Option<&str>, conditions: &Json, found: &mut BTreeSet<String>) {
         let fields = match conditions {
             Json::Object(fields) => fields,
@@ -384,23 +403,35 @@ impl Directory {
                 continue;
             }
 
-            let leads =
-                table.and_then(|table| self.tables.get(table)).into_iter().flat_map(|listed| &listed.references);
-            for lead in leads.filter(|lead| self.field_names(lead).contains(name)) {
+            if let Some((source, _)) =
+                self.tables.get_key_value(name).filter(|(source, _)| self.leads_to(source, table))
+            {
+                found.insert(source.clone());
+                self.follow(Some(source), there, found);
+                continue;
+            }
+
+            let Some(table) = table else {
+                // a relation between the app's own
+                self.follow(None, there, found);
+                continue;
+            };
+
+            let listed = self.tables.get(table).filter(|_| !compares(there));
+            for lead in listed.into_iter().flat_map(|listed| &listed.references).filter(|lead| lead.column == *name) {
                 let target = self.target(lead).map(|(table, _)| table);
                 found.extend(target.cloned());
                 self.follow(target.map(|table| &**table), there, found);
-            }
-
-            for source in self.by_field(name).into_iter().filter(|source| self.leads_to(source, table)) {
-                found.insert(source.clone());
-                self.follow(Some(source), there, found);
             }
         }
     }
 
     /// Whether `source` references `table`, or for `None` one of the app's own.
     fn leads_to(&self, source: &str, table: Option<&str>) -> bool {
+        if self.unusable.contains(source) {
+            return false;
+        }
+
         let leads = self.tables.get(source).into_iter().flat_map(|listed| &listed.references);
         leads.into_iter().any(|lead| self.target(lead).map(|(table, _)| &**table) == table)
     }
@@ -437,7 +468,7 @@ mod tests {
 
     use super::*;
     use crate::api::TableGrant;
-    use crate::api::runtime_schema::words::add;
+    use crate::api::runtime_schema::names::names_in;
 
     fn row(name: &str, references: &[(&str, &str)]) -> Row {
         let lead = |(column, table): &(&str, &str)| Lead {
@@ -477,9 +508,7 @@ mod tests {
     }
 
     fn named(directory: &Directory, text: &str) -> String {
-        let mut words = HashSet::new();
-        add(text, &mut words);
-        joined(directory.named(&words).tables)
+        joined(directory.named(&names_in(text, json!({})).all).tables)
     }
 
     fn sales() -> Directory {
@@ -504,8 +533,7 @@ mod tests {
         // what a name means doesn't depend on which of the two is loaded
         let twins = directory(vec![row("sales", &[]), row("sales_by_region", &[])]);
         assert_eq!(super::tests::named(&twins, "{ regions { salesByRegion { id } } }"), "sales sales_by_region");
-        assert_eq!(named(r#"{ __type(name: "SalesQ1") { name } }"#), "sales_q1");
-        assert_eq!(named(r#"query ($w: JSON) { a(where: $w) } {"w":{"stock":{"id":1}}}"#), "stock");
+        assert_eq!(named("{ users { ... on SalesQ1 { id } } }"), "sales_q1");
     }
 
     #[test]
@@ -554,14 +582,15 @@ mod tests {
     fn follows_the_conditions_of_rules() {
         let directory = sales();
         let behind = |table: &str, rows: Json| {
-            joined(directory.behind(&Granted::from([(table.to_owned(), vec![TableGrant::rows(table, rows)])])))
+            joined(directory.behind(&Granted::from([(table.to_owned(), vec![TableGrant::read(table).when(rows)])])))
         };
 
         assert_eq!(behind("sales_q1", json!({ "stock": { "eq": 1 } })), "");
-        assert_eq!(behind("sales_q1", json!({ "region": { "name": { "eq": "a" } } })), "regions");
-        let deep = json!({ "OR": [{ "NOT": { "region": { "AND": [{ "country": { "name": "a" } }] } } }] });
+        assert_eq!(behind("sales_q1", json!({ "region_id": { "eq": 1 } })), "", "its own column is enough");
+        assert_eq!(behind("sales_q1", json!({ "region_id": { "name": { "eq": "a" } } })), "regions");
+        let deep = json!({ "OR": [{ "NOT": { "region_id": { "AND": [{ "country_id": { "name": "a" } }] } } }] });
         assert_eq!(behind("sales_q1", deep), "countries regions");
-        assert_eq!(behind("countries", json!({ "regions": { "salesQ1": { "id": 1 } } })), "regions sales_q1");
+        assert_eq!(behind("countries", json!({ "regions": { "sales_q1": { "id": 1 } } })), "regions sales_q1");
         assert_eq!(behind("countries", json!({ "stock": { "id": 1 } })), "");
     }
 }

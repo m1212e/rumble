@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 # outside this repository: rumble = { package = "rumble-graphql", version = "…", features = ["axum", "postgres"] }
 rumble = { package = "rumble-graphql", path = "../../lib/crates/rumble", features = ["axum", "postgres"] }
-toasty = { workspace = true, features = ["migration"] }
+toasty = { workspace = true, features = ["migration", "serde"] }
 toasty-driver-postgresql.workspace = true
 axum = "0.8"
 # sends the messages of webhooks

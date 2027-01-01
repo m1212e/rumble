@@ -2,15 +2,15 @@
 //! fields to search them, to describe some, and to read one that the schema of
 //! the client does not have. MCP offers them as tools.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
 use super::grants::{ASKED_AT_ONCE, Granted};
+use super::names::Names;
 use super::runtime::Runtime;
-use super::words::{Words, add_json};
 use crate::api::instance::Shared;
 use crate::api::{Error, Session};
 use crate::engine::graphql::is_internal;
@@ -22,15 +22,21 @@ use crate::engine::{Builder, Caller, CustomField, Output, ResolveParams, Transpo
 const PAGE: usize = 20;
 const LARGEST_PAGE: usize = 200;
 
+/// How many tables one search looks at, for who may read few of them.
+const SEARCHED: usize = 5 * ASKED_AT_ONCE;
+
+/// The field that searches.
+pub(super) const SEARCH: &str = "runtimeTables";
+
 /// How many are described at once.
 const DESCRIBED: usize = 50;
 
 /// Adds the fields, which reach the instance through `live`.
 pub(super) fn add(b: &mut Builder, live: &Weak<Shared>) {
     let about = "Searches the tables made at runtime that the caller may read, by name. `next` is the `after` of the \
-                 next page, null when there is none.";
+                 next page, null when there is none; also a page with few names or none can have one.";
     let args = [("search", "String"), ("after", "String"), ("limit", "Int")];
-    field(b, live, "runtimeTables", about, &args, Lookup::search);
+    field(b, live, SEARCH, about, &args, Lookup::search);
 
     let about = "Describes the fields of tables made at runtime, and what they lead to.";
     field(b, live, "describeRuntimeTables", about, &[("names", "[String!]!")], Lookup::describe);
@@ -92,7 +98,7 @@ struct Search {
 }
 
 #[derive(Deserialize)]
-struct Names {
+struct Describe {
     names: Vec<String>,
 }
 
@@ -115,12 +121,14 @@ impl Lookup {
     async fn search(self, args: Search) -> Result<Json, Error> {
         let limit = args.limit.unwrap_or(PAGE).clamp(1, LARGEST_PAGE);
         let (search, after) = (args.search.unwrap_or_default(), args.after.unwrap_or_default());
-        let found = self.runtime()?.directory.read().unwrap().search(&search, &after);
+        let (after, skipped) = position(&after);
+        let found = self.runtime()?.directory.read().unwrap().search(&search, after);
+        let found = found.get(skipped..).unwrap_or_default();
 
         // one more than a page tells whether there is another: nothing else may, as
         // it would tell of a table that the caller can't read
         let mut names = Vec::new();
-        for tables in found.chunks(ASKED_AT_ONCE) {
+        for tables in found.chunks(ASKED_AT_ONCE).take(SEARCHED / ASKED_AT_ONCE) {
             let asked = tables.iter().map(|(_, table)| table.clone()).collect();
             let granted = self.runtime()?.ask(&self.caller(), asked).await?;
             names.extend(tables.iter().filter(|(_, table)| granted.contains_key(table)).map(|(name, _)| name));
@@ -129,12 +137,18 @@ impl Lookup {
             }
         }
 
-        let has_more = names.len() > limit;
-        names.truncate(limit);
-        Ok(json!({ "names": names, "next": names.last().filter(|_| has_more) }))
+        let next = if names.len() > limit {
+            names.truncate(limit);
+            names.last().map(|name| (*name).clone())
+        } else {
+            // the name of the last one it looked at would tell of it
+            (found.len() > SEARCHED).then(|| format!("{after}:{}", skipped + SEARCHED))
+        };
+
+        Ok(json!({ "names": names, "next": next }))
     }
 
-    async fn describe(self, args: Names) -> Result<Json, Error> {
+    async fn describe(self, args: Describe) -> Result<Json, Error> {
         if args.names.len() > DESCRIBED {
             return Err(Error::bad_request(format!("describes {DESCRIBED} tables at once at most")));
         }
@@ -147,12 +161,9 @@ impl Lookup {
         };
 
         let granted = runtime.ask(&self.caller(), asked.into_iter().collect()).await?;
-        if granted.is_empty() {
-            return Ok(json!([]));
-        }
-
         let none = Some(BTreeSet::new());
-        let engine = runtime.engine_for(&self.live, &granted, none, true, &self.caller()).await?;
+        let engine = runtime.engine_for(&self.live, granted.clone(), none, true, &self.caller()).await?;
+        let Some(engine) = engine else { return Ok(json!([])) };
         let models = args.names.iter().filter(|name| self.is_granted(&granted, name));
         let models = models.filter_map(|name| engine.meta().by_name(name).ok());
         Ok(models.map(|model| self.description(engine.meta(), model, &granted)).collect())
@@ -197,13 +208,19 @@ impl Lookup {
         }
 
         let arguments = args.arguments.unwrap_or_default();
-        let mut words = HashSet::from([args.name.clone()]);
-        arguments.values().for_each(|value| add_json(value, &mut words));
-        let engine = self.runtime()?.engine(&self.live, &Words::open(words), &self.caller()).await?;
+        let names = Names::of_read(&args.name, &arguments);
+        let engine = self.runtime()?.engine(&self.live, &names, &self.caller()).await?;
         let engine = engine.ok_or_else(unknown)?;
 
         let transport = if self.session.is_ai() { Transport::Mcp } else { Transport::Rest };
         let session = engine.session_via(self.session.ctx(), transport);
         engine.read_list(&args.name, arguments, session).await.ok_or_else(unknown)?
     }
+}
+
+/// Where a page begins: after a name, and how many tables behind it were looked at
+/// already. No name has a colon.
+fn position(after: &str) -> (&str, usize) {
+    let (name, skipped) = after.split_once(':').unwrap_or((after, ""));
+    (name, skipped.parse().unwrap_or_default())
 }

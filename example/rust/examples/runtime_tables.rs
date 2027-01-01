@@ -10,8 +10,8 @@
 //! ask 2 '{ incidents { title } }'
 //!
 //! # Ada shares the titles of terminal T1, and Bob those of them that are severe
-//! ask 1 'mutation { share(table: \"t2\", with: 2, columns: [\"id\", \"title\", \"severity\", \"site\"], terminal: \"T1\") }'
-//! ask 2 'mutation { share(table: \"t2\", with: 3, columns: [\"id\", \"title\", \"reporter\"], terminal: \"T2\") }'
+//! ask 1 'mutation { share(table: \"t2\", with: 2, columns: [\"id\", \"f1\", \"f2\", \"f3\"], terminal: \"T1\") }'
+//! ask 2 'mutation { share(table: \"t2\", with: 3, columns: [\"id\", \"f1\", \"f4\"], terminal: \"T2\") }'
 //! ask 2 '{ incidents { title severity } }'
 //!
 //! # Bob could not give Cleo more than he has: no row is of both terminals
@@ -36,8 +36,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rumble::{Error, RequestHead, Resolve, Rumble, RuntimeSchema, RuntimeTables, TableGrant};
-use serde_json::{Value as Json, json};
+use rumble::{Condition, Error, RequestHead, Resolve, Rumble, RuntimeSchema, RuntimeTables, TableGrant, field};
 use toasty::Db;
 use toasty_driver_postgresql::PostgreSQL;
 
@@ -57,7 +56,7 @@ do $$ begin
     create table if not exists designs (id serial primary key, name text not null unique);
     create table if not exists report_rights (
         id serial primary key, table_name text not null, user_id int not null references employees,
-        columns text, rows text, given_from int references report_rights on delete cascade);
+        columns jsonb, rows jsonb, given_from int references report_rights on delete cascade);
     create index if not exists report_rights_of on report_rights (user_id, table_name);
 
     create schema if not exists reports;
@@ -99,8 +98,8 @@ struct Design {
     name: String,
 }
 
-/// Lets someone read a report. It is not in the API: whoever could write it
-/// could read everything.
+/// Lets someone read a report. It is not in the API, and the app would not start if it
+/// were: whoever could write it could read everything.
 #[derive(Debug, Clone, toasty::Model)]
 #[table = "report_rights"]
 struct Right {
@@ -112,11 +111,13 @@ struct Right {
     table_name: String,
     user_id: i32,
 
-    /// Like `id,title`. Every column without.
-    columns: Option<String>,
+    /// Like `["id", "f1"]`, as the database calls them as well. Every column without.
+    #[column(type = jsonb)]
+    columns: Option<toasty::Json<Vec<String>>>,
 
-    /// Conditions in JSON, as clients write them in `where`. Every row without.
-    rows: Option<String>,
+    /// Every row without.
+    #[column(type = jsonb)]
+    rows: Option<toasty::Json<Condition>>,
 
     /// The right of the boss that this one was made from.
     given_from: Option<i32>,
@@ -155,40 +156,31 @@ async fn rights(mut db: Db, caller: Arc<Caller>, tables: RuntimeTables) -> Resul
 /// What a right allows: never more than the one it was made from does by now.
 /// Taking something from the boss takes it from everyone below.
 fn within_all_above(right: &Right, all: &HashMap<i32, Right>) -> Result<TableGrant, Error> {
-    let mut columns: Option<Vec<&str>> = None;
-    let mut rows: Vec<Json> = Vec::new();
+    let mut grant = TableGrant::read(&right.table_name);
     let mut next = Some(right);
     while let Some(right) = next {
-        if let Some(allowed) = &right.columns {
-            let is_allowed = |column: &&str| allowed.split(',').any(|allowed| allowed == *column);
-            columns =
-                Some(columns.unwrap_or_else(|| allowed.split(',').collect()).into_iter().filter(is_allowed).collect());
+        // each of them narrows it further
+        if let Some(toasty::Json(columns)) = &right.columns {
+            grant = grant.columns(columns.clone());
         }
 
-        if let Some(condition) = &right.rows {
-            rows.push(serde_json::from_str(condition).map_err(|e| Error::internal(e.to_string()))?);
+        if let Some(toasty::Json(rows)) = &right.rows {
+            grant = grant.when(rows.clone());
         }
 
         let gone = || Error::internal("the right this one was made from is gone");
         next = right.given_from.map(|id| all.get(&id).ok_or_else(gone)).transpose()?;
     }
 
-    // rumble refuses conditions that say nothing, as they may have been meant to
-    let grant = match &rows[..] {
-        [] => TableGrant::all(&right.table_name),
-        _ => TableGrant::rows(&right.table_name, json!({ "AND": rows })),
-    };
-
-    Ok(match columns {
-        Some(columns) => grant.columns(columns),
-        None => grant,
-    })
+    Ok(grant)
 }
 
 #[derive(rumble::Args)]
 struct Share {
     table: String,
     with: i32,
+
+    /// By their names in the database, which the form of a real app would know.
     columns: Vec<String>,
 
     /// Only the incidents there.
@@ -199,9 +191,9 @@ struct Share {
 ///
 /// The condition comes from the app and not as JSON from the client. Conditions
 /// see every column and row, also those their author can't: with
-/// `{"severity": {"gt": 2}}` one could find out a severity that is hidden. An app
+/// `{"f2": {"gt": 2}}` one could find out a severity that is hidden. An app
 /// that takes them from people has to check what they name.
-async fn share(mut db: Db, r: Resolve<Caller, Share>) -> Result<i32, Error> {
+async fn share(mut db: Db, rumble: Rumble, r: Resolve<Caller, Share>) -> Result<i32, Error> {
     let Share { table, with, columns, terminal } = r.args;
     let of_caller = Right::fields().user_id().eq(r.context.user_id);
     let own = Right::filter(of_caller.and(Right::fields().table_name().eq(&table))).exec(&mut db).await?;
@@ -209,10 +201,14 @@ async fn share(mut db: Db, r: Resolve<Caller, Share>) -> Result<i32, Error> {
         return Err(Error::not_found(format!("There is no report `{table}`.")));
     }
 
-    // over the reference, to a report the other one needs no right for
-    let rows = terminal.map(|terminal| json!({ "site": { "terminal": { "eq": terminal } } }).to_string());
+    // over the reference to the site, a report that the other one needs no right for
+    let rows = terminal.map(|terminal| field("f3").to("f1").eq(terminal));
+    let given = TableGrant::read(&table).columns(columns.clone());
+    // before it is stored: one that is wrong fails every read of the report
+    rumble.check_grant(&rows.iter().cloned().fold(given, TableGrant::when)).await?;
     for right in &own {
-        let given = Right::create().table_name(&table).user_id(with).columns(columns.join(",")).rows(rows.clone());
+        let given = Right::create().table_name(&table).user_id(with);
+        let given = given.columns(toasty::Json(columns.clone())).rows(rows.clone().map(toasty::Json));
         given.given_from(right.id).exec(&mut db).await?;
     }
 
@@ -277,7 +273,8 @@ async fn main() -> Result<(), AnyError> {
     toasty::sql::statement(TABLES).exec(&mut db).await?;
 
     let asked = db.clone();
-    let reports = RuntimeSchema::new("reports", move |caller, tables| rights(asked.clone(), caller, tables));
+    let reports =
+        RuntimeSchema::new("reports", move |caller, tables| rights(asked.clone(), caller, tables)).rights_in::<Right>();
     let r = rumble::rumble()
         .models(toasty::models!(Employee))
         .driver(PostgreSQL::new(url.as_str())?)
@@ -294,10 +291,10 @@ async fn main() -> Result<(), AnyError> {
     r.implement_object::<Employee>();
     r.implement_query::<Employee>();
 
-    let (sharing, designing, rumble) = (db.clone(), db, r.clone());
-    r.mutation_field("share").resolve(move |r: Resolve<Caller, Share>| share(sharing.clone(), r));
+    let (sharing, designing) = ((db.clone(), r.clone()), (db, r.clone()));
+    r.mutation_field("share").resolve(move |r: Resolve<Caller, Share>| share(sharing.0.clone(), sharing.1.clone(), r));
     r.mutation_field("design")
-        .resolve(move |r: Resolve<Caller, NewReport>| design(designing.clone(), rumble.clone(), r));
+        .resolve(move |r: Resolve<Caller, NewReport>| design(designing.0.clone(), designing.1.clone(), r));
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     println!("GraphiQL: http://localhost:3000/graphql");

@@ -8,11 +8,12 @@ use toasty_core::schema::app::ModelSet;
 
 use super::build::App;
 use super::directory::{self, Directory, Listed};
-use super::grants::{self, Granted};
+use super::grants::{self, Granted, TableGrant};
+use super::lookup::SEARCH;
 use super::slices::{Built, Needs, Slices};
 use super::table::{self, Around, Problem, Table};
 use super::taken::Taken;
-use super::{RuntimeSchema, Words, read};
+use super::{Names, RuntimeSchema, read};
 use crate::api::instance::Shared;
 use crate::api::{BoxFuture, Error, ErrorCode};
 use crate::engine::meta::ModelHints;
@@ -20,9 +21,6 @@ use crate::engine::{Builder, Caller, Engine, Known, catalog::FixedModel};
 
 /// How many tables one request may read.
 const MOST_TABLES: usize = 50;
-
-/// How many its words may name. The rule is asked for all of them.
-const MOST_NAMED: usize = 1000;
 
 /// Of this many changed tables at most, the columns are looked at right away to
 /// tell of those that can't be served. Of more, when they are first asked for.
@@ -82,6 +80,7 @@ impl Runtime {
 
     /// Finds the tables. What it returns is for the app to set its API up.
     pub async fn start(&self) -> Result<Builder, Error> {
+        self.schema.stored.check(&self.schema.name)?;
         let builder = self.prepared(&[]).await?;
         self.refresh(None).await?;
         Ok(builder)
@@ -116,53 +115,94 @@ impl Runtime {
         Ok(problems.into_iter().filter(|problem| tables.contains(&problem.table)).map(|problem| problem.what).collect())
     }
 
-    /// Whether these words name any table.
+    /// Whether a request with these names has another answer than that of the app's own
+    /// API.
     #[cfg(feature = "tower")]
-    pub fn names_tables(&self, words: &Words) -> bool {
-        !self.directory.read().unwrap().named(&words.all).tables.is_empty()
+    pub fn concerns(&self, names: &Names) -> bool {
+        names.searches > 1 || !self.directory.read().unwrap().named(&names.all).tables.is_empty()
     }
 
-    /// The API with the tables that a request with these `words` needs and its
+    /// The API with the tables that a request with these `names` needs and its
     /// caller may read; `None` when there are none, as if they did not exist.
-    pub async fn engine(&self, live: &Arc<Shared>, words: &Words, caller: &Caller) -> Result<Option<Engine>, Error> {
-        let named = self.directory.read().unwrap().named(&words.all);
-        refuse_more(MOST_NAMED, named.tables.len())?;
+    pub async fn engine(&self, live: &Arc<Shared>, names: &Names, caller: &Caller) -> Result<Option<Engine>, Error> {
+        if names.searches > 1 {
+            // each may have the rule look at thousands
+            return Err(Error::bad_request(format!("`{SEARCH}` can be asked once in a request")));
+        }
 
+        let named = self.directory.read().unwrap().named(&names.all);
         let granted = self.ask(caller, named.tables.into_iter().collect()).await?;
         if granted.is_empty() {
             return Ok(None);
         }
 
         refuse_more(MOST_TABLES, granted.len())?;
-        let fields = self.app.get().and_then(|app| app.outline.named(words)).map(|mut fields| {
+        let fields = self.app.get().and_then(|app| app.outline.named(names)).map(|mut fields| {
             fields.extend(named.fields);
             fields
         });
 
-        self.engine_for(live, &granted, fields, words.is_open, caller).await.map(Some)
+        self.engine_for(live, granted, fields, names.is_open, caller).await
     }
 
-    /// The API for a caller with these rights, which are those of the next request.
+    /// The API for a caller with these rights, which are those of the next request;
+    /// `None` when none of the tables can be in one.
     pub(super) async fn engine_for(
         &self,
         live: &Arc<Shared>,
-        granted: &Granted,
+        mut granted: Granted,
         fields: Option<BTreeSet<String>>,
         is_open: bool,
         caller: &Caller,
-    ) -> Result<Engine, Error> {
-        let shown = |grants| is_open.then(|| grants::shown(grants)).flatten();
-        let needs = Needs {
-            tables: granted.iter().map(|(table, grants)| (table.clone(), shown(grants))).collect(),
-            behind: self.behind(granted),
-            is_open,
-            fields,
-        };
+    ) -> Result<Option<Engine>, Error> {
+        for is_last in [false, true] {
+            let shown = |grants| is_open.then(|| grants::shown(grants)).flatten();
+            let needs = Needs {
+                tables: granted.iter().map(|(table, grants)| (table.clone(), shown(grants))).collect(),
+                behind: self.behind(&granted),
+                is_open,
+                fields: fields.clone(),
+            };
 
-        let Built { mut engine, rights } = self.slices.get(&needs, || self.build(live, &needs)).await?;
-        let granted = Arc::new(rights.of(granted));
-        engine.known = Some(Known { ctx: caller.ctx.clone(), is_ai: caller.is_ai, granted });
-        Ok(engine)
+            if granted.is_empty() {
+                break;
+            }
+
+            let Built { mut engine, rights } = match self.slices.get(&needs, || self.build(live, &needs)).await {
+                Ok(built) => built,
+                Err(e) if is_last => return Err(e),
+                Err(_) => {
+                    // it may just have found out that it can't have some of them
+                    granted.retain(|table, _| self.is_usable(table));
+                    continue;
+                }
+            };
+
+            let granted = Arc::new(rights.of(&granted));
+            engine.known = Some(Known { ctx: caller.ctx.clone(), is_ai: caller.is_ai, granted });
+            return Ok(Some(engine));
+        }
+
+        Ok(None)
+    }
+
+    fn is_usable(&self, table: &str) -> bool {
+        self.name_of(table).is_some_and(|name| self.directory.read().unwrap().table(&name).is_some())
+    }
+
+    /// What is wrong with a grant, for an app that is about to store it.
+    pub async fn check(&self, live: &Arc<Shared>, grant: TableGrant) -> Result<(), Error> {
+        let unknown = || Error::bad_request(format!("there is no table \"{}\"", grant.table));
+        if !self.is_usable(&grant.table) {
+            return Err(unknown());
+        }
+
+        let granted = Granted::from([(grant.table.clone(), vec![grant.clone()])]);
+        let tables = BTreeMap::from([(grant.table.clone(), None)]);
+        let needs = Needs { tables, behind: self.behind(&granted), is_open: false, fields: Some(BTreeSet::new()) };
+        let built = self.slices.get(&needs, || self.build(live, &needs)).await?;
+        let wrong = built.rights.of(&granted).into_values().find_map(Result::err);
+        wrong.map_or(Ok(()), |e| Err(Error::bad_request(e.message())))
     }
 
     /// The API with these tables, by their names in it, whoever may read them.

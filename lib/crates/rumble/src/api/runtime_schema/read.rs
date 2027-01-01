@@ -19,7 +19,12 @@ const TABLES: &str = "
         'columns', (
             select coalesce(jsonb_agg(jsonb_build_object(
                 'name', a.attname,
-                'type', format_type(coalesce(nullif(t.typbasetype, 0), t.oid), null),
+                'type', coalesce(
+                    -- the catalog quotes the names of enums
+                    (select concat(en.nspname, '.', e.typname, case when e.oid = t.typelem then '[]' end)
+                        from pg_type e join pg_namespace en on en.oid = e.typnamespace
+                        where e.oid = coalesce(nullif(t.typelem, 0), t.oid) and e.typtype = 'e'),
+                    format_type(coalesce(nullif(t.typbasetype, 0), t.oid), null)),
                 'nullable', not a.attnotnull,
                 'comment', col_description(c.oid, a.attnum),
                 'values', (

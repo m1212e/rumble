@@ -139,7 +139,7 @@ async fn a_broken_permission_fails_closed() {
     database.sql("alter table reports.sales_q1 drop column department");
     r.refresh_schema().await.unwrap();
     let message = error(&r, me(SALES), "{ salesQ1 { id } }").await;
-    assert!(message.contains("\"department\", which `salesQ1` does not have"), "{message}");
+    assert!(message.contains("\"department\", which `sales_q1` does not have"), "{message}");
 
     for rows in [
         "{}",

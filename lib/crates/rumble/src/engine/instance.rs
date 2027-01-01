@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use async_graphql::parser::types::OperationType;
+use async_graphql::parser::types::{ExecutableDocument, OperationType};
 use async_graphql::{Request, Response, SDLExportOptions, ServerError};
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};
@@ -149,11 +149,17 @@ impl Engine {
         transport: Transport,
     ) -> (Option<Operation>, Result<(), Response>) {
         let limits = Some(&self.shared.limits);
-        let read = document::read(request, limits).cloned();
+        let read = self.document(request).cloned();
         let operation = read.as_ref().ok().and_then(|d| Operation::of(d, request.operation_name.as_deref()));
         let checked = read.and_then(|document| document::check_size(&document, limits));
         let refused = checked.map_err(|e| self.refused(request, operation.as_ref(), transport, e));
         (operation, refused)
+    }
+
+    /// The document in a request of a client, which keeps it, or what is wrong with
+    /// its form.
+    pub(crate) fn document<'r>(&self, request: &'r mut Request) -> Result<&'r ExecutableDocument, ServerError> {
+        document::read(request, Some(&self.shared.limits))
     }
 
     /// The answer to a document that is refused before there is a session.

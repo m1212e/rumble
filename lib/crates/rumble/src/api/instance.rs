@@ -14,7 +14,7 @@ use crate::api::context::{ContextFn, unit_context};
 use crate::api::{Ctx, Error, Json, Session, running};
 
 #[cfg(feature = "runtime-schema")]
-use crate::api::{SchemaRefresh, runtime_schema, runtime_schema::Runtime};
+use crate::api::{SchemaRefresh, TableGrant, runtime_schema, runtime_schema::Runtime};
 
 /// A rumble instance. Configure it (abilities, objects, queries, fields),
 /// then serve it with [`crate::axum::router`] or [`crate::tower::service`].
@@ -137,6 +137,18 @@ impl Rumble {
         runtime.refresh(names.as_deref()).await
     }
 
+    /// What is wrong with a grant: the table, one of its columns or the kind of a
+    /// value doesn't exist there. Call it before you store one, as a wrong one fails
+    /// every read of its table.
+    ///
+    /// ```ignore
+    /// r.check_grant(&TableGrant::read("sales_q1").columns(["id", "title"])).await?;
+    /// ```
+    pub async fn check_grant(&self, grant: &TableGrant) -> Result<(), Error> {
+        self.try_engine()?;
+        self.0.runtime()?.check(&self.0, grant.clone()).await
+    }
+
     /// How many tables made at runtime it knows, and how many small APIs it keeps
     /// for requests that need some of them, e.g. for a metrics gauge.
     pub fn runtime_tables(&self) -> (usize, usize) {
@@ -156,15 +168,15 @@ impl Rumble {
 /// when one asks for them, and has a caller who may read them.
 impl Rumble {
     #[cfg(feature = "runtime-schema")]
-    async fn engine_for_operation(&self, request: &Request, caller: &Caller) -> Result<Engine, Error> {
+    async fn engine_for_operation(&self, request: &mut Request, caller: &Caller) -> Result<Engine, Error> {
         let base = self.try_engine()?;
         let Ok(runtime) = self.0.runtime() else { return Ok(base) };
-        let words = runtime_schema::in_operation(request);
-        Ok(runtime.engine(&self.0, &words, caller).await?.unwrap_or(base))
+        let names = runtime_schema::in_operation(&base, request);
+        Ok(runtime.engine(&self.0, &names, caller).await?.unwrap_or(base))
     }
 
     #[cfg(not(feature = "runtime-schema"))]
-    async fn engine_for_operation(&self, _: &Request, _: &Caller) -> Result<Engine, Error> {
+    async fn engine_for_operation(&self, _: &mut Request, _: &Caller) -> Result<Engine, Error> {
         self.try_engine()
     }
 
@@ -181,8 +193,8 @@ impl Rumble {
             return Ok((base, None));
         };
 
-        let words = runtime_schema::in_http(request, base.is_document(request));
-        if !runtime.names_tables(&words) {
+        let names = runtime_schema::in_http(&base, request);
+        if !runtime.concerns(&names) {
             return Ok((base, None));
         }
 
@@ -197,7 +209,7 @@ impl Rumble {
             crate::engine::Transport::GraphQl
         };
         let caller = Caller { is_ai: base.is_ai(&ctx, transport), ctx: ctx.clone() };
-        let engine = runtime.engine(&self.0, &words, &caller).await?;
+        let engine = runtime.engine(&self.0, &names, &caller).await?;
         Ok((engine.unwrap_or(base), Some(Ok(ctx))))
     }
 
@@ -215,16 +227,16 @@ impl Rumble {
     pub(crate) fn choose(&self) -> crate::engine::ws::Choose {
         let r = self.clone();
         Arc::new(move |request, ctx| {
-            let (r, request) = (r.clone(), Request::new(&request.query).variables(request.variables.clone()));
+            let (r, mut request) = (r.clone(), Request::new(&request.query).variables(request.variables.clone()));
             Box::pin(async move {
                 let is_ai = r.try_engine()?.is_ai(&ctx, crate::engine::Transport::WebSocket);
-                r.engine_for_operation(&request, &Caller { ctx, is_ai }).await
+                r.engine_for_operation(&mut request, &Caller { ctx, is_ai }).await
             })
         })
     }
 
     /// `session` on the engine its `request` needs.
-    async fn session_for(&self, session: Arc<Session>, request: &Request) -> Result<Arc<Session>, Error> {
+    async fn session_for(&self, session: Arc<Session>, request: &mut Request) -> Result<Arc<Session>, Error> {
         let caller = Caller { ctx: session.ctx(), is_ai: session.is_ai() };
         let engine = self.engine_for_operation(request, &caller).await?;
         Ok(if engine.is(session.engine()) { session } else { session.on(engine) })
@@ -292,8 +304,8 @@ impl Rumble {
     /// let res = r.execute(r.session(Arc::new(me)), "{ posts { id } }").await;
     /// ```
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
-        let request = request.into();
-        match self.session_for(session, &request).await {
+        let mut request = request.into();
+        match self.session_for(session, &mut request).await {
             Ok(session) => session.engine().clone().execute(session, request).await,
             Err(e) => self.refused(&e),
         }
@@ -302,9 +314,9 @@ impl Rumble {
     /// Runs a GraphQL request that may be a subscription: one response per
     /// change.
     pub fn execute_stream(&self, session: Arc<Session>, request: impl Into<Request>) -> BoxStream<'static, Response> {
-        let (r, request) = (self.clone(), request.into());
+        let (r, mut request) = (self.clone(), request.into());
         let responses = async move {
-            match r.session_for(session, &request).await {
+            match r.session_for(session, &mut request).await {
                 Ok(session) => session.engine().clone().execute_stream(session, request),
                 Err(e) => stream::once(std::future::ready(r.refused(&e))).boxed(),
             }

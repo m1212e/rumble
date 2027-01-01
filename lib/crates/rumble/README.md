@@ -137,10 +137,11 @@ If your users design their own tables, for example for reports, keep them in a P
 // who may read what comes from your own table of rights
 let reports = RuntimeSchema::new("reports", |me: Arc<Me>, tables: RuntimeTables| async move {
     rights_of(&me, tables.names()).await
-});
+})
+.rights_in::<Right>();
 
 let r = rumble::rumble()
-    .models(toasty::models!(Post))
+    .models(toasty::models!(Post, Right))
     .driver(PostgreSQL::new(url)?)
     .runtime_schema(reports)
     .connect()
@@ -152,7 +153,20 @@ r.refresh_tables(["sales"]).await?;
 
 With a `pubsub`, `refresh_tables` tells your other instances as well. Changes that nobody told of are found within a minute.
 
-A rule returns what the caller may read, for example `TableGrant::rows("sales", json!({ "region": { "eq": "north" } })).columns(["id", "title"])`. A table without a grant does not exist for the caller. Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
+A rule returns what the caller may read, by the names in the database. A table without a grant does not exist for the caller.
+
+```rust,ignore
+// the sales in the north, without the other columns
+TableGrant::read("sales").columns(["id", "title"]).when(field("region_id").to("name").eq("north"))
+
+// a condition that you keep in the database, where people manage the rights
+let rows: Condition = serde_json::from_str(r#"{ "region_id": { "name": { "eq": "north" } } }"#)?;
+TableGrant::read("sales").when(rows)
+```
+
+A wrong condition fails every read of its table, so call `r.check_grant(&grant)` before you store one. rumble doesn't start when your api shows the table of `rights_in`.
+
+Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
 
 The [example](https://github.com/m1212e/rumble/blob/main/example/rust/examples/runtime_tables.rs) shows how clients find the tables, and how people give each other rights. Writing to these tables through the api is not supported yet.
 

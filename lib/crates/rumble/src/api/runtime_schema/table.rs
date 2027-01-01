@@ -1,7 +1,7 @@
 //! Describes the tables that were read as models: what their fields are called,
 //! and which of them lead where.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::read::{Found, FoundColumn, Reference};
 use super::tags::Tags;
@@ -19,10 +19,6 @@ pub(super) struct Table {
     /// Its name in the API.
     pub model: String,
     pub fields: Vec<CatalogField>,
-
-    /// The columns of each reference by the name of its field, also where this API
-    /// lacks the table it leads to.
-    pub references: HashMap<String, Vec<String>>,
 
     /// The columns of its primary key.
     key: Vec<String>,
@@ -207,7 +203,7 @@ impl Table {
         let place = |lead: &Lead| fields.iter().position(|field| field.column.as_ref() == lead.reference.from.first());
         leads.sort_by_key(place);
 
-        Ok((Self { name: found.name, model, fields, references: HashMap::new(), key: found.key, reserved }, leads))
+        Ok((Self { name: found.name, model, fields, key: found.key, reserved }, leads))
     }
 
     /// The field of a column, by its name in the database.
@@ -238,7 +234,6 @@ impl Table {
     /// Adds the field for a reference, if this API has its `target`.
     fn refer(&mut self, lead: &Lead, target_name: &str, target: Option<Target>) -> Option<String> {
         let name = self.reference_name(lead, target_name)?;
-        self.references.insert(name.clone(), lead.reference.from.clone());
         let Some(Target { model: target, fields: references, .. }) = target else {
             self.reserved.insert(name);
             return None;

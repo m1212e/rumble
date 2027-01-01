@@ -25,6 +25,8 @@ use crate::engine::session::Refresh;
 use crate::engine::{Ctx, Engine, Error, ErrorCode};
 
 pub use self::cors::Cors;
+#[cfg(all(feature = "runtime-schema", feature = "tower"))]
+pub(crate) use self::graphql::document_request;
 pub(crate) use self::graphql::never_ran;
 pub use self::message::{Body, HttpRequest, HttpResponse};
 
@@ -90,13 +92,6 @@ impl Engine {
     #[cfg(all(feature = "runtime-schema", feature = "tower"))]
     pub(crate) fn asks_for_context(&self, request: &HttpRequest) -> bool {
         !request.is("OPTIONS") && self.refuse(request).is_none() && self.oauth_metadata(request).is_none()
-    }
-
-    /// Whether it goes to the GraphQL endpoint, as [`Self::route`] decides.
-    #[cfg(all(feature = "runtime-schema", feature = "tower"))]
-    pub(crate) fn is_document(&self, request: &HttpRequest) -> bool {
-        let is_rest = self.http.rest.as_ref().is_some_and(|rest| rest.path_below(&request.url).is_some());
-        !is_rest && !self.http.is_mcp(&request.url)
     }
 
     /// The answer to a request that no engine could be found for.

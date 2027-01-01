@@ -45,7 +45,13 @@ async fn schemas_show_what_the_caller_may_read() {
     let base = schema_of(&app, "").await;
     assert_eq!(schema_of(&app, all).await, base, "nothing is readable, and nothing tells of it");
 
-    permit(&database, "sales", "lead", Some("title,region_id"), Some(r#"{"region":{"country":{"code":{"eq":"DE"}}}}"#));
+    permit(
+        &database,
+        "sales",
+        "lead",
+        Some("title,region_id"),
+        Some(r#"{"region_id":{"country_id":{"code":{"eq":"DE"}}}}"#),
+    );
     permit(&database, "regions", "lead", Some("name"), None);
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     for (view, text) in [
@@ -130,16 +136,15 @@ async fn rules_follow_relations() {
     };
 
     for (rows, expected) in [
-        (r#"{"region":{"name":{"eq":"north"}}}"#, vec!["1"]),
-        (r#"{"region":{"country":{"code":{"eq":"FR"}}}}"#, vec!["2"]),
-        (r#"{"NOT":{"region":{"country":{"code":{"eq":"FR"}}}}}"#, vec!["1", "3"]),
-        (r#"{"OR":[{"region":{"name":"south"}},{"id":{"eq":3}}]}"#, vec!["2", "3"]),
+        (r#"{"region_id":{"name":{"eq":"north"}}}"#, vec!["1"]),
+        (r#"{"region_id":{"country_id":{"code":{"eq":"FR"}}}}"#, vec!["2"]),
+        (r#"{"NOT":{"region_id":{"country_id":{"code":{"eq":"FR"}}}}}"#, vec!["1", "3"]),
+        (r#"{"OR":[{"region_id":{"name":{"eq":"south"}}},{"id":{"eq":3}}]}"#, vec!["2", "3"]),
         // to the app's own models, and back from there
-        (r#"{"author":{"name":{"eq":"Bob"}}}"#, vec!["2", "3"]),
-        (r#"{"author":{"sales":{"mood":{"eq":"good"}}}}"#, vec!["1"]),
+        (r#"{"author_id":{"name":{"eq":"Bob"}}}"#, vec!["2", "3"]),
+        (r#"{"author_id":{"sales":{"mood":{"eq":"good"}}}}"#, vec!["1"]),
         (r#"{"secret":{"id":{"gte":1}}}"#, vec![]),
-        // by the names in the database
-        (r#"{"region":{"country_id":{"eq":1}},"author_id":{"eq":1}}"#, vec!["1"]),
+        (r#"{"region_id":{"country_id":{"eq":1}},"author_id":{"eq":1}}"#, vec!["1"]),
     ] {
         database.sql("delete from permissions");
         permit(&database, "sales", "lead", None, Some(rows));
@@ -153,7 +158,7 @@ async fn rules_follow_relations() {
 
     // gone: the rule can't say any more what it was meant to, so nothing is shown
     database.sql("delete from permissions");
-    permit(&database, "sales", "lead", None, Some(r#"{"region":{"country":{"code":{"eq":"DE"}}}}"#));
+    permit(&database, "sales", "lead", None, Some(r#"{"region_id":{"country_id":{"code":{"eq":"DE"}}}}"#));
     permit(&database, "regions", "lead", None, None);
     assert_eq!(ids(LEAD).await, ["1"]);
     database.sql("alter table reports.countries drop column code");
@@ -165,7 +170,7 @@ async fn rules_follow_relations() {
     database.sql("drop table reports.countries cascade");
     r.refresh_schema().await.unwrap();
     let message = error(&r, me(LEAD), "{ sales { id } }").await;
-    assert!(message.contains("\"country\", which `regions` does not have"), "{message}");
+    assert!(message.contains("\"country_id\", which leads to none"), "{message}");
 }
 
 /// A change of a right takes hold in an open subscription, also when it looks at
@@ -174,7 +179,7 @@ async fn rules_follow_relations() {
 async fn an_open_subscription_gets_new_rights() {
     let (database, r) = start("renewed", REPORTS).await;
     permit(&database, "sales", "lead", None, None);
-    permit(&database, "sales", "sales", None, Some(r#"{"region":{"name":{"eq":"$department"}}}"#));
+    permit(&database, "sales", "sales", None, Some(r#"{"region_id":{"name":{"eq":"$department"}}}"#));
     let ask = "subscription { sales(orderBy: { id: asc }) { id } }";
     let mut lead = r.execute_stream(r.session(me(LEAD)), ask);
     let mut sales = r.execute_stream(r.session(me(SALES)), ask);
@@ -187,7 +192,7 @@ async fn an_open_subscription_gets_new_rights() {
     r.updated("regions", [2]);
     assert_eq!(rows(next(&mut sales).await), json!({ "sales": [{ "id": "1" }, { "id": "2" }] }));
 
-    database.sql(r#"update permissions set rows = '{"region":{"name":{"eq":"north"}}}' where role = 'lead'"#);
+    database.sql(r#"update permissions set rows = '{"region_id":{"name":{"eq":"north"}}}' where role = 'lead'"#);
     r.updated("sales", [1]);
     let last = next(&mut lead).await.unwrap();
     let code = last.errors[0].extensions.as_ref().and_then(|e| e.get("code")).cloned();
@@ -207,8 +212,9 @@ async fn the_rule_is_asked_once() {
     let (log, count) = (asked.clone(), contexts.clone());
     let schema = RuntimeSchema::new("reports", move |_: Arc<Me>, tables: RuntimeTables| {
         log.lock().unwrap().push(tables.names().to_vec());
-        async move { Ok(tables.names().iter().map(TableGrant::all).chain([TableGrant::all("secret")]).collect()) }
-    });
+        async move { Ok(tables.names().iter().map(TableGrant::read).chain([TableGrant::read("secret")]).collect()) }
+    })
+    .rights_in_code();
 
     let r = rumble::rumble()
         .models(toasty::models!())
@@ -294,17 +300,30 @@ async fn comments_name_tables_columns_and_references() {
         assert!(sdl.contains("siteId: ID\n"), "{sdl}");
     }
 
-    // rules by the names in the API or in the database
+    // rules know only the names in the database
     for (columns, condition) in [
-        ("id,title", r#"{"site":{"terminal":{"eq":"T1"}}}"#),
+        ("id,title", r#"{"f7":{"eq":1}}"#),
+        ("id,f3", r#"{"f7":{"terminal":{"eq":"T1"}}}"#),
         ("id,f3", r#"{"site":{"f1":{"eq":"T1"}}}"#),
-        ("id,f3", r#"{"f7":{"eq":1}}"#),
-        ("title,site", r#"{"siteId":{"eq":1}}"#),
+        ("id,f3", r#"{"siteId":{"eq":1}}"#),
     ] {
         database.sql("delete from permissions");
         permit(&database, "t2", "lead", Some(columns), Some(condition));
+        let message = error(&r, me(LEAD), "{ report { title } }").await;
+        assert!(message.contains("does not have in the database"), "{columns} {condition}: {message}");
+    }
+
+    for condition in [r#"{"f7":{"f1":{"eq":"T1"}}}"#, r#"{"f7":{"eq":1}}"#] {
+        database.sql("delete from permissions");
+        permit(&database, "t2", "lead", Some("f3,f7"), Some(condition));
         assert_eq!(data(&r, me(LEAD), "{ report { title } }").await, json!({ "report": [{ "title": "a" }] }));
     }
+
+    // two references lead from it: which one is meant?
+    database.sql("delete from permissions");
+    permit(&database, "t5", "lead", None, Some(r#"{"t2":{"id":{"eq":1}}}"#));
+    assert!(error(&r, me(LEAD), "{ place { id } }").await.contains("several"));
+    permit(&database, "t2", "lead", Some("f3,f7"), Some(r#"{"f7":{"eq":1}}"#));
 
     let app = rumble::axum::router(r.clone());
     assert_eq!(call(&app, "GET", "/api/report", Json::Null).await.1, json!([{ "title": "a", "siteId": "1" }]));
@@ -313,6 +332,47 @@ async fn comments_name_tables_columns_and_references() {
     r.refresh_tables(["t2"]).await.unwrap();
     error(&r, me(LEAD), "{ report { title } }").await;
     data(&r, me(LEAD), "{ incident { title } }").await;
+}
+
+/// Who designs a table can name its columns, but that gives nothing away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_name_moves_no_right() {
+    let sql = "
+        create table reports.visits (id int primary key, guest text, phone text);
+        insert into reports.visits values (1, 'Cleo', 'secret'), (2, 'Dan', 'hidden');";
+    let (database, r) = start("renamed", sql).await;
+    permit(&database, "visits", "lead", Some("id,guest"), Some(r#"{"guest":{"eq":"Cleo"}}"#));
+    assert_eq!(data(&r, me(LEAD), "{ visits { guest } }").await, json!({ "visits": [{ "guest": "Cleo" }] }));
+
+    database.sql(
+        "comment on column reports.visits.guest is '@name visitor'; comment on column reports.visits.phone is '@name guest'",
+    );
+    r.refresh_tables(["visits"]).await.unwrap();
+    assert_eq!(
+        data(&r, me(LEAD), "{ visits { visitor guest } }").await,
+        json!({ "visits": [{ "visitor": "Cleo", "guest": null }] })
+    );
+}
+
+/// What someone searches for may be called like a table.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_names_no_table() {
+    let tables: String = (0..60).map(|n| format!("create table reports.r{n} (id int primary key);")).collect();
+    let (database, r) = start("values", &tables).await;
+    (0..60).for_each(|n| permit(&database, &format!("r{n}"), "lead", None, None));
+    let text = (0..60).map(|n| format!("r{n}")).collect::<Vec<_>>().join(" ");
+    let inline = format!(r#"{{ users(where: {{ name: {{ eq: "{text}" }} }}) {{ id }} }}"#);
+    assert_eq!(data(&r, me(LEAD), &inline).await, json!({ "users": [] }));
+
+    let app = rumble::axum::router(r.clone());
+    let query = "query ($text: String!) { r1: users(where: { name: { ne: $text } }) { id } }";
+    let asked = json!({ "query": query, "variables": { "text": text } });
+    assert_eq!(call(&app, "POST", "/graphql", asked).await.1["data"]["r1"].as_array().unwrap().len(), 2);
+
+    let (_, found) =
+        call(&app, "GET", r#"/api/users?where=%7B%22name%22:%7B%22eq%22:%22r1%20r2%22%7D%7D"#, Json::Null).await;
+    assert_eq!(found, json!([]));
+    assert_eq!(r.runtime_tables(), (60, 0), "none of these needs a table made at runtime");
 }
 
 #[tokio::test(flavor = "multi_thread")]

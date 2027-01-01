@@ -85,7 +85,7 @@ typescript = ["dep:tsify", "dep:wasm-bindgen"]
 # describes the models of the engine's tests as JSON (`rumble_wasm::catalog`)
 rumble-wasm = { path = "../rumble-wasm" }
 # the column types behind Toasty's features (`tests/feature_columns.rs`)
-toasty = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+toasty = { workspace = true, features = ["jiff", "net", "rust_decimal", "serde"] }
 toasty-driver-postgresql = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
 cidr = "0.3"
 jiff = "1.1"

@@ -41,6 +41,7 @@ impl Runtime {
     /// The API without tables made at runtime, as the app set it up in `builder`.
     /// Comes before those with some.
     pub fn base(&self, mut builder: Builder, live: &Arc<Shared>) -> Result<Engine, Error> {
+        self.schema.stored.check_api(&builder, &self.fixed)?;
         lookup::add(&mut builder, &Arc::downgrade(live));
         let _ = self.app.set(App::of(&builder)?);
 
@@ -61,7 +62,15 @@ impl Runtime {
 
     /// The API that `needs` says.
     pub(super) async fn build(&self, live: &Arc<Shared>, needs: &Needs) -> Result<Built, Error> {
-        let mut tables = self.read_columns(needs.tables.keys().chain(&needs.behind).cloned().collect()).await?.0;
+        let names = needs.tables.keys().chain(&needs.behind);
+        let (mut tables, problems) = self.read_columns(names.clone().cloned().collect()).await?;
+        let left_out: Vec<_> = names.filter(|name| !tables.iter().any(|table| table.name == **name)).cloned().collect();
+        if !left_out.is_empty() {
+            tell(&problems.into_iter().map(|problem| problem.what).collect::<Vec<_>>());
+            self.directory.write().unwrap().leave_out(left_out);
+            return Err(Error::internal("a table made at runtime has a column that the API can't have"));
+        }
+
         if needs.is_open {
             hide::hide(&mut tables, &hidden_by(needs));
         }
@@ -78,7 +87,7 @@ impl Runtime {
             implement(&mut builder, table)?;
         }
 
-        let rights = Arc::new(rights(&builder, &readable)?);
+        let rights = Arc::new(rights(&builder, &tables, needs)?);
         let models = rights.models().collect();
         builder.abilities.joint(models, "read", self.joint_rule(live, needs, rights.clone()));
 
@@ -174,9 +183,10 @@ fn implement(b: &mut Builder, table: &Table) -> Result<(), Error> {
     Ok(())
 }
 
-fn rights(b: &Builder, tables: &[&Table]) -> Result<Rights, Error> {
-    let readable = tables.iter().map(|table| Ok((b.model(&table.model)?, *table)));
-    Ok(Rights::new(b.meta().clone(), b.app_schema(), readable.collect::<Result<_, Error>>()?))
+fn rights(b: &Builder, tables: &[Table], needs: &Needs) -> Result<Rights, Error> {
+    let models = tables.iter().map(|table| Ok((b.model(&table.model)?, table.name.clone())));
+    let models = models.collect::<Result<_, Error>>()?;
+    Ok(Rights::new(b.meta().clone(), b.app_schema(), models, |table| needs.tables.contains_key(table)))
 }
 
 /// Lets a derived model lead to the rows of described ones that reference it.

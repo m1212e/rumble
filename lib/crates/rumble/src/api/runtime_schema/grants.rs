@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::api::{BoxFuture, Ctx, Error, Json};
+use super::condition::Condition;
+use crate::api::{BoxFuture, Ctx, Error};
 use crate::engine::Caller;
 
 /// How many tables the rule is asked for at once.
@@ -36,43 +37,53 @@ impl RuntimeTables {
     }
 }
 
-/// Lets a caller read rows of a table. Several for one table add up.
+/// Lets a caller read a table, or a part of it: several for one table add up.
+///
+/// ```ignore
+/// TableGrant::read("visits").columns(["id", "guest", "site_id"]).when(field("site_id").to("terminal").eq("T1"))
+/// ```
+///
+/// Everything in it has its name in the database. Those that comments give don't
+/// count: whoever renames a column would give away another one with it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableGrant {
-    /// The name in the database.
     pub(super) table: String,
 
-    /// Conditions; every row without.
-    pub(super) rows: Option<Json>,
+    /// All of them have to match.
+    pub(super) conditions: Vec<Condition>,
 
     /// Every column without.
-    pub(super) columns: Option<Vec<String>>,
+    pub(super) columns: Option<BTreeSet<String>>,
 }
 
 impl TableGrant {
-    /// Every row of the table `table`, as Postgres calls it.
-    pub fn all(table: impl Into<String>) -> Self {
-        Self { table: table.into(), rows: None, columns: None }
+    /// Every row and column of the table.
+    pub fn read(table: impl Into<String>) -> Self {
+        Self { table: table.into(), conditions: vec![], columns: None }
     }
 
-    /// The rows that match `conditions`, in the form clients filter with:
-    /// `{"department": {"eq": "sales"}, "OR": [..]}`. They may follow relations:
-    /// `{"region": {"country": {"eq": "DE"}}}`. A condition that says nothing, or
-    /// names what the table doesn't have, fails every read of the table.
-    ///
-    /// They see every column and row, also those the caller can't. So whoever
-    /// writes conditions can find out by them what they may not read.
-    pub fn rows(table: impl Into<String>, conditions: Json) -> Self {
-        Self { rows: Some(conditions), ..Self::all(table) }
+    /// Only the rows that match: a [`Condition`] made with [`field`](super::field),
+    /// or one in JSON. When called again, the rows have to match all of them. One
+    /// that says nothing, or names what the table doesn't have, fails every read of
+    /// the table.
+    pub fn when(mut self, condition: impl Into<Condition>) -> Self {
+        self.conditions.push(condition.into());
+        self
     }
 
-    /// Only these columns, by their names in the API or in the database; `region`
-    /// means the column that leads to the region. Without any, it grants nothing.
+    /// Only these columns; `site_id` is the way to the site as well. When called
+    /// again, those that are in all of the calls. Without any, it grants nothing.
     ///
     /// The caller finds the others in no schema. A query that names one gets null, or
     /// an error if it is never null, so that an app can ask the same for everyone.
-    pub fn columns<S: Into<String>>(self, columns: impl IntoIterator<Item = S>) -> Self {
-        Self { columns: Some(columns.into_iter().map(Into::into).collect()), ..self }
+    pub fn columns<S: Into<String>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        let mut columns: BTreeSet<String> = columns.into_iter().map(Into::into).collect();
+        if let Some(before) = &self.columns {
+            columns.retain(|column| before.contains(column));
+        }
+
+        self.columns = Some(columns);
+        self
     }
 }
 
@@ -83,7 +94,7 @@ pub(super) async fn ask(rule: &Rule, caller: &Caller, names: Vec<String>) -> Res
         let asked = RuntimeTables { names: names.to_vec(), is_ai: caller.is_ai };
         let names: BTreeSet<&String> = names.iter().collect();
         for grant in rule(caller.ctx.clone(), asked).await? {
-            let is_empty = grant.columns.as_ref().is_some_and(Vec::is_empty);
+            let is_empty = grant.columns.as_ref().is_some_and(BTreeSet::is_empty);
             if !is_empty && names.contains(&grant.table) {
                 granted.entry(grant.table.clone()).or_default().push(grant);
             }

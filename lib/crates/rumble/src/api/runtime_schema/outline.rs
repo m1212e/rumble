@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use toasty_core::schema::app::ModelId;
 
-use super::words::Words;
+use super::names::Names;
 use crate::engine::graphql::{count_name, exposed_relations, query_names};
 use crate::engine::{Builder, CustomField, Error, Meta, Output, SchemaConfig};
 
@@ -41,8 +41,8 @@ impl Outline {
     }
 
     /// The names of them in a request; `None` when it may need all.
-    pub fn named(&self, words: &Words) -> Option<BTreeSet<String>> {
-        (!words.whole).then(|| words.all.iter().filter(|word| self.fields.contains(*word)).cloned().collect())
+    pub fn named(&self, names: &Names) -> Option<BTreeSet<String>> {
+        (!names.whole).then(|| names.all.iter().filter(|name| self.fields.contains(*name)).cloned().collect())
     }
 }
 
@@ -81,7 +81,7 @@ fn leads_to(field: &CustomField) -> Option<ModelId> {
     model_of(&field.output)
 }
 
-fn model_of(output: &Output) -> Option<ModelId> {
+pub(super) fn model_of(output: &Output) -> Option<ModelId> {
     match output {
         Output::Model { model, .. } => Some(*model),
         Output::Type(_) => None,

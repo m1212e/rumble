@@ -60,9 +60,10 @@ copied into each. Engines for the same tables are kept and share their
 connections, pubsub and transactions. The app's rule is asked before the engine
 is chosen, so what the caller may not read is not in it. When a table changes,
 the engines with it are dropped, and their subscriptions end with
-`SCHEMA_CHANGED`. The words of a request that may be names are collected without
-looking at their meaning (`runtime_schema/words.rs`): one too many costs little,
-one missing would make a table unknown.
+`SCHEMA_CHANGED`. Which names a request has is read with the parser of its protocol
+(`runtime_schema/names.rs`), and nothing in a value counts: one name too many costs
+little, one missing would make a table unknown. Grants have the names in the
+database, as people can change those that comments give.
 
 | Path                       | What it is                                                             |
 | -------------------------- | ---------------------------------------------------------------------- |

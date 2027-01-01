@@ -29,6 +29,17 @@ const MAX_LISTENED: usize = 100;
 /// The scheme of resource URIs.
 const SCHEME: &str = "rumble://";
 
+/// The field that a resource URI names, whether there is one or not.
+#[cfg(all(feature = "runtime-schema", feature = "tower"))]
+pub(crate) fn field_of_resource(uri: &str) -> Option<&str> {
+    Some(parts(uri)?.0)
+}
+
+/// The field and the keys in a resource URI.
+fn parts(uri: &str) -> Option<(&str, &str)> {
+    uri.strip_prefix(SCHEME)?.split_once('/')
+}
+
 impl Engine {
     /// Single-row queries (with keys in their path), offered as resources.
     fn resource_routes(&self) -> impl Iterator<Item = &Route> {
@@ -57,7 +68,7 @@ impl Engine {
 
     /// The route and arguments a resource URI names.
     fn resource(&self, uri: &str) -> Option<(&Route, Map<String, Json>)> {
-        let (field, keys) = uri.strip_prefix(SCHEME)?.split_once('/')?;
+        let (field, keys) = parts(uri)?;
         let route = self.resource_routes().find(|r| r.field == field)?;
         let values: Vec<String> = keys.split('/').map(decode).collect();
         if values.len() != route.path_args.len() {

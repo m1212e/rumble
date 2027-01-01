@@ -9,19 +9,16 @@ use super::table::Table;
 /// A field: the name of its table, and its own.
 type Place = (String, String);
 
-/// Hides what is not in `shown`: of every table there, its columns but those of
+/// Hides what is not in `shown`, by the names in the database: of every table
+/// there, its columns but those of
 /// the key, which clients need to tell rows apart, and the relations over hidden
 /// ones. Tables without an entry show all.
 pub(super) fn hide(tables: &mut [Table], shown: &HashMap<String, BTreeSet<String>>) {
     let mut hidden: HashSet<Place> = HashSet::new();
     for table in tables.iter() {
         let Some(shown) = shown.get(&table.name) else { continue };
-        let references = table.references.iter().filter(|(name, _)| shown.contains(*name));
-        let joined: HashSet<&String> = references.flat_map(|(_, columns)| columns).collect();
-        let columns = table.fields.iter().filter(|field| {
-            let is_shown = |column| shown.contains(column) || shown.contains(&field.name) || joined.contains(column);
-            field.column.as_ref().is_some_and(|column| !is_shown(column))
-        });
+        let columns =
+            table.fields.iter().filter(|field| field.column.as_ref().is_some_and(|column| !shown.contains(column)));
         hidden.extend(columns.filter(|field| !field.primary_key).map(|field| place(&table.model, &field.name)));
     }
 

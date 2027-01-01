@@ -10,34 +10,38 @@
 //! A table without a grant is not in it, and so does not exist for the caller.
 
 mod build;
+mod condition;
 mod directory;
 mod grants;
 mod hide;
 mod lookup;
+mod names;
 mod outline;
 mod pool;
 mod read;
 mod rights;
 mod runtime;
 mod slices;
+mod stored;
 mod table;
 mod tags;
 mod taken;
 mod watch;
-mod words;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use self::condition::{Condition, ConditionField, field};
 use self::grants::Rule;
 pub use self::grants::{RuntimeTables, TableGrant};
+#[cfg(all(feature = "runtime-schema", feature = "tower"))]
+pub(crate) use self::names::in_http;
+pub(crate) use self::names::{Names, in_operation};
 pub(crate) use self::pool::Pooled;
 pub(crate) use self::runtime::Runtime;
 pub use self::runtime::SchemaRefresh;
+use self::stored::Stored;
 pub(crate) use self::watch::watch;
-#[cfg(all(feature = "runtime-schema", feature = "tower"))]
-pub(crate) use self::words::in_http;
-pub(crate) use self::words::{Words, in_operation};
 use crate::api::{Error, context};
 
 /// The Postgres schema whose tables the API has besides its models, for
@@ -45,8 +49,9 @@ use crate::api::{Error, context};
 ///
 /// ```ignore
 /// let reports = RuntimeSchema::new("reports", |me: Arc<Me>, tables: RuntimeTables| async move {
-///     Ok(tables.names().iter().filter(|name| me.reports.contains(name)).map(TableGrant::all).collect())
-/// });
+///     Ok(tables.names().iter().filter(|name| me.reports.contains(name)).map(TableGrant::read).collect())
+/// })
+/// .rights_in_code();
 ///
 /// let r = rumble::rumble().models(models).driver(driver).runtime_schema(reports).connect().await?;
 ///
@@ -72,8 +77,11 @@ use crate::api::{Error, context};
 ///
 /// The last one makes a field `region` with the row and a `regionId` with the
 /// value, and leads back from the region as a foreign key does. Postgres doesn't
-/// check it. Grants name a column as the API does, so whoever may comment on a
-/// table can move them to another column of it. Postgres lets only its owner do so.
+/// check it. Grants don't know these names, see [`TableGrant`].
+///
+/// What a request needs is built when it is first asked for. A caller who may read
+/// many tables and always asks for other ones takes the place of what others use, so
+/// limit how many requests one may send, as for any API.
 ///
 /// With tens of thousands of tables, two things in Postgres need care:
 ///
@@ -85,6 +93,7 @@ use crate::api::{Error, context};
 pub struct RuntimeSchema {
     name: String,
     rule: Rule,
+    stored: Stored,
     every: Option<Duration>,
     keep: usize,
 }
@@ -111,7 +120,46 @@ impl RuntimeSchema {
             Box::pin(async move { rule(context::downcast::<C>(ctx)?, tables).await })
         });
 
-        Self { name: name.into(), rule, every: Some(Duration::from_secs(60)), keep: 200 }
+        Self { name: name.into(), rule, stored: Stored::default(), every: Some(Duration::from_secs(60)), keep: 200 }
+    }
+
+    /// The model of a table that has the rights, one call for each. rumble doesn't
+    /// start when the API shows it or when it is in the runtime schema itself.
+    ///
+    /// ```ignore
+    /// #[derive(toasty::Model)]
+    /// struct Right {
+    ///     #[key]
+    ///     #[auto]
+    ///     id: i32,
+    ///     user_id: i32,
+    ///     table_name: String,
+    ///
+    ///     #[column(type = jsonb)]
+    ///     columns: Option<toasty::Json<Vec<String>>>,
+    ///
+    ///     // what is no condition can neither be stored nor read
+    ///     #[column(type = jsonb)]
+    ///     rows: Option<toasty::Json<Condition>>,
+    /// }
+    ///
+    /// RuntimeSchema::new("reports", rule).rights_in::<Right>()
+    /// ```
+    ///
+    /// `toasty::Json` needs the feature `serde` of Toasty.
+    ///
+    /// It can't see into your own resolvers: one that lets people write rights has to
+    /// check that they may.
+    pub fn rights_in<M: toasty::schema::Model>(mut self) -> Self {
+        self.stored.add::<M>();
+        self
+    }
+
+    /// Instead of [`rights_in`](Self::rights_in) when no table has them, as the rule
+    /// decides by what is in the code or in the session of the caller.
+    pub fn rights_in_code(mut self) -> Self {
+        self.stored.in_code();
+        self
     }
 
     /// How often it looks for changes that nobody told of with
