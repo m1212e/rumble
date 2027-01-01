@@ -145,13 +145,27 @@ test("a field of the app's own may be done or fail, but not lose its connection"
   expect(runsAfter(lost())).toBe(2);
 });
 
-test("one the server ends for its age starts again at once, unnoticed", () => {
+test.each([
+  ["for its age", "SUBSCRIPTION_EXPIRED"],
+  ["because its tables changed", "SCHEMA_CHANGED"],
+])("one the server ends %s starts again at once, unnoticed", (_, code) => {
   const { runs, seen, send, end } = start(false);
   send(1);
-  end(failed("SUBSCRIPTION_EXPIRED"));
+  end(failed(code));
   jest.advanceTimersByTime(1);
   expect(runs).toHaveLength(2);
   expect(seen).not.toContain("[GraphQL] failed");
+});
+
+test("one whose table is gone ends with what the server says about it", () => {
+  const { runs, seen, send, end, isEnded } = start();
+  send(1);
+  end(failed("SCHEMA_CHANGED"));
+  jest.advanceTimersByTime(1);
+  end(failed());
+  jest.advanceTimersByTime(60_000);
+  expect([runs.length, isEnded()]).toEqual([2, true]);
+  expect(seen).toContain("[GraphQL] failed");
 });
 
 test("an outage is reported once, and the next one again", () => {
