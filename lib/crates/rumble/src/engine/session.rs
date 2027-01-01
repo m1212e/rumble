@@ -187,7 +187,7 @@ impl Session {
     }
 
     /// The same request on another engine of the instance, before anything ran.
-    #[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn on(&self, engine: Engine) -> Arc<Self> {
         Arc::new(Self::new(engine, self.ctx(), self.transport, self.refresh.clone()))
     }

@@ -214,6 +214,7 @@ impl Builder {
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
         let sibling = self.sibling.take();
         let pubsub = self.pubsub(sibling.as_ref());
+        let transactions = self.transactions(sibling.as_ref());
         let overdue = self.overdue();
         let errors = self.schema.errors;
         let report = errors.report.clone();
@@ -223,10 +224,7 @@ impl Builder {
 
         let shared = Arc::new(Shared {
             overdue,
-            transactions: sibling.map_or_else(
-                || Arc::new(Transactions::new(self.db.driver(), self.atomic_writes)),
-                |sibling| sibling.shared.transactions.clone(),
-            ),
+            transactions,
             db: self.db,
             callers: self.callers,
             meta: self.meta,
@@ -274,6 +272,13 @@ impl Builder {
             }),
             ui: self.ui_assets,
         })
+    }
+
+    fn transactions(&self, sibling: Option<&Engine>) -> Arc<Transactions> {
+        match sibling {
+            Some(sibling) => sibling.shared.transactions.clone(),
+            None => Arc::new(Transactions::new(self.db.driver(), self.atomic_writes)),
+        }
     }
 
     /// Delivers the changes to the subscriptions of the engine, and those of

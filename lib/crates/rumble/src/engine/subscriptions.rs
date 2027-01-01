@@ -62,10 +62,10 @@ pub const SCHEMA_CHANGED: &str = "SCHEMA_CHANGED";
 
 /// Ends the subscriptions of an engine, without keeping the engine.
 #[derive(Clone)]
-#[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+#[cfg(feature = "runtime-schema")]
 pub(crate) struct Ending(std::sync::Weak<Subscriptions>);
 
-#[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+#[cfg(feature = "runtime-schema")]
 impl Ending {
     /// Whether some may still run.
     pub fn is_needed(&self) -> bool {
@@ -82,7 +82,7 @@ impl Ending {
 }
 
 impl Engine {
-    #[cfg_attr(not(feature = "runtime-schema"), allow(dead_code))]
+    #[cfg(feature = "runtime-schema")]
     pub(crate) fn ending(&self) -> Ending {
         Ending(Arc::downgrade(&self.subscriptions))
     }

@@ -83,6 +83,7 @@ pub use resolved::Resolved;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
 pub use session::{Session, Transport};
+#[cfg(feature = "runtime-schema")]
 pub(crate) use subscriptions::Ending;
 pub use subscriptions::{SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED};
 pub use telemetry::TelemetryConfig;

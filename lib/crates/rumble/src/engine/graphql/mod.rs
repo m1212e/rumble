@@ -37,7 +37,9 @@ pub(crate) use errors::{code_of, gql_err, server_error, take_internal};
 pub(crate) use inputs::{THEN, input_names, search_columns};
 pub use names::is_name;
 pub(crate) use names::{SchemaTypes, enum_scalars};
-pub(crate) use queries::{count_name, query_names};
+pub(crate) use queries::count_name;
+#[cfg(feature = "runtime-schema")]
+pub(crate) use queries::query_names;
 pub(crate) use watch::{Rows, models_read};
 pub use words::{camel_case, lower_first, plural, singular, upper_first};
 

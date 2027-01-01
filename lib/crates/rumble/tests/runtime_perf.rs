@@ -38,10 +38,15 @@ fn me(looks_up: bool) -> Ctx {
     Arc::new(Me { looks_up })
 }
 
+/// How many lead to `users`: Postgres looks at each of them when a user is
+/// deleted, which takes seconds.
+const WITH_REFERENCE: usize = 10_000;
+
 fn table(i: usize) -> String {
+    let references = if i < WITH_REFERENCE { "references users" } else { "" };
     format!(
         "create table reports.report_{i} (id int primary key, title text not null, amount numeric, day date, at timestamptz,
-            open boolean, note text, tags text[], doc jsonb, author_id int references users);"
+            open boolean, note text, tags text[], doc jsonb, author_id int {references});"
     )
 }
 
@@ -171,6 +176,11 @@ async fn many_tables() {
     }
 }
 
+fn read(i: usize) -> String {
+    let author = if i < WITH_REFERENCE { "author { name }" } else { "" };
+    format!("{{ report{i} {{ id title {author} }} }}")
+}
+
 /// Fifty models of an app, as many as a larger one has.
 mod fixed {
     macro_rules! models {
@@ -209,7 +219,7 @@ mod fixed {
         };
     }
 
-    #[allow(non_camel_case_types, non_snake_case, dead_code)]
+    #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::wrong_self_convention)]
     mod made {
         models!(M0 "fixed_0", M1 "fixed_1", M2 "fixed_2", M3 "fixed_3", M4 "fixed_4", M5 "fixed_5", M6 "fixed_6", M7 "fixed_7", M8 "fixed_8", M9 "fixed_9", M10 "fixed_10", M11 "fixed_11", M12 "fixed_12", M13 "fixed_13", M14 "fixed_14", M15 "fixed_15", M16 "fixed_16", M17 "fixed_17", M18 "fixed_18", M19 "fixed_19", M20 "fixed_20", M21 "fixed_21", M22 "fixed_22", M23 "fixed_23", M24 "fixed_24", M25 "fixed_25", M26 "fixed_26", M27 "fixed_27", M28 "fixed_28", M29 "fixed_29", M30 "fixed_30", M31 "fixed_31", M32 "fixed_32", M33 "fixed_33", M34 "fixed_34", M35 "fixed_35", M36 "fixed_36", M37 "fixed_37", M38 "fixed_38", M39 "fixed_39", M40 "fixed_40", M41 "fixed_41", M42 "fixed_42", M43 "fixed_43", M44 "fixed_44", M45 "fixed_45", M46 "fixed_46", M47 "fixed_47", M48 "fixed_48", M49 "fixed_49");
     }
@@ -310,13 +320,13 @@ async fn thousands_of_tables() {
     let some = |i: usize| i * 7919 % count;
     let mut first = Vec::new();
     for i in 0..300 {
-        first.push(run(format!("{{ report{} {{ id title author {{ name }} }} }}", some(i))).await);
+        first.push(run(read(some(i))).await);
     }
 
     println!("first read of a table: {}; memory {} MB", spread(first), memory());
     let mut again = Vec::new();
     for i in 0..300 {
-        again.push(run(format!("{{ report{} {{ id title author {{ name }} }} }}", some(i))).await);
+        again.push(run(read(some(i))).await);
     }
 
     println!("another read of it: {}", spread(again));

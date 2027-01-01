@@ -8,7 +8,7 @@
 //! begin;
 //! create table reports.sales (id int primary key, title text, region text, author_id int references app_users);
 //! insert into reports.sales values (1, 'Q1', 'north', 1), (2, 'Q1', 'south', 1);
-//! notify rumble_schema;
+//! notify rumble_schema, 'sales';
 //! commit;
 //! ```
 //!
@@ -23,6 +23,11 @@
 //! curl localhost:3000/graphql -H 'content-type: application/json' -H 'x-role: north' \
 //!   -d '{"query": "{ sales(orderBy: { id: asc }) { id title author { name } } }"}'
 //! ```
+//!
+//! There may be a hundred thousand of them, so no schema lists them all. Clients
+//! search with `{ runtimeTables(search: "sal") }`, and tools load the schema with
+//! the tables they need: GraphiQL from <http://localhost:3000/graphql?tables=sales>,
+//! a code generator from the same address.
 
 use std::sync::Arc;
 
@@ -104,7 +109,7 @@ async fn main() -> Result<(), AnyError> {
     let mut db = Db::builder().models(toasty::models!(Permission)).build(PostgreSQL::new(url.as_str())?).await?;
     toasty::sql::statement(TABLES).exec(&mut db).await?;
 
-    // looks at the tables every five seconds, and at once after `notify rumble_schema`
+    // looks at a table at once after `notify rumble_schema, 'a_table'`, and at all every minute
     let reports = RuntimeSchema::new("reports")
         .listen(&url)
         .rules(move |caller: Arc<Caller>, access| permissions(db.clone(), caller, access));
@@ -114,8 +119,10 @@ async fn main() -> Result<(), AnyError> {
         .driver(PostgreSQL::new(url.as_str())?)
         .context(caller)
         .rest(true)
+        .mcp(true)
+        .api_docs(true)
         .runtime_schema(reports)
-        // what the app defines itself. It runs again for every version of the API
+        // what the app defines itself. It runs again for each of the small APIs
         .configure(|r| {
             r.abilities::<User>().allow("read");
             r.implement_object::<User>();

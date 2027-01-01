@@ -66,6 +66,7 @@ pub(crate) fn failure(message: &str, code: &str) -> Response {
 
 impl Engine {
     /// Whether `other` is this one.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
     }
