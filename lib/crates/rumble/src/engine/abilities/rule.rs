@@ -1,10 +1,12 @@
 //! The rules and filters hosts write, and what they get and answer.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
 use crate::engine::Error;
@@ -151,6 +153,21 @@ impl<T> From<Option<toasty::stmt::Expr<T>>> for Outcome {
 }
 
 pub type DynamicRule = Arc<dyn Fn(Caller) -> BoxFuture<Result<Outcome, Error>> + Send + Sync>;
+
+/// What a [`JointRule`] grants on each of its models: as if every grant came from
+/// a rule of its own, and nothing on a model that is missing. An error only fails
+/// reads of its model.
+pub type JointGrants = HashMap<ModelId, Result<Vec<Grant>, Error>>;
+
+pub type AskJoint = Arc<dyn Fn(Caller) -> BoxFuture<Result<Arc<JointGrants>, Error>> + Send + Sync>;
+
+/// One rule for several models, which a request asks once for all of them.
+#[derive(Clone)]
+pub struct JointRule {
+    /// Where the host wrote it, like that of other rules.
+    pub place: Arc<str>,
+    pub ask: AskJoint,
+}
 
 /// A rule or what it granted, and where the host wrote the rule: a place in its
 /// code, for messages to its developer.

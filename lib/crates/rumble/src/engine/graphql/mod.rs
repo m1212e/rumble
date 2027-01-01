@@ -36,10 +36,14 @@ use errors::is_not_found;
 pub(crate) use errors::{code_of, gql_err, server_error, take_internal};
 pub(crate) use inputs::{THEN, input_names, search_columns};
 pub use names::is_name;
+#[cfg(feature = "runtime-schema")]
+pub(crate) use names::is_own_type;
 pub(crate) use names::{SchemaTypes, enum_scalars};
 pub(crate) use queries::count_name;
 pub(crate) use watch::{Rows, models_read};
-pub use words::{camel_case, plural, singular, upper_first};
+pub use words::{camel_case, lower_first, plural, singular, upper_first};
+#[cfg(feature = "runtime-schema")]
+pub(crate) use {inputs::search_name, queries::query_names};
 
 /// A loaded row as a GraphQL parent value.
 #[derive(Clone)]
@@ -74,10 +78,16 @@ fn output_ref(name: &str, list: bool, nullable: bool) -> TypeRef {
     }
 }
 
+/// Whether a column or relation is for rumble alone: GraphQL reserves these
+/// names, so no client has one.
+pub(crate) fn is_internal(name: &str) -> bool {
+    name.starts_with("__")
+}
+
 /// Whether a column or relation of this name gets a field: one of the app
-/// replaces it, and `__` is reserved.
+/// replaces it.
 fn is_generated(name: &str, config: &ObjectConfig) -> bool {
-    !name.starts_with("__") && !config.fields.iter().any(|field| field.name == name)
+    !is_internal(name) && !config.fields.iter().any(|field| field.name == name)
 }
 
 fn row<'a>(ctx: &ResolverContext<'a>) -> Result<&'a RowRef, async_graphql::Error> {
@@ -195,7 +205,7 @@ fn add_shared_types(
     types = names.host_types.add_to(types)?;
 
     // embedded enums, and those that are scalars, are among the host's types
-    for e in meta.enums.iter().filter(|e| e.stored.is_empty() && names::is_graphql_enum(e)) {
+    for e in names::shown_enums(meta).filter(|e| names::is_graphql_enum(e)) {
         // the app may declare it again to use it in its own fields
         if names.host_types.enums.get(&e.name).is_some_and(|own| own.values == e.values) {
             continue;

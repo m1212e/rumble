@@ -106,8 +106,15 @@ enum Event {
     Done(String),
 }
 
+/// The engine an operation of this caller runs on, for an instance with several.
+pub(crate) type Choose = Arc<dyn Fn(&Request, Ctx) -> BoxFuture<Result<Engine, Error>> + Send + Sync>;
+
 struct Connection<I, F> {
     engine: Engine,
+
+    /// Without it, every operation runs on `engine`.
+    choose: Option<Choose>,
+
     incoming: I,
 
     /// The host's function that makes a context of the init payload.
@@ -152,8 +159,24 @@ impl Engine {
         F: Fn(Json) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
     {
+        self.websocket_choosing(incoming, context, None)
+    }
+
+    /// [`websocket`](Self::websocket) whose operations may run on other engines.
+    pub(crate) fn websocket_choosing<I, F, Fut>(
+        &self,
+        incoming: I,
+        context: F,
+        choose: Option<Choose>,
+    ) -> BoxStream<'static, WsOutput>
+    where
+        I: Stream<Item = String> + Unpin + Send + 'static,
+        F: Fn(Json) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Ctx, Error>> + Send + 'static,
+    {
         let connection = Connection {
             engine: self.clone(),
+            choose,
             incoming,
             context: Arc::new(context),
             params: None,
@@ -280,8 +303,26 @@ where
 
         let (context, params) = (self.context.clone(), self.params.clone().unwrap_or(Json::Null));
         let refresh: Refresh = Arc::new(move || Box::pin(context(params.clone())));
-        let session = self.engine.session_refreshing(ctx, Transport::WebSocket, refresh);
-        let results = self.engine.execute_stream(session, request);
+        let caller = ctx.clone();
+        let run = move |engine: Engine, request| {
+            engine.execute_stream(engine.session_refreshing(caller, Transport::WebSocket, refresh), request)
+        };
+
+        let results = match &self.choose {
+            None => run(self.engine.clone(), request),
+            Some(choose) => {
+                let engine = choose(&request, ctx);
+                let base = self.engine.clone();
+                let results = async move {
+                    match engine.await {
+                        Ok(engine) => run(engine, request),
+                        Err(e) => stream::once(std::future::ready(base.never_chosen(&e))).boxed(),
+                    }
+                };
+
+                stream::once(results).flatten().boxed()
+            }
+        };
 
         let (result_id, done) = (id.clone(), Event::Done(id.clone()));
         let events =

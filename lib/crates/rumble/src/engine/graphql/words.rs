@@ -31,6 +31,11 @@ pub fn upper_first(s: &str) -> String {
     }
 }
 
+pub fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |first| first.to_lowercase().collect::<String>() + c.as_str())
+}
+
 /// A Rust name in the case GraphQL uses: `author_id` as `authorId`. Names in
 /// camel case stay as they are.
 pub fn camel_case(name: &str) -> String {

@@ -11,13 +11,14 @@ use futures_util::stream::{self, BoxStream};
 use tracing::Instrument;
 
 use crate::engine::document::{self, Operation, Prepared, RowBound};
+use crate::engine::error::INTERNAL_SERVER_ERROR;
 use crate::engine::session::{Refresh, Transport};
 use crate::engine::shared::Shared;
 use crate::engine::subscriptions::Subscriptions;
 use crate::engine::telemetry::Parent;
 use crate::engine::{
-    Ctx, Error, ErrorCode, HttpConfig, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex, rest,
-    telemetry, ui,
+    Ctx, Error, ErrorCode, HttpConfig, JointGrants, Limits, McpCallHook, Meta, Session, errors_ext, graphql, multiplex,
+    rest, telemetry, ui,
 };
 
 /// A built engine, ready to serve requests. Cloning is cheap.
@@ -50,6 +51,25 @@ pub struct Engine {
 
     /// The files of GraphiQL and the API reference; `None` serves neither page.
     pub(crate) ui: Option<ui::Assets>,
+
+    /// Goes to the next session, which the request at hand gets.
+    pub(crate) known: Option<Known>,
+}
+
+/// What the joint rule said about a caller before there was a session: it
+/// decides which engine a request gets.
+#[derive(Clone)]
+pub(crate) struct Known {
+    pub ctx: Ctx,
+    pub is_ai: bool,
+    pub granted: Arc<JointGrants>,
+}
+
+impl Known {
+    /// Whether it is about this very caller.
+    pub fn is_of(&self, ctx: &Ctx, is_ai: bool) -> bool {
+        Arc::ptr_eq(&self.ctx, ctx) && self.is_ai == is_ai
+    }
 }
 
 /// What the client reads in place of an internal error.
@@ -65,8 +85,29 @@ pub(crate) fn failure(message: &str, code: &str) -> Response {
 }
 
 impl Engine {
+    /// Whether `other` is this one.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     pub fn meta(&self) -> &Meta {
         &self.shared.meta
+    }
+
+    /// Whether an AI calls with this context.
+    pub(crate) fn is_ai(&self, ctx: &Ctx, transport: Transport) -> bool {
+        transport == Transport::Mcp || self.shared.ai_detect.as_ref().is_some_and(|detect| detect(ctx))
+    }
+
+    /// The answer to a GraphQL request that no engine could be found for.
+    pub(crate) fn never_chosen(&self, e: &Error) -> Response {
+        if e.is_internal() {
+            tracing::error!(error = %e, "the API for this request could not be built");
+            return failure(&self.conceal(e), INTERNAL_SERVER_ERROR);
+        }
+
+        Response::from_errors(vec![graphql::server_error(e.clone())])
     }
 
     /// CORS, GraphiQL and REST as set up.
@@ -87,14 +128,14 @@ impl Engine {
     /// Starts a request that arrived through `transport` (reported as
     /// `rumble.transport` in traces).
     pub fn session_via(&self, ctx: Ctx, transport: Transport) -> Arc<Session> {
-        Arc::new(Session::new(self.shared.clone(), ctx, transport, None))
+        Arc::new(Session::new(self.clone(), ctx, transport, None))
     }
 
     /// A session whose query subscriptions build the context again with `refresh`
     /// before each run, so they follow the caller's current rights (a
     /// revoked token ends them). Subscriptions get one on every transport.
     pub fn session_refreshing(&self, ctx: Ctx, transport: Transport, refresh: Refresh) -> Arc<Session> {
-        Arc::new(Session::new(self.shared.clone(), ctx, transport, Some(refresh)))
+        Arc::new(Session::new(self.clone(), ctx, transport, Some(refresh)))
     }
 
     /// Which operation a request of a client runs, or the answer when its
@@ -278,7 +319,7 @@ impl Engine {
     }
 
     /// Reports an internal error; what the client reads of it.
-    fn conceal(&self, e: &Error) -> String {
+    pub(crate) fn conceal(&self, e: &Error) -> String {
         if let Some(report) = &self.errors.report {
             report(e);
         }

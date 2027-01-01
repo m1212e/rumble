@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rumble::engine::meta::{EnumMeta, Junction, ModelHints, ScalarKind};
-use rumble::engine::types::ScalarType;
-use rumble::engine::{Error, scalars, sql_bridge};
+use crate::engine::meta::{EnumMeta, Junction, ModelHints, ScalarKind};
+use crate::engine::types::ScalarType;
+use crate::engine::{Error, scalars, sql_bridge};
+use toasty::schema::generate_unique_id;
 use toasty_core::schema::Name;
 use toasty_core::schema::app::{
     AutoStrategy, BelongsTo, Cardinality, Field, FieldId, FieldName, FieldPrimitive, FieldTy, ForeignKey,
@@ -27,15 +28,20 @@ pub(super) struct Names {
 }
 
 impl Names {
-    pub(super) fn of(catalog: &Catalog) -> Self {
+    /// The names of the described models, whose ids are `ids`, and of the fixed ones.
+    fn of(catalog: &Catalog, ids: &[ModelId]) -> Self {
         let mut names = Names::default();
-        for (i, model) in catalog.models.iter().enumerate() {
-            let id = ModelId(i);
-            names.models.insert(model.name.clone(), id);
+        for (id, model) in ids.iter().zip(&catalog.models) {
+            names.models.insert(model.name.clone(), *id);
 
             for (j, field) in model.fields.iter().enumerate() {
-                names.fields.insert((id, field.name.clone()), j);
+                names.fields.insert((*id, field.name.clone()), j);
             }
+        }
+
+        for model in &catalog.fixed {
+            names.models.insert(model.name.clone(), model.id);
+            names.fields.extend(model.fields.iter().map(|(field, index)| ((model.id, field.clone()), *index)));
         }
 
         names
@@ -63,14 +69,20 @@ impl Catalog {
         let catalog = self.clone().resolved()?;
         check_tables(&catalog.models)?;
 
-        let names = Names::of(&catalog);
-        let mut hints = ModelHints { host_names: true, ..Default::default() };
-        let mut models = catalog
-            .models
-            .iter()
-            .enumerate()
-            .map(|(i, model)| model.build(ModelId(i), &names, &mut hints))
-            .collect::<Result<Vec<_>, _>>()?;
+        // next to derived models, whose ids come from there as well, and never used again
+        // by a later version of the schema
+        let id = |index| if catalog.native_types { generate_unique_id() } else { ModelId(index) };
+        let ids: Vec<ModelId> = (0..catalog.models.len()).map(id).collect();
+        let names = Names::of(&catalog, &ids);
+        let mut hints = ModelHints { host_named: ids.iter().copied().collect(), ..Default::default() };
+        if catalog.native_types {
+            let leading = |model: &CatalogModel| (0..model.fields.len()).filter(|i| model.fields[*i].leads).collect();
+            hints.leading = ids.iter().zip(&catalog.models).map(|(id, model)| (*id, leading(model))).collect();
+        }
+
+        let build = |(model, id): (&CatalogModel, &ModelId)| model.build(*id, &names, &mut hints, catalog.native_types);
+
+        let mut models = catalog.models.iter().zip(&ids).map(build).collect::<Result<Vec<_>, _>>()?;
 
         pair_belongs_to(&mut models);
 
@@ -79,27 +91,27 @@ impl Catalog {
             set.add(model);
         }
 
-        hints.scalars = catalog.column_scalars()?;
-        hints.names = names.models.into_iter().map(|(name, id)| (id, name)).collect();
+        hints.scalars = catalog.column_scalars(&ids)?;
+        hints.names = catalog.models.iter().zip(&ids).map(|(model, id)| (*id, model.name.clone())).collect();
         Ok((set, hints))
     }
 
     /// The scalar per (model, field index).
-    fn column_scalars(&self) -> Result<HashMap<FieldId, Arc<ScalarType>>, Error> {
+    fn column_scalars(&self, ids: &[ModelId]) -> Result<HashMap<FieldId, Arc<ScalarType>>, Error> {
         let known: HashMap<String, Arc<ScalarType>> = scalars::built_in()
             .chain(self.scalars.values().cloned())
             .map(|scalar| (scalar.name.clone(), Arc::new(scalar)))
             .collect();
 
         let mut found = HashMap::new();
-        for (i, model) in self.models.iter().enumerate() {
+        for (model, id) in self.models.iter().zip(ids) {
             for (index, field) in model.fields.iter().enumerate() {
                 let Some(name) = &field.scalar else { continue };
                 let scalar = known.get(name).ok_or_else(|| {
                     Error::new(format!("{}.{}: there is no scalar called `{name}`", model.name, field.name))
                 })?;
 
-                found.insert(ModelId(i).field(index), scalar.clone());
+                found.insert(id.field(index), scalar.clone());
             }
         }
 
@@ -108,12 +120,12 @@ impl Catalog {
 }
 
 impl CatalogModel {
-    fn build(&self, id: ModelId, names: &Names, hints: &mut ModelHints) -> Result<Model, Error> {
+    fn build(&self, id: ModelId, names: &Names, hints: &mut ModelHints, native_types: bool) -> Result<Model, Error> {
         let fields = self
             .fields
             .iter()
             .enumerate()
-            .map(|(index, field)| self.field(FieldId { model: id, index }, field, names, hints))
+            .map(|(index, field)| self.field(FieldId { model: id, index }, field, names, hints, native_types))
             .collect::<Result<Vec<_>, _>>()?;
 
         let primary_key: Vec<FieldId> = fields.iter().filter(|f| f.primary_key).map(|f| f.id).collect();
@@ -138,7 +150,14 @@ impl CatalogModel {
         }))
     }
 
-    fn field(&self, id: FieldId, field: &CatalogField, names: &Names, hints: &mut ModelHints) -> Result<Field, Error> {
+    fn field(
+        &self,
+        id: FieldId,
+        field: &CatalogField,
+        names: &Names,
+        hints: &mut ModelHints,
+        native_types: bool,
+    ) -> Result<Field, Error> {
         let ty = if let Some(relation) = &field.belongs_to {
             belongs_to(id.model, relation, names)?
         } else if let Some(relation) = &field.has_many {
@@ -150,7 +169,7 @@ impl CatalogModel {
 
             has_relation(relation, false, names)?
         } else {
-            FieldTy::Primitive(self.column(id, field, hints)?)
+            FieldTy::Primitive(self.column(id, field, hints, native_types)?)
         };
 
         if let Some(through) = &field.through {
@@ -177,7 +196,13 @@ impl CatalogModel {
     }
 
     /// The type of a plain column. Its GraphQL kind goes into `hints`.
-    fn column(&self, id: FieldId, field: &CatalogField, hints: &mut ModelHints) -> Result<FieldPrimitive, Error> {
+    fn column(
+        &self,
+        id: FieldId,
+        field: &CatalogField,
+        hints: &mut ModelHints,
+        native_types: bool,
+    ) -> Result<FieldPrimitive, Error> {
         let ty = field.ty.as_deref().ok_or_else(|| Error::new(format!("field `{}` has no type", field.name)))?;
         let dimensions = ty.matches("[]").count();
         if dimensions > 1 {
@@ -186,8 +211,12 @@ impl CatalogModel {
         }
 
         let enum_kind = field.enum_.as_ref().map(|e| ScalarKind::Enum(enum_index(&mut hints.enums, e)));
-        let column = ColumnType::of(ty, enum_kind)
-            .map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
+        let column = match native_types {
+            true => ColumnType::native(ty, field.enum_.as_ref().zip(enum_kind)),
+            false => ColumnType::of(ty, enum_kind),
+        };
+
+        let column = column.map_err(|e| Error::new(format!("{}.{}: {}", self.name, field.name, e.message())))?;
 
         let kind = match field.mode {
             Some(NumericMode::Number) => ScalarKind::Float,
@@ -304,7 +333,8 @@ fn pair_belongs_to(models: &mut [Model]) {
         .collect();
 
     for (belongs_to, has) in pairs {
-        let model = &mut models[belongs_to.model.0];
+        // the pair of a relation from a fixed model
+        let Some(model) = models.iter_mut().find(|model| model.id() == belongs_to.model) else { continue };
         if let FieldTy::BelongsTo(bt) = &mut model.as_root_mut_unwrap().fields[belongs_to.index].ty {
             bt.pair = Some(has);
         }

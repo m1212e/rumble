@@ -122,6 +122,13 @@ pub struct Builder {
 
     /// Where changes go, once the first one was announced.
     forward: Option<pubsub::Forward>,
+
+    /// The names of tables that have no model here but in another engine of the
+    /// same instance, by schema and table: the change feed tells of them as well.
+    pub(crate) other_tables: Option<change_feed::OtherTables>,
+
+    /// The engine whose pubsub and transactions it uses.
+    sibling: Option<Engine>,
 }
 
 impl Builder {
@@ -167,6 +174,8 @@ impl Builder {
             production_limits: None,
             read_database_error: |_| None,
             forward: None,
+            other_tables: None,
+            sibling: None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -177,6 +186,20 @@ impl Builder {
 
     pub fn model(&self, name: &str) -> Result<ModelId, Error> {
         Ok(self.meta.by_name(name)?.id)
+    }
+
+    /// Serves next to `engine` for the same instance: both share the pubsub, so
+    /// that the subscriptions of both hear of every change over one connection to
+    /// other instances, and the transactions that may be open at once.
+    pub fn beside(&mut self, engine: &Engine) {
+        self.instance = engine.shared.instance.clone();
+        self.sibling = Some(engine.clone());
+    }
+
+    /// The models as Toasty has them.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn app_schema(&self) -> &toasty_core::schema::app::Schema {
+        &self.db.schema().app
     }
 
     /// Limits a relation to the related rows `filter` matches, wherever it is
@@ -195,17 +218,17 @@ impl Builder {
         let search = self.fuzzy_search()?;
         let abilities = self.compile_abilities()?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
-        let forward = self.forward();
+        let sibling = self.sibling.take();
+        let pubsub = self.pubsub(sibling.as_ref());
+        let transactions = self.transactions(sibling.as_ref());
+        let subscriptions = self.subscriptions(sibling.as_ref());
         let overdue = self.overdue();
         let errors = self.schema.errors;
         let report = errors.report.clone();
 
-        // members of a group may be callers of different databases
-        let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
-
         let shared = Arc::new(Shared {
             overdue,
-            transactions: Transactions::new(self.db.driver(), self.atomic_writes),
+            transactions,
             db: self.db,
             callers: self.callers,
             meta: self.meta,
@@ -213,7 +236,7 @@ impl Builder {
             read_action: self.read_action,
             search,
             custom_fields: custom_fields(&self.schema.objects),
-            pubsub: pubsub::PubSub::new(forward),
+            pubsub,
             followers: Default::default(),
             telemetry: self.telemetry,
             instance: self.instance,
@@ -228,16 +251,12 @@ impl Builder {
             read_database_error: self.read_database_error,
         });
 
-        if let Some(backend) = self.pubsub {
-            exchange::listen(backend, &shared, report.clone());
-        }
-
         shared.check_statements()?;
         shared.check_search();
         indexes::check(&shared, &self.schema.objects, self.missing_index_warnings);
 
         if let Some(feed) = self.change_feed {
-            change_feed::start(&shared, feed, report);
+            change_feed::start(&shared, feed, self.other_tables, report);
         }
 
         Ok(Engine {
@@ -247,15 +266,49 @@ impl Builder {
             errors,
             http: Arc::new(self.http),
             mcp_call_hook: self.on_mcp_call,
-            subscriptions: Arc::new(Subscriptions {
-                max_lifetime: self.max_subscription_lifetime,
-                running: Default::default(),
-                multiplex: self.multiplex_subscriptions && !apart,
-                groups: Default::default(),
-                own_fields: self.schema.subscription_fields.into_iter().map(|field| field.name).collect(),
-            }),
+            subscriptions: Arc::new(subscriptions),
             ui: self.ui_assets,
+            known: None,
         })
+    }
+
+    fn subscriptions(&self, sibling: Option<&Engine>) -> Subscriptions {
+        // members of a group may be callers of different databases
+        let apart = self.callers.as_ref().is_some_and(|callers| callers.apart);
+        let of_sibling = sibling.map(|engine| &engine.subscriptions);
+
+        Subscriptions {
+            max_lifetime: self.max_subscription_lifetime,
+            ended: tokio::sync::watch::Sender::new(false),
+            running: of_sibling.map(|there| there.running.clone()).unwrap_or_default(),
+            multiplex: self.multiplex_subscriptions && !apart,
+            groups: of_sibling.map(|there| there.groups.clone()).unwrap_or_default(),
+            own_fields: self.schema.subscription_fields.iter().map(|field| field.name.clone()).collect(),
+        }
+    }
+
+    fn transactions(&self, sibling: Option<&Engine>) -> Arc<Transactions> {
+        match sibling {
+            Some(sibling) => sibling.shared.transactions.clone(),
+            None => Arc::new(Transactions::new(self.db.driver(), self.atomic_writes)),
+        }
+    }
+
+    /// Delivers the changes to the subscriptions of the engine, and those of
+    /// other instances.
+    fn pubsub(&mut self, sibling: Option<&Engine>) -> Arc<pubsub::PubSub> {
+        let pubsub = sibling.map(|engine| engine.shared.pubsub.clone()).unwrap_or_else(|| {
+            let pubsub = Arc::new(pubsub::PubSub::new(self.forward()));
+            if let Some(backend) = self.pubsub.take() {
+                let report = self.schema.errors.report.clone();
+                exchange::listen(backend, &pubsub, &self.instance, &self.runtime, report);
+            }
+
+            pubsub
+        });
+
+        pubsub.add_models(self.meta.models().map(|m| &*m.name));
+        pubsub
     }
 
     /// The rules, ready to resolve. Warns of the tables they leave out, and

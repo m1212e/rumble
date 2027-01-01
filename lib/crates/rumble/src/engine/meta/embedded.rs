@@ -12,7 +12,7 @@ use toasty_core::schema::app::{Field, FieldId, FieldPrimitive, FieldTy, ModelId,
 use toasty_core::stmt::{self, Type, Value};
 
 use super::column::item_type;
-use super::{ColumnMeta, EnumMeta, Junction, Meta, ModelHints, ScalarKind};
+use super::{ColumnMeta, EnumMeta, Junction, Meta, ModelHints, RelationMeta, ScalarKind};
 use crate::engine::Error;
 use crate::engine::graphql::camel_case;
 use crate::engine::value::text::TextType;
@@ -205,10 +205,23 @@ impl<'a> Reader<'a> {
         Self { schema, hints, enums: hints.enums.clone(), embedded: vec![], kinds: HashMap::new() }
     }
 
+    /// The columns that lead to other tables. They don't depend on which tables made
+    /// at runtime there are, as the type of a column would change with them.
+    pub fn leading(&self, model: ModelId, relations: &[RelationMeta]) -> Vec<usize> {
+        self.hints.leading.get(&model).cloned().unwrap_or_else(|| {
+            let own = relations.iter().filter(|r| !self.hints.kept_names.contains(&model.field(r.index)));
+            own.flat_map(|r| r.source_fields.iter().copied()).collect()
+        })
+    }
+
+    fn keeps_name(&self, field: &Field) -> bool {
+        self.hints.host_named.contains(&field.id.model) || self.hints.kept_names.contains(&field.id)
+    }
+
     /// The name of a field in the API.
     pub fn name(&self, field: &Field) -> String {
         match &field.name.app {
-            Some(name) if self.hints.host_names => name.clone(),
+            Some(name) if self.keeps_name(field) => name.clone(),
             Some(name) => camel_case(name),
             None => format!("field{}", field.id.index),
         }

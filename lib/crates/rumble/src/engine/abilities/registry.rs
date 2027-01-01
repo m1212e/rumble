@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use super::rule::{AppFilter, Placed, Rule};
+use super::rule::{AppFilter, JointRule, Placed, Rule};
 use crate::engine::Error;
 use crate::engine::meta::{Meta, ModelMeta};
 
@@ -27,6 +27,14 @@ pub(crate) enum AiHidden<C> {
     Columns(Vec<C>),
 }
 
+/// The one rule for several models.
+#[derive(Clone)]
+struct Joint {
+    models: Vec<ModelId>,
+    action: String,
+    rule: JointRule,
+}
+
 /// Identifies a registered rule so a builder can refine it.
 #[derive(Debug, Clone, Copy)]
 pub struct RuleId(usize);
@@ -36,6 +44,7 @@ pub struct RuleId(usize);
 pub struct Registry {
     rules: Vec<Registered<Placed<Rule>>>,
     app_filters: Vec<Registered<AppFilter>>,
+    joint: Option<Joint>,
 
     /// Columns by their names in the API.
     ai_hidden: Vec<(ModelId, AiHidden<String>)>,
@@ -57,6 +66,12 @@ impl Registry {
         self.rules[id.0].entry.place = place.into();
     }
 
+    /// Has `rule` say who may do `action` with each of `models`, which have no
+    /// other rules.
+    pub fn joint(&mut self, models: Vec<ModelId>, action: &str, rule: JointRule) {
+        self.joint = Some(Joint { models, action: action.to_owned(), rule });
+    }
+
     /// Registers an application level filter for reads of `actions`.
     pub fn app_filter(&mut self, model: ModelId, actions: Vec<String>, filter: AppFilter) {
         self.app_filters.push(Registered { model, actions, entry: filter });
@@ -75,6 +90,7 @@ impl Registry {
             app_filters: self.compile_app_filters(meta, &access)?,
             access,
             ai_hidden: self.compile_ai_hidden(meta)?,
+            joint: self.joint.as_ref().map(|joint| joint.rule.clone()),
             default_limit,
         })
     }
@@ -134,6 +150,10 @@ impl Registry {
     /// restrict nothing.
     fn compile_rules(&self, meta: &Meta) -> Result<HashMap<Access, AccessRules>, Error> {
         let mut out = HashMap::new();
+        if let Some(Joint { models, action, .. }) = &self.joint {
+            out.extend(models.iter().map(|model| ((*model, action.clone()), AccessRules::Joint)));
+        }
+
         for Registered { model, actions, entry: rule } in &self.rules {
             for action in actions {
                 let access = out.entry((*model, action.clone())).or_insert_with(|| match rule.of {
@@ -184,6 +204,9 @@ pub(crate) struct Compiled {
     pub app_filters: HashMap<Access, Vec<AppFilter>>,
     pub ai_hidden: HashMap<ModelId, AiHidden<usize>>,
 
+    /// Asked where the access is [`AccessRules::Joint`].
+    pub joint: Option<JointRule>,
+
     /// What [`ListLimit::Default`](super::ListLimit::Default) stands for.
     pub default_limit: Option<i64>,
 }
@@ -194,7 +217,7 @@ impl Compiled {
     pub fn known_filters(&self) -> impl Iterator<Item = (ModelId, &str, &Expr)> {
         let conditional = self.access.iter().filter_map(|((model, _), access)| match access {
             AccessRules::Conditional(rules) => Some((*model, rules)),
-            AccessRules::Unrestricted => None,
+            AccessRules::Unrestricted | AccessRules::Joint => None,
         });
 
         conditional.flat_map(|(model, rules)| {
@@ -211,4 +234,7 @@ impl Compiled {
 pub(crate) enum AccessRules {
     Unrestricted,
     Conditional(Vec<Placed<Rule>>),
+
+    /// The one rule for several models says it.
+    Joint,
 }

@@ -6,7 +6,7 @@ use async_graphql::dynamic::{Enum, InputObject, InputValue, TypeRef};
 use toasty_core::schema::app::ModelId;
 
 use super::embedded::embedded_types;
-use super::{Names, SchemaConfig, SearchColumns};
+use super::{Names, SchemaConfig, SearchColumns, is_internal};
 use crate::engine::Error;
 use crate::engine::meta::{ColumnMeta, EmbeddedShape, Meta, ModelMeta, ScalarKind};
 
@@ -22,7 +22,7 @@ pub(crate) fn search_columns(meta: &Meta, config: &SchemaConfig) -> Result<HashM
         let m = meta.model(object.model);
         let columns = match &object.search {
             SearchColumns::Off => vec![],
-            SearchColumns::Text => m.columns.iter().filter(|c| is_searchable(c)).map(|c| c.index).collect(),
+            SearchColumns::Text => shown(m).filter(|c| is_searchable(c)).map(|c| c.index).collect(),
             SearchColumns::Only(names) => named_search_columns(m, names)?,
         };
 
@@ -67,7 +67,7 @@ pub(crate) fn input_names(type_name: &str) -> Vec<String> {
     vec![where_name(type_name), order_name(type_name), search_field_name(type_name)]
 }
 
-pub(super) fn search_name(type_name: &str) -> String {
+pub(crate) fn search_name(type_name: &str) -> String {
     format!("{type_name}SearchInputArgument")
 }
 
@@ -116,7 +116,7 @@ pub(super) fn column_filters(meta: &Meta, config: &SchemaConfig) -> Vec<InputObj
         ScalarKind::BUILT_IN.iter().map(|k| (meta.type_name(*k), *k, false)).collect();
 
     let embedded = embedded_types(meta, config).into_iter().flat_map(|i| meta.embedded[i].filterable());
-    let columns = config.objects.iter().flat_map(|object| &meta.model(object.model).columns);
+    let columns = config.objects.iter().flat_map(|object| shown(meta.model(object.model)));
     for c in columns.chain(embedded) {
         let filter = (c.type_name(meta), c.kind, c.list);
         if !matches!(c.kind, ScalarKind::Embedded(_)) && !filters.contains(&filter) {
@@ -193,12 +193,16 @@ pub(super) fn list_inputs(target: &str, many: bool, search: bool) -> Vec<InputVa
     inputs
 }
 
+/// The columns clients may know of.
+fn shown(m: &ModelMeta) -> impl Iterator<Item = &ColumnMeta> {
+    m.columns.iter().filter(|column| !is_internal(&column.name))
+}
+
 pub(super) fn where_input(meta: &Meta, m: &ModelMeta, names: &Names, type_name: &str) -> InputObject {
     let name = where_name(type_name);
-    let mut o =
-        m.columns.iter().filter_map(|c| filter_field(meta, c)).fold(InputObject::new(&name), InputObject::field);
+    let mut o = shown(m).filter_map(|c| filter_field(meta, c)).fold(InputObject::new(&name), InputObject::field);
 
-    for r in m.relations.iter().filter(|r| !r.name.starts_with("__")) {
+    for r in m.relations.iter().filter(|r| !is_internal(&r.name)) {
         if let Some(t) = names.ty(r.target) {
             o = o.field(InputValue::new(r.name.clone(), TypeRef::named(where_name(t))));
         }
@@ -215,7 +219,7 @@ pub(super) fn filter_field(meta: &Meta, c: &ColumnMeta) -> Option<InputValue> {
 }
 
 pub(super) fn order_input(meta: &Meta, m: &ModelMeta, type_name: &str) -> InputObject {
-    order_object(&order_name(type_name), m.columns.iter().filter_map(|c| order_field(meta, c)))
+    order_object(&order_name(type_name), shown(m).filter_map(|c| order_field(meta, c)))
 }
 
 /// Sorts by its fields in their order. Not everything that carries JSON keeps

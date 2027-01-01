@@ -84,7 +84,8 @@ pub(crate) struct Resume {
     pub parked: Parked,
 }
 
-/// The groups running on this instance.
+/// The groups running on this instance. The key of one names its engine, which
+/// it keeps alive.
 #[derive(Default)]
 pub(crate) struct Groups(Mutex<HashMap<String, Weak<Group>>>);
 
@@ -347,7 +348,9 @@ impl Engine {
 
         let fingerprint = session.fingerprint().await?;
         let leaves_out = session.errors.lock().unwrap().leaves_out;
-        let key = format!("{}\u{0}{leaves_out}\u{0}{fingerprint}", spec.key());
+        // other engines of the instance may have other fields of the same name
+        let engine = Arc::as_ptr(&self.shared);
+        let key = format!("{engine:p}\u{0}{}\u{0}{leaves_out}\u{0}{fingerprint}", spec.key());
         let mut groups = self.subscriptions.groups.0.lock().unwrap();
         if let Some(group) = groups.get(&key).and_then(Weak::upgrade) {
             return Some(group);

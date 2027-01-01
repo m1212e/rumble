@@ -86,6 +86,32 @@ impl Engine {
         if self.http.compression { compress(&request, response).secured() } else { response.secured() }
     }
 
+    /// Whether answering it takes the context of its caller.
+    #[cfg(all(feature = "runtime-schema", feature = "tower"))]
+    pub(crate) fn asks_for_context(&self, request: &HttpRequest) -> bool {
+        !request.is("OPTIONS") && self.refuse(request).is_none() && self.oauth_metadata(request).is_none()
+    }
+
+    /// Whether it goes to the GraphQL endpoint, as [`Self::route`] decides.
+    #[cfg(all(feature = "runtime-schema", feature = "tower"))]
+    pub(crate) fn is_document(&self, request: &HttpRequest) -> bool {
+        let is_rest = self.http.rest.as_ref().is_some_and(|rest| rest.path_below(&request.url).is_some());
+        !is_rest && !self.http.is_mcp(&request.url)
+    }
+
+    /// The answer to a request that no engine could be found for.
+    #[cfg(feature = "tower")]
+    pub(crate) fn never_chosen_http(&self, request: &HttpRequest, e: &Error) -> HttpResponse {
+        if e.is_internal() {
+            tracing::error!(error = %e, "the API for this request could not be built");
+        }
+
+        let status = e.code().map_or(if e.is_internal() { 500 } else { 400 }, ErrorCode::status);
+        let mut response = HttpResponse::error(status, self.conceal(e));
+        self.allow_origin(request, &mut response);
+        response.secured()
+    }
+
     /// Refuses what no route should see: bodies over the limit, and POSTs
     /// that are not JSON. Browsers send those cross-site without asking
     /// (a form, `text/plain`), so this keeps cookie sessions safe from

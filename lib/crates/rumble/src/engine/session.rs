@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use toasty_core::schema::app::ModelId;
 use toasty_core::stmt::Expr;
 
-use crate::engine::Error;
 use crate::engine::abilities::{Caller, ColumnAccess, Ctx, RequestAbilities, Resolved};
 use crate::engine::answer_size::AnswerSize;
 use crate::engine::errors_ext::ErrorTrace;
@@ -15,6 +14,7 @@ use crate::engine::filter;
 use crate::engine::loader::Row;
 use crate::engine::meta::Meta;
 use crate::engine::shared::Shared;
+use crate::engine::{Engine, Error};
 
 /// Builds the caller's context: for the request, and again for query
 /// subscriptions that outlast it (see [`crate::engine::Engine::session_refreshing`]).
@@ -72,6 +72,9 @@ pub struct Session {
     /// The database, models and limits, which every session uses.
     pub(crate) shared: Arc<Shared>,
 
+    /// The engine that made it. Another may have taken its place since.
+    engine: Engine,
+
     /// Who asks. Subscriptions renew it before each run.
     identity: RwLock<Identity>,
 
@@ -121,9 +124,9 @@ struct Identity {
 }
 
 impl Identity {
-    fn new(shared: &Shared, ctx: Ctx, transport: Transport) -> Self {
-        let ai = transport == Transport::Mcp || shared.ai_detect.as_ref().is_some_and(|f| f(&ctx));
-        Self { ctx, abilities: Arc::new(RequestAbilities::new(shared.abilities.clone(), ai)) }
+    fn new(engine: &Engine, ctx: Ctx, transport: Transport) -> Self {
+        let is_ai = engine.is_ai(&ctx, transport);
+        Self { ctx, abilities: Arc::new(RequestAbilities::new(engine.shared.abilities.clone(), is_ai)) }
     }
 }
 
@@ -157,13 +160,21 @@ impl UsedAbilities {
 }
 
 impl Session {
-    pub(crate) fn new(shared: Arc<Shared>, ctx: Ctx, transport: Transport, refresh: Option<Refresh>) -> Self {
-        let identity = RwLock::new(Identity::new(&shared, ctx, transport));
+    pub(crate) fn new(mut engine: Engine, ctx: Ctx, transport: Transport, refresh: Option<Refresh>) -> Self {
+        let shared = engine.shared.clone();
+        let identity = Identity::new(&engine, ctx, transport);
+        // only for this request: the engine of a session may make others
+        if let Some(known) = engine.known.take()
+            && known.is_of(&identity.ctx, identity.abilities.is_ai())
+        {
+            identity.abilities.know(known.granted);
+        }
 
         Self {
             answer: Arc::new(AnswerSize::new(shared.limits.max_response_bytes)),
             shared,
-            identity,
+            engine,
+            identity: RwLock::new(identity),
             refresh,
             stays_current: false,
             errors: Arc::new(Mutex::new(ErrorTrace::new(transport.selects_itself()))),
@@ -176,6 +187,17 @@ impl Session {
         }
     }
 
+    /// The engine whose models and abilities it uses.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// The same request on another engine of the instance, before anything ran.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn on(&self, engine: Engine) -> Arc<Self> {
+        Arc::new(Self::new(engine, self.ctx(), self.transport, self.refresh.clone()))
+    }
+
     /// The session of a shared query subscription, which goes on where this one
     /// is: with the same caller and what the results depend on so far, but
     /// without a refresh.
@@ -185,6 +207,7 @@ impl Session {
 
         Self {
             shared: self.shared.clone(),
+            engine: self.engine.clone(),
             identity: RwLock::new(Identity { ctx, abilities: Arc::new(abilities.copied()) }),
             refresh: None,
             stays_current: false,
@@ -203,6 +226,7 @@ impl Session {
     pub(crate) fn in_transaction(&self, tx: Arc<crate::engine::tx::TxState>) -> Self {
         Self {
             shared: self.shared.clone(),
+            engine: self.engine.clone(),
             identity: RwLock::new(self.identity()),
             refresh: None,
             stays_current: false,
@@ -223,6 +247,7 @@ impl Session {
     pub(crate) fn for_source(&self) -> Self {
         Self {
             shared: self.shared.clone(),
+            engine: self.engine.clone(),
             identity: RwLock::new(self.identity()),
             refresh: self.refresh.clone(),
             stays_current: true,
@@ -279,12 +304,13 @@ impl Session {
     pub(crate) async fn renew(&self) -> Result<(), Error> {
         if let Some(refresh) = &self.refresh {
             let ctx = refresh().await?;
-            *self.identity.write().unwrap() = Identity::new(&self.shared, ctx, self.transport);
+            *self.identity.write().unwrap() = Identity::new(&self.engine, ctx, self.transport);
         } else {
             self.refresh_abilities();
         }
 
-        Ok(())
+        let Identity { ctx, abilities } = self.identity();
+        abilities.check_joint(&ctx).await
     }
 
     pub fn meta(&self) -> &Meta {

@@ -105,6 +105,8 @@ fn relations_become_fields_with_their_back_relation() {
 fn building_resolves_the_relations() {
     let made = Catalog {
         scalars: Default::default(),
+        fixed: Vec::new(),
+        native_types: false,
         models: serde_json::from_value(json!([
             table("users", &["id"], &[], json!([many("posts", "posts", "id", "authorId")])),
             table("posts", &["id"], &["authorId"], json!([one("author", "users", "authorId", "id")])),

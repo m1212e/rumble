@@ -14,6 +14,7 @@ mod answer_size;
 mod batch;
 mod builder;
 mod callers;
+pub mod catalog;
 pub mod change_feed;
 mod document;
 mod error;
@@ -33,7 +34,7 @@ pub mod meta;
 #[cfg(feature = "typescript")]
 mod millis;
 mod multiplex;
-mod overdue;
+pub(crate) mod overdue;
 mod plan;
 pub mod pubsub;
 mod resolved;
@@ -46,7 +47,7 @@ mod shared;
 pub mod sql_bridge;
 mod subscriptions;
 pub mod telemetry;
-mod text_rows;
+pub(crate) mod text_rows;
 mod time_text;
 mod tx;
 pub mod types;
@@ -61,7 +62,10 @@ pub use async_graphql;
 pub use serde_json::Value as Json;
 
 pub use self::http::{Body, Cors, HttpConfig, HttpRequest, HttpResponse};
-pub use abilities::{AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, ListLimit, Outcome, Registry, Rule, RuleId};
+pub use abilities::{
+    AppFilter, BoxFuture, Caller, Ctx, FilterRows, Grant, JointGrants, JointRule, ListLimit, Outcome, Registry, Rule,
+    RuleId,
+};
 pub use answer_size::RESPONSE_TOO_LARGE;
 pub use batch::SharedReads;
 pub use builder::{AiDetect, Builder, DEFAULT_LIMIT, Warn};
@@ -74,6 +78,8 @@ pub use graphql::{
 };
 pub use id::random_id;
 pub use instance::Engine;
+#[cfg(feature = "runtime-schema")]
+pub(crate) use instance::Known;
 pub use mcp::{McpCall, McpCallHook, McpConfig, McpOAuth};
 pub use meta::Meta;
 pub use overdue::RunApart;
@@ -82,7 +88,9 @@ pub use resolved::Resolved;
 pub use rest::RestConfig;
 pub use runtime::{Runtime, Sleep, Spawn};
 pub use session::{Session, Transport};
-pub use subscriptions::SUBSCRIPTION_EXPIRED;
+#[cfg(feature = "runtime-schema")]
+pub(crate) use subscriptions::Ending;
+pub use subscriptions::{SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED};
 pub use telemetry::TelemetryConfig;
 pub use tx::{Slot, Transaction};
 pub use webhook::WebhookConfig;

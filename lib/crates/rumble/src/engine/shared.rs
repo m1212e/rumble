@@ -36,7 +36,7 @@ pub(crate) struct Shared {
 
     /// Delivers changes to the subscriptions here and forwards them to other
     /// instances.
-    pub pubsub: crate::engine::pubsub::PubSub,
+    pub pubsub: Arc<crate::engine::pubsub::PubSub>,
 
     /// The models whose rows go or change with those of another.
     pub followers: tokio::sync::OnceCell<crate::engine::foreign_keys::Followers>,
@@ -68,7 +68,7 @@ pub(crate) struct Shared {
     /// The window collecting changes into one query subscription run.
     pub debounce: Option<std::time::Duration>,
 
-    pub transactions: crate::engine::tx::Transactions,
+    pub transactions: Arc<crate::engine::tx::Transactions>,
 
     /// Runs reads that end after the query timeout; `None` without one, or
     /// without a connection to end them from.

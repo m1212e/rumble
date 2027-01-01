@@ -195,12 +195,40 @@ pub struct ModelHints {
     /// The tables that relations lead through.
     pub junctions: HashMap<FieldId, Junction>,
 
-    /// Whether fields keep their names, as the host chose them. Otherwise
-    /// they are names of Rust fields, and become camel case.
-    pub host_names: bool,
+    /// The models whose fields keep their names, as the host chose them. Those
+    /// of others are names of Rust fields, and become camel case.
+    pub host_named: HashSet<ModelId>,
+
+    /// Single fields of others that keep theirs as well: relations to tables made
+    /// at runtime.
+    pub kept_names: HashSet<FieldId>,
+
+    /// The columns that lead to other tables, of models whose relations don't tell:
+    /// those tables may be missing here.
+    pub leading: HashMap<ModelId, Vec<usize>>,
 
     /// The enums that `kinds` refers to.
     pub enums: Vec<EnumMeta>,
+}
+
+impl ModelHints {
+    /// Adds what is known about other models.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn join(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.kinds.extend(other.kinds);
+        self.scalars.extend(other.scalars);
+        self.milliseconds.extend(other.milliseconds);
+        self.required.extend(other.required);
+        self.junctions.extend(other.junctions);
+        self.host_named.extend(other.host_named);
+        self.kept_names.extend(other.kept_names);
+        self.leading.extend(other.leading);
+
+        // `kinds` has the places of its own enums only
+        debug_assert!(self.enums.is_empty() || other.enums.is_empty());
+        self.enums.extend(other.enums);
+    }
 }
 
 impl ModelMeta {
@@ -223,7 +251,7 @@ impl ModelMeta {
             relation.junction = reader.junction(root.id.field(relation.index));
         }
 
-        mark_keys(&mut columns, &relations);
+        mark_keys(&mut columns, &reader.leading(root.id, &relations));
 
         Ok(Self {
             id: root.id,
@@ -328,8 +356,7 @@ const KEYS: [ScalarKind; 5] =
 
 /// Primary and foreign keys of plain string or number type become `ID`,
 /// whatever scalar they have.
-fn mark_keys(columns: &mut [ColumnMeta], relations: &[RelationMeta]) {
-    let foreign: Vec<usize> = relations.iter().flat_map(|r| r.source_fields.iter().copied()).collect();
+fn mark_keys(columns: &mut [ColumnMeta], foreign: &[usize]) {
     for c in columns {
         let key = c.primary_key || foreign.contains(&c.index);
         if key && !c.list && KEYS.contains(&c.kind) {
