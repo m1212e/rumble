@@ -82,6 +82,8 @@ r.implement_object::<User>().field("greeting").resolve(|r: Resolve<Me, GreetingA
 
 If you return a model, the caller only gets what they may read of it.
 
+If you only learn at the start of your app what a type looks like, describe it with `r.object_type`, `r.input_type` or `r.enum_type` and name it in `.arg(..)` and `.returns(..)`. `r.selection` tells a resolver which fields the client wants, so it can leave out work for the others. Both are in [`queries.rs`](https://github.com/m1212e/rumble/blob/main/example/rust/src/queries.rs) of the example.
+
 ## Reading and writing
 
 `r.guarded` reads and writes with the abilities of the caller, and notifies the subscriptions:

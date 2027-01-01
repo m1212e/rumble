@@ -236,7 +236,7 @@ where
     let context = context::downcast::<C>(params.session.ctx())?;
     let args = A::from_args(params.args).map_err(|e| Error::new(format!("invalid arguments: {}", e.message())))?;
 
-    Ok(Resolve::new(context, args, parent, params.session))
+    Ok(Resolve::new(context, args, parent, params.selection, params.session))
 }
 
 /// A custom subscription field; finish it with [`stream`](Self::stream).

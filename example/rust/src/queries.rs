@@ -2,6 +2,7 @@
 //! (`post(id: …)`), both also as subscriptions that send the result again
 //! whenever it changes.
 
+use rumble::types::{ObjectType, TypedName};
 use rumble::{Error, Raw, Resolve, Rumble};
 use serde_json::json;
 
@@ -45,6 +46,7 @@ pub fn expose(r: &Rumble) {
 
     rows(r);
     own_types(r);
+    described_types(r, &[("code", "String!"), ("weight", "Float"), ("courier", "Courier")]);
 }
 
 /// Queries of your own that return rows. `guarded` reads through the caller's
@@ -93,4 +95,27 @@ fn own_types(r: &Rumble) {
         .arg("value", "JSON")
         .returns("JSON!")
         .resolve(|r: Resolve<Caller, Raw>| async move { Ok(Raw(json!({ "received": r.args.0 }))) });
+}
+
+/// What customers may ask about deliveries. `columns` stands for what an app reads
+/// from a file or another service when it starts, so there are no Rust types for it.
+fn described_types(r: &Rumble, columns: &[(&str, &str)]) {
+    let fields = columns.iter().map(|(name, ty)| TypedName::new(*name, *ty)).collect();
+    r.object_type(ObjectType { name: "Delivery".into(), description: Some("A parcel on its way.".into()), fields });
+    r.object_type(ObjectType {
+        name: "Courier".into(),
+        description: None,
+        fields: vec![TypedName::new("name", "String!"), TypedName::new("phone", "String")],
+    });
+
+    // `r.input_type` and `r.enum_type` do the same for arguments and enums
+    r.query_field("deliveries").returns("[Delivery!]!").resolve(|r: Resolve<Caller>| async move {
+        let mut delivery = json!({ "code": "R-1", "weight": 2.5 });
+        // the courier costs another request, so only who asks for one waits for it
+        if r.selection.has("courier") {
+            delivery["courier"] = json!({ "name": "Ada", "phone": null });
+        }
+
+        Ok(Raw(json!([delivery])))
+    });
 }
