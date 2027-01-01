@@ -107,3 +107,11 @@ required-features = ["tower"]
 [[test]]
 name = "adapters"
 required-features = ["axum"]
+
+[[test]]
+name = "runtime_tables"
+required-features = ["axum", "runtime-schema"]
+
+[[test]]
+name = "runtime_rights"
+required-features = ["axum", "runtime-schema"]

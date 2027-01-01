@@ -11,6 +11,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::task::{Context, Poll};
 
 use crate::engine::{Body, Engine, HttpRequest, HttpResponse};
@@ -99,8 +100,19 @@ impl Service {
         };
 
         let context = self.rumble.context_fn();
-        let response = engine.handle(request, move |_| context(head.clone())).await;
-        into_http(response)
+        let (engine, known) = match self.rumble.engine_for_http(&request, || context(head.clone())).await {
+            Ok(chosen) => chosen,
+            Err(e) => return into_http(engine.never_chosen_http(&request, &e)),
+        };
+
+        // the first to ask gets what choosing the engine took
+        let known = Mutex::new(known);
+        let response = engine.handle(request, move |_| match known.lock().unwrap().take() {
+            Some(known) => Box::pin(std::future::ready(known)),
+            None => context(head.clone()),
+        });
+
+        into_http(response.await)
     }
 }
 

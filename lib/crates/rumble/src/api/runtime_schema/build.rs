@@ -1,0 +1,191 @@
+//! Builds one small API: the models of the app, and the few tables it is for.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
+
+use toasty_core::schema::app::{FieldId, FieldTy, Model, ModelId, ModelSet};
+
+use super::outline::{self, Outline};
+use super::rights::Rights;
+use super::runtime::Runtime;
+use super::slices::{Built, Needs};
+use super::table::{Table, back_names};
+use super::{hide, lookup, read};
+use crate::api::instance::Shared;
+use crate::api::{BoxFuture, Error, Rumble};
+use crate::engine::catalog::Catalog;
+use crate::engine::graphql::{is_internal, upper_first};
+use crate::engine::meta::ModelHints;
+use crate::engine::{Builder, Caller, CountConfig, JointGrants, JointRule, ObjectConfig, QueryConfig, overdue};
+
+impl Runtime {
+    /// The API that `needs` says.
+    pub(super) async fn build(&self, live: &Arc<Shared>, needs: &Needs) -> Result<Built, Error> {
+        let mut tables = self.read_columns(needs.tables.keys().chain(&needs.behind).cloned().collect()).await?.0;
+        if needs.is_open {
+            hide::hide(&mut tables, &hidden_by(needs));
+        }
+
+        let (models, hints) = self.describe(&tables)?;
+        let mut builder = (self.prepare)(models, hints).await?;
+        self.connect(&mut builder, live);
+
+        let readable: Vec<&Table> = tables.iter().filter(|table| needs.tables.contains_key(&table.name)).collect();
+        for table in &readable {
+            implement(&mut builder, table)?;
+        }
+
+        let rights = Arc::new(rights(&builder, &readable)?);
+        let models = rights.models().collect();
+        builder.abilities.joint(models, "read", self.joint_rule(live, needs, rights.clone()));
+
+        let r = Rumble::staged(builder, live.clone());
+        (self.configure)(&r)?;
+        lookup::add(&r, &Arc::downgrade(live));
+        r.configure("runtime_schema()", |builder| self.cut(builder, &rights, needs))?;
+        Ok(Built { engine: r.finish_staged()?, rights })
+    }
+
+    /// Puts it next to the engine the instance has, if it has one.
+    fn connect(&self, builder: &mut Builder, live: &Arc<Shared>) {
+        builder.run_apart = Some(overdue::with_driver(self.reader.clone()));
+        if let Some(base) = live.current() {
+            builder.beside(&base);
+            builder.change_feed = None;
+            builder.missing_index_warnings = false;
+            // the first one told of what is wrong with the models
+            builder.warn = Arc::new(|message| tracing::debug!("{message}"));
+        } else {
+            let live = Arc::downgrade(live);
+            builder.other_tables = Some(Arc::new(move |schema, table| Self::model_of(&live, schema, table)));
+        }
+    }
+
+    /// Asks the rule of the app for the tables of an API, again for every result
+    /// of a subscription.
+    fn joint_rule(&self, live: &Arc<Shared>, needs: &Needs, rights: Arc<Rights>) -> JointRule {
+        // the instance has the API that has this
+        let (live, needs) = (Arc::downgrade(live), Arc::new(needs.clone()));
+        let ask = move |caller: Caller| -> BoxFuture<Result<Arc<JointGrants>, Error>> {
+            let (live, needs, rights) = (live.clone(), needs.clone(), rights.clone());
+            Box::pin(async move { Ok(Arc::new(granted(&live, &needs, &rights, &caller).await?)) })
+        };
+
+        JointRule { place: format!("the rules of the schema \"{}\"", self.schema.name).into(), ask: Arc::new(ask) }
+    }
+
+    /// Leaves out what a request does not name.
+    fn cut(&self, builder: &mut Builder, rights: &Rights, needs: &Needs) -> Result<(), Error> {
+        if self.outline.get().is_none() {
+            let _ = self.outline.set(Outline::of(builder)?);
+        }
+
+        if let Some(fields) = &needs.fields {
+            let meta = builder.meta().clone();
+            outline::keep(&mut builder.schema, &meta, &rights.models().collect(), fields);
+        }
+
+        Ok(())
+    }
+
+    fn describe(&self, tables: &[Table]) -> Result<(ModelSet, ModelHints), Error> {
+        let catalog = Catalog {
+            models: tables.iter().map(|table| table.described(&self.schema.name)).collect(),
+            scalars: Default::default(),
+            fixed: self.fixed.clone(),
+            native_types: true,
+        };
+
+        let (described, mut hints) = catalog.build()?;
+        let mut all: Vec<_> = (&self.models).into_iter().cloned().chain(described).collect();
+        add_back_relations(&mut all, &self.models, &mut hints);
+
+        let mut models = ModelSet::new();
+        all.into_iter().for_each(|model| models.add(model));
+        Ok((models, hints))
+    }
+}
+
+/// What the rule grants by now. One that looks at a table which this API lacks
+/// can't be enforced here.
+async fn granted(live: &Weak<Shared>, needs: &Needs, rights: &Rights, caller: &Caller) -> Result<JointGrants, Error> {
+    let gone = || Error::internal("the instance is gone");
+    let live = live.upgrade().ok_or_else(gone)?;
+    let runtime = live.runtime().ok_or_else(gone)?;
+    let granted = runtime.ask(caller, rights.tables()).await?;
+    let has = |table: &String| needs.behind.contains(table) || needs.tables.contains_key(table);
+    if !runtime.behind(&granted).iter().all(has) {
+        return Err(Error::schema_changed());
+    }
+
+    Ok(rights.of(&granted))
+}
+
+/// The columns an open API shows, of the tables that don't show all.
+fn hidden_by(needs: &Needs) -> HashMap<String, std::collections::BTreeSet<String>> {
+    let some = needs.tables.iter().filter_map(|(table, shown)| Some((table.clone(), shown.clone()?)));
+    some.chain(needs.behind.iter().map(|table| (table.clone(), Default::default()))).collect()
+}
+
+/// Registers what the API has of a table.
+fn implement(b: &mut Builder, table: &Table) -> Result<(), Error> {
+    let model = b.model(&table.model)?;
+    b.schema.objects.push(ObjectConfig::new(model, upper_first(&table.model)));
+    b.schema.queries.push(QueryConfig {
+        // the English plural of a name someone typed is rarely a word
+        list_name: Some(table.model.clone()),
+        single_name: Some(format!("{}ByKey", table.model)),
+        ..QueryConfig::new(model)
+    });
+
+    b.schema.counts.push(CountConfig { name: Some(format!("{}Count", table.model)), ..CountConfig::new(model) });
+    Ok(())
+}
+
+fn rights(b: &Builder, tables: &[&Table]) -> Result<Rights, Error> {
+    let readable = tables.iter().map(|table| Ok((b.model(&table.model)?, *table)));
+    Ok(Rights::new(b.meta().clone(), b.app_schema(), readable.collect::<Result<_, Error>>()?))
+}
+
+/// Lets a derived model lead to the rows of described ones that reference it.
+fn add_back_relations(models: &mut [Model], fixed: &ModelSet, hints: &mut ModelHints) {
+    for (target, pair, name) in references(models, fixed) {
+        let source = hints.names.get(&pair.model).cloned().unwrap_or_default();
+        let Some(model) = models.iter_mut().find(|model| model.id() == target) else { continue };
+        let root = model.as_root_mut_unwrap();
+        let taken: HashSet<&str> = root.fields.iter().filter_map(|field| field.name.app.as_deref()).collect();
+
+        // a hidden reference takes its name as any other
+        let shown = name.trim_start_matches("__");
+        let free = |name: &String| {
+            ![name.clone(), format!("__{name}")].iter().any(|name| taken.contains(&**name))
+                && !taken.iter().any(|taken| crate::engine::graphql::camel_case(taken) == *name)
+        };
+        let Some(back) = back_names(&source, shown).into_iter().find(free) else { continue };
+        let back = if is_internal(&name) { format!("__{back}") } else { back };
+
+        let id = root.id.field(root.fields.len());
+        hints.kept_names.insert(id);
+        root.fields.push(read::back_relation(id, pair, &back));
+        for model in models.iter_mut().filter(|model| model.id() == pair.model) {
+            if let FieldTy::BelongsTo(relation) = &mut model.as_root_mut_unwrap().fields[pair.index].ty {
+                relation.pair = Some(id);
+            }
+        }
+    }
+}
+
+/// The references from described models to derived ones: where they lead, and the
+/// field and its name.
+fn references(models: &[Model], fixed: &ModelSet) -> Vec<(ModelId, FieldId, String)> {
+    let described = models.iter().filter(|model| !fixed.contains(model.id())).filter_map(|model| model.as_root());
+    let fields = described.flat_map(|root| &root.fields);
+    let references = fields.filter_map(|field| match &field.ty {
+        FieldTy::BelongsTo(relation) if fixed.contains(relation.target) => {
+            Some((relation.target, field.id, field.name.app.clone()?))
+        }
+        _ => None,
+    });
+
+    references.collect()
+}
