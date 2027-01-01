@@ -168,6 +168,9 @@ impl Compiled {
                 Outcome::Allow => return Ok(Resolved::unrestricted()),
                 Outcome::Deny => {}
                 Outcome::Grant(g) => grants.push(Placed { place: place.clone(), of: g }),
+                Outcome::Grants(all) => {
+                    grants.extend(all.into_iter().map(|of| Placed { place: place.clone(), of }));
+                }
             }
         }
 

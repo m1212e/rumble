@@ -195,12 +195,30 @@ pub struct ModelHints {
     /// The tables that relations lead through.
     pub junctions: HashMap<FieldId, Junction>,
 
-    /// Whether fields keep their names, as the host chose them. Otherwise
-    /// they are names of Rust fields, and become camel case.
-    pub host_names: bool,
+    /// The models whose fields keep their names, as the host chose them. Those
+    /// of others are names of Rust fields, and become camel case.
+    pub host_named: HashSet<ModelId>,
 
     /// The enums that `kinds` refers to.
     pub enums: Vec<EnumMeta>,
+}
+
+impl ModelHints {
+    /// Adds what is known about other models.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn join(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.kinds.extend(other.kinds);
+        self.scalars.extend(other.scalars);
+        self.milliseconds.extend(other.milliseconds);
+        self.required.extend(other.required);
+        self.junctions.extend(other.junctions);
+        self.host_named.extend(other.host_named);
+
+        // `kinds` has the places of its own enums only
+        debug_assert!(self.enums.is_empty() || other.enums.is_empty());
+        self.enums.extend(other.enums);
+    }
 }
 
 impl ModelMeta {

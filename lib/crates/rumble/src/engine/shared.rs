@@ -36,7 +36,7 @@ pub(crate) struct Shared {
 
     /// Delivers changes to the subscriptions here and forwards them to other
     /// instances.
-    pub pubsub: crate::engine::pubsub::PubSub,
+    pub pubsub: Arc<crate::engine::pubsub::PubSub>,
 
     /// The models whose rows go or change with those of another.
     pub followers: tokio::sync::OnceCell<crate::engine::foreign_keys::Followers>,
@@ -76,6 +76,10 @@ pub(crate) struct Shared {
 
     /// Collects equal planned reads into one statement.
     pub batcher: Option<crate::engine::batch::Batcher>,
+
+    /// Another engine took its place. What runs goes on, but the change feed
+    /// is for one of them.
+    pub retired: std::sync::atomic::AtomicBool,
 
     /// Tells the developer of what is probably a mistake.
     pub warnings: crate::engine::warnings::Warnings,

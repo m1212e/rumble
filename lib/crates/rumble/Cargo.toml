@@ -75,6 +75,9 @@ tower = ["dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"
 axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["tokio-postgres/runtime"]
 redis = ["dep:redis"]
+# tables made while the app runs, read from Postgres; needs `jiff` and `rust_decimal`
+# of `toasty-driver-postgresql` as well
+runtime-schema = ["postgres", "toasty/jiff", "toasty/rust_decimal"]
 # only for `rumble-wasm`: TypeScript types for the options it takes over as they are
 typescript = ["dep:tsify", "dep:wasm-bindgen"]
 

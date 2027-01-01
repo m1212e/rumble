@@ -14,8 +14,9 @@
 mod change;
 pub(crate) mod exchange;
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
@@ -39,12 +40,28 @@ pub(crate) struct PubSub {
 
     /// The webhook subscriptions of this instance, which others may stop.
     pub webhooks: Hooks,
+
+    /// The names of the models of every engine that used it: an instance whose
+    /// tables change while it runs has one engine after the other, and the
+    /// subscriptions of the earlier ones go on.
+    models: Mutex<HashSet<String>>,
 }
 
 impl PubSub {
     pub fn new(forward: Option<Forward>) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { local, forward, known: AtomicU64::new(0), webhooks: Hooks::default() }
+        Self { local, forward, known: AtomicU64::new(0), webhooks: Hooks::default(), models: Mutex::default() }
+    }
+
+    /// Tells it the models of an engine that uses it.
+    pub fn add_models<'a>(&self, names: impl Iterator<Item = &'a str>) {
+        self.models.lock().unwrap().extend(names.map(str::to_owned));
+    }
+
+    /// A change of any row of any model, for when changes may have been missed.
+    pub fn notify_all(&self) {
+        let models = self.models.lock().unwrap().clone();
+        models.into_iter().for_each(|model| self.notify(Change::any(model)));
     }
 
     /// A change made by this instance: delivered here and forwarded.

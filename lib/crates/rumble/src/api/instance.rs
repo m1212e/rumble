@@ -1,9 +1,9 @@
 //! The rumble instance: configured with abilities, objects and fields, then
 //! served. The schema is built on the first request (or [`Rumble::build`]).
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, RwLock};
 
-use crate::engine::async_graphql::{Request, Response, ServerError};
+use crate::engine::async_graphql::{Request, Response};
 use crate::engine::pubsub::ChangeKind;
 use crate::engine::{Builder, Engine};
 use futures_util::stream::BoxStream;
@@ -25,22 +25,108 @@ use crate::api::{Ctx, Error, Json, Session, running};
 #[derive(Clone)]
 pub struct Rumble(Arc<Shared>);
 
-struct Shared {
+pub(crate) struct Shared {
     /// The configuration until the schema is built.
     builder: Mutex<Option<Builder>>,
 
-    engine: OnceLock<Result<Engine, Error>>,
+    /// The engine that new requests get. Another takes its place when the tables
+    /// of a runtime schema change.
+    engine: RwLock<Option<Result<Engine, Error>>>,
+
+    /// The instance this one was only made for to configure it. What the host
+    /// keeps of it, e.g. in a resolver, leads there once it is built.
+    live: Option<Arc<Shared>>,
+
+    #[cfg(feature = "runtime-schema")]
+    rebuild: std::sync::OnceLock<Arc<crate::api::runtime_schema::Rebuild>>,
+
     #[cfg_attr(not(feature = "tower"), allow(dead_code))]
     context: ContextFn,
 }
 
+impl Shared {
+    fn new(builder: Option<Builder>, context: ContextFn, live: Option<Arc<Shared>>) -> Arc<Self> {
+        Arc::new(Self {
+            builder: Mutex::new(builder),
+            engine: RwLock::default(),
+            live,
+            #[cfg(feature = "runtime-schema")]
+            rebuild: Default::default(),
+            context,
+        })
+    }
+
+    /// The engine, if it is built.
+    pub(crate) fn current(&self) -> Option<Engine> {
+        if let Some(live) = &self.live {
+            return live.current();
+        }
+
+        self.engine.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.as_ref().ok().cloned()
+    }
+
+    /// Gives `engine` to all requests from now on.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn replace(&self, engine: Engine) {
+        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Ok(engine));
+    }
+
+    fn engine(&self) -> Result<Engine, Error> {
+        if let Some(live) = &self.live {
+            return live.engine();
+        }
+
+        if let Some(built) = &*self.engine.read().unwrap_or_else(|e| e.into_inner()) {
+            return built.clone();
+        }
+
+        let mut engine = self.engine.write().unwrap_or_else(|e| e.into_inner());
+        let build = || {
+            let builder = self.builder.lock().unwrap_or_else(|e| e.into_inner()).take();
+            builder.ok_or_else(|| Error::internal("rumble: the schema is being built")).and_then(Builder::finish)
+        };
+
+        engine.get_or_insert_with(build).clone()
+    }
+}
+
+#[cfg(feature = "runtime-schema")]
+impl Rumble {
+    /// Builds the API for the first time, and again whenever the tables change.
+    pub(crate) async fn rebuilding(
+        rebuild: crate::api::runtime_schema::Rebuild,
+        context: Option<ContextFn>,
+    ) -> Result<Self, Error> {
+        let rebuild = Arc::new(rebuild);
+        let live = Shared::new(None, context.unwrap_or_else(unit_context), None);
+        rebuild.refresh(&live).await?;
+        let _ = live.rebuild.set(rebuild.clone());
+        tokio::spawn(crate::api::runtime_schema::watch(rebuild, Arc::downgrade(&live)));
+        Ok(Self(live))
+    }
+
+    /// Stands in for `live` while `builder` is configured.
+    pub(crate) fn staged(builder: Builder, live: Arc<Shared>) -> Self {
+        Self(Shared::new(Some(builder), live.context.clone(), Some(live)))
+    }
+
+    pub(crate) fn finish_staged(&self) -> Result<Engine, Error> {
+        let builder = self.0.builder.lock().unwrap_or_else(|e| e.into_inner()).take();
+        builder.ok_or_else(|| Error::internal("rumble: the schema is being built"))?.finish()
+    }
+
+    /// Looks for changes of the runtime schema now. After an error the API stays
+    /// as it was.
+    pub async fn refresh_schema(&self) -> Result<crate::api::SchemaRefresh, Error> {
+        let live = self.0.live.as_ref().unwrap_or(&self.0);
+        let rebuild = live.rebuild.get().ok_or_else(|| Error::new("there is no runtime schema"))?;
+        rebuild.refresh(live).await
+    }
+}
+
 impl Rumble {
     pub(crate) fn new(builder: Builder, context: Option<ContextFn>) -> Self {
-        Self(Arc::new(Shared {
-            builder: Mutex::new(Some(builder)),
-            engine: OnceLock::new(),
-            context: context.unwrap_or_else(unit_context),
-        }))
+        Self(Shared::new(Some(builder), context.unwrap_or_else(unit_context), None))
     }
 
     /// Runs `f` on the configuration; panics once the schema is built.
@@ -62,13 +148,7 @@ impl Rumble {
     }
 
     pub(crate) fn try_engine(&self) -> Result<Engine, Error> {
-        self.0
-            .engine
-            .get_or_init(|| {
-                let builder = self.0.builder.lock().unwrap_or_else(|e| e.into_inner()).take();
-                builder.ok_or_else(|| Error::internal("rumble: the schema is being built")).and_then(Builder::finish)
-            })
-            .clone()
+        self.0.engine()
     }
 
     /// The built engine; panics when the schema can't be built.
@@ -97,16 +177,16 @@ impl Rumble {
     /// let res = r.execute(r.session(Arc::new(me)), "{ posts { id } }").await;
     /// ```
     pub async fn execute(&self, session: Arc<Session>, request: impl Into<Request>) -> Response {
-        match self.try_engine() {
-            Ok(engine) => engine.execute(session, request).await,
-            Err(e) => Response::from_errors(vec![ServerError::new(e.message(), None)]),
-        }
+        // not the current engine, as another may have taken its place since
+        let engine = session.engine().clone();
+        engine.execute(session, request).await
     }
 
     /// Runs a GraphQL request that may be a subscription: one response per
     /// change.
     pub fn execute_stream(&self, session: Arc<Session>, request: impl Into<Request>) -> BoxStream<'static, Response> {
-        self.engine().execute_stream(session, request)
+        let engine = session.engine().clone();
+        engine.execute_stream(session, request)
     }
 
     /// Returns the GraphQL schema as SDL text.
@@ -181,18 +261,18 @@ impl Rumble {
     }
 
     /// The engine, if a request or [`build`](Self::build) asked for it.
-    fn built(&self) -> Option<&Engine> {
-        self.0.engine.get()?.as_ref().ok()
+    fn built(&self) -> Option<Engine> {
+        self.0.current()
     }
 
     /// Counts the running subscriptions, e.g. for a metrics gauge.
     pub fn active_subscriptions(&self) -> usize {
-        self.built().map_or(0, Engine::active_subscriptions)
+        self.built().map_or(0, |engine| engine.active_subscriptions())
     }
 
     /// Counts groups of query subscriptions that share one run per change.
     pub fn shared_subscription_groups(&self) -> usize {
-        self.built().map_or(0, Engine::shared_subscription_groups)
+        self.built().map_or(0, |engine| engine.shared_subscription_groups())
     }
 
     /// Runs SQL through Toasty's raw SQL path (setup, seeding).

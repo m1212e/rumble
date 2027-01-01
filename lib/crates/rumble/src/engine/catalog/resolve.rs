@@ -1,11 +1,10 @@
 //! Fills in what a host may leave out of its [`Catalog`]: the kinds and back
 //! relations of `relations`, and the GraphQL names of enums.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use rumble::engine::Error;
+use crate::engine::Error;
 
-use super::build::Names;
 use super::{Catalog, CatalogBelongsTo, CatalogField, CatalogHasMany, CatalogModel, CatalogRelation};
 
 /// Where a belongs-to field sits: its model and its index there.
@@ -19,7 +18,8 @@ struct Edge {
 
 /// Turns the `relations` of every model into fields.
 pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
-    let names = Names::of(catalog);
+    let positions: HashMap<String, usize> =
+        catalog.models.iter().enumerate().map(|(i, model)| (model.name.clone(), i)).collect();
     let mut edges = Vec::new();
     for (model, m) in catalog.models.iter_mut().enumerate() {
         for relation in std::mem::take(&mut m.relations) {
@@ -30,7 +30,9 @@ pub(super) fn relations(catalog: &mut Catalog) -> Result<(), Error> {
                 )));
             }
 
-            edges.push(Edge { model, target: names.model(&relation.target)?.0, relation });
+            let target = positions.get(&relation.target).copied();
+            let target = target.ok_or_else(|| Error::new(format!("unknown model `{}`", relation.target)))?;
+            edges.push(Edge { model, target, relation });
         }
     }
 
@@ -148,5 +150,5 @@ pub(super) fn enum_names(catalog: &mut Catalog) -> Result<(), Error> {
 
 /// `order_status` as `OrderStatus`.
 fn pascal(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric()).map(rumble::engine::graphql::upper_first).collect()
+    s.split(|c: char| !c.is_ascii_alphanumeric()).map(crate::engine::graphql::upper_first).collect()
 }

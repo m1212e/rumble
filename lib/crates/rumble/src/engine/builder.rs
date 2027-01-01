@@ -122,6 +122,9 @@ pub struct Builder {
 
     /// Where changes go, once the first one was announced.
     forward: Option<pubsub::Forward>,
+
+    /// That of the engine this one takes the place of.
+    continued: Option<Arc<pubsub::PubSub>>,
 }
 
 impl Builder {
@@ -167,6 +170,7 @@ impl Builder {
             production_limits: None,
             read_database_error: |_| None,
             forward: None,
+            continued: None,
             warn: Arc::new(|message| tracing::warn!("{message}")),
         })
     }
@@ -177,6 +181,13 @@ impl Builder {
 
     pub fn model(&self, name: &str) -> Result<ModelId, Error> {
         Ok(self.meta.by_name(name)?.id)
+    }
+
+    /// Takes the place of `engine`: shares its pubsub, so that the subscriptions
+    /// of both hear of every change, over one connection to other instances.
+    pub fn continues(&mut self, engine: &Engine) {
+        self.instance = engine.shared.instance.clone();
+        self.continued = Some(engine.shared.pubsub.clone());
     }
 
     /// Limits a relation to the related rows `filter` matches, wherever it is
@@ -195,7 +206,7 @@ impl Builder {
         let search = self.fuzzy_search()?;
         let abilities = self.compile_abilities()?;
         let api = Arc::new(self.api(&schema, &abilities.ai_hidden));
-        let forward = self.forward();
+        let pubsub = self.pubsub();
         let overdue = self.overdue();
         let errors = self.schema.errors;
         let report = errors.report.clone();
@@ -205,6 +216,7 @@ impl Builder {
 
         let shared = Arc::new(Shared {
             overdue,
+            retired: Default::default(),
             transactions: Transactions::new(self.db.driver(), self.atomic_writes),
             db: self.db,
             callers: self.callers,
@@ -213,7 +225,7 @@ impl Builder {
             read_action: self.read_action,
             search,
             custom_fields: custom_fields(&self.schema.objects),
-            pubsub: pubsub::PubSub::new(forward),
+            pubsub,
             followers: Default::default(),
             telemetry: self.telemetry,
             instance: self.instance,
@@ -227,10 +239,6 @@ impl Builder {
             warnings: Warnings::new(self.warn),
             read_database_error: self.read_database_error,
         });
-
-        if let Some(backend) = self.pubsub {
-            exchange::listen(backend, &shared, report.clone());
-        }
 
         shared.check_statements()?;
         shared.check_search();
@@ -256,6 +264,23 @@ impl Builder {
             }),
             ui: self.ui_assets,
         })
+    }
+
+    /// Delivers the changes to the subscriptions of the engine, and those of
+    /// other instances.
+    fn pubsub(&mut self) -> Arc<pubsub::PubSub> {
+        let pubsub = self.continued.take().unwrap_or_else(|| {
+            let pubsub = Arc::new(pubsub::PubSub::new(self.forward()));
+            if let Some(backend) = self.pubsub.take() {
+                let report = self.schema.errors.report.clone();
+                exchange::listen(backend, &pubsub, &self.instance, &self.runtime, report);
+            }
+
+            pubsub
+        });
+
+        pubsub.add_models(self.meta.models().map(|m| &*m.name));
+        pubsub
     }
 
     /// The rules, ready to resolve. Warns of the tables they leave out, and

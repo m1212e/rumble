@@ -90,6 +90,9 @@ fn limit_columns(rule: Rule, columns: Vec<String>) -> Rule {
                         Outcome::Allow => only(&columns, Grant::all()).into(),
                         Outcome::Deny => Outcome::Deny,
                         Outcome::Grant(grant) => only(&columns, grant).into(),
+                        Outcome::Grants(all) => {
+                            Outcome::Grants(all.into_iter().map(|grant| only(&columns, grant)).collect())
+                        }
                     })
                 })
             }))

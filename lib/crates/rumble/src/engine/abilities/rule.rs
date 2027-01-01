@@ -124,6 +124,16 @@ pub enum Outcome {
     Deny,
 
     Grant(Grant),
+
+    /// Each of them, as if every one came from a rule of its own. Nothing
+    /// without any.
+    Grants(Vec<Grant>),
+}
+
+impl From<Vec<Grant>> for Outcome {
+    fn from(grants: Vec<Grant>) -> Self {
+        Outcome::Grants(grants)
+    }
 }
 
 impl From<Grant> for Outcome {

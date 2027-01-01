@@ -124,6 +124,10 @@ impl Feed {
         let mut schema = None;
         loop {
             let Some(engine) = shared.upgrade() else { return };
+            if engine.retired.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+
             let wait = match self.follow(&engine, &mut schema).await {
                 Ok(()) => {
                     // the slot moved past the changes of a failed read

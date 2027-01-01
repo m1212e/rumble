@@ -83,6 +83,9 @@ pub(super) fn in_text(value: &Value, ty: &db::Type) -> Option<Value> {
             let items = texts.into_iter().zip(items).map(|(text, item)| text.unwrap_or_else(|| item.clone()));
             (!is_known).then(|| Value::List(items.collect()))
         }
+        // an enum, whose type the native driver does not know: the catalog quotes
+        // the names of enums, and only those
+        (Value::String(text), db::Type::Custom(name)) if name.starts_with('"') => Some(Value::String(text.clone())),
         (value, ty) => {
             let is_time = matches!(ty, db::Type::Timestamp(_) | db::Type::DateTime(_));
             text::sent(value, is_time).map(Value::String)

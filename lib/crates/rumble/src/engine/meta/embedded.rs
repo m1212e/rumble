@@ -208,7 +208,7 @@ impl<'a> Reader<'a> {
     /// The name of a field in the API.
     pub fn name(&self, field: &Field) -> String {
         match &field.name.app {
-            Some(name) if self.hints.host_names => name.clone(),
+            Some(name) if self.hints.host_named.contains(&field.id.model) => name.clone(),
             Some(name) => camel_case(name),
             None => format!("field{}", field.id.index),
         }

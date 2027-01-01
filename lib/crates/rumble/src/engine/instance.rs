@@ -65,6 +65,12 @@ pub(crate) fn failure(message: &str, code: &str) -> Response {
 }
 
 impl Engine {
+    /// Says that another engine took its place. Requests and subscriptions that
+    /// run go on.
+    pub fn retire(&self) {
+        self.shared.retired.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn meta(&self) -> &Meta {
         &self.shared.meta
     }
@@ -87,14 +93,14 @@ impl Engine {
     /// Starts a request that arrived through `transport` (reported as
     /// `rumble.transport` in traces).
     pub fn session_via(&self, ctx: Ctx, transport: Transport) -> Arc<Session> {
-        Arc::new(Session::new(self.shared.clone(), ctx, transport, None))
+        Arc::new(Session::new(self.clone(), ctx, transport, None))
     }
 
     /// A session whose query subscriptions build the context again with `refresh`
     /// before each run, so they follow the caller's current rights (a
     /// revoked token ends them). Subscriptions get one on every transport.
     pub fn session_refreshing(&self, ctx: Ctx, transport: Transport, refresh: Refresh) -> Arc<Session> {
-        Arc::new(Session::new(self.shared.clone(), ctx, transport, Some(refresh)))
+        Arc::new(Session::new(self.clone(), ctx, transport, Some(refresh)))
     }
 
     /// Which operation a request of a client runs, or the answer when its

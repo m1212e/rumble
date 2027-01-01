@@ -6,7 +6,7 @@
 //!
 //! - It reads what an app passes (options, filters, callbacks) and hands it to
 //!   the engine ([`setup`], [`options`], [`abilities`], [`filters`]); the
-//!   Drizzle schema becomes Toasty models ([`catalog`]).
+//!   Drizzle schema becomes Toasty models ([`rumble::engine::catalog`]).
 //! - It gives the engine what a JS runtime has instead of the operating
 //!   system: a database client ([`driver`]), an event loop ([`runtime`]),
 //!   timers and `fetch` ([`host`]), OpenTelemetry and loggers ([`tracing_js`]).
@@ -26,7 +26,7 @@
 
 mod abilities;
 mod call;
-pub mod catalog;
+pub use rumble::engine::catalog;
 mod columns;
 mod config;
 mod convert;
