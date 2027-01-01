@@ -127,14 +127,43 @@ To name an embedded struct in `columns`, wrap it: `rumble::column(u.address())`.
 
 `rumble::EmailAddress`, `PhoneNumber` and `PersonName` are built in and check their values.
 
+## Tables made at runtime
+
+If your users design their own tables, for example for reports, keep them in a Postgres schema of their own. rumble finds them while the app runs, and clients can read, filter and subscribe to them like your models. There may be tens of thousands of them.
+
+```rust,ignore
+let reports = RuntimeSchema::new("reports")
+    // NOTIFY rumble_schema, 'sales' tells of a new or changed table
+    .listen(url)
+    // who may read what comes from your own table of rights
+    .rules(|me: Arc<Me>, tables: RuntimeTables| async move { rights_of(&me, tables.names()).await });
+
+let r = rumble::rumble()
+    .models(toasty::models!(Post))
+    .driver(PostgreSQL::new(url)?)
+    .runtime_schema(reports)
+    .configure(|r| {
+        r.abilities::<Post>().allow("read");
+        r.implement_object::<Post>();
+        r.implement_query::<Post>();
+    })
+    .connect()
+    .await?;
+```
+
+A rule returns what the caller may read, for example `TableGrant::rows("sales", json!({ "region": { "eq": "north" } })).columns(["id", "title"])`. A table without a grant does not exist for the caller. Comments in the database can give tables and columns other names and connect them, see [`RuntimeSchema`](https://docs.rs/rumble-graphql/latest/rumble/struct.RuntimeSchema.html).
+
+The [example](https://github.com/m1212e/rumble/blob/main/example/rust/examples/runtime_tables.rs) shows how clients find the tables, and how people give each other rights. Writing to these tables through the api is not supported yet.
+
 ## Features
 
-| Feature        | What it adds                                          |
-| -------------- | ----------------------------------------------------- |
-| `ui` (default) | GraphiQL and the API reference, compiled in (2 MB)    |
-| `axum`         | A router with WebSockets                              |
-| `tower`        | A `tower::Service` over plain `http` types            |
-| `postgres`     | Shares changes between instances with `LISTEN/NOTIFY` |
-| `redis`        | Shares changes between instances through Redis        |
+| Feature          | What it adds                                          |
+| ---------------- | ----------------------------------------------------- |
+| `ui` (default)   | GraphiQL and the API reference, compiled in (2 MB)    |
+| `axum`           | A router with WebSockets                              |
+| `tower`          | A `tower::Service` over plain `http` types            |
+| `postgres`       | Shares changes between instances with `LISTEN/NOTIFY` |
+| `redis`          | Shares changes between instances through Redis        |
+| `runtime-schema` | Tables that are made while the app runs               |
 
 REST, MCP and fuzzy search are options: `.rest(true)`, `.mcp(true)` and `.search(true)`.
