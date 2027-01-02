@@ -8,6 +8,7 @@ pub mod axum;
 mod column_scalars;
 mod columns;
 mod context;
+mod described;
 mod fields;
 mod guarded;
 mod instance;
@@ -18,6 +19,8 @@ pub mod pubsub;
 mod resolve;
 mod rows;
 mod running;
+#[cfg(feature = "runtime-schema")]
+mod runtime_schema;
 pub mod scalars;
 mod setup;
 mod signature;
@@ -33,8 +36,8 @@ pub use toasty_core::stmt::{Expr, Value};
 
 pub use crate::engine::{
     BoxFuture, Cors, Ctx, Error, ErrorCode, ErrorReport, Grant, Limits, ListLimit, McpCall, McpCallHook, McpConfig,
-    McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SUBSCRIPTION_EXPIRED, Search, Session, SharedReads,
-    TelemetryConfig, WebhookConfig,
+    McpOAuth, Meta, Outcome, PubSubBackend, RestConfig, SCHEMA_CHANGED, SUBSCRIPTION_EXPIRED, Search, Selection,
+    Session, SharedReads, TelemetryConfig, WebhookConfig,
 };
 
 pub use abilities::{FilterArgs, FilterBuilder, IntoRule, ModelAbilities, PrefetchedFilter, RuleBuilder};
@@ -47,6 +50,11 @@ pub use instance::Rumble;
 pub use models::{CountBuilder, IntoGuard, ObjectBuilder, QueryBuilder};
 pub use output::IntoOutput;
 pub use resolve::{Resolve, Tx};
+#[cfg(feature = "runtime-schema")]
+pub use runtime_schema::{
+    Condition, ConditionField, Entity, EntityNames, EntityOrder, EntityQuery, RuntimeRule, RuntimeSchema,
+    RuntimeTables, SchemaRefresh, Stored, TableGrant, field,
+};
 pub use scalars::{EmailAddress, PersonName, PhoneNumber};
 pub use setup::{Setup, Toggle, rumble};
 pub use signature::{Args, Id, InputType, OutputType, Raw};

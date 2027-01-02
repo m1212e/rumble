@@ -8,7 +8,7 @@ use toasty_core::stmt::Expr;
 use tokio::sync::OnceCell;
 
 use super::registry::{Access, AccessRules, AiHidden, Compiled};
-use super::rule::{Caller, Ctx, Grant, ListLimit, Outcome, Placed, Rule};
+use super::rule::{Caller, Ctx, Grant, JointGrants, ListLimit, Outcome, Placed, Rule};
 use crate::engine::Error;
 use crate::engine::filter;
 use crate::engine::meta::{Meta, ModelMeta};
@@ -146,6 +146,7 @@ impl Compiled {
         let rules = match access {
             AccessRules::Unrestricted => return Ok(Resolved::unrestricted()),
             AccessRules::Conditional(rules) => rules,
+            AccessRules::Joint => return Err(Error::internal("a joint rule is asked for all of its models")),
         };
 
         let mut grants = Vec::new();
@@ -171,6 +172,10 @@ impl Compiled {
             }
         }
 
+        self.merged(meta, model, grants)
+    }
+
+    fn merged(&self, meta: &Meta, model: ModelId, grants: Vec<Placed<Grant>>) -> Result<Resolved, Error> {
         if grants.is_empty() {
             return Ok(Resolved::blocked());
         }
@@ -266,10 +271,14 @@ fn granted_columns(m: &ModelMeta, grant: &Grant) -> Result<BTreeSet<usize>, Erro
 /// An ability, resolved by the first to ask for it.
 type Once = OnceCell<Arc<Resolved>>;
 
+/// What the joint rule answered to a request.
+type JointOnce = OnceCell<Arc<JointGrants>>;
+
 /// Resolved abilities of one request, each computed once.
 pub(crate) struct RequestAbilities {
     compiled: Arc<Compiled>,
     cache: Mutex<HashMap<Access, Arc<Once>>>,
+    joint: Mutex<Arc<JointOnce>>,
 
     /// The caller is an AI: what is hidden from AI is taken away.
     is_ai: bool,
@@ -277,13 +286,19 @@ pub(crate) struct RequestAbilities {
 
 impl RequestAbilities {
     pub fn new(compiled: Arc<Compiled>, is_ai: bool) -> Self {
-        Self { compiled, cache: Mutex::default(), is_ai }
+        Self { compiled, cache: Mutex::default(), joint: Mutex::default(), is_ai }
+    }
+
+    /// Takes over what the joint rule answered to this request already.
+    pub fn know(&self, granted: Arc<JointGrants>) {
+        *self.joint.lock().unwrap() = Arc::new(OnceCell::new_with(Some(granted)));
     }
 
     /// The same abilities for a session of its own, which refreshes them itself.
     pub fn copied(&self) -> Self {
         let cache = Mutex::new(self.cache.lock().unwrap().clone());
-        Self { compiled: self.compiled.clone(), cache, is_ai: self.is_ai }
+        let joint = Mutex::new(self.joint.lock().unwrap().clone());
+        Self { compiled: self.compiled.clone(), cache, joint, is_ai: self.is_ai }
     }
 
     pub async fn get(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Arc<Resolved>, Error> {
@@ -295,7 +310,15 @@ impl RequestAbilities {
     async fn resolve(&self, meta: &Meta, model: ModelId, action: &str, ctx: &Ctx) -> Result<Resolved, Error> {
         let span = self.prepare_span(meta, model, action);
         let caller = Caller { ctx: ctx.clone(), is_ai: self.is_ai };
-        let resolving = self.compiled.resolve(meta, model, action, &caller);
+        let resolving = async {
+            if !self.is_joint(model, action) {
+                return self.compiled.resolve(meta, model, action, &caller).await;
+            }
+
+            let granted = self.joint_grants(&caller).await?;
+            self.compiled.merged(meta, model, self.placed(&granted, model)?)
+        };
+
         let mut resolved = tracing::Instrument::instrument(resolving, span.clone())
             .await
             .inspect_err(|e| crate::engine::telemetry::fail(&span, e.message()))?;
@@ -308,6 +331,42 @@ impl RequestAbilities {
 
         span.record("rumble.abilities.status", if resolved.blocked { "blocked" } else { "granted" });
         Ok(resolved)
+    }
+
+    fn is_joint(&self, model: ModelId, action: &str) -> bool {
+        matches!(self.compiled.access.get(&(model, action.to_string())), Some(AccessRules::Joint))
+    }
+
+    async fn joint_grants(&self, caller: &Caller) -> Result<Arc<JointGrants>, Error> {
+        let asked = self.joint.lock().unwrap().clone();
+        let ask = || async {
+            match &self.compiled.joint {
+                Some(rule) => (rule.ask)(caller.clone()).await,
+                None => Ok(Default::default()),
+            }
+        };
+
+        asked.get_or_try_init(ask).await.cloned()
+    }
+
+    fn placed(&self, granted: &JointGrants, model: ModelId) -> Result<Vec<Placed<Grant>>, Error> {
+        let (Some(rule), Some(grants)) = (&self.compiled.joint, granted.get(&model)) else { return Ok(Vec::new()) };
+        let grants = grants.as_ref().map_err(Error::clone)?;
+        Ok(grants.iter().map(|of| Placed { place: rule.place.clone(), of: of.clone() }).collect())
+    }
+
+    /// Fails when the caller's rights by now need a table this engine lacks. Any
+    /// other error shows where the grants are needed.
+    pub async fn check_joint(&self, ctx: &Ctx) -> Result<(), Error> {
+        if self.compiled.joint.is_none() {
+            return Ok(());
+        }
+
+        let caller = Caller { ctx: ctx.clone(), is_ai: self.is_ai };
+        match self.joint_grants(&caller).await {
+            Err(e) if e.is_schema_changed() => Err(e),
+            _ => Ok(()),
+        }
     }
 
     fn prepare_span(&self, meta: &Meta, model: ModelId, action: &str) -> tracing::Span {
@@ -332,6 +391,7 @@ impl RequestAbilities {
                 (rules.len(), rules.iter().filter(|r| matches!(r.of, Rule::Dynamic(_))).count())
             }
             Some(AccessRules::Unrestricted) => (1, 0),
+            Some(AccessRules::Joint) => (1, 1),
             None => (0, 0),
         };
 
@@ -347,6 +407,7 @@ impl RequestAbilities {
 
     /// Forgets resolved abilities, e.g. between subscription events.
     pub fn refresh(&self) {
+        *self.joint.lock().unwrap() = Default::default();
         self.cache.lock().unwrap().clear();
     }
 }

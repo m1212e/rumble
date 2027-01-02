@@ -7,14 +7,26 @@ use async_graphql::dynamic::{Enum, InputObject, Object, Scalar, SchemaBuilder, S
 
 use super::inputs::THEN;
 use super::queries::{count_name, query_names};
-use super::{Names, ObjectConfig, SchemaConfig};
+use super::{Names, ObjectConfig, SchemaConfig, is_internal};
 use crate::engine::Error;
 use crate::engine::errors_ext::SUBSCRIPTION;
-use crate::engine::meta::{EnumMeta, Meta, ModelMeta};
+use crate::engine::meta::{EnumMeta, Meta, ModelMeta, ScalarKind};
 use crate::engine::types::{ScalarType, TypedName, Types};
 
 /// Names of types every schema has, or that make a type a root.
 const RESERVED: [&str; 8] = ["Int", "Float", "String", "Boolean", "ID", "Query", "Mutation", SUBSCRIPTION];
+
+/// Names of types that a schema has as soon as something needs them.
+#[cfg(feature = "runtime-schema")]
+const ON_DEMAND: [&str; 6] = ["BigInt", "Decimal", "JSON", "DateTime", "Date", "SortingParameter"];
+
+/// Whether a type of this name is one of rumble's own, in this schema or another.
+#[cfg(feature = "runtime-schema")]
+pub(crate) fn is_own_type(name: &str) -> bool {
+    RESERVED.contains(&name)
+        || ON_DEMAND.contains(&name)
+        || ["InputArgument", "SearchFieldEnum"].iter().any(|suffix| name.ends_with(suffix))
+}
 
 /// How filters combine others.
 const OPERATORS: [&str; 3] = ["AND", "OR", "NOT"];
@@ -137,11 +149,11 @@ fn check_where(m: &ModelMeta, names: &Names) -> Result<(), Error> {
         taken.add(&what, operator, "the operator that combines filters".into())?;
     }
 
-    for column in &m.columns {
+    for column in m.columns.iter().filter(|c| !is_internal(&c.name)) {
         taken.add(&what, &column.name, format!("a column of `{}`", m.name))?;
     }
 
-    for relation in m.relations.iter().filter(|r| !r.name.starts_with("__") && names.ty(r.target).is_some()) {
+    for relation in m.relations.iter().filter(|r| !is_internal(&r.name) && names.ty(r.target).is_some()) {
         taken.add(&what, &relation.name, format!("a relation of `{}`", m.name))?;
     }
 
@@ -225,7 +237,7 @@ fn check_typed(what: &str, owner: &str, names: &[TypedName]) -> Result<(), Error
 /// The database enums with values that GraphQL can't write, like `in-progress`:
 /// scalars, so their values stay as they are.
 pub(crate) fn enum_scalars(meta: &Meta) -> impl Iterator<Item = ScalarType> {
-    meta.enums.iter().filter(|e| e.stored.is_empty() && !is_graphql_enum(e)).map(|e| {
+    shown_enums(meta).filter(|e| !is_graphql_enum(e)).map(|e| {
         let known = e.clone();
         ScalarType {
             name: e.name.clone(),
@@ -235,6 +247,18 @@ pub(crate) fn enum_scalars(meta: &Meta) -> impl Iterator<Item = ScalarType> {
             json_schema: Some(serde_json::json!({ "type": "string", "enum": e.values })),
         }
     })
+}
+
+/// The enums of the database, without those that only internal columns have.
+pub(super) fn shown_enums(meta: &Meta) -> impl Iterator<Item = &EnumMeta> {
+    let is_hidden = |index: usize| {
+        let columns = meta.models().flat_map(|m| &m.columns).filter(|column| column.kind == ScalarKind::Enum(index));
+        let mut names = columns.map(|column| &column.name).peekable();
+        names.peek().is_some() && names.all(|name| is_internal(name))
+    };
+
+    let of_database = meta.enums.iter().enumerate().filter(|(_, e)| e.stored.is_empty());
+    of_database.filter(move |(index, _)| !is_hidden(*index)).map(|(_, e)| e)
 }
 
 fn quoted(values: &[String]) -> String {

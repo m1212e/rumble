@@ -14,16 +14,13 @@ use crate::engine::{Engine, ErrorCode, RESPONSE_TOO_LARGE, ui};
 
 impl Engine {
     pub(super) async fn graphql(&self, request: &HttpRequest, context: Refresh) -> HttpResponse {
-        let read = match request.method.to_ascii_uppercase().as_str() {
-            "GET" => match self.graphiql(request).await {
-                Some(page) => return page,
-                None => query_request(request),
-            },
-            "POST" | "QUERY" => body_request(request),
-            _ => Err(HttpResponse::method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
-        };
+        if request.is("GET")
+            && let Some(page) = self.graphiql(request).await
+        {
+            return page;
+        }
 
-        let mut gql = match read {
+        let mut gql = match document_request(request) {
             Ok(gql) => gql,
             Err(response) => return response,
         };
@@ -79,6 +76,15 @@ fn sse(results: impl Stream<Item = Response> + Send + 'static) -> HttpResponse {
     });
 
     HttpResponse::event_stream(events.chain(stream::once(async { b"event: complete\ndata:\n\n".to_vec() })))
+}
+
+/// The GraphQL request in an HTTP request.
+pub(crate) fn document_request(request: &HttpRequest) -> Result<Request, HttpResponse> {
+    match request.method.to_ascii_uppercase().as_str() {
+        "GET" => query_request(request),
+        "POST" | "QUERY" => body_request(request),
+        _ => Err(HttpResponse::method_not_allowed("use GET, POST or QUERY", "GET, POST, QUERY")),
+    }
 }
 
 /// A GraphQL request in the query string. async-graphql's `parse_query_string`

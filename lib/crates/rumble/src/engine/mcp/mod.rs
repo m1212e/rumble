@@ -55,6 +55,8 @@ use crate::engine::{Ctx, Engine, telemetry};
 
 pub use self::config::McpConfig;
 pub use self::oauth::McpOAuth;
+#[cfg(all(feature = "runtime-schema", feature = "tower"))]
+pub(crate) use self::resources::field_of_resource;
 
 /// How long clients may keep the lists of tools and resources.
 const LIST_TTL_MS: u64 = 60_000;

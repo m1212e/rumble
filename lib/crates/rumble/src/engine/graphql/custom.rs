@@ -16,7 +16,7 @@ use super::{
 };
 use crate::engine::loader::response_name;
 use crate::engine::types::{TypedName, Types, described};
-use crate::engine::{Error, Resolved, Session};
+use crate::engine::{Error, Resolved, Selection, Session};
 
 /// A custom field's arguments as JSON, each parsed by its type.
 fn custom_args(sent: &ObjectAccessor<'_>, args: &[TypedName], types: &Types) -> Result<Json, GqlError> {
@@ -91,7 +91,8 @@ pub(super) fn custom_field(def: &CustomField, names: &Names, on: FieldOf) -> Res
             let args = custom_args(&ctx.args, &def.args, types)?;
             session.mark_context_dependent();
 
-            let params = ResolveParams { session: session.clone(), row, args };
+            let params =
+                ResolveParams { session: session.clone(), row, args, selection: Selection::below(&ctx.field()) };
             let result = (def.resolve)(params).await.map_err(gql_err)?;
             if on == FieldOf::Mutation {
                 // it may have changed what the rules of the next field go by
@@ -121,7 +122,8 @@ pub(super) fn subscription_field(def: &SubscriptionDef, names: &Names) -> Result
             session.mark_context_dependent();
 
             let source = Arc::new(session.for_source());
-            let events = (def.subscribe)(ResolveParams { session: source, row: None, args });
+            let selection = Selection::below(&field);
+            let events = (def.subscribe)(ResolveParams { session: source, row: None, args, selection });
 
             let results = events.then(move |event| {
                 let (session, shared) = (session.clone(), shared.clone());

@@ -52,6 +52,24 @@ limits inside of it. If an application level filter sits on a table between two
 others, it takes one query per relation level instead, and the trace has a
 `rumble.plan.fallback` span.
 
+Tables made at runtime (`runtime-schema`, only in Rust) may be too many for one
+GraphQL schema, which would take seconds to build and gigabytes to keep. So
+rumble keeps a directory of their names, and builds a small engine for the
+tables that a request names, with the models it needs. What the app set up is
+copied into each. Engines for the same tables are kept and share their
+connections, pubsub and transactions. The app's rule is asked before the engine
+is chosen, so what the caller may not read is not in it. When a table changes,
+the engines with it are dropped, and their subscriptions end with
+`SCHEMA_CHANGED`. Which names a request has is read with the parser of its protocol
+(`runtime_schema/names.rs`), and nothing in a value counts: one name too many costs
+little, one missing would make a table unknown. Grants have the names in the
+database, as people can change those that comments give.
+
+Entities are in no table, and have no directory either. rumble asks the app to
+describe the names that stand where a query does, and then those that their
+relations lead to. The small engine is kept under what the app said, so a changed
+entity has another one and nobody needs to tell of it.
+
 | Path                       | What it is                                                             |
 | -------------------------- | ---------------------------------------------------------------------- |
 | `lib/crates/rumble`        | The engine and the Rust API (crate `rumble-graphql`, in code `rumble`) |
@@ -62,20 +80,21 @@ others, it takes one query per relation level instead, and the trace has a
 
 Every Rust module starts with a comment saying what it does:
 
-| Part                  | Engine (`lib/crates/rumble/src/engine`)                                                    | Rust API (`lib/crates/rumble/src/api`)   | TypeScript (`lib/ts`)                   |
-| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------- |
-| Setup and options     | `builder.rs`, `instance.rs`                                                                | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
-| Models                | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
-| Abilities and filters | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
-| GraphQL schema        | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
-| Reading and writing   | `plan/` (one statement per read), `loader/`, `batch.rs`, `heavy.rs`, `tx/`                 | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
-| Transports            | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook/`, `ui.rs`                        | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
-| Query subscriptions   | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
+| Part                   | Engine (`lib/crates/rumble/src/engine`)                                                    | Rust API (`lib/crates/rumble/src/api`)   | TypeScript (`lib/ts`)                   |
+| ---------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- | --------------------------------------- |
+| Setup and options      | `builder.rs`, `instance.rs`                                                                | `setup.rs`, `instance.rs`                | `index.ts` (the API), `options.ts`      |
+| Models                 | `meta.rs`, `meta/`                                                                         | Toasty models                            | `catalog.ts` (from Drizzle)             |
+| Abilities and filters  | `abilities/`, `filter/`, `where_input.rs`                                                  | `abilities.rs`                           | `types/abilities.ts`, `types/schema.ts` |
+| GraphQL schema         | `graphql/`, `types.rs`, `scalars/`                                                         | `models.rs`, `fields.rs`, `signature.rs` | `types/graphql.ts`, `types/fields.ts`   |
+| Reading and writing    | `plan/` (one statement per read), `loader/`, `batch.rs`, `heavy.rs`, `tx/`                 | `guarded.rs`, `resolve.rs`               | `tools.ts`, `transaction.ts`            |
+| Transports             | `http/`, `rest/`, `mcp/`, `document/`, `ws.rs`, `webhook/`, `ui.rs`                        | `axum.rs`, `tower.rs`                    | `transport.ts`                          |
+| Tables made at runtime | `catalog.rs`, `abilities/` (`JointRule`)                                                   | `runtime_schema/`                        |                                         |
+| Query subscriptions    | `graphql/subscription.rs`, `subscriptions.rs`, `multiplex.rs`, `pubsub/`, `change_feed.rs` | `pubsub/` (Postgres, Redis)              | `pubsub.ts`                             |
 
 Everything only JavaScript needs is in `lib/crates/rumble-wasm`, whose modules
-mirror the TypeScript side. `catalog.rs` there turns the Drizzle schema into
-Toasty models. The engine knows nothing about wasm; only its tests
-(`tests/engine_*.rs`) use the catalog, to describe their models as JSON. Builds
+mirror the TypeScript side. The engine's `catalog.rs` turns the Drizzle schema, or
+tables made at runtime, into Toasty models. The engine knows nothing about wasm;
+only its tests (`tests/engine_*.rs`) describe their models as JSON for the catalog. Builds
 for wasm leave out the Rust API and its dependencies.
 
 ## Guidelines
@@ -138,5 +157,9 @@ The engine works around these until they are fixed upstream:
   `filter/fitting.rs` compares the columns behind embedded values instead.
 - Comparing an enum with data as a whole panics or matches the wrong rows:
   `abilities/resolve.rs` refuses such rules.
+- Models can only be added before a database is connected, and each connects for
+  itself: `runtime_schema/pool.rs` lends connections to all of them, and
+  `runtime_schema/build.rs` adds the way back from a table made at runtime to the
+  fields of a derived model.
 - Toasty spawns a task per connection, so the wasm build pumps a tokio runtime
   from the JS event loop (`lib/crates/rumble-wasm/src/runtime.rs`).

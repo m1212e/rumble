@@ -16,4 +16,6 @@ pub use registry::{Registry, RuleId};
 pub use resolve::{ColumnAccess, Mask, MaskGroup, Resolved};
 pub(crate) use resolve::{RequestAbilities, refuse_whole_enum};
 pub(crate) use rule::Placed;
-pub use rule::{AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, ListLimit, Outcome, Rule};
+pub use rule::{
+    AppFilter, BoxFuture, Caller, Ctx, DynamicRule, FilterRows, Grant, JointGrants, JointRule, ListLimit, Outcome, Rule,
+};

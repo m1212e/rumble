@@ -60,7 +60,7 @@ pub(crate) fn graphiql(path: &str) -> String {
 <script src="{base}/_assets/react-dom.js"></script>
 <script src="{base}/_assets/graphiql.js"></script>
 <script>
-  const fetcher = GraphiQL.createFetcher({{ url: location.pathname }});
+  const fetcher = GraphiQL.createFetcher({{ url: location.pathname + location.search }});
   ReactDOM.createRoot(document.getElementById("graphiql")).render(
     React.createElement(GraphiQL, {{ fetcher, defaultEditorToolbarOpen: true }}),
   );
@@ -88,7 +88,7 @@ pub(crate) fn explorer(base: &str) -> String {
 <script src="{base}/_assets/scalar.js"></script>
 <script>
   // everything stays on this server: no telemetry, proxy or web fonts
-  Scalar.createApiReference("#app", {{ url: {spec}, telemetry: false, proxyUrl: "", withDefaultFonts: false }});
+  Scalar.createApiReference("#app", {{ url: {spec} + location.search, telemetry: false, proxyUrl: "", withDefaultFonts: false }});
 </script>
 </body>
 </html>"##

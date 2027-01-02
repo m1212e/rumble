@@ -2,6 +2,8 @@
 //! again.
 
 use toasty::Db;
+#[cfg(feature = "runtime-schema")]
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::engine::meta::Meta;
 use crate::engine::pubsub::{self, Change, ChangeKind};
@@ -21,6 +23,18 @@ impl Engine {
     /// again, and those that new or updated rows may enter.
     pub fn changed_rows<K: Into<Json>>(&self, table: &str, kind: ChangeKind, keys: impl IntoIterator<Item = K>) {
         self.shared.publish(change_of(self.model_name(table), kind, keys));
+    }
+
+    /// Has the other instances look at these tables made at runtime, or at all.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn runtime_tables_changed(&self, names: Option<Vec<String>>) {
+        self.shared.pubsub.tell_others(&Change::runtime_tables(names));
+    }
+
+    /// What other instances say of these tables, see `PubSub::runtime_tables`.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn changes_of_runtime_tables(&self) -> Option<UnboundedReceiver<Change>> {
+        self.shared.pubsub.runtime_tables()
     }
 
     /// The model a database table (or model name) belongs to, so changes
@@ -53,6 +67,12 @@ impl Builder {
         }
 
         self.tell_others(&changes);
+    }
+
+    /// Like `Engine::runtime_tables_changed`.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn runtime_tables_changed(&mut self, names: Option<Vec<String>>) {
+        self.tell_others(&[Change::runtime_tables(names)]);
     }
 
     fn tell_others(&mut self, changes: &[Change]) {

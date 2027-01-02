@@ -25,6 +25,8 @@ use crate::engine::session::Refresh;
 use crate::engine::{Ctx, Engine, Error, ErrorCode};
 
 pub use self::cors::Cors;
+#[cfg(all(feature = "runtime-schema", feature = "tower"))]
+pub(crate) use self::graphql::document_request;
 pub(crate) use self::graphql::never_ran;
 pub use self::message::{Body, HttpRequest, HttpResponse};
 
@@ -84,6 +86,28 @@ impl Engine {
 
         let response = response.kept_alive(&self.shared.runtime);
         if self.http.compression { compress(&request, response).secured() } else { response.secured() }
+    }
+
+    /// Whether answering it takes the context of its caller.
+    #[cfg(all(feature = "runtime-schema", feature = "tower"))]
+    pub(crate) fn asks_for_context(&self, request: &HttpRequest) -> bool {
+        !request.is("OPTIONS") && self.refuse(request).is_none() && self.oauth_metadata(request).is_none()
+    }
+
+    /// The answer to a request that no engine could be found for.
+    #[cfg(feature = "tower")]
+    pub(crate) fn never_chosen_http(&self, request: &HttpRequest, e: &Error) -> HttpResponse {
+        let (status, message) = if e.is_internal() {
+            tracing::error!(error = %e, "the API for this request could not be built");
+            (500, self.conceal(e))
+        } else {
+            // it is for the client, as what a resolver refuses
+            (e.code().map_or(400, ErrorCode::status), e.message().to_owned())
+        };
+
+        let mut response = HttpResponse::error(status, message);
+        self.allow_origin(request, &mut response);
+        response.secured()
     }
 
     /// Refuses what no route should see: bodies over the limit, and POSTs

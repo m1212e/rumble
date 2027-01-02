@@ -1,7 +1,9 @@
 //! What a type of Postgres is to Toasty and to GraphQL.
 
-use rumble::engine::meta::ScalarKind;
-use rumble::engine::{Error, sql_bridge};
+use crate::engine::meta::ScalarKind;
+use crate::engine::{Error, sql_bridge};
+
+use super::CatalogEnum;
 use toasty_core::schema::db;
 use toasty_core::stmt::Type;
 
@@ -56,6 +58,45 @@ impl ColumnType {
             "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle" | "geometry" => text(ScalarKind::Json),
             _ => text(ScalarKind::String),
         })
+    }
+}
+
+impl ColumnType {
+    /// The type for a driver that binds the types of Postgres itself. It has no
+    /// text form to fall back to, so a type it does not know is an error.
+    #[cfg(feature = "runtime-schema")]
+    pub fn native(name: &str, values: Option<(&CatalogEnum, ScalarKind)>) -> Result<Self, Error> {
+        if let Some(item) = name.strip_suffix("[]") {
+            let Self { ty, storage, kind } = Self::native(item, values)?;
+            let storage = storage.unwrap_or_else(|| default_storage(&ty));
+            return Ok(Self::new(Type::List(Box::new(ty)), Some(db::Type::List(Box::new(storage))), kind));
+        }
+
+        // the driver panics for an enum in a statement of the planner, which has
+        // not looked its type up, so it goes through text. Toasty's own `INSERT`
+        // can't do that: writes of enums need another way
+        if let Some((_, kind)) = values {
+            return Self::of(name, Some(kind));
+        }
+
+        // Toasty's own default for a column is microseconds, as in Postgres
+        let typed = |ty, storage, kind| Ok(Self::new(ty, Some(storage), kind));
+        match short_type(name) {
+            "uuid" => typed(Type::Uuid, db::Type::Uuid, ScalarKind::String),
+            "timestamptz" => typed(Type::Timestamp, db::Type::Timestamp(6), ScalarKind::DateTime),
+            "timestamp" => typed(Type::DateTime, db::Type::DateTime(6), ScalarKind::DateTime),
+            "date" => typed(Type::Date, db::Type::Date, ScalarKind::Date),
+            "numeric" => typed(Type::Decimal, db::Type::Numeric(None), ScalarKind::Decimal),
+            "json" => typed(Type::String, db::Type::Json, ScalarKind::Json),
+            "jsonb" => typed(Type::String, db::Type::Jsonb, ScalarKind::Json),
+            "bool" | "i16" | "i32" | "i64" | "f32" | "f64" | "string" | "bytea" => Self::of(name, None),
+            other => Err(Error::new(format!("the type `{other}` is not supported"))),
+        }
+    }
+
+    #[cfg(not(feature = "runtime-schema"))]
+    pub fn native(_: &str, _: Option<(&CatalogEnum, ScalarKind)>) -> Result<Self, Error> {
+        Err(Error::new("native column types need the feature `runtime-schema`"))
     }
 }
 

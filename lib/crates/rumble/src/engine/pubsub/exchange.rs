@@ -7,9 +7,8 @@ use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use super::change::sender;
-use super::{Change, Deliver, Forward, PubSubBackend, pack, unpack};
+use super::{Change, Deliver, Forward, PubSub, PubSubBackend, pack, unpack};
 use crate::engine::retry::Retry;
-use crate::engine::shared::Shared;
 use crate::engine::{Error, ErrorReport, Runtime, telemetry};
 
 /// Sends this instance's changes to `on_change` and the backend. Changes made
@@ -95,25 +94,35 @@ async fn publish(backend: &dyn PubSubBackend, instance: &str, message: &str) -> 
     published.inspect_err(|e| telemetry::fail(&span, e.message()))
 }
 
-/// Delivers the changes other instances announce, until the engine is gone.
-pub(crate) fn listen(backend: Arc<dyn PubSubBackend>, shared: &Arc<Shared>, report: Option<ErrorReport>) {
-    let runtime = shared.runtime.clone();
+/// Delivers the changes other instances announce, until no engine uses `pubsub`.
+pub(crate) fn listen(
+    backend: Arc<dyn PubSubBackend>,
+    pubsub: &Arc<PubSub>,
+    instance: &str,
+    runtime: &Runtime,
+    report: Option<ErrorReport>,
+) {
     let retry = Retry::new("pubsub subscription", report);
-    shared.runtime.spawn(listen_until_dropped(backend, Arc::downgrade(shared), runtime, retry));
+    let listening = listen_until_dropped(backend, Arc::downgrade(pubsub), instance.to_owned(), runtime.clone(), retry);
+    runtime.spawn(listening);
 }
 
 async fn listen_until_dropped(
     backend: Arc<dyn PubSubBackend>,
-    shared: Weak<Shared>,
+    pubsub: Weak<PubSub>,
+    instance: String,
     runtime: Runtime,
     mut retry: Retry,
 ) {
-    let deliver = deliver(shared.clone());
+    let deliver = deliver(pubsub.clone(), instance);
     loop {
         let ended = match backend.subscribe(deliver.clone()).await {
             Ok(listening) => {
-                if retry.succeeded() {
-                    announce_all(&shared);
+                // the changes made since the failure are unknown
+                if retry.succeeded()
+                    && let Some(pubsub) = pubsub.upgrade()
+                {
+                    pubsub.notify_all();
                 }
 
                 listening.await
@@ -124,27 +133,19 @@ async fn listen_until_dropped(
         let Err(e) = ended else { return };
         runtime.sleep(retry.failed(&e)).await;
 
-        if shared.strong_count() == 0 {
+        if pubsub.strong_count() == 0 {
             return;
         }
     }
 }
 
-/// After a failure the changes made meanwhile are unknown: announces one of
-/// every model.
-fn announce_all(shared: &Weak<Shared>) {
-    if let Some(shared) = shared.upgrade() {
-        shared.meta.models().for_each(|m| shared.pubsub.notify(Change::any(&m.name)));
-    }
-}
-
-fn deliver(shared: Weak<Shared>) -> Deliver {
+fn deliver(pubsub: Weak<PubSub>, instance: String) -> Deliver {
     Arc::new(move |message: &str| {
-        let Some(shared) = shared.upgrade() else { return };
+        let Some(pubsub) = pubsub.upgrade() else { return };
         match message.split_once(':') {
             // this instance's own changes were delivered already
-            Some((from, changes)) if !from.is_empty() && from != sender(&shared.instance) => {
-                shared.pubsub.receive(&shared.instance, changes)
+            Some((from, changes)) if !from.is_empty() && from != sender(&instance) => {
+                pubsub.receive(&instance, changes)
             }
             _ => {}
         }

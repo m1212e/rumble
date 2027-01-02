@@ -75,6 +75,9 @@ pub struct Error {
     internal: bool,
     code: Option<ErrorCode>,
 
+    /// See [`Error::schema_changed`].
+    schema_changed: bool,
+
     /// The columns it is about.
     columns: Vec<String>,
 
@@ -106,7 +109,26 @@ pub type ErrorReport = Arc<dyn Fn(&Error) + Send + Sync>;
 impl Error {
     /// An error meant for the client, e.g. a denied ability or invalid input.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), internal: false, code: None, columns: vec![], cause: None, path: None }
+        Self {
+            message: msg.into(),
+            internal: false,
+            code: None,
+            schema_changed: false,
+            columns: vec![],
+            cause: None,
+            path: None,
+        }
+    }
+
+    /// What a subscription reads changed, so that only a new one can go on
+    /// ([`SCHEMA_CHANGED`](crate::engine::SCHEMA_CHANGED)).
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn schema_changed() -> Self {
+        Self { schema_changed: true, ..Self::new("The tables this request reads changed; send it again.") }
+    }
+
+    pub(crate) fn is_schema_changed(&self) -> bool {
+        self.schema_changed
     }
 
     /// The caller may not do this (`FORBIDDEN`, HTTP 403 over REST).

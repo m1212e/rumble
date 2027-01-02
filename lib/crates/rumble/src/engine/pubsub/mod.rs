@@ -14,10 +14,11 @@
 mod change;
 pub(crate) mod exchange;
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 pub(crate) use change::merge;
 pub use change::{Change, ChangeKind, key_text, pack, unpack};
@@ -39,12 +40,58 @@ pub(crate) struct PubSub {
 
     /// The webhook subscriptions of this instance, which others may stop.
     pub webhooks: Hooks,
+
+    /// The names of the models of every engine that used it: an instance whose
+    /// tables change while it runs has one engine after the other, and the
+    /// subscriptions of the earlier ones go on.
+    models: Mutex<HashSet<String>>,
+
+    /// Gets the tables made at runtime that other instances changed.
+    runtime_tables: OnceLock<mpsc::UnboundedSender<Change>>,
 }
 
 impl PubSub {
     pub fn new(forward: Option<Forward>) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { local, forward, known: AtomicU64::new(0), webhooks: Hooks::default() }
+
+        Self {
+            local,
+            forward,
+            known: AtomicU64::new(0),
+            webhooks: Hooks::default(),
+            models: Mutex::default(),
+            runtime_tables: OnceLock::new(),
+        }
+    }
+
+    /// Tells it the models of an engine that uses it.
+    pub fn add_models<'a>(&self, names: impl Iterator<Item = &'a str>) {
+        self.models.lock().unwrap().extend(names.map(str::to_owned));
+    }
+
+    /// The tables made at runtime that other instances change from now on; `None`
+    /// without others.
+    #[cfg(feature = "runtime-schema")]
+    pub fn runtime_tables(&self) -> Option<mpsc::UnboundedReceiver<Change>> {
+        self.forward.as_ref()?;
+        let (changed, changes) = mpsc::unbounded_channel();
+        self.runtime_tables.set(changed).ok()?;
+        Some(changes)
+    }
+
+    /// Tells only the other instances of a change.
+    #[cfg(feature = "runtime-schema")]
+    pub fn tell_others(&self, change: &Change) {
+        if let Some(forward) = &self.forward {
+            forward(&change.encode());
+        }
+    }
+
+    /// A change of any row of any model, for when changes may have been missed.
+    pub fn notify_all(&self) {
+        let models = self.models.lock().unwrap().clone();
+        models.into_iter().for_each(|model| self.notify(Change::any(model)));
+        self.notify(Change::runtime_tables(None));
     }
 
     /// A change made by this instance: delivered here and forwarded.
@@ -63,6 +110,12 @@ impl PubSub {
                 self.webhooks.stop(id);
             }
 
+            return;
+        }
+
+        if change.is_of_runtime_tables() {
+            // most instances have none
+            let _ = self.runtime_tables.get().map(|changed| changed.send(change));
             return;
         }
 

@@ -72,11 +72,13 @@ async fn serve_socket(service: Service, engine: Engine, head: RequestHead, socke
     let (mut sink, mut source) = socket.split();
     let (mut messages, incoming) = mpsc::channel::<String>(WAITING_MESSAGES);
     let context = service.rumble.context_fn();
-    let out = engine.websocket(incoming, move |params| {
+    let context = move |params| {
         let mut head = head.clone();
         head.connection_params = Some(params);
         context(head)
-    });
+    };
+
+    let out = engine.websocket_choosing(incoming, context, Some(service.rumble.choose()));
 
     // opening it counts
     let heard = AtomicBool::new(true);

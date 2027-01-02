@@ -4628,6 +4628,7 @@ dependencies = [
  "linktime",
  "rust_decimal",
  "serde",
+ "serde_core",
  "serde_json",
  "toasty-core",
  "toasty-driver-mysql",

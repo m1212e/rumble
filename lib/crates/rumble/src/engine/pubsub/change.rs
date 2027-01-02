@@ -107,6 +107,10 @@ pub fn unpack(message: &str) -> impl Iterator<Item = Change> + '_ {
 /// is called so, as names have no `:` here.
 const WEBHOOKS: &str = "rumble:webhooks";
 
+/// Stands for a table as well, in the message that tables made at runtime
+/// changed.
+const RUNTIME_TABLES: &str = "rumble:tables";
+
 /// Longest message the backends carry (Postgres `NOTIFY` allows 8000
 /// bytes); a change with more keys goes out without them.
 const MAX_MESSAGE: usize = 7000;
@@ -126,6 +130,16 @@ impl Change {
     /// The ids of a [`stopped_webhook`](Self::stopped_webhook).
     pub(crate) fn stopped_webhooks(&self) -> Option<&[String]> {
         (self.model == WEBHOOKS).then(|| self.rows.as_ref().map_or(&[][..], |(_, ids)| ids))
+    }
+
+    /// Not a change of rows either: tells every instance that these tables made at
+    /// runtime are others now, or with `None` that any may be.
+    pub(crate) fn runtime_tables(names: Option<Vec<String>>) -> Self {
+        Self { model: RUNTIME_TABLES.into(), rows: names.map(|names| (ChangeKind::Update, names)) }
+    }
+
+    pub(crate) fn is_of_runtime_tables(&self) -> bool {
+        self.model == RUNTIME_TABLES
     }
 
     /// The message carried between instances: `post`, or

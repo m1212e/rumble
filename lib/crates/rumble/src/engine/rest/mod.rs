@@ -45,6 +45,10 @@ pub(crate) use routes::{Api, Route, routes};
 pub(crate) use schema::{named_schemas, type_schema};
 pub(crate) use view::{Hide, View, keys};
 
+/// How deep [`Engine::read_list`] goes, as MCP does.
+#[cfg(feature = "runtime-schema")]
+pub(crate) const READ_DEPTH: usize = 1;
+
 /// REST routes next to GraphQL, one per root field.
 #[derive(Clone, Debug)]
 #[cfg_attr(
@@ -205,6 +209,29 @@ impl Engine {
         }
 
         Ok(HttpResponse::json(200, &value))
+    }
+
+    /// The rows of the list query `name` with every field, or `None` when there is
+    /// no such query.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) async fn read_list(
+        &self,
+        name: &str,
+        arguments: Map<String, Json>,
+        session: Arc<Session>,
+    ) -> Option<Result<Json, crate::engine::Error>> {
+        let is_list = |route: &&Route| route.kind == OperationType::Query && route.field == name;
+        let route = self.api.routes.iter().find(is_list)?;
+        if let Some(unknown) = arguments.keys().find(|name| route.argument(name).is_none()) {
+            return Some(Err(crate::engine::Error::bad_request(format!("unknown argument `{unknown}`"))));
+        }
+
+        let hidden = session.is_ai().then_some(&self.api.hidden_from_ai);
+        let (value, errors) = self.read_route(route, self.view(READ_DEPTH, hidden), arguments, session).await;
+        Some(match errors.first() {
+            Some(error) if value.is_null() => Err(crate::engine::Error::bad_request(error.message.clone())),
+            _ => Ok(value),
+        })
     }
 
     /// Runs the root field of a route: its value, and the errors.

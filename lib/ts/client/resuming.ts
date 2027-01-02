@@ -3,22 +3,26 @@
 import type { CombinedError, OperationResult } from "@urql/core";
 import { make, onEnd, pipe, type Source, subscribe } from "wonka";
 
-const EXPIRED = "SUBSCRIPTION_EXPIRED";
+/**
+ * The codes the server ends a working subscription with: it got too old, or the
+ * tables it reads changed. The client only has to subscribe again.
+ */
+const RENEWED = new Set(["SUBSCRIPTION_EXPIRED", "SCHEMA_CHANGED"]);
 
 /**
  * The codes of failures that may be over soon, such as a database that
  * restarts. Asking again doesn't help with others, like missing rights.
  */
-const PASSING = new Set([EXPIRED, "INTERNAL_SERVER_ERROR", "TIMEOUT"]);
+const PASSING = new Set([...RENEWED, "INTERNAL_SERVER_ERROR", "TIMEOUT"]);
 
 const SHORTEST_WAIT = 1000;
 const LONGEST_WAIT = 30_000;
 
 /**
  * Runs a subscription, and again when it ends too early: when the server ends
- * it for its age (`maxSubscriptionLifetimeSeconds`), when the connection is lost,
- * and once it had a result also when the server fails. The new run starts with
- * the current result, so nothing is missed.
+ * it for its age (`maxSubscriptionLifetimeSeconds`) or because its tables
+ * changed, when the connection is lost, and once it had a result also when the
+ * server fails. The new run starts with the current result, so nothing is missed.
  *
  * `isEndless`: the server never completes it by itself, so any end without a
  * reason is a lost connection. A field of the app's own may be done, or have
@@ -48,7 +52,7 @@ export function resuming(
           return;
         }
 
-        if (isExpired(error)) {
+        if (isToRenew(error)) {
           // later: urql still counts this one as active, and would join it
           next = setTimeout(start, 0);
           return;
@@ -79,7 +83,7 @@ export function resuming(
 
           error = result.error;
 
-          if (isExpired(result.error)) {
+          if (isToRenew(result.error)) {
             return;
           }
 
@@ -114,8 +118,8 @@ export function resuming(
 const codesOf = (error: CombinedError | undefined) =>
   error?.graphQLErrors?.map((e) => e.extensions?.code) ?? [];
 
-const isExpired = (error: CombinedError | undefined) =>
-  codesOf(error).includes(EXPIRED);
+const isToRenew = (error: CombinedError | undefined) =>
+  codesOf(error).some((code) => RENEWED.has(code as string));
 
 /**
  * Whether a subscription that ended after `error`, if there was one, is worth

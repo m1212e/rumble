@@ -10,12 +10,13 @@
 //!     .await?;
 //! ```
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::sql_bridge::Bridge;
 use crate::engine::{AiDetect, Builder, DatabaseError, Runtime};
-use toasty_core::driver::Driver;
+use toasty_core::driver::{Capability, ConnectContext, Connection, Driver};
 use tokio::runtime::Handle;
 
 use crate::api::context::{ContextFn, context_fn};
@@ -24,6 +25,10 @@ use crate::api::{
     Rumble, Search, SharedReads, TelemetryConfig, column_scalars, ui,
 };
 use crate::change_feed::ChangeFeed;
+use crate::engine::meta::ModelHints;
+
+#[cfg(feature = "runtime-schema")]
+use crate::api::runtime_schema::{Pooled, Runtime as Tables, RuntimeSchema};
 
 /// Creates a rumble instance: sets the engine-wide options and, with
 /// `connect()`, connects to the database. Configure abilities, objects and fields on the
@@ -40,6 +45,10 @@ pub async fn rumble<D: Driver>(
     /// Set with [`Setup::is_ai`].
     #[builder(field)]
     is_ai: Option<AiDetect>,
+    /// Set with [`Setup::runtime_schema`].
+    #[cfg(feature = "runtime-schema")]
+    #[builder(field)]
+    runtime_schema: Option<RuntimeSchema>,
     /// The models to serve: `toasty::models!(User, Post)`.
     models: toasty::ModelSet,
     /// How to reach the database, e.g. `toasty_driver_postgresql::PostgreSQL::new(url)?`.
@@ -126,39 +135,94 @@ pub async fn rumble<D: Driver>(
     change_feed: Toggle<ChangeFeed>,
 ) -> Result<Rumble, Error> {
     let runtime = tokio_runtime()?;
-    let mut db = toasty::Db::builder();
-    db.models(models);
+    let driver: Arc<dyn Driver> = Arc::new(driver);
+    #[cfg(feature = "runtime-schema")]
+    let (driver, reading) = match &runtime_schema {
+        Some(_) => (Arc::new(Pooled::new(SharedDriver(driver.clone()))) as Arc<dyn Driver>, SharedDriver(driver)),
+        None => (driver.clone(), SharedDriver(driver)),
+    };
 
-    let db = db.build(Bridge(driver)).await?;
-    let (hints, scalars) = column_scalars::of(&db.schema().app)?;
+    let prepare = move |models: toasty::ModelSet, described: ModelHints| {
+        let driver = SharedDriver(driver.clone());
+        let runtime = runtime.clone();
+        let (search, limits, on_error) = (search.0.clone(), limits.clone(), on_error.clone());
+        let (cors, rest, mcp) = (cors.clone(), rest.0.clone(), mcp.0.clone());
+        let (on_mcp_call, pubsub, telemetry) = (on_mcp_call.clone(), pubsub.clone(), telemetry.clone());
+        let (instance, shared_reads) = (instance.clone(), shared_reads.0.clone());
+        let (change_feed, is_ai) = (change_feed.0.clone(), is_ai.clone());
 
-    let mut b = Builder::with_hints(db, &hints, runtime)?;
-    scalars.into_iter().for_each(|scalar| (scalar.register)(&mut b.schema.types));
-    b.default_limit = default_limit.unwrap_or(b.default_limit);
-    b.schema.search = search.0;
-    b.schema.limits = limits.unwrap_or_default();
-    b.schema.errors.report = on_error;
-    b.schema.errors.mask = !expose_errors;
-    b.schema.api_docs = api_docs;
-    b.http.cors = cors;
-    b.http.compression = compression;
-    b.http.rest = rest.0.map(with_lookup);
-    b.http.mcp = mcp.0;
-    b.on_mcp_call = on_mcp_call;
-    b.pubsub = pubsub;
-    b.telemetry = telemetry.unwrap_or_default();
-    b.instance = instance.unwrap_or(b.instance);
-    b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
-    b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
-    b.multiplex_subscriptions = multiplex_subscriptions;
-    b.shared_reads = shared_reads.0;
-    b.missing_index_warnings = missing_index_warnings;
-    b.change_feed = change_feed.0;
-    b.ai_detect = is_ai;
-    b.ui_assets = ui::assets();
-    b.read_database_error = read_database_error;
+        async move {
+            let mut db = toasty::Db::builder();
+            db.models(models);
 
+            let db = db.build(Bridge(driver)).await?;
+            let (mut hints, scalars) = column_scalars::of(&db.schema().app)?;
+            hints.join(described);
+
+            let mut b = Builder::with_hints(db, &hints, runtime)?;
+            scalars.into_iter().for_each(|scalar| (scalar.register)(&mut b.schema.types));
+            b.default_limit = default_limit.unwrap_or(b.default_limit);
+            b.schema.search = search;
+            b.schema.limits = limits.unwrap_or_default();
+            b.schema.errors.report = on_error;
+            b.schema.errors.mask = !expose_errors;
+            b.schema.api_docs = api_docs;
+            b.http.cors = cors;
+            b.http.compression = compression;
+            b.http.rest = rest.map(with_lookup);
+            b.http.mcp = mcp;
+            b.on_mcp_call = on_mcp_call;
+            b.pubsub = pubsub;
+            b.telemetry = telemetry.unwrap_or_default();
+            b.instance = instance.unwrap_or(b.instance);
+            b.max_subscription_lifetime = max_subscription_lifetime.filter(|d| !d.is_zero());
+            b.subscription_debounce = Some(subscription_debounce).filter(|d| !d.is_zero());
+            b.multiplex_subscriptions = multiplex_subscriptions;
+            b.shared_reads = shared_reads;
+            b.missing_index_warnings = missing_index_warnings;
+            b.change_feed = change_feed;
+            b.ai_detect = is_ai;
+            b.ui_assets = ui::assets();
+            b.read_database_error = read_database_error;
+            Ok::<_, Error>(b)
+        }
+    };
+
+    #[cfg(feature = "runtime-schema")]
+    if let Some(schema) = runtime_schema {
+        let prepare = Arc::new(move |models, hints| -> crate::BoxFuture<_> { Box::pin(prepare(models, hints)) });
+        return Rumble::with_runtime(Tables::connect(schema, models, prepare, reading).await?, context).await;
+    }
+
+    let b = prepare(models, ModelHints::default()).await?;
     Ok(Rumble::new(b, context))
+}
+
+/// One driver for the connections of several [`toasty::Db`].
+#[derive(Debug, Clone)]
+struct SharedDriver(Arc<dyn Driver>);
+
+#[async_trait::async_trait]
+impl Driver for SharedDriver {
+    fn url(&self) -> Cow<'_, str> {
+        self.0.url()
+    }
+
+    fn capability(&self) -> &'static Capability {
+        self.0.capability()
+    }
+
+    async fn connect(&self, cx: &ConnectContext) -> toasty_core::Result<Box<dyn Connection>> {
+        self.0.connect(cx).await
+    }
+
+    fn max_connections(&self) -> Option<usize> {
+        self.0.max_connections()
+    }
+
+    async fn reset_db(&self) -> toasty_core::Result<()> {
+        self.0.reset_db().await
+    }
 }
 
 /// Has webhooks look up where their targets are, unless they bring a way to.
@@ -235,6 +299,14 @@ fn tokio_runtime() -> Result<Runtime, Error> {
 }
 
 impl<D: Driver, S: setup_state::State> Setup<D, S> {
+    /// Serves the tables of a Postgres schema besides the models, and follows its
+    /// changes while the app runs.
+    #[cfg(feature = "runtime-schema")]
+    pub fn runtime_schema(mut self, schema: RuntimeSchema) -> Self {
+        self.runtime_schema = Some(schema);
+        self
+    }
+
     /// Builds what your abilities and resolvers know about the caller from
     /// the request. Without it the context is `()`.
     ///

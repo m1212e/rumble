@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_graphql::{ErrorExtensionValues, ErrorExtensions, ServerError, Value as Gql};
 
 use crate::engine::error::INTERNAL_SERVER_ERROR;
-use crate::engine::{Error, ErrorCode};
+use crate::engine::{Error, ErrorCode, SCHEMA_CHANGED};
 
 /// Marks internal errors so [`crate::engine::Engine::execute`] can mask them.
 const INTERNAL: &str = "rumbleInternal";
@@ -34,6 +34,10 @@ pub(crate) fn gql_err(e: Error) -> async_graphql::Error {
 
     if let Some(code) = e.code() {
         err = err.extend_with(|_, ext| ext.set("code", code.name()));
+    }
+
+    if e.is_schema_changed() {
+        err = err.extend_with(|_, ext| ext.set("code", SCHEMA_CHANGED));
     }
 
     if !e.columns().is_empty() {

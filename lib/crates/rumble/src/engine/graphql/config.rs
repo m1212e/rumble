@@ -9,7 +9,7 @@ use crate::engine::abilities::{BoxFuture, Caller};
 use crate::engine::meta::{Meta, ModelMeta, RelationMeta};
 use crate::engine::session::Session;
 use crate::engine::types::TypedName;
-use crate::engine::{Error, ErrorReport, Resolved};
+use crate::engine::{Error, ErrorReport, Resolved, Selection};
 
 /// What a custom field returns.
 #[derive(Debug, Clone)]
@@ -32,6 +32,9 @@ pub struct ResolveParams {
     pub row: Option<Arc<crate::engine::loader::Row>>,
 
     pub args: serde_json::Value,
+
+    /// What the client selected of its result.
+    pub selection: Selection,
 }
 
 impl ResolveParams {
@@ -195,6 +198,10 @@ pub struct SchemaConfig {
     /// Shows how the API is built: answers introspection, suggests names in
     /// errors, and serves GraphiQL and the OpenAPI document.
     pub api_docs: bool,
+
+    /// Whether the schema has fields that its caller must not learn of. Then errors
+    /// suggest no names, whatever `api_docs` says.
+    pub has_secrets: bool,
 
     /// `None` turns search off.
     pub search: Option<Search>,

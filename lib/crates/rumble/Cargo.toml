@@ -11,7 +11,7 @@ repository.workspace = true
 include = ["src/", "build.rs", "ui-assets.json", "ui-assets/", "README.md"]
 
 [package.metadata.docs.rs]
-features = ["axum", "postgres", "redis"]
+features = ["axum", "postgres", "redis", "runtime-schema"]
 
 [lib]
 name = "rumble"
@@ -75,6 +75,9 @@ tower = ["dep:http-body", "dep:http-body-util", "dep:bytes", "dep:tower-service"
 axum = ["tower", "dep:axum", "dep:futures-channel", "futures-util/sink"]
 postgres = ["tokio-postgres/runtime"]
 redis = ["dep:redis"]
+# tables made while the app runs, read from Postgres; needs `jiff` and `rust_decimal`
+# of `toasty-driver-postgresql` as well
+runtime-schema = ["postgres", "toasty/jiff", "toasty/rust_decimal"]
 # only for `rumble-wasm`: TypeScript types for the options it takes over as they are
 typescript = ["dep:tsify", "dep:wasm-bindgen"]
 
@@ -82,7 +85,7 @@ typescript = ["dep:tsify", "dep:wasm-bindgen"]
 # describes the models of the engine's tests as JSON (`rumble_wasm::catalog`)
 rumble-wasm = { path = "../rumble-wasm" }
 # the column types behind Toasty's features (`tests/feature_columns.rs`)
-toasty = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
+toasty = { workspace = true, features = ["jiff", "net", "rust_decimal", "serde"] }
 toasty-driver-postgresql = { workspace = true, features = ["jiff", "net", "rust_decimal"] }
 cidr = "0.3"
 jiff = "1.1"
@@ -104,3 +107,15 @@ required-features = ["tower"]
 [[test]]
 name = "adapters"
 required-features = ["axum"]
+
+[[test]]
+name = "runtime_tables"
+required-features = ["axum", "runtime-schema"]
+
+[[test]]
+name = "runtime_rights"
+required-features = ["axum", "runtime-schema"]
+
+[[test]]
+name = "runtime_entities"
+required-features = ["axum", "runtime-schema"]

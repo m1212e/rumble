@@ -72,7 +72,7 @@ fn key_type(m: &ModelMeta, name: &str) -> TypeRef {
 }
 
 /// What the list and the single query are called.
-pub(super) fn query_names(meta: &Meta, q: &QueryConfig) -> Result<(String, String), Error> {
+pub(crate) fn query_names(meta: &Meta, q: &QueryConfig) -> Result<(String, String), Error> {
     let name = &meta.model(q.model).name;
     let list = q.list_name.clone().unwrap_or_else(|| plural(name));
     let single = q.single_name.clone().unwrap_or_else(|| singular(name));
