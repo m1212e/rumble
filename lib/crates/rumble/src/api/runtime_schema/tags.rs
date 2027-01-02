@@ -45,7 +45,7 @@ fn once(is_second: bool, tag: &str) -> Result<(), String> {
 }
 
 /// A name that someone chose, unlike those made of the names in the database.
-fn checked(name: &str) -> Result<String, String> {
+pub(super) fn checked(name: &str) -> Result<String, String> {
     match name {
         "" => Err("`@name` in its comment says no name".into()),
         "AND" | "OR" | "NOT" | "THEN" => Err(format!("`{name}` is a word of filters")),

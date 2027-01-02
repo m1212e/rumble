@@ -65,6 +65,11 @@ the engines with it are dropped, and their subscriptions end with
 little, one missing would make a table unknown. Grants have the names in the
 database, as people can change those that comments give.
 
+Entities are in no table, and have no directory either. rumble asks the app to
+describe the names that stand where a query does, and then those that their
+relations lead to. The small engine is kept under what the app said, so a changed
+entity has another one and nobody needs to tell of it.
+
 | Path                       | What it is                                                             |
 | -------------------------- | ---------------------------------------------------------------------- |
 | `lib/crates/rumble`        | The engine and the Rust API (crate `rumble-graphql`, in code `rumble`) |

@@ -12,7 +12,7 @@ use super::runtime::Runtime;
 use super::slices::{Built, Needs};
 use super::table::{Table, back_names};
 use super::taken::Taken;
-use super::{hide, lookup, read, watch};
+use super::{entity_types, hide, lookup, read, watch};
 use crate::api::instance::Shared;
 use crate::api::{BoxFuture, Error};
 use crate::engine::abilities::Registry;
@@ -107,6 +107,10 @@ impl Runtime {
         if let Some(levels) = levels {
             let meta = builder.meta().clone();
             outline::keep(&mut builder.schema, &meta, &rights.models().collect(), &needs.fields, levels);
+        }
+
+        if let Some(app) = &self.schema.entities {
+            entity_types::implement(&mut builder, &needs.entities, app);
         }
 
         Ok(Built { engine: builder.finish()?, rights })

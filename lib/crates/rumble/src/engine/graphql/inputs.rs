@@ -93,14 +93,14 @@ pub(super) fn search_types(m: &ModelMeta, type_name: &str, columns: &[usize]) ->
     (e, input)
 }
 
-pub(super) fn where_name(type_name: &str) -> String {
+pub(crate) fn where_name(type_name: &str) -> String {
     format!("{type_name}WhereInputArgument")
 }
 
 /// The field of an order with what to sort by next.
 pub(crate) const THEN: &str = "THEN";
 
-pub(super) fn order_name(type_name: &str) -> String {
+pub(crate) fn order_name(type_name: &str) -> String {
     format!("{type_name}OrderInputArgument")
 }
 

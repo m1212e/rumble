@@ -40,6 +40,11 @@ impl Outline {
         self.objects.contains(&model)
     }
 
+    /// Whether the app has a field of this name.
+    pub fn has_field(&self, name: &str) -> bool {
+        self.fields.contains(name)
+    }
+
     /// The names of them in a request.
     pub fn named(&self, names: &Names) -> BTreeSet<String> {
         names.all.iter().filter(|name| self.fields.contains(*name)).cloned().collect()

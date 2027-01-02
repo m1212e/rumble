@@ -171,6 +171,41 @@ Comments in the database can give tables and columns other names and connect the
 
 The [example](https://github.com/m1212e/rumble/blob/main/example/rust/examples/runtime_tables.rs) shows how clients find the tables, and how people give each other rights. Writing to these tables through the api is not supported yet.
 
+### Data from elsewhere
+
+Clients can query what is in no table of yours in the same way, such as flights that another service has. Say what an entity looks like when a request names it, and read its rows yourself:
+
+```rust,ignore
+/// Only what the caller may see: the rest does not exist for them.
+async fn describe(me: Arc<Me>, asked: EntityNames) -> Result<Vec<Entity>, Error> {
+    let flight = Entity::new("Flight").field("number", "String").field("seats", "Int").relation("aircraft", "Aircraft");
+    let aircraft = Entity::new("Aircraft").field("maker", "String");
+    Ok(vec![flight, aircraft])
+}
+
+/// `r.args` has the filter, the order and the limit, `r.selection` the fields.
+async fn load(r: Resolve<Me, EntityQuery>) -> Result<Raw, Error> {
+    Ok(Raw(r.context.flights.search(&r.args, &r.selection).await?))
+}
+
+RuntimeSchema::new("reports", rights).entities(describe, load)
+```
+
+```graphql
+{
+  flight(
+    where: { aircraft: { maker: { eq: "Boeing" } } }
+    orderBy: { seats: desc }
+    limit: 10
+  ) {
+    number
+  }
+  flightCount
+}
+```
+
+There can be any number of entities, as rumble asks only for those that a request names. The [example](https://github.com/m1212e/rumble/blob/main/example/rust/examples/entities.rs) has all of it.
+
 ## Features
 
 | Feature          | What it adds                                          |

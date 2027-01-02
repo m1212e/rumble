@@ -24,8 +24,8 @@ impl Rumble {
     ///
     /// This is for some types, not for thousands: all of them are built at the start,
     /// every caller sees their names, and with a [runtime schema](crate::RuntimeSchema)
-    /// each small engine has a copy. Where an app has that many, let one field take the
-    /// name of what is asked for.
+    /// each small engine has a copy. For many, describe them when a request names them, see
+    /// [`RuntimeSchema::entities`](crate::RuntimeSchema::entities).
     ///
     /// Panics if there is a type of this name.
     pub fn object_type(&self, ty: ObjectType) {

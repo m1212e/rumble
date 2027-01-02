@@ -52,7 +52,8 @@ pub use output::IntoOutput;
 pub use resolve::{Resolve, Tx};
 #[cfg(feature = "runtime-schema")]
 pub use runtime_schema::{
-    Condition, ConditionField, RuntimeRule, RuntimeSchema, RuntimeTables, SchemaRefresh, Stored, TableGrant, field,
+    Condition, ConditionField, Entity, EntityNames, EntityOrder, EntityQuery, RuntimeRule, RuntimeSchema,
+    RuntimeTables, SchemaRefresh, Stored, TableGrant, field,
 };
 pub use scalars::{EmailAddress, PersonName, PhoneNumber};
 pub use setup::{Setup, Toggle, rumble};

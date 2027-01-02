@@ -21,6 +21,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "tim
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
-# `examples/runtime_tables.rs`
+# `examples/runtime_tables.rs` and `examples/entities.rs`
 rumble = { package = "rumble-graphql", path = "../../lib/crates/rumble", features = ["runtime-schema"] }
 toasty-driver-postgresql = { workspace = true, features = ["jiff", "rust_decimal"] }

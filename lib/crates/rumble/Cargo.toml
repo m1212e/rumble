@@ -115,3 +115,7 @@ required-features = ["axum", "runtime-schema"]
 [[test]]
 name = "runtime_rights"
 required-features = ["axum", "runtime-schema"]
+
+[[test]]
+name = "runtime_entities"
+required-features = ["axum", "runtime-schema"]

@@ -35,6 +35,8 @@ pub use config::*;
 use errors::is_not_found;
 pub(crate) use errors::{code_of, gql_err, server_error, take_internal};
 pub(crate) use inputs::{THEN, input_names, search_columns};
+#[cfg(feature = "runtime-schema")]
+pub(crate) use inputs::{order_name, where_name};
 pub use names::is_name;
 #[cfg(feature = "runtime-schema")]
 pub(crate) use names::is_own_type;

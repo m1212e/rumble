@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{OnceCell, Semaphore};
 
+use super::entity::Entity;
 use super::names::Extent;
 use super::rights::Rights;
 use crate::api::{Error, ErrorCode};
@@ -22,6 +23,9 @@ pub(super) struct Needs {
 
     /// Those that only the rules look at.
     pub behind: BTreeSet<String>,
+
+    /// The entities, as the app describes them now.
+    pub entities: Vec<Entity>,
 
     /// Clients may get more than they name. Then columns can be hidden.
     pub extent: Extent,

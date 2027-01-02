@@ -239,6 +239,11 @@ impl Directory {
         }
     }
 
+    /// Who has the name `name` already, other than a table made at runtime.
+    pub fn owner(&self, name: &str) -> Option<String> {
+        self.taken.by(name, |_| None)
+    }
+
     pub fn len(&self) -> usize {
         self.tables.len()
     }

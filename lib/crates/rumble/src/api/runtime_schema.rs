@@ -8,10 +8,16 @@
 //! these tables, one of the [`slices`]. Who may read them is data as well: one
 //! rule answers for all of them, at every request and before its API is chosen.
 //! A table without a grant is not in it, and so does not exist for the caller.
+//!
+//! An [`entity`] is data that is in no table: the app describes those that a request
+//! names, and reads them itself. They are in the same small API.
 
 mod build;
 mod condition;
+mod describe;
 mod directory;
+mod entity;
+mod entity_types;
 mod grants;
 mod hide;
 mod lookup;
@@ -29,9 +35,14 @@ mod tags;
 mod taken;
 mod watch;
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::api::{Error, Raw, Resolve};
+
 pub use self::condition::{Condition, ConditionField, field};
+use self::entity::Entities;
+pub use self::entity::{Entity, EntityNames, EntityOrder, EntityQuery};
 pub use self::grants::{RuntimeTables, TableGrant};
 #[cfg(all(feature = "runtime-schema", feature = "tower"))]
 pub(crate) use self::names::in_http;
@@ -92,6 +103,7 @@ pub(crate) use self::watch::watch;
 pub struct RuntimeSchema {
     name: String,
     rule: AnyRule,
+    entities: Option<Entities>,
     every: Option<Duration>,
     keep: usize,
 }
@@ -144,7 +156,48 @@ impl RuntimeSchema {
     /// What rumble can't see is a rule that has rights from elsewhere, and your own
     /// resolvers: one that lets people write rights has to check that they may.
     pub fn new<Arguments>(name: impl Into<String>, rule: impl RuntimeRule<Arguments>) -> Self {
-        Self { name: name.into(), rule: rule.erase(), every: Some(Duration::from_secs(60)), keep: 200 }
+        Self { name: name.into(), rule: rule.erase(), entities: None, every: Some(Duration::from_secs(60)), keep: 200 }
+    }
+
+    /// Data that is in no table of this database, next to the tables: clients query it
+    /// in the same way, and your app reads it from wherever it is.
+    ///
+    /// `describe` says what the entities look like that a request names, and may be asked
+    /// again for those that their relations lead to. It is asked at every request, so there
+    /// can be any number of them and a change counts at once. Return only what the caller
+    /// may see: an entity or a field that is missing does not exist for them.
+    ///
+    /// `load` reads the rows, or counts them. The filter, the order and the limit are for
+    /// it to apply, and so are rights on rows. Each row is an object with the fields of
+    /// [`Resolve::selection`].
+    ///
+    /// ```ignore
+    /// async fn describe(me: Arc<Me>, asked: EntityNames) -> Result<Vec<Entity>, Error> {
+    ///     let flight = Entity::new("Flight").field("number", "String").field("seats", "Int");
+    ///     Ok(if me.is_pilot && asked.has("Flight") { vec![flight] } else { vec![] })
+    /// }
+    ///
+    /// async fn load(r: Resolve<Me, EntityQuery>) -> Result<Raw, Error> {
+    ///     Ok(Raw(r.context.flights.search(&r.args, &r.selection).await?))
+    /// }
+    ///
+    /// // { flight(where: { seats: { gt: 200 } }, limit: 10) { number } flightCount }
+    /// RuntimeSchema::new("reports", rights).entities(describe, load)
+    /// ```
+    ///
+    /// A query of the app or a table that the caller may read comes before an entity of the
+    /// same name. Entities have no subscriptions, as rumble doesn't learn of changes, and
+    /// `runtimeTables` doesn't find them: clients learn of them from a query of your own.
+    pub fn entities<C, D, Described, L, Loaded>(mut self, describe: D, load: L) -> Self
+    where
+        C: Send + Sync + 'static,
+        D: Fn(Arc<C>, EntityNames) -> Described + Send + Sync + 'static,
+        Described: Future<Output = Result<Vec<Entity>, Error>> + Send + 'static,
+        L: Fn(Resolve<C, EntityQuery>) -> Loaded + Send + Sync + 'static,
+        Loaded: Future<Output = Result<Raw, Error>> + Send + 'static,
+    {
+        self.entities = Some(Entities::new(describe, load));
+        self
     }
 
     /// How often it looks for changes that nobody told of with

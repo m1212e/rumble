@@ -48,6 +48,13 @@ pub(crate) enum Extent {
 #[derive(Default)]
 pub(crate) struct Names {
     pub all: HashSet<String>,
+
+    /// Those among them that stand where a query does.
+    pub roots: HashSet<String>,
+
+    /// How many objects are in one another at most, in what it selects and in its
+    /// values. So often can a relation lead on.
+    pub depth: usize,
     pub extent: Extent,
 
     /// How often a document searches for tables.
@@ -58,7 +65,7 @@ impl Names {
     /// Of a request for some fields of `table`, which rumble chooses.
     pub fn of_read(table: &str, arguments: &Map<String, Json>) -> Self {
         let all = HashSet::from([table.to_owned()]);
-        let mut names = Self { all, extent: Extent::Related(READ_DEPTH + 1), searches: 0 };
+        let mut names = Self { all, extent: Extent::Related(READ_DEPTH + 1), ..Self::default() };
         arguments.values().for_each(|value| names.add_json(value.clone()));
         names
     }
@@ -68,19 +75,31 @@ impl Names {
     fn of_document(document: &ExecutableDocument, variables: &Variables) -> Self {
         let mut names = Self::default();
         let operations = || document.operations.iter().map(|(_, operation)| &operation.node);
-        operations().for_each(|operation| names.add_selection(&operation.selection_set.node));
+        for operation in operations() {
+            names.add_selection(&operation.selection_set.node);
+            names.add_roots(&operation.selection_set.node);
+            names.depth = names.depth.max(depth::of_selection(&operation.selection_set.node));
+        }
+
         for fragment in document.fragments.values() {
-            names.add(&fragment.node.type_condition.node.on.node);
+            let on = &fragment.node.type_condition.node.on.node;
+            names.add(on);
             names.add_selection(&fragment.node.selection_set.node);
+            // one may be used in the other
+            names.depth += depth::of_selection(&fragment.node.selection_set.node);
+            if on == "Query" {
+                names.add_roots(&fragment.node.selection_set.node);
+            }
         }
 
         let declared = || operations().flat_map(|operation| &operation.variable_definitions).map(|one| &one.node);
         declared().for_each(|one| names.add(MetaTypeName::concrete_typename(&one.var_type.node.to_string())));
         let defaults = declared().filter_map(|one| Some(&one.default_value.as_ref()?.node));
         let asks_for_type = names.all.contains(TYPE);
+        names.depth += variables.values().chain(defaults.clone()).map(depth::of_value).max().unwrap_or_default();
         for value in variables.values().chain(defaults) {
             match value {
-                Gql::String(name) if asks_for_type => names.add(name),
+                Gql::String(name) if asks_for_type => names.add_root(name),
                 value => names.add_keys(value),
             }
         }
@@ -98,6 +117,24 @@ impl Names {
     fn add(&mut self, name: &str) {
         if self.all.len() < MOST && !self.all.contains(name) {
             self.all.insert(name.to_owned());
+        }
+    }
+
+    fn add_root(&mut self, name: &str) {
+        self.add(name);
+        if let Some(name) = self.all.get(name) {
+            self.roots.insert(name.clone());
+        }
+    }
+
+    /// The fields that a selection of the root has.
+    fn add_roots(&mut self, selection: &SelectionSet) {
+        for item in &selection.items {
+            match &item.node {
+                Selection::Field(field) => self.add_root(&field.node.name.node),
+                Selection::InlineFragment(fragment) => self.add_roots(&fragment.node.selection_set.node),
+                Selection::FragmentSpread(_) => {}
+            }
         }
     }
 
@@ -120,7 +157,7 @@ impl Names {
         self.add(name);
         for (_, value) in &field.arguments {
             match &value.node {
-                Written::String(of_type) if name == TYPE => self.add(of_type),
+                Written::String(of_type) if name == TYPE => self.add_root(of_type),
                 value => self.add_written(value),
             }
         }
@@ -153,7 +190,44 @@ impl Names {
     }
 
     fn add_json(&mut self, value: Json) {
-        self.add_keys(&Gql::from_json(value).unwrap_or_default());
+        let value = Gql::from_json(value).unwrap_or_default();
+        self.add_keys(&value);
+        self.depth = self.depth.max(1 + depth::of_value(&value));
+    }
+}
+
+/// How many objects are in one another.
+mod depth {
+    use super::{Gql, Selection, SelectionSet, Written};
+
+    /// The fields of a selection are one, in which are those below and the arguments.
+    pub fn of_selection(selection: &SelectionSet) -> usize {
+        let items = selection.items.iter().map(|item| match &item.node {
+            Selection::Field(field) => {
+                let values = field.node.arguments.iter().map(|(_, value)| 1 + of_written(&value.node));
+                values.chain([1 + of_selection(&field.node.selection_set.node)]).max().unwrap_or_default()
+            }
+            Selection::InlineFragment(fragment) => of_selection(&fragment.node.selection_set.node),
+            Selection::FragmentSpread(_) => 1,
+        });
+
+        items.max().unwrap_or_default()
+    }
+
+    fn of_written(value: &Written) -> usize {
+        match value {
+            Written::List(items) => items.iter().map(of_written).max().unwrap_or_default(),
+            Written::Object(fields) => 1 + fields.values().map(of_written).max().unwrap_or_default(),
+            _ => 0,
+        }
+    }
+
+    pub fn of_value(value: &Gql) -> usize {
+        match value {
+            Gql::List(items) => items.iter().map(of_value).max().unwrap_or_default(),
+            Gql::Object(fields) => 1 + fields.values().map(of_value).max().unwrap_or_default(),
+            _ => 0,
+        }
     }
 }
 
@@ -193,7 +267,7 @@ pub(crate) fn in_http(base: &Engine, request: &HttpRequest) -> Names {
 
     // what a client wants to see in a schema
     let asked = query_params(&request.url).into_iter().filter(|(name, _)| name == "tables");
-    asked.for_each(|(_, tables)| tables.split(',').for_each(|table| names.add(table.trim())));
+    asked.for_each(|(_, tables)| tables.split(',').for_each(|table| names.add_root(table.trim())));
     names
 }
 
@@ -206,7 +280,7 @@ fn in_rest(path: &str, request: &HttpRequest, depth: usize) -> Names {
     let describes = matches!(&segments[..], [name] if name == "openapi.json");
     let extent = if describes { Extent::Whole } else { Extent::Related(depth + 1) };
     let mut names = Names { extent, ..Names::default() };
-    segments.first().iter().for_each(|field| names.add(field));
+    segments.first().iter().for_each(|field| names.add_root(field));
     let values = query_params(&request.url).into_iter().filter_map(|(_, value)| serde_json::from_str(&value).ok());
     values.for_each(|value| names.add_json(value));
 
@@ -229,7 +303,7 @@ fn in_mcp(request: &HttpRequest, depth: usize) -> Names {
     let resources = listened.chain([&params["uri"]]).filter_map(Json::as_str).filter_map(field_of_resource);
     let tool = params["name"].as_str();
     let of_mutation = tool.and_then(|name| name.strip_suffix("Mutation"));
-    resources.chain(tool).chain(of_mutation).for_each(|field| names.add(field));
+    resources.chain(tool).chain(of_mutation).for_each(|field| names.add_root(field));
     names.add_json(params["arguments"].take());
     names
 }

@@ -23,7 +23,7 @@ use crate::engine::sql_bridge::Bridge;
 use crate::engine::{Builder, Caller, Engine, Known, catalog::FixedModel};
 
 /// How many tables one request may read.
-const MOST_TABLES: usize = 50;
+pub(super) const MOST_TABLES: usize = 50;
 
 /// Of this many changed tables at most, the columns are looked at right away to
 /// tell of those that can't be served. Of more, when they are first asked for.
@@ -157,7 +157,9 @@ impl Runtime {
     /// API.
     #[cfg(feature = "tower")]
     pub fn concerns(&self, names: &Names) -> bool {
-        names.searches > 1 || !self.directory.read().unwrap().named(&names.all).tables.is_empty()
+        names.searches > 1
+            || !self.directory.read().unwrap().named(&names.all).tables.is_empty()
+            || !self.may_be_entities(names, &Granted::new()).is_empty()
     }
 
     /// The API with the tables that a request with these `names` needs and its
@@ -170,7 +172,8 @@ impl Runtime {
 
         let named = self.directory.read().unwrap().named(&names.all);
         let granted = self.ask_around(caller, named.tables, names.extent).await?;
-        if granted.is_empty() {
+        let entities = self.described(names, &granted, caller).await?;
+        if granted.is_empty() && entities.is_empty() {
             return Ok(None);
         }
 
@@ -182,29 +185,24 @@ impl Runtime {
             fields.clear();
         }
 
-        self.engine_for(live, granted, fields, names.extent, caller).await
+        let needs = Needs { entities, extent: names.extent, fields, ..Needs::default() };
+        self.engine_for(live, granted, needs, caller).await
     }
 
-    /// The API for a caller with these rights, which are those of the next request;
-    /// `None` when none of the tables can be in one.
+    /// The API for a caller with these rights, which are those of the next request, and
+    /// what it `needs` besides the tables; `None` when it has neither tables nor entities.
     pub(super) async fn engine_for(
         &self,
         live: &Arc<Shared>,
         mut granted: Granted,
-        fields: BTreeSet<String>,
-        extent: Extent,
+        mut needs: Needs,
         caller: &Caller,
     ) -> Result<Option<Engine>, Error> {
         for is_last in [false, true] {
-            let shown = |grants| (extent != Extent::Named).then(|| grants::shown(grants)).flatten();
-            let needs = Needs {
-                tables: granted.iter().map(|(table, grants)| (table.clone(), shown(grants))).collect(),
-                behind: self.behind(&granted),
-                extent,
-                fields: fields.clone(),
-            };
-
-            if granted.is_empty() {
+            let shown = |grants| (needs.extent != Extent::Named).then(|| grants::shown(grants)).flatten();
+            needs.tables = granted.iter().map(|(table, grants)| (table.clone(), shown(grants))).collect();
+            needs.behind = self.behind(&granted);
+            if granted.is_empty() && needs.entities.is_empty() {
                 break;
             }
 
@@ -314,11 +312,11 @@ impl Runtime {
     }
 }
 
-fn refuse_more(most: usize, tables: usize) -> Result<(), Error> {
+pub(super) fn refuse_more(most: usize, tables: usize) -> Result<(), Error> {
     if tables <= most {
         return Ok(());
     }
 
-    let message = format!("a request can use {MOST_TABLES} tables made at runtime, this one names more");
+    let message = format!("a request can use {MOST_TABLES} types made at runtime, this one names more");
     Err(Error::new(message).with_code(ErrorCode::BadRequest))
 }
