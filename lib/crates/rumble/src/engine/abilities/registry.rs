@@ -145,6 +145,17 @@ impl Registry {
         Ok(out)
     }
 
+    /// Whether everyone may do something with all rows of a model.
+    #[cfg(feature = "runtime-schema")]
+    pub(crate) fn is_open(&self, model: ModelId) -> bool {
+        let of_model = self.rules.iter().filter(|rule| rule.model == model);
+        of_model.map(|rule| &rule.entry.of).any(|rule| match rule {
+            Rule::Bare => true,
+            Rule::Static(grant) => grant.filter.is_none(),
+            Rule::Dynamic(_) => false,
+        })
+    }
+
     /// The rules per model and action. An `allow` without conditions grants
     /// everything, so conditional rules next to it are an error: they would
     /// restrict nothing.

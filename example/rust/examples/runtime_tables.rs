@@ -98,8 +98,9 @@ struct Design {
     name: String,
 }
 
-/// Lets someone read a report. It is not in the API, and the app would not start if it
-/// were: whoever could write it could read everything.
+/// Lets someone read a report. It is not in the API here. An app that shows it needs
+/// abilities with a `when` for it, or it doesn't start: whoever could write any right
+/// could read everything.
 #[derive(Debug, Clone, toasty::Model)]
 #[table = "report_rights"]
 struct Right {

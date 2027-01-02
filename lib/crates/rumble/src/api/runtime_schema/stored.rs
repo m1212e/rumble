@@ -1,7 +1,7 @@
 //! Where the app keeps the rights on tables made at runtime, and how its rule reads
-//! them. Whoever could do so over the API would learn what there is, and a table in the
-//! runtime schema is one that people get grants for. So rumble doesn't start when it is
-//! open.
+//! them. If everyone could do so over the API, they would learn what there is or give
+//! themselves rights, and a table in the runtime schema is one that people get grants for.
+//! So rumble doesn't start when it is open.
 
 use std::marker::PhantomData;
 
@@ -91,7 +91,8 @@ impl RightsTable {
         )))
     }
 
-    /// Refuses an API that has it. `fixed` are the models of the app.
+    /// Refuses an API that has it for everyone. One where people manage the rights has it
+    /// as well, with abilities that say who may. `fixed` are the models of the app.
     pub fn check_api(&self, builder: &Builder, fixed: &[FixedModel]) -> Result<(), Error> {
         let schema = &builder.schema;
         let fields = schema.objects.iter().flat_map(|object| &object.fields);
@@ -100,15 +101,16 @@ impl RightsTable {
         let shown = |(name, output): (&String, &Output)| Some((model_of(output)?, format!("the field `{name}`")));
 
         let mut all: Vec<_> = fields.filter_map(shown).collect();
-        all.extend(schema.objects.iter().map(|object| (object.model, "`implement_object`".to_owned())));
         all.extend(schema.queries.iter().map(|query| (query.model, "`implement_query`".to_owned())));
         all.extend(schema.counts.iter().map(|count| (count.model, "a count".to_owned())));
+        all.extend(schema.objects.iter().map(|object| (object.model, "`implement_object`".to_owned())));
 
         let models = fixed.iter().filter(|model| model.name == self.name);
-        for model in models {
+        for model in models.filter(|model| builder.abilities.is_open(model.id)) {
             if let Some((_, by)) = all.iter().find(|(shown, _)| *shown == model.id) {
                 return Err(Error::new(format!(
-                    "\"{}\" has the rights of the runtime schema, and {by} shows it in the API: leave it out",
+                    "\"{}\" has the rights of the runtime schema. {by} shows it in the API, and one of its abilities \
+                     is for everyone: say who may with `when`, or leave it out",
                     self.name
                 )));
             }

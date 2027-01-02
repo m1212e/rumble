@@ -72,20 +72,36 @@ async fn it_does_not_start_when_rights_are_open() {
             r.implement_object::<Right>();
         }),
         ("implement_query", |r| {
+            r.implement_object::<Right>();
             r.implement_query::<Right>();
         }),
         ("a count", |r| {
             r.implement_count::<Right>();
         }),
         ("the field `mine`", |r| {
+            r.implement_object::<Right>();
             r.query_field("mine").resolve(|_: rumble::Resolve<Me>| async { Ok::<Vec<Right>, Error>(vec![]) });
         }),
     ];
+    type Allow = fn(&Rumble);
+    let open: [Allow; 2] = [
+        |r| drop(r.abilities::<Right>().allow("read")),
+        |r| drop(r.abilities::<Right>().allow("read").columns(|right| right.id())),
+    ];
     for (by, show) in shows {
+        for allow in open {
+            let r = connect(&database, stored_in::<Right>()).await.unwrap();
+            show(&r);
+            allow(&r);
+            let shown = problem(r.build());
+            assert!(shown.contains("\"public.rights\" has the rights") && shown.contains(by), "{by}: {shown}");
+        }
+
+        // where people manage the rights, the API has them for who may
         let r = connect(&database, stored_in::<Right>()).await.unwrap();
         show(&r);
-        let shown = problem(r.build());
-        assert!(shown.contains("\"public.rights\" has the rights") && shown.contains(by), "{by}: {shown}");
+        r.abilities::<Right>().allow("read").when(|me: &Me| Right::fields().table_name().eq(me.department));
+        r.build().unwrap();
     }
 
     connect(&database, stored_in::<Right>()).await.unwrap().build().unwrap();

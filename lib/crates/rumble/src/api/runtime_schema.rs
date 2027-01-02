@@ -108,8 +108,9 @@ impl RuntimeSchema {
     /// they may read none.
     ///
     /// Rights that people manage are in a table of the app. With a [`Stored`] as its third
-    /// argument, the rule reads them from there. rumble doesn't start when the API shows
-    /// this table, or when it is in the runtime schema itself.
+    /// argument, the rule reads them from there. rumble doesn't start when this
+    /// table is in the runtime schema itself, or when the API shows it and one of its
+    /// abilities has no `when`.
     ///
     /// ```ignore
     /// #[derive(toasty::Model)]
