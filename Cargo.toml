@@ -5,11 +5,11 @@ members = ["lib/crates/*", "example/rust"]
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-version = "1.1.0"
+version = "1.2.0-rc.1"
 repository = "https://github.com/m1212e/rumble"
 
 [workspace.dependencies]
-rumble-derive = { path = "lib/crates/rumble-derive", version = "=1.1.0" }
+rumble-derive = { path = "lib/crates/rumble-derive", version = "=1.2.0-rc.1" }
 toasty = { version = "0.12.0", default-features = false }
 toasty-core = "0.12.0"
 toasty-sql = "0.12.0"
