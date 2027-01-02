@@ -162,6 +162,12 @@ async fn takes_no_name_of_others() {
             of("Wrong").field("id", "Integer"),
             of("Right").relation("sale", "SalesQ1"),
             of("HeadCount"),
+            of("Crew"),
+            of("CrewCount"),
+            of("Sales"),
+            of("Spaced").field("id", " Int ! "),
+            of("Required").field("id", "Int!!"),
+            of("Listed").field("ids", "[Int!]!"),
             Entity::new("Empty"),
         ])
     }
@@ -169,7 +175,7 @@ async fn takes_no_name_of_others() {
     let database = Database::new("entities_names", &format!("{TABLES}{SALES_REPORT}"));
     let r = start_with(&database, |schema| schema.entities(describe, load)).await;
     assert_eq!(data(&r, me(LEAD), "{ users(limit: 1) { name } right { name } }").await["users"][0]["name"], "Ada");
-    for left_out in ["user", "twice", "wrong", "empty"] {
+    for left_out in ["user", "twice", "wrong", "empty", "spaced", "required"] {
         error(&r, me(LEAD), &format!("{{ {left_out} {{ name }} }}")).await;
     }
 
@@ -179,6 +185,7 @@ async fn takes_no_name_of_others() {
     error(&r, me(LEAD), "{ salesQ1 { name } }").await;
     error(&r, me(LEAD), "{ salesQ1ByKey(id: 1) { title } right { sale { name } } }").await;
     data(&r, me(LEAD), "{ salesQ1ByKey(id: 1) { title } right { name } headCount { name } headCountCount }").await;
+    assert_eq!(data(&r, me(LEAD), "{ crewCount crew { name } listed { name } }").await["crewCount"], 2);
 }
 
 /// There are as many as the app has: only those that a request names cost anything, and
@@ -216,6 +223,12 @@ async fn there_can_be_thousands() {
     let request = async_graphql::Request::new(document).variables(async_graphql::Variables::from_json(variables));
     let response = r.execute(r.session(me(LEAD)), request).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
+
+    let deep =
+        format!("{{ kind7(where: {}{}) {{ field1 }} }}", "{ next: ".repeat(40), "{}".to_owned() + &" }".repeat(40));
+    ASKED.lock().unwrap().clear();
+    let message = error(&r, me(LEAD), &deep).await;
+    assert!(message.contains("10 relations in a row") && ASKED.lock().unwrap().len() == 11, "{message}");
 
     VERSION.store(2, Ordering::SeqCst);
     data(&r, me(LEAD), "{ kind7 { field2 } }").await;

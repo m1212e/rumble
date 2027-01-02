@@ -165,7 +165,8 @@ impl RuntimeSchema {
     /// `describe` says what the entities look like that a request names, and may be asked
     /// again for those that their relations lead to. It is asked at every request, so there
     /// can be any number of them and a change counts at once. Return only what the caller
-    /// may see: an entity or a field that is missing does not exist for them.
+    /// may see: an entity or a field that is missing does not exist for them. As one request
+    /// can have it asked ten times, keep what it needs at hand.
     ///
     /// `load` reads the rows, or counts them. The filter, the order and the limit are for
     /// it to apply, and so are rights on rows. Each row is an object with the fields of

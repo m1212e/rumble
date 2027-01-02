@@ -11,6 +11,10 @@ use crate::api::Error;
 use crate::engine::Caller;
 use crate::engine::graphql::{is_internal, lower_first, upper_first};
 
+/// How many relations of entities can lead on from one another in a request. The app is
+/// asked again at each.
+const MOST_LEVELS: usize = 10;
+
 /// The described ones by the names of their queries.
 type Found = BTreeMap<String, Entity>;
 
@@ -33,6 +37,10 @@ impl Runtime {
             }
 
             refuse_more(MOST_TABLES, asked.len() + next.len())?;
+            if level > MOST_LEVELS {
+                return Err(Error::bad_request(format!("a request can follow {MOST_LEVELS} relations in a row")));
+            }
+
             found.extend(self.ask_for(app, &next, caller).await?);
             asked.append(&mut next);
 
@@ -49,6 +57,7 @@ impl Runtime {
             next = targets.filter(|name| !asked.contains(name) && !self.is_taken(name, &tables)).collect();
         }
 
+        self.leave_out_clashes(&mut found, &tables);
         let there: BTreeSet<String> = found.keys().cloned().collect();
         let mut found: Vec<Entity> = found.into_values().collect();
         found.iter_mut().for_each(|one| one.relations.retain(|to| there.contains(&lower_first(&to.target))));
@@ -98,6 +107,19 @@ impl Runtime {
         }
 
         Ok(found)
+    }
+
+    /// The count of one entity can be called like another one, or like one of the
+    /// `tables`. Tables come first, then the one with the count.
+    fn leave_out_clashes(&self, found: &mut Found, tables: &BTreeSet<String>) {
+        let counts: BTreeSet<String> = found.keys().map(|name| format!("{name}Count")).collect();
+        let clashes = |name: &String| counts.contains(name) || tables.contains(&format!("{name}Count"));
+        for (_, entity) in found.extract_if(.., |name, _| clashes(name)) {
+            self.tell(&[format!(
+                "the entity `{}` is left out: a query has its name or that of its count",
+                entity.name
+            )]);
+        }
     }
 
     fn problem_of(&self, entity: &Entity) -> Option<String> {

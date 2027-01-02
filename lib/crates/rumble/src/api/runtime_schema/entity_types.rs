@@ -10,7 +10,7 @@ use serde_json::Value as Json;
 use super::entity::{Entities, Entity, EntityOrder, EntityQuery};
 use super::tags;
 use crate::api::{BoxFuture, Error};
-use crate::engine::graphql::{THEN, lower_first, order_name, type_ref, upper_first, where_name};
+use crate::engine::graphql::{THEN, lower_first, order_name, upper_first, where_name};
 use crate::engine::types::{InputType, ObjectType, TypedName};
 use crate::engine::{Builder, CustomField, Output, ResolveParams};
 
@@ -35,9 +35,17 @@ pub(super) fn problem(entity: &Entity) -> Option<String> {
         return Some("it has no fields".into());
     }
 
-    let unknown = entity.fields.iter().find(|field| !TYPES.contains(&type_ref(&field.ty).type_name()));
+    let unknown = entity.fields.iter().find(|field| !is_type(&field.ty));
     let unknown = unknown.map(|field| (&field.name, &field.ty));
     unknown.map(|(name, ty)| format!("`{name}` has the type `{ty}`, a field has one of {}", TYPES.join(", ")))
+}
+
+/// Whether `ty` is one of [`TYPES`] or a list of it, each with a `!` or without.
+fn is_type(ty: &str) -> bool {
+    let nullable = |ty: &str| ty.strip_suffix('!').unwrap_or(ty).to_owned();
+    let outer = nullable(ty);
+    let item = outer.strip_prefix('[').and_then(|ty| ty.strip_suffix(']')).map(nullable);
+    TYPES.contains(&item.unwrap_or(outer).as_str())
 }
 
 /// Adds `entities` to the API, all of whose relations lead to another of them.
@@ -68,7 +76,7 @@ fn object(entity: &Entity) -> ObjectType {
 /// The fields that hold one value, each with its type.
 fn values(entity: &Entity) -> impl Iterator<Item = (&String, &str)> {
     let fields = entity.fields.iter().filter(|field| !field.ty.contains('['));
-    fields.map(|field| (&field.name, field.ty.trim().trim_end_matches('!')))
+    fields.map(|field| (&field.name, field.ty.trim_end_matches('!')))
 }
 
 fn filter(entity: &Entity) -> InputType {
